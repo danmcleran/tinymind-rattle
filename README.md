@@ -88,7 +88,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
-  behavior. Of results, only the contract below is proved.
+  behavior. Of results, only the contracts below are proved.
 - **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
@@ -99,9 +99,18 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   six, Rattle can't generate a proof yet, or checking it needs more than 62 GB.
   `itests/BUILD.bazel` says which and why. The rest of the tests read files
   through `CARGO_MANIFEST_DIR`, which needs more plumbing.
-- **A first contract is proved.** `Saturating<Q>::mul_int` is `#[total]`, so it
-  never panics, and returns the exact product clamped to the storage type, for
-  Q16.16 and Q8.8 and either rounding:
+- **Fixed-point contracts are proved.** These never panic, and return the exact
+  result over the integers, wrapped or clamped to the storage type. Each holds for
+  `QValue` and `QValueRoundUp`, in `i32` and `i16`, with any number of fractional bits:
+
+  | Operation | Result |
+  |---|---|
+  | `+`, `-` on `QValue` | Wrapped |
+  | `+`, `-` on `Saturating` | Clamped |
+  | `Saturating::mul_int` | Clamped |
+  | `Saturating::div_int` | Rounded toward zero, then clamped; by zero, the bound for the dividend's sign |
+
+  For example:
 
   ```rust
   #[total]
@@ -110,10 +119,13 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   ```
 
   `saturated` is Rattle's own spec of a saturating result, and Rattle's default
-  tactic proves it. A contract needs a `.rt` file, so `sync.sh` moves
-  `qformat.rs` to `qformat.rt` in Rattle's Rust dialect, which keeps its
-  meaning, and `patches/qformat.rt.patch` adds the contract. Breaking the clamp
-  or letting the product overflow makes the build fail, as it should.
+  tactic proves every goal. An impl can't add clauses to the library's `Add` and
+  `Sub`, so the contracts of `+` and `-` are on private methods that the operators
+  only call. A contract needs a `.rt` file, so `sync.sh` moves `qformat.rs` to
+  `qformat.rt` in Rattle's Rust dialect, which keeps its meaning, and
+  `patches/qformat.rt.patch` adds the contracts. Breaking any of these
+  functions makes the build fail, as it should. See
+  [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:
 

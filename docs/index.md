@@ -32,11 +32,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
 | **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **29 integration tests pass** | tinymind-rs's golden tests that need no file at run time match tinymind (C++) bit for bit under Rattle too. 23 of them are proved. |
-| **A first contract is proved** | `Saturating<Q>::mul_int` never panics and returns the exact product clamped to the format, for Q16.16 and Q8.8. |
+| **Fixed-point contracts are proved** | Addition and subtraction, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, wrapped or clamped, in every Q format. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only the one contract is proved so far. See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of these fixed-point operations are proved so far. See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 

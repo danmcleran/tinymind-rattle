@@ -1,17 +1,19 @@
 --- a/qformat.rt
 +++ b/qformat.rt
-@@ -28,6 +28,10 @@
+@@ -28,6 +28,12 @@
  //! functions take.
  
  use core::fmt;
 +
-+// For the contracts: `saturated bits n` is `n` clamped to the range of a
-+// signed integer of `bits` bits.
-+ghost { from Rattle.core.specs.Numbers.Int use saturated };
++// For the contracts, over signed integers of `bits` bits: `saturated bits n` is
++// `n` clamped to their range, from `least bits` to `greatest bits`, and
++// `wrapped bits n` is `n` modulo 2^bits, in that range. `quotient a b` is the
++// exact quotient rounded toward zero.
++ghost { from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped };
  use core::ops::{Add, AddAssign, Div, Mul, Sub};
  
  /// A signed fixed-point value stored in `S` (`i16` or `i32`) with `FRAC`
-@@ -250,7 +254,7 @@
+@@ -250,7 +256,7 @@
  /// `$wide` the C++ `MultiplicationResultFullWidthValueType` /
  /// `DivisionResultFullWidthValueType` for it (twice the width).
  macro_rules! impl_qvalue {
@@ -20,7 +22,88 @@
          impl<const FRAC: u32> $name<$s, FRAC> {
              /// Compile-time format check, evaluated once per instantiated format.
              /// The C++ library does the same job with `static_assert`. Every method
-@@ -505,7 +509,10 @@
+@@ -391,7 +397,12 @@
+ 
+             /// The bound a quotient by zero saturates to: max for a positive dividend,
+             /// min for a negative one, 0 for 0 (C++ `WrapPolicy` division case).
+-            const fn div_by_zero(dividend: $s) -> Self {
++            #[total]
++            const fn div_by_zero(dividend: $s) -> Self
++                ensures positive { pos 0 <ℤ dividend → result.field-0 ≡ greatest $bits }
++                ensures negative { dividend <ℤ pos 0 → result.field-0 ≡ least $bits }
++                ensures zero { dividend ≡ pos 0 → result.field-0 ≡ pos 0 }
++            {
+                 if dividend > 0 {
+                     Self(<$s>::MAX)
+                 } else if dividend < 0 {
+@@ -400,14 +411,31 @@
+                     Self(0)
+                 }
+             }
++
++            /// `+`. A contract can't go on an impl of the library's `Add`, so
++            /// it is here, and `add` only calls this.
++            #[total]
++            const fn sum(self, rhs: Self) -> Self
++                ensures { result.field-0 ≡ wrapped $bits (self.field-0 +ℤ rhs.field-0) }
++            {
++                // C++ adds in the unsigned counterpart to get defined wrap-around;
++                // Rust says what it means directly.
++                Self(self.0.wrapping_add(rhs.0))
++            }
++
++            /// `-`, as `sum` is `+`.
++            #[total]
++            const fn difference(self, rhs: Self) -> Self
++                ensures { result.field-0 ≡ wrapped $bits (self.field-0 -ℤ rhs.field-0) }
++            {
++                Self(self.0.wrapping_sub(rhs.0))
++            }
+         }
+ 
+         impl<const FRAC: u32> Add for $name<$s, FRAC> {
+             type Output = Self;
+             fn add(self, rhs: Self) -> Self {
+-                // C++ adds in the unsigned counterpart to get defined wrap-around;
+-                // Rust says what it means directly.
+-                Self(self.0.wrapping_add(rhs.0))
++                self.sum(rhs)
+             }
+         }
+ 
+@@ -420,7 +448,7 @@
+         impl<const FRAC: u32> Sub for $name<$s, FRAC> {
+             type Output = Self;
+             fn sub(self, rhs: Self) -> Self {
+-                Self(self.0.wrapping_sub(rhs.0))
++                self.difference(rhs)
+             }
+         }
+ 
+@@ -477,6 +505,22 @@
+         }
+ 
+         impl<const FRAC: u32> Saturating<$name<$s, FRAC>> {
++            /// `+`, with its contract, as the inner format's `sum`.
++            #[total]
++            const fn sum(self, rhs: Self) -> Self
++                ensures { result.field-0.field-0 ≡ saturated $bits (self.field-0.field-0 +ℤ rhs.field-0.field-0) }
++            {
++                Saturating($name(self.0.0.saturating_add(rhs.0.0)))
++            }
++
++            /// `-`, with its contract.
++            #[total]
++            const fn difference(self, rhs: Self) -> Self
++                ensures { result.field-0.field-0 ≡ saturated $bits (self.field-0.field-0 -ℤ rhs.field-0.field-0) }
++            {
++                Saturating($name(self.0.0.saturating_sub(rhs.0.0)))
++            }
++
+             /// 0.0
+             pub const fn zero() -> Self {
+                 Saturating($name::<$s, FRAC>::zero())
+@@ -505,7 +549,10 @@
              }
  
              /// An exact value clamped to the storage type.
@@ -32,7 +115,7 @@
                  let v = if v < <$s>::MIN as i64 {
                      <$s>::MIN
                  } else if v > <$s>::MAX as i64 {
-@@ -524,7 +531,10 @@
+@@ -524,7 +571,10 @@
  
              /// Multiply by a whole number (C++ `QValue * int`): exact in
              /// `i64`, then clamped to the storage type.
@@ -44,7 +127,40 @@
                  Self::clamp_to_storage(self.0.0 as i64 * n as i64)
              }
  
-@@ -715,10 +725,10 @@
+@@ -532,7 +582,13 @@
+             /// `QValue::operator/=(int)`), then clamp (only `MIN / -1` can
+             /// overflow). A zero divisor gives the bound for the dividend's
+             /// sign, 0 for 0.
+-            pub const fn div_int(self, n: i32) -> Self {
++            #[total]
++            pub const fn div_int(self, n: i32) -> Self
++                ensures quotient { ¬ (n ≡ pos 0) → result.field-0.field-0 ≡ saturated $bits (quotient self.field-0.field-0 n) }
++                ensures by_zero_positive { n ≡ pos 0 → pos 0 <ℤ self.field-0.field-0 → result.field-0.field-0 ≡ greatest $bits }
++                ensures by_zero_negative { n ≡ pos 0 → self.field-0.field-0 <ℤ pos 0 → result.field-0.field-0 ≡ least $bits }
++                ensures zero_by_zero { n ≡ pos 0 → self.field-0.field-0 ≡ pos 0 → result.field-0.field-0 ≡ pos 0 }
++            {
+                 if n == 0 {
+                     return Saturating($name::<$s, FRAC>::div_by_zero(self.0.0));
+                 }
+@@ -563,7 +619,7 @@
+         impl<const FRAC: u32> Add for Saturating<$name<$s, FRAC>> {
+             type Output = Self;
+             fn add(self, rhs: Self) -> Self {
+-                Saturating($name(self.0.0.saturating_add(rhs.0.0)))
++                self.sum(rhs)
+             }
+         }
+ 
+@@ -576,7 +632,7 @@
+         impl<const FRAC: u32> Sub for Saturating<$name<$s, FRAC>> {
+             type Output = Self;
+             fn sub(self, rhs: Self) -> Self {
+-                Saturating($name(self.0.0.saturating_sub(rhs.0.0)))
++                self.difference(rhs)
+             }
+         }
+ 
+@@ -715,10 +771,10 @@
      };
  }
  
