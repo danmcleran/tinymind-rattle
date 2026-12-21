@@ -142,7 +142,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
       ensures { (result * result ≤ x) × (x < (result + 1) * (result + 1)) }
   ```
 
-  Its loops need invariants, which are in `tinymind/proofs/`. See
+  Its loops need invariants, which are in `tinymind/proofs/`.
+- **The int8 dot product is proved.** `dot_with_zero_point`, the sum that every
+  int8 dense layer rests on, never panics and returns the exact sum for vectors
+  of any length, wrapped to 32 bits. With up to 65,793 inputs it can't wrap.
+  `dot_rows4`, which does four rows at a time, gives the same four sums. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:
@@ -162,7 +166,8 @@ What it took:
   tree with nodes, run when the code does instead. tinymind-rs itself keeps them.
 - **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
-  `zero()`.
+  `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
+  which a `.rt` file can't have.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

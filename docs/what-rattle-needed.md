@@ -84,6 +84,8 @@ outputs: { let z = V::zero(); [z; OUT] },
 
 Two constructors in `int8/uncertainty.rs`, `QScoreHistogram::new` and `QTemporalUncertainty::new`, were `const fn`s that filled an array with a trait's `ZERO`. A `const fn` can't call a trait's `zero()`, so `patches/int8__uncertainty.rs.patch` drops their `const`. Nothing in tinymind-rs calls them in a const context.
 
+Files with contracts have patches too, which add them. A contract needs a `.rt` file, and there the only condition is `cfg(test)`. So the patch of `int8.rs` also settles its two others: the module that needs `std` is always in, and `FOUR_ROWS`, which asks for 32-bit atomics, is `true`, as it is on x86-64.
+
 ## One build setting
 
 tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBDT.is_valid());`. A constant that runs the crate's own `const fn`s needs `const_eval = True` in the crate's rule.

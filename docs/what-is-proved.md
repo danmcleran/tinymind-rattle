@@ -162,11 +162,34 @@ and the root lies from *p* up to, but not including, *p* + *h*. Each turn halves
 
 It was broken on purpose too, in five ways: a comparison that misses perfect squares, a start that is too low for large numbers, a wrong shift, a result that is one too large, and an extra sum that overflows. Rattle refused each, as it did a contract that asks for too much.
 
+## The int8 dot product
+
+Every int8 dense layer comes down to one sum: each weight times its input, less the input's zero point. `dot_with_zero_point`, in `int8.rs`, computes it for one row of weights, and is proved to return the exact sum, wrapped to 32 bits, for vectors of any length:
+
+```rust
+#[never_panics]
+pub(crate) fn dot_with_zero_point<const N: usize>(x: &[i8; N], w: &[i8; N], zero_point: i8) -> i32
+    ensures wraps { result ≡ wrapped 32 (specs.dot zero_point x.now w.now) }
+    ensures exact { N ≤ 65793 → result ≡ specs.dot zero_point x.now w.now }
+```
+
+The second clause says when wrapping doesn't matter. A term is at most 128 · 255 = 32,640 in size, so 65,793 of them can't pass 2³¹ - 1. A comment in tinymind-rs said that overflow "needs vectors far longer than any layer here"; this is the number.
+
+`dot_rows4` computes four rows at once, which is faster on larger cores. It is proved to give the four sums that `dots` in `tinymind/specs/Lib.antt` describes, each of them the row's start plus its exact dot product, wrapped. So the fast form and the simple one agree. tinymind-rs has a Kani proof of that agreement for vectors of two; this one is for any length.
+
+`dot` is five lines, and recurs on the two lists. The simple form uses `zip` and `fold`, whose contracts in Rattle's library say that the result is a fold over the list of pairs, so the proof is an induction on that list. The fast form is a loop, whose invariant says that each sum, with the dot product of what the vectors have left, is the whole. Both are in `proofs/Dots.antt`.
+
+`#[never_panics]` promises less than `#[total]`: it leaves out that the function ends, which the library doesn't promise of `fold`.
+
+Four breaks were refused: a zero point that is added, a row that uses another's weights, two results swapped, and the bound of the second clause raised by one.
+
+This is the sum, not yet the layer: the code that calls it, adds the bias and rescales the result has no contract.
+
 ## What is trusted
 
 The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md#what-is-trusted) lists it in full. In short: AnTT's kernel, Rattle's front end (which lowers source to MIR), the semantics and the theorems' statements, its models of x86 and Linux, the `rattle` executable, and Bazel. Here, also `sync.sh` and `rewrite.py`, which decide what source Rattle sees.
 
 ## Next
 
-- **More contracts.** The int8 dot product that every dense layer rests on, then division of one Q value by another.
+- **More contracts.** The rescaling of an int8 layer's sums, which with the dot product gives a whole dense layer, then division of one Q value by another.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.
