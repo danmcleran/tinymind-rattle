@@ -10,9 +10,11 @@ does. These rewrites turn each into code that runs and gives the same value:
 - Each associated constant named in CONSTANTS becomes a function: a `const fn`
   where it was inherent, a plain `fn` in a trait or a trait's impl. Every
   `X::NAME` becomes `X::name()`.
-- `const { .. }` becomes `{ .. }`.
+- `const { .. }` becomes `{ .. }`, except as an array's repeated value.
 - `[X::zero(); N]` becomes `{ let z = X::zero(); [z; N] }`, since an array's
   repeated value can't be a call that isn't const.
+- `#[path = "../examples/..."]` in a test becomes `"examples/..."`: a `#[path]`
+  can't leave the folder of its crate's root, so sync.sh copies examples/ there.
 
 So an assertion that rustc checked at compile time runs when the code does.
 Comment lines are left alone. tinymind-rs itself keeps every compile-time check.
@@ -138,7 +140,9 @@ def rewrite(text):
     for line in lines:
         if not is_comment(line):
             line = USE.sub(lambda m: "::" + CONSTANTS[m.group(1)] + "()", line)
-            line = re.sub(r"\bconst \{", "{", line)
+            # Not in `[const { None }; N]`, which repeats a value that isn't Copy.
+            line = re.sub(r"(?<!\[)\bconst \{", "{", line)
+            line = line.replace('#[path = "../examples/', '#[path = "examples/')
             line = repeated(line)
         out.append(line)
     return "".join(out)

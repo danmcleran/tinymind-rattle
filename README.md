@@ -24,10 +24,11 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 
 | Path | What |
 |---|---|
-| `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` (ignored by git), then applies `rewrite.py` and `patches/` |
+| `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` and its `tests/` into `itests/src/` (both ignored by git), then applies `rewrite.py` and `patches/` |
 | `rewrite.py` | The mechanical changes Rattle needs, applied to every file (see [Results](#results)) |
-| `patches/` | Hand edits, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
-| `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved |
+| `patches/` | Hand edits and contracts, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
+| `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `proofs/` holds what the contracts need. |
+| `itests/` | tinymind-rs's integration tests that need no files at run time, each a crate with its test |
 | `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
 | `smoke-cargo/` | The same `smoke/src/main.rs`, built by rustc against the real crate |
 | `compare.sh` | Runs both builds of the smoke program and diffs their output |
@@ -67,6 +68,7 @@ and Rust for the reference build.
 cd tinymind-rattle
 ./sync.sh                             # the whole crate
 bazel test //tinymind:tinymind_test   # prove the crate and run its tests
+bazel test --jobs=4 //itests:self_contained   # its integration tests, against tinymind (C++)
 ./compare.sh                          # same output as rustc?
 ```
 
@@ -86,22 +88,46 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
-  behavior: no contracts are written yet, so nothing is proved about results.
+  behavior. Of results, only the contract below is proved.
 - **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
-  The golden tests in tinymind-rs's `tests/` aren't run here.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
+- **29 of tinymind-rs's integration tests pass**, so what Rattle builds matches
+  tinymind (C++) bit for bit on them: every test that needs no file at run time
+  but two (`glibc_rand` calls glibc, and `detection_sweep` needs a `TryFrom` that
+  Rattle's `std` lacks). 23 of the 29 test crates are proved too; for the other
+  six, Rattle can't generate a proof yet, or checking it needs more than 62 GB.
+  `itests/BUILD.bazel` says which and why. The rest of the tests read files
+  through `CARGO_MANIFEST_DIR`, which needs more plumbing.
+- **A first contract is proved.** `Saturating<Q>::mul_int` is `#[total]`, so it
+  never panics, and returns the exact product clamped to the storage type, for
+  Q16.16 and Q8.8 and either rounding:
+
+  ```rust
+  #[total]
+  pub const fn mul_int(self, n: i32) -> Self
+      ensures { result.field-0.field-0 ≡ saturated $bits (self.field-0.field-0 *ℤ n) }
+  ```
+
+  `saturated` is Rattle's own spec of a saturating result, and Rattle's default
+  tactic proves it. A contract needs a `.rt` file, so `sync.sh` moves
+  `qformat.rs` to `qformat.rt` in Rattle's Rust dialect, which keeps its
+  meaning, and `patches/qformat.rt.patch` adds the contract. Breaking the clamp
+  or letting the product overflow makes the build fail, as it should.
 
 What it took:
 
 - **`@rattle//library/std` as a dependency, even for `#![no_std]` code.**
   Rattle's `core` has no `fmt`, and a `.rs` root that depends on `std` reads
   `core::` as `std::`. Its tests' constants call `const fn`s, so the crate needs
-  `const_eval = True` too.
+  `const_eval = True` too, as do the integration tests, which also need the
+  `std` feature: many start with `#![cfg(feature = "std")]`.
 - **No constant that depends on a generic parameter** ([Rattle's limits](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md#limits)).
   `rewrite.py` turns the associated constants that do (`ZERO`, `ONE`,
   `FIXED_BITS`, the `CHECK`s, ...) into functions, every `const { .. }` block
-  into a plain block, and `[V::ZERO; N]` into `{ let z = V::zero(); [z; N] }`.
+  into a plain block (but `[const { None }; N]`), `[V::ZERO; N]` into
+  `{ let z = V::zero(); [z; N] }`, and a test's `#[path = "../examples/.."]`
+  into a path inside its crate, where `sync.sh` copies `examples/`.
   So checks that rustc runs at compile time, such as a valid Q format or a
   tree with nodes, run when the code does instead. tinymind-rs itself keeps them.
 - **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors

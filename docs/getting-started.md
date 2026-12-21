@@ -46,6 +46,7 @@ It may print notes such as "`f` stays a call in `g`": the optimizer chose not to
 cd tinymind-rattle
 ./sync.sh                             # copy and rewrite tinymind-rs
 bazel test //tinymind:tinymind_test   # prove the crate and run its 131 tests
+bazel test --jobs=4 //itests:self_contained   # 29 integration tests, 23 proved
 ./compare.sh                          # Rattle's smoke program against rustc's
 ```
 

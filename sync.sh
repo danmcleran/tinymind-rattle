@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copies tinymind-rs's sources into tinymind/src, applies rewrite.py to each
-# file and then patches/.
+# Copies tinymind-rs's sources into tinymind/src and its tests into itests/src,
+# applies rewrite.py to each file and then patches/.
 #
 #   ./sync.sh                      the whole crate, with its own lib.rs
 #   ./sync.sh "qformat lut"        only these top-level modules, with a generated lib.rs
@@ -8,6 +8,7 @@
 #   ./sync.sh save int8/conv.rs    record your edit of tinymind/src/int8/conv.rs
 #                                  as patches/int8__conv.rs.patch, a diff from
 #                                  the rewritten upstream file
+#   ./sync.sh save qformat.rt      the same for a file in CONTRACTS
 #
 # tinymind/src is overwritten on every sync, so save an edit before syncing.
 # TINYMIND_RS overrides where the upstream checkout is.
@@ -21,16 +22,31 @@ dest=$here/tinymind/src
 # activation (its tables), rand (glibc's rand) and tree.
 SLICE="qformat lut activation rand tree"
 
+# Files that get contracts. A `.rs` file can't have one, so each becomes a `.rt`
+# file in Rattle's Rust dialect, which keeps its meaning: `mod qformat;` finds
+# either. Its contracts are in its patch.
+CONTRACTS="qformat.rs"
+
 patch_name() { echo "$here/patches/${1//\//__}.patch"; }
 rewrite() { python3 "$here/rewrite.py" "$@"; }
+# `promote FILE.rs` moves it to FILE.rt, in the Rust dialect.
+promote() { { echo '#![dialect(Rust)]'; cat "$1"; } > "${1%.rs}.rt"; rm "$1"; }
 
 if [ "${1:-}" = save ]; then
     file=${2:?usage: ./sync.sh save PATH, relative to src/}
     out=$(patch_name "$file")
-    base=$(mktemp)
-    trap 'rm -f "$base"' EXIT
-    cp "$upstream/src/$file" "$base"
-    rewrite "$base"
+    base=$(mktemp -d)
+    trap 'rm -rf "$base"' EXIT
+    if [ "${file%.rt}" != "$file" ]; then
+        cp "$upstream/src/${file%.rt}.rs" "$base/file.rs"
+        rewrite "$base/file.rs"
+        promote "$base/file.rs"
+        base=$base/file.rt
+    else
+        cp "$upstream/src/$file" "$base/file.rs"
+        rewrite "$base/file.rs"
+        base=$base/file.rs
+    fi
     if diff -u --label "a/$file" --label "b/$file" "$base" "$dest/$file" > "$out"; then
         rm "$out"
         echo "no change in $file"
@@ -58,6 +74,16 @@ else
     } > "$dest/lib.rs"
 fi
 find "$dest" -name "*.rs" -exec python3 "$here/rewrite.py" {} +
+for f in $CONTRACTS; do
+    if [ -e "$dest/$f" ]; then promote "$dest/$f"; fi
+done
+
+# The integration tests, with their goldens, for itests/.
+tests=$here/itests/src
+rm -rf "$tests"
+cp -R "$upstream/tests" "$tests"
+cp -R "$upstream/examples" "$tests/examples"  # Some tests use an example's driver.
+find "$tests" -name "*.rs" -exec python3 "$here/rewrite.py" {} +
 (cd "$upstream" && git describe --always --dirty 2>/dev/null || echo unknown) > "$here/tinymind/UPSTREAM"
 
 shopt -s nullglob
