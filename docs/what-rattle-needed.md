@@ -86,6 +86,11 @@ Two constructors in `int8/uncertainty.rs`, `QScoreHistogram::new` and `QTemporal
 
 Files with contracts have patches too, which add them. A contract needs a `.rt` file, and there the only condition is `cfg(test)`. So the patch of `int8.rs` also settles its two others: the module that needs `std` is always in, and `FOUR_ROWS`, which asks for 32-bit atomics, is `true`, as it is on x86-64. It also writes `(2..=31).contains(&shift)` as two comparisons, in two places, since the contract of `contains` can't be seen there.
 
+The same patch rewrites the loops of the int8 dense layer, for the sake of [its proof]({{ site.baseurl }}/what-is-proved#the-int8-dense-layer):
+
+- `for (out4, w) in (&mut outs4).zip(&mut rows4)` becomes `while let (Some(out4), Some(w)) = (outs4.next(), rows4.next())`. The code goes on to use what the two iterators have left, and after the `for` the proof has no facts about that.
+- `outs.iter_mut().zip(rows)` becomes `core::iter::zip(outs, rows)`, in the two loops that write outputs. The method borrows the slice once more, and the proof isn't told how that second borrow ends. The function takes the slice itself.
+
 ## One build setting
 
 tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBDT.is_valid());`. A constant that runs the crate's own `const fn`s needs `const_eval = True` in the crate's rule.

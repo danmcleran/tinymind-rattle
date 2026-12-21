@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) of int8 layers.
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on.
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -183,7 +183,7 @@ The second clause says when wrapping doesn't matter. A term is at most 128 · 25
 
 Four breaks were refused: a zero point that is added, a row that uses another's weights, two results swapped, and the bound of the second clause raised by one.
 
-This is the sum, not yet the layer: the loop that calls it and adds the bias has no contract.
+This is the sum. [The layer](#the-int8-dense-layer) that calls it and adds the bias is below.
 
 ## The int8 rescaling
 
@@ -220,11 +220,52 @@ tinymind-rs's Kani proofs already show that these forms agree with each other, a
 
 In all, nine breaks were refused. Among them were ties that round the wrong way, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
 
+## The int8 dense layer
+
+`QDense` is a whole fully connected layer: for each output it takes the dot product of the inputs with a row of weights, adds that output's bias, and rescales. Its `forward` is proved to do this for every output, for a layer of any size, and never to panic:
+
+```rust
+#[never_panics]
+pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
+    ensures {
+        specs.Each
+            (λ output row made. made ≡ specs.requantized
+                self.now.requantizer.multiplier self.now.requantizer.shift self.now.requantizer.zero_point
+                self.now.requantizer.qmin self.now.requantizer.qmax
+                (specs.total self.now.input_zero_point input.now self.now.biases output row))
+            0 self.now.weights.now result
+    }
+```
+
+`Each` goes through the rows of weights and the outputs together, counting from 0, and says that there are as many of one as of the other and what holds of each pair. `requantized` is the rescaling above, and `total` is the sum before it:
+
+```
+total zero_point inputs biases output weights = wrapped 32 (bias_at biases output +ℤ dot zero_point inputs weights)
+```
+
+`bias_at` is 0 for a layer without biases. There is no condition on the sizes: a sum that passes 32 bits wraps, and the contract says so.
+
+`QDensePerChannel` has a requantizer for each output, as TFLite's per-channel layers do. Its contract is the same, but that each output is rescaled by its own requantizer.
+
+### Four rows at a time, then the rest
+
+The code works through four rows at a time and then does the rows that are left one by one, with a counter for the bias of each output. Both ways are proved, so the contract also covers the source of a build that turns the four rows off, as tinymind-rs does for the Cortex-M0+. The mistakes to rule out are those of bookkeeping: a row skipped at the seam between the loops, a bias one place off, an output written to the wrong place.
+
+The outputs are written through mutable slices that are cut into blocks, and the proof has to say what the whole array holds in the end, while the blocks are still being filled. The invariant does it backwards. It says that *if* the outputs that are left come out right, then all do. At the start that is trivial, since all are left. Each turn does four, or one, and passes on a smaller "if". At the end none are left, so all are right. This is in `proofs/Dense.antt` and `proofs/Invariants.antt`.
+
+### One choice of rounding, made once
+
+`forward` looks at its requantizer once and then runs the loop with either the short form, which rounds once, or the general one. The per-channel layer takes the short form only if `all` of its requantizers allow it. The proof uses the contracts of both forms, and what `all` returned for each requantizer. tinymind-rs has Kani proofs that the two forms agree for a requantizer, and that four rows give the same as one, in a layer of 16 inputs and 5 outputs. This one is for layers of any size, and says what the outputs are.
+
+Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch). They do the same work in the same order.
+
+Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
+
 ## What is trusted
 
 The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md#what-is-trusted) lists it in full. In short: AnTT's kernel, Rattle's front end (which lowers source to MIR), the semantics and the theorems' statements, its models of x86 and Linux, the `rattle` executable, and Bazel. Here, also `sync.sh` and `rewrite.py`, which decide what source Rattle sees.
 
 ## Next
 
-- **More contracts.** The loop around the dot product and the rescaling, which makes a whole int8 dense layer, then division of one Q value by another.
+- **More contracts.** Division of one Q value by another, then the other int8 layers.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

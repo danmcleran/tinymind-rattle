@@ -150,7 +150,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The int8 rescaling is proved.** `Requantizer::apply`, which turns a layer's
   32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
   roundings, the zero point and the clamp give, for every sum and every
-  requantizer. So does the faster form that the layers prepare. See
+  requantizer. So does the faster form that the layers prepare.
+- **Whole int8 dense layers are proved.** `QDense::forward` and
+  `QDensePerChannel::forward`, for layers of any size, never panic and return for
+  every output the dot product plus its bias, rescaled as above. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:
@@ -171,7 +174,8 @@ What it took:
 - **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
   `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
-  which a `.rt` file can't have, and writes two range checks as comparisons.
+  which a `.rt` file can't have, writes two range checks as comparisons, and
+  writes the loops of the dense layer in another way, for its proof.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

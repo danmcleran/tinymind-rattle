@@ -1,0 +1,127 @@
+-- The loops of a dense layer, for int8.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Lift, refl, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Sequences.Slice.Chunks use CuttingExactly, CuttingExactlyMut
+from Rattle.core.specs.Traits.Iterator use Lending
+from Rattle.tinymind.specs use At, Each, bias_at, dots, total
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from RattleIntegers.Proofs.Integer use integers
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists of outputs
+
+-- Two stretches are one.
+pub joined {ℓ} : {A : Type 0} (Is : ℕ → A → ℤ → Type ℓ) (first : ℕ) (items more : List A) (outputs others : List ℤ)
+    → Each Is first items outputs → Each Is (first + length items) more others
+    → Each Is first (items ++ more) (outputs ++ others)
+joined Is first [] more [] others _ rest = grind only (rest)
+joined Is first (item ∷ items) more (output ∷ outputs) others (is , are) rest =
+    (is , joined Is (suc first) items more outputs others are (grind only (rest)))
+joined Is first [] more (output ∷ outputs) others it rest = absurd it.lower
+joined Is first (item ∷ items) more [] others it rest = absurd it.lower
+
+-- ---- What the loops keep
+
+-- The outputs and rows that are left, in blocks of four and a rest, are those
+-- from `at` to the last.
+abbrev pub Blocks : (count at : ℕ) (outs : CuttingExactlyMut ℤ) (rows : CuttingExactly (List ℤ)) → Type 0
+Blocks count at outs rows =
+    (outs.chunks.size ≡ 4) × (rows.chunks.size ≡ 4)
+        × (length outs.chunks.rest.old ≡ length rows.chunks.rest) × (length rows.chunks.rest % 4 ≡ 0)
+        × (length outs.remainder.old ≡ length rows.remainder)
+        × (at + length rows.chunks.rest + length rows.remainder ≡ count)
+
+-- If those come out right, then all do.
+abbrev pub Suffices {ℓ} : (Is : ℕ → List ℤ → ℤ → Type ℓ) (Whole : Type ℓ) (at : ℕ)
+    (outs : CuttingExactlyMut ℤ) (rows : CuttingExactly (List ℤ)) → Type ℓ
+Suffices Is Whole at outs rows =
+    Each Is at (rows.chunks.rest ++ rows.remainder) (outs.chunks.rest.new ++ outs.remainder.new) → Whole
+
+-- The first item, and then the rest.
+pub first_and_rest {ℓ} : {A : Type 0} (Is : ℕ → A → ℤ → Type ℓ) (at next : ℕ) (item : A) (output : ℤ)
+    (all items : List A) (made outputs : List ℤ)
+    → all ≡ item ∷ items → made ≡ output ∷ outputs → next ≡ at + 1
+    → Is at item output → Each Is next items outputs → Each Is at all made
+first_and_rest Is at next item output all items made outputs all_is made_is next_is is are =
+    subst (λ it. Each Is at it made) (sym all_is)
+        (subst (Each Is at (item ∷ items)) (sym made_is)
+            (is , subst (λ it. Each Is it items outputs) (next_is ∙ omega) are))
+
+-- Two stretches of lists given by what they are.
+pub two_stretches {ℓ} : {A : Type 0} (Is : ℕ → A → ℤ → Type ℓ) (at next : ℕ) (all items more : List A)
+    (made outputs others : List ℤ)
+    → all ≡ items ++ more → made ≡ outputs ++ others → next ≡ at + length items
+    → Each Is at items outputs → Each Is next more others → Each Is at all made
+two_stretches Is at next all items more made outputs others all_is made_is next_is are rest =
+    subst (λ it. Each Is at it made) (sym all_is)
+        (subst (Each Is at (items ++ more)) (sym made_is)
+            (joined Is at items more outputs others are (subst (λ it. Each Is it more others) next_is rest)))
+
+-- A sum that is wrapped before the bias is added is wrapped once.
+pub bias_added : (bias sum : ℤ) → wrapped 32 (bias +ℤ wrapped 32 sum) ≡ wrapped 32 (bias +ℤ sum)
+bias_added bias sum = grind integers
+
+-- ---- Four rows at once
+
+-- The biases of the outputs from `at`, one for each row.
+abbrev pub starts : (biases : Option (RefValue (List ℤ))) (at : ℕ) (rows : List (List ℤ)) → List ℤ
+starts biases at [] = []
+starts biases at (row ∷ rows) = bias_at biases at ∷ starts biases (suc at) rows
+
+abbrev pub lent : List (List ℤ) → List (RefValue (List ℤ))
+lent [] = []
+lent (row ∷ rows) = record { now = row } ∷ lent rows
+
+-- Outputs that are right for the sums of rows are right for the rows.
+pub from_sums {ℓ} : (Post : ℕ → ℤ → ℤ → Type ℓ) (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ)))
+    (at : ℕ) (rows : List (List ℤ)) (outputs : List ℤ)
+    → Each Post at (dots zero_point inputs (lent rows) (starts biases at rows)) outputs
+    → Each (λ output row made. Post output (total zero_point inputs biases output row) made) at rows outputs
+from_sums Post zero_point inputs biases at [] [] it = it
+from_sums Post zero_point inputs biases at [] (output ∷ outputs) it = it
+from_sums Post zero_point inputs biases at (row ∷ rows) [] it = it
+from_sums Post zero_point inputs biases at (row ∷ rows) (output ∷ outputs) (is , are) =
+    (is , from_sums Post zero_point inputs biases (suc at) rows outputs are)
+
+pub item_or : (items : List ℤ) (at : ℕ) (item : ℤ) → get_elem? items at ≡ some item → get_or items at (pos 0) ≡ item
+item_or [] at item is = absurd (grind only (is))
+item_or (x ∷ items) zero item is = grind only (is)
+item_or (x ∷ items) (suc at) item is = item_or items at item is
+
+-- ---- Layers
+
+-- What holds of each output still does when it is said otherwise.
+pub each {ℓ ℓ′} : {A : Type 0} (Is : ℕ → A → ℤ → Type ℓ) (So : ℕ → A → ℤ → Type ℓ′)
+    → ((output : ℕ) (item : A) (made : ℤ) → Is output item made → So output item made)
+    → (first : ℕ) (items : List A) (outputs : List ℤ) → Each Is first items outputs → Each So first items outputs
+each Is So so first [] [] _ = record { lower = tt }
+each Is So so first [] (output ∷ outputs) it = absurd it.lower
+each Is So so first (item ∷ items) [] it = absurd it.lower
+each Is So so first (item ∷ items) (output ∷ outputs) (is , are) =
+    (so first item output is , each Is So so (suc first) items outputs are)
+
+-- The item at an index is there, and is the one that is got.
+pub found : {A : Type 0} (items : List A) (index : ℕ) (item : A) → At items index item
+    → (index < length items) × ((default : A) → get_or items index default ≡ item)
+found [] index item is = absurd (grind only (is))
+found (x ∷ items) zero item is = (omega , λ default. grind only (is))
+found (x ∷ items) (suc index) item is =
+    let (inside , same) = found items index item is in (grind only (inside) , same)
+
+-- What `get` gives at an index that has an item.
+pub picked : {A : Type 0} (items : List A) (index : ℕ) (item : A) (got : Option (RefValue A)) → At items index item
+    → Gets (index < length items) (λ it. HasAt items index it.now) got → got ≡ some (record { now = item })
+picked items index item none at gets = absurd (gets (found items index item at).0)
+picked items index item (some it) at gets = grind (found items index item at)
+
+-- What `map_or` says of an option that has an item.
+pub mapped {ℓ} : {A : Type 0} (Mapped : A → Type ℓ) (Default : Type ℓ) (got : Option A) (item : A)
+    → got ≡ some item → elim got [ some it ↦ Mapped it | none ↦ Default ] → Mapped item
+mapped Mapped Default none item is it = absurd (grind only (is))
+mapped Mapped Default (some other) item is it = subst Mapped (grind only (is)) it

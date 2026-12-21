@@ -2,6 +2,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Dense
 pub mod Dots
 pub mod Newton
 pub mod Rescaling
@@ -15,7 +16,11 @@ from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negative_part, ℤ, 
 from RattleLanguage.Operators use bitwise, wrap
 from RattleLanguage.Syntax use i8, i32, i64
 from Rattle.tinymind.crate.proofs.Dots use Fits
-from Rattle.tinymind.specs use clipped, rescaled
+from Rattle.tinymind.specs use At, Each, OneRounding, bias_at, clipped, dot, dots, requantized, rescaled, total
+from Rattle.tinymind.crate.proofs.Dense use each, found, mapped, picked, bias_added, first_and_rest, from_sums, item_or, lent, starts, two_stretches
+from std.List use List, [], append_assoc, ◌++◌
+from native.List use drop, length-drop, length-replicate, length-take, take, take-append-drop
+from std.Path use subst
 from Rattle.tinymind.crate.proofs.Rescaling use
     by_pot, divided_from_zero, extra, far_inside, fused, in_two_steps, masked, nearest_by_remainder, nudge, nudged, one_shift, scaled_far, scaled_inside, scaled_over, scaled_under,
     sum_range,
@@ -39,6 +44,16 @@ from Rattle.tinymind.crate.needs use
     int8-impl-FastRequantizer-new-add-allowed-goal,
     int8-impl-FastRequantizer-new-returns-goal,
     int8-impl-FastRequantizer-apply-returns-goal
+
+from native.List use get_or-eq_default
+from Rattle.tinymind.crate.needs use
+    int8-dense_outputs-closure-2-Fn-call-returns-goal,
+    int8-impl-QDense-IN-OUT-forward-returns-goal,
+    int8-impl-QDense-IN-OUT-forward_with-returns-goal,
+    int8-impl-QDensePerChannel-IN-OUT-forward-returns-goal,
+    int8-impl-QDensePerChannel-IN-OUT-forward_with-returns-goal,
+    int8-dense_outputs-loop-out4-init-goal,
+    int8-dense_outputs-loop-out-init-goal,
 from Rattle.tinymind.crate.needs use
     int8-dot_with_zero_point-returns-clause-wraps-goal,
     int8-dot_with_zero_point-returns-clause-exact-goal,
@@ -48,7 +63,7 @@ from Rattle.tinymind.crate.needs use
     int8-dot_rows4-mul-4-allowed-goal,
     int8-dot_rows4-loop-x-preserved-goal,
     int8-dot_rows4-returns-goal
-from Rattle.core.specs.Lemmas.Traits.Listing use folds, items, zipped
+from Rattle.core.specs.Lemmas.Traits.Listing use each_has, folds, items, zipped
 from Rattle.tinymind.crate.proofs.Dots use ended, folded, four_items, never_wraps, product_fits, turned
 from Rattle.tinymind.crate.needs use
     int8-tta-sqrt_u64-loop-bit-2-preserved-goal, int8-tta-sqrt_u64-loop-bit-init-goal
@@ -568,3 +583,86 @@ int8-impl-FastRequantizer-apply-returns known =
     let clip : known.if-r-qmax.r ≡ clipped low high known.r.result = grind only (integers, known.if-r-qmin, known.if-r-qmax, prepared) in
     let kept : wrap i8 known.if-r-qmax.r ≡ known.if-r-qmax.r = grind only (integers, clip, prepared) in
     kept ∙ clip ∙ ap (clipped low high) r_is
+
+-- ---- Dense layers
+
+pub int8-dense_outputs-loop-out4-init {𝓁} : int8-dense_outputs-loop-out4-init-goal {𝓁}
+int8-dense_outputs-loop-out4-init generics known =
+    let Is = λ (output : ℕ) (row : List ℤ) (made : ℤ).
+            generics.impl-Fn-Fn.post known.args.requantize
+                (output, total known.args.zero_point known.args.input.now known.args.biases output row) made in
+    let rows_is : known.chunks_exact-rows4.result.chunks.rest ++ known.chunks_exact-rows4.result.remainder ≡ known.args.weights.now =
+            grind (take-append-drop (length known.args.weights.now - length known.args.weights.now % 4) known.args.weights.now) in
+    let outs_is : known.chunks_exact_mut-outs4.result.chunks.rest.new ++ known.chunks_exact_mut-outs4.result.remainder.new ≡ known.borrow-checked_subslice.new = grind in
+    ( grind (length-take, length-drop, length-replicate)
+    , λ made. subst (Each Is 0 known.args.weights.now) outs_is
+        (subst (λ it. Each Is 0 it (known.chunks_exact_mut-outs4.result.chunks.rest.new ++ known.chunks_exact_mut-outs4.result.remainder.new)) rows_is made) )
+
+pub int8-dense_outputs-loop-out-init {𝓁} : int8-dense_outputs-loop-out-init-goal {𝓁}
+int8-dense_outputs-loop-out-init generics known =
+    let Post = λ (output : ℕ) (sum : ℤ) (made : ℤ). generics.impl-Fn-Fn.post known.args.requantize (output, sum) made in
+    let Is = λ (output : ℕ) (row : List ℤ) (made : ℤ).
+            Post output (total known.args.zero_point known.args.input.now known.args.biases output row) made in
+    let o : ℕ = known.loop-out4.o in
+    let w : List (List ℤ) = known.in-Some-2.field-0.now in
+    let cells : List ℤ = known.zip.result.left.rest.new in
+    let sums : List ℤ = known.zip.result.right in
+    let rows : List (List ℤ) = known.element-w.value ∷ known.element-w-2.value ∷ known.element-w-3.value ∷ known.element-w-4.value ∷ [] in
+    let w_is : w ≡ rows = (grind) in
+    let sums_is : sums ≡ dots known.args.zero_point known.args.input.now (lent rows) (starts known.args.biases o rows) = (grind) in
+    let four : length sums ≡ 4 = (grind) in
+    let rows_split : known.loop-out4.rows4.chunks.rest ++ known.loop-out4.rows4.remainder
+                        ≡ rows ++ (known.borrow-next-then-ge16.new.chunks.rest ++ known.borrow-next-then-ge16.new.remainder) = (grind) in
+    let outs_split : known.loop-out4.outs4.chunks.rest.new ++ known.loop-out4.outs4.remainder.new
+                        ≡ cells ++ (known.borrow-next.new.chunks.rest.new ++ known.borrow-next.new.remainder.new) =
+            grind (append_assoc cells known.borrow-next.new.chunks.rest.new known.borrow-next.new.remainder.new) in
+    let kept = known.loop-out4.invariant in
+    ( grind , grind (length-drop)
+    , λ made rest. kept.1 (two_stretches Is o (o + length sums) _ rows _ _ cells _ rows_split outs_split (grind only (four))
+        (from_sums Post known.args.zero_point known.args.input.now known.args.biases o rows cells
+            (subst (λ it. Each Post o it cells) sums_is made)) rest) )
+
+pub int8-dense_outputs-closure-2-Fn-call-returns {𝓁} : int8-dense_outputs-closure-2-Fn-call-returns-goal {𝓁}
+int8-dense_outputs-closure-2-Fn-call-returns generics known = grind (item_or, get_or-eq_default)
+
+pub int8-impl-QDense-IN-OUT-forward_with-returns {𝓁} : int8-impl-QDense-IN-OUT-forward_with-returns-goal {𝓁}
+int8-impl-QDense-IN-OUT-forward_with-returns generics known =
+    each _ _ (λ output row made is.
+        subst (generics.impl-Fn-Fn.post known.args.requantize
+                (total known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row))
+            (sym is.lower.self-returns) is.lower.requantize.ensures) 0 _ _ known.dense_outputs.ensures.value
+
+pub int8-impl-QDense-IN-OUT-forward-returns {𝓁} : int8-impl-QDense-IN-OUT-forward-returns-goal {𝓁}
+int8-impl-QDense-IN-OUT-forward-returns generics known =
+    let rq = known.args.self.now.requantizer in
+    let So = λ (output : ℕ) (row : List ℤ) (made : ℤ).
+            made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (total known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row) in
+    elim known.if-one_rounding.branch [
+        inl one ↦ rw one.value-is (each _ So (λ output row made is. is.lower.self-returns ∙ is.lower.apply_one_rounding.ensures (known.one_rounding.ensures.value.0 one.if-one_rounding.is)) 0 _ _ one.forward_with.ensures.value)
+      | inr both ↦ rw both.value-is (each _ So (λ output row made is. is.lower.self-returns ∙ is.lower.apply.ensures) 0 _ _ both.forward_with-else-one_rounding.ensures.value)
+    ]
+
+pub int8-impl-QDensePerChannel-IN-OUT-forward_with-returns {𝓁} : int8-impl-QDensePerChannel-IN-OUT-forward_with-returns-goal {𝓁}
+int8-impl-QDensePerChannel-IN-OUT-forward_with-returns generics known =
+    each _ _ (λ output row made is rq at. 
+        let it = picked _ output rq is.lower.get.result at is.lower.get.ensures in
+        let calls = mapped _ _ is.lower.get.result (record { now = rq }) it is.lower.map_or.ensures in
+        subst (generics.impl-Fn-Fn.post known.args.requantize
+                (record { now = rq } , total known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row))
+            (sym (is.lower.self-returns ∙ calls.0.lower.self-returns)) calls.0.lower.requantize.ensures) 0 _ _ known.dense_outputs.ensures.value
+
+pub int8-impl-QDensePerChannel-IN-OUT-forward-returns {𝓁} : int8-impl-QDensePerChannel-IN-OUT-forward-returns-goal {𝓁}
+int8-impl-QDensePerChannel-IN-OUT-forward-returns generics known =
+    let self = known.args.self.now in
+    let rounds = each_has (λ it. OneRounding it.multiplier it.shift) known.all.ensures.value (items known.iter.ensures.value)
+            ((λ rq after called. grind) , (λ rq after called holds. grind)) in
+    let So = λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At self.requantizers.now output rq
+            → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (total self.input_zero_point known.args.input.now self.biases output row) in
+    elim known.if-all.branch [
+        inl one ↦ rw one.value-is (each _ So (λ output row made is rq at. (is rq at).lower
+            (subst (λ it. OneRounding it.multiplier it.shift) ((found _ output rq at).1 rq)
+                (rounds.0 one.if-all.is output rq (found _ output rq at).0))) 0 _ _ one.forward_with.ensures.value)
+      | inr both ↦ rw both.value-is (each _ So (λ output row made is rq at. (is rq at).lower) 0 _ _ both.forward_with-else-all.ensures.value)
+    ]

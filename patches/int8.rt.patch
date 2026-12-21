@@ -188,7 +188,64 @@
  
  /// Fewest inputs for which four rows at a time are used (as the C++'s
  /// `DotRows4`): with 8 inputs they made an autoencoder's 8 x 48 layer slower
-@@ -781,12 +835,15 @@
+@@ -743,25 +797,42 @@
+ /// and dot product. With `FOUR`, the outputs are computed four at a time, so
+ /// each input is read, and has the zero point subtracted, once for four rows.
+ #[inline(always)]
++#[never_panics]
+ pub(crate) fn dense_outputs<const FOUR: bool, const IN: usize, const OUT: usize>(
+     input: &[i8; IN],
+     weights: &[[i8; IN]; OUT],
+     biases: Option<&[i32; OUT]>,
+     zero_point: i8,
+     requantize: impl Fn(usize, i32) -> i8,
+-) -> [i8; OUT] {
+-    let bias = |o: usize| biases.map_or(0, |b| b.get(o).copied().unwrap_or(0));
++) -> [i8; OUT]
++    requires { (output : ℕ) (sum : ℤ) → impl-Fn-Fn.pre requantize (output, sum) }
++    ensures {
++        specs.Each
++            (λ output row made. impl-Fn-Fn.post requantize
++                (output, specs.total zero_point input.now biases output row) made)
++            0 weights.now result
++    }
++{
++    let bias = |o: usize| -> i32
++        ensures { result ≡ specs.bias_at biases.now o }
++    {
++        biases.map_or(0, |b| b.get(o).copied().unwrap_or(0))
++    };
+     let mut output = [0i8; OUT];
+     let (mut outs, mut rows) = (&mut output[..], &weights[..]);
+     let mut o = 0;
+     if FOUR && IN >= FOUR_ROWS_MIN_INPUTS {
+-        let mut outs4 = outs.chunks_exact_mut(4);
++        let mut outs4 = { outs }.chunks_exact_mut(4);
+         let mut rows4 = rows.chunks_exact(4);
+-        for (out4, w) in (&mut outs4).zip(&mut rows4) {
++        // Upstream has `for (out4, w) in (&mut outs4).zip(&mut rows4)`, after which
++        // the proof has no facts about the remainders. The two have as many chunks.
++        while let (Some(out4), Some(w)) = (outs4.next(), rows4.next()) {
+             if let [w0, w1, w2, w3] = w {
+                 let biases4 = [bias(o), bias(o + 1), bias(o + 2), bias(o + 3)];
+                 let sums = dot_rows4(input, [w0, w1, w2, w3], zero_point, biases4);
+-                for (out, sum) in out4.iter_mut().zip(sums) {
++                // Upstream has `out4.iter_mut().zip(sums)`, and the like below. That
++                // borrows `out4` once more, and the proof isn't told how it ends.
++                for (out, sum) in core::iter::zip(out4, sums) {
+                     *out = requantize(o, sum);
+                     o += 1;
+                 }
+@@ -770,7 +841,7 @@
+         rows = rows4.remainder();
+         outs = outs4.into_remainder();
+     }
+-    for (out, row) in outs.iter_mut().zip(rows) {
++    for (out, row) in core::iter::zip(outs, rows) {
+         let sum = dot_with_zero_point(input, row, zero_point);
+         *out = requantize(o, bias(o).wrapping_add(sum));
+         o += 1;
+@@ -781,12 +852,15 @@
  /// `start` plus the [`dot_with_zero_point`] of `x` with each of four weight
  /// rows (C++ `DotRows4`).
  #[inline(always)]
@@ -205,3 +262,81 @@
      let [w0, w1, w2, w3] = w;
      let [mut a0, mut a1, mut a2, mut a3] = start;
      for ((((&x, &w0), &w1), &w2), &w3) in x.iter().zip(w0).zip(w1).zip(w2).zip(w3) {
+@@ -820,7 +894,17 @@
+ 
+ impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
++    #[never_panics]
++    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            specs.Each
++                (λ output row made. made ≡ specs.requantized
++                    self.now.requantizer.multiplier self.now.requantizer.shift self.now.requantizer.zero_point
++                    self.now.requantizer.qmin self.now.requantizer.qmax
++                    (specs.total self.now.input_zero_point input.now self.now.biases output row))
++                0 self.now.weights.now result
++        }
++    {
+         let rq = &self.requantizer;
+         if rq.one_rounding() {
+             self.forward_with(input, |acc| rq.apply_one_rounding(acc))
+@@ -831,7 +915,16 @@
+ 
+     /// The output loop, with the requantizer's form chosen once by `forward`.
+     #[inline(always)]
+-    fn forward_with(&self, input: &[i8; IN], requantize: impl Fn(i32) -> i8) -> [i8; OUT] {
++    #[never_panics]
++    fn forward_with(&self, input: &[i8; IN], requantize: impl Fn(i32) -> i8) -> [i8; OUT]
++        requires { (sum : ℤ) → impl-Fn-Fn.pre requantize sum }
++        ensures {
++            specs.Each
++                (λ output row made. impl-Fn-Fn.post requantize
++                    (specs.total self.now.input_zero_point input.now self.now.biases output row) made)
++                0 self.now.weights.now result
++        }
++    {
+         dense_outputs::<FOUR_ROWS, IN, OUT>(
+             input,
+             self.weights,
+@@ -860,7 +953,16 @@
+ 
+ impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
++    #[never_panics]
++    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            specs.Each
++                (λ output row made. (rq : _) → specs.At self.now.requantizers.now output rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.total self.now.input_zero_point input.now self.now.biases output row))
++                0 self.now.weights.now result
++        }
++    {
+         if self.requantizers.iter().all(Requantizer::one_rounding) {
+             self.forward_with(input, Requantizer::apply_one_rounding)
+         } else {
+@@ -870,11 +972,21 @@
+ 
+     /// The output loop, with the requantizers' form chosen once by `forward`.
+     #[inline(always)]
++    #[never_panics]
+     fn forward_with(
+         &self,
+         input: &[i8; IN],
+         requantize: impl Fn(&Requantizer, i32) -> i8,
+-    ) -> [i8; OUT] {
++    ) -> [i8; OUT]
++        requires { (rq : _) (sum : ℤ) → impl-Fn-Fn.pre requantize (rq, sum) }
++        ensures {
++            specs.Each
++                (λ output row made. (rq : _) → specs.At self.now.requantizers.now output rq
++                    → impl-Fn-Fn.post requantize
++                        (record { now = rq }, (specs.total self.now.input_zero_point input.now self.now.biases output row)) made)
++                0 self.now.weights.now result
++        }
++    {
+         dense_outputs::<FOUR_ROWS, IN, OUT>(
+             input,
+             self.weights,

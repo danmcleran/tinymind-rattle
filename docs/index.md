@@ -37,10 +37,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
 | **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact for vectors of any length, wrapped to 32 bits, and can't wrap with up to 65,793 inputs. The faster form, four rows at a time, gives the same sums. |
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
+| **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of these fixed-point operations, square roots, dot products and rescalings are proved so far. See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of these fixed-point operations, square roots, dot products, rescalings and dense layers are proved so far. See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 
