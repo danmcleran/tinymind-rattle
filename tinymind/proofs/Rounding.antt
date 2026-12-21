@@ -1,15 +1,19 @@
 -- Rounded products of Q values, for qformat.rt.
-from Prim.Native.Nat use suc, zero
+from Prim.Native.Nat use bit_and, suc, zero
 from RattleGenerated.Prelude use
-    Bool, cond, false, inl, inr, true, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+    Bool, cond, false, inl, inr, true, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from RattleIntegers.Integer use
-    floor_div, ltb_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+    floor_div, ltb_ℤ, negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from Rattle.core.specs.Numbers.Int use greatest, least, saturated
-from Rattle.tinymind.specs use clamped, rounded
+from Rattle.tinymind.specs use clamped, nearest, rounded, symmetric, toward_zero
 from RattleIntegers.Proofs.Integer use integers
-from native.Bits use two-pow-le-two-pow, two-pow-pos
-from std.Path use ap, ◌∙◌
-from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos, zero-bit_and
+from RattleLanguage.Operators use bitwise, wrap
+from RattleLanguage.Syntax use i32, i64
+from RattleLanguage.Value use fits, from_bits, to_bits
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from std.Path use ap, sym, ◌∙◌
+from native.Nat use div-add-mod', div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mod-lt
 
 -- ---- What `rounded` says, with one bit to drop
 
@@ -25,6 +29,16 @@ three_up = refl
 
 minus_three_up : rounded true 1 (negsuc 2) ≡ negsuc 0
 minus_three_up = refl
+
+-- The same two, toward zero and then to nearest, which goes away from zero.
+minus_three_toward_zero : toward_zero 1 (negsuc 2) ≡ negsuc 0
+minus_three_toward_zero = refl
+
+three_nearest : nearest 1 (pos 3) ≡ pos 2
+three_nearest = refl
+
+minus_three_nearest : nearest 1 (negsuc 2) ≡ negsuc 1
+minus_three_nearest = refl
 
 -- ---- Division that rounds down
 
@@ -48,6 +62,10 @@ next_multiple : (q : ℤ) (n : ℕ) → (q +ℤ pos 1) *ℤ pos n ≡ q *ℤ pos
 next_multiple (pos k) n = grind integers
 next_multiple (negsuc zero) n = grind integers
 next_multiple (negsuc (suc k)) n = grind integers
+
+negative_multiple : (q n : ℕ) → negative q *ℤ pos n ≡ negative (q * n)
+negative_multiple zero n = grind integers
+negative_multiple (suc k) n = grind integers
 
 -- A multiple of `n` and a part of `n` more.
 floor_at : (q : ℤ) (half n : ℕ) → half < n → floor_div (q *ℤ pos n +ℤ pos half) n ≡ q
@@ -113,3 +131,155 @@ pub saturating_product : (up : Bool) (bits frac : ℕ) (product : ℤ)
 saturating_product up bits frac product some =
     clamp_round (least bits) (greatest bits) product (cond up (2 ^ (frac - 1)) 0) (2 ^ frac)
         (half_less up frac some) (grind integers) (grind integers)
+
+-- ---- Rounding that is the same on both sides of zero
+
+-- Below zero, rounding down after adding `n - 1 - extra` rounds the magnitude
+-- down after adding `extra`.
+pub symmetric_below : (extra n : ℕ) (a : ℤ) → extra < n → a <ℤ pos 0
+    → floor_div (a +ℤ pos (n - 1 - extra)) n ≡ symmetric extra n a
+symmetric_below extra n (pos m) less below = absurd (grind integers)
+symmetric_below extra n (negsuc m) less below =
+    let some : 0 < n = omega in
+    let q : ℕ = (suc m + extra) / n in
+    let parts : q * n + (suc m + extra) % n ≡ suc m + extra = div-add-mod' (suc m + extra) n in
+    let part : (suc m + extra) % n < n = mod-lt (suc m + extra) some in
+    let low : negative q ≤ℤ floor_div (negsuc m +ℤ pos (n - 1 - extra)) n =
+            floor_ge (negative q) (negsuc m +ℤ pos (n - 1 - extra)) n some
+                (grind (integers, negative_multiple q n)) in
+    let high : floor_div (negsuc m +ℤ pos (n - 1 - extra)) n <ℤ negative q +ℤ pos 1 =
+            floor_lt (negative q +ℤ pos 1) (negsuc m +ℤ pos (n - 1 - extra)) n some
+                (grind (integers, negative_multiple q n, next_multiple (negative q) n)) in
+    grind only (integers, low, high)
+
+pub symmetric_above : (extra n : ℕ) (a : ℤ) → pos 0 ≤ℤ a
+    → floor_div (a +ℤ pos extra) n ≡ symmetric extra n a
+symmetric_above extra n (pos m) _ = refl
+symmetric_above extra n (negsuc m) above = absurd (grind integers)
+
+-- To clamp and then round is to round and then clamp, here too.
+clamp_symmetric : (l h extra n : ℕ) (a : ℤ) → extra < n
+    → symmetric extra n (within (negsuc l *ℤ pos n) (pos h *ℤ pos n) a)
+        ≡ within (negsuc l) (pos h) (symmetric extra n a)
+clamp_symmetric l h extra n (pos m) less =
+    let kept : pos 0 ≤ℤ within (negsuc l *ℤ pos n) (pos h *ℤ pos n) (pos m) = grind integers in
+    sym (symmetric_above extra n (within (negsuc l *ℤ pos n) (pos h *ℤ pos n) (pos m)) kept)
+        ∙ clamp_round (negsuc l) (pos h) (pos m) extra n less (grind integers) (grind integers)
+clamp_symmetric l h extra n (negsuc m) less =
+    let kept : within (negsuc l *ℤ pos n) (pos h *ℤ pos n) (negsuc m) <ℤ pos 0 = grind integers in
+    sym (symmetric_below extra n (within (negsuc l *ℤ pos n) (pos h *ℤ pos n) (negsuc m)) less kept)
+        ∙ clamp_round (negsuc l) (pos h) (negsuc m) (n - 1 - extra) n omega (grind integers) (grind integers)
+        ∙ ap (within (negsuc l) (pos h)) (symmetric_below extra n (negsuc m) less (grind integers))
+
+clamped_toward_zero : (bits frac : ℕ) (product : ℤ)
+    → toward_zero frac (clamped bits frac product) ≡ saturated bits (toward_zero frac product)
+clamped_toward_zero bits frac product =
+    clamp_symmetric (2 ^ (bits - 1) - 1) (2 ^ (bits - 1) - 1) 0 (2 ^ frac) product (two-pow-pos frac)
+
+clamped_nearest : (bits frac : ℕ) (product : ℤ) → 1 ≤ frac
+    → nearest frac (clamped bits frac product) ≡ saturated bits (nearest frac product)
+clamped_nearest bits frac product some =
+    clamp_symmetric (2 ^ (bits - 1) - 1) (2 ^ (bits - 1) - 1) (2 ^ (frac - 1)) (2 ^ frac) product
+        (half_less true frac (inr some))
+
+-- ---- The code's masks
+
+-- A negative number's sign word, all ones, with a mask of the low bits.
+sign_mask : (width frac : ℕ) → frac ≤ width → bit_and (2 ^ width - 1) (2 ^ frac - 1) ≡ 2 ^ frac - 1
+sign_mask width frac fits =
+    bit_and_comm (2 ^ width - 1) (2 ^ frac - 1) ∙ bit_and-two-pow-sub-one width (2 ^ frac - 1)
+        ∙ mod-eq_of_lt (omega (two-pow-le-two-pow frac width fits, two-pow-pos frac))
+
+-- `(product >> 31) & ((1 << frac) - 1)`: the mask if the product is negative, or 0.
+pub bias_32 : (frac : ℕ) (product : ℤ) → frac < 31 → fits i32 product ≡ true
+    → bitwise bit_and i32 (floor_div product (2 ^ (32 - 1))) (wrap i32 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)
+        ≡ cond (ltb_ℤ product (pos 0)) (pos (2 ^ frac - 1)) (pos 0)
+bias_32 frac (pos m) small fit =
+    let sign : floor_div (pos m) (2 ^ (32 - 1)) ≡ pos 0 = grind (integers) in
+    ap (λ it. bitwise bit_and i32 it (wrap i32 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)) sign
+        ∙ ap (from_bits i32) (zero-bit_and (to_bits i32 (wrap i32 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1))) ∙ grind integers
+bias_32 frac (negsuc m) small fit =
+    let most : 2 ^ frac < 2 ^ 31 = two-pow-lt-two-pow frac 31 small in
+    let some : 0 < 2 ^ frac = two-pow-pos frac in
+    let sign : floor_div (negsuc m) (2 ^ (32 - 1)) ≡ negsuc 0 = grind (integers) in
+    let mask : wrap i32 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1 ≡ pos (2 ^ frac - 1) = grind (integers, most, some) in
+    let bits : to_bits i32 (pos (2 ^ frac - 1)) ≡ 2 ^ frac - 1 = mod-eq_of_lt (omega (most, some)) in
+    ap (λ it. bitwise bit_and i32 it (wrap i32 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)) sign
+        ∙ ap (λ it. bitwise bit_and i32 (negsuc 0) it) mask
+        ∙ ap (λ it. from_bits i32 (bit_and (2 ^ 32 - 1) it)) bits
+        ∙ ap (from_bits i32) (sign_mask 32 frac omega)
+        ∙ grind (integers, most, some)
+
+-- `(product >> 63) & ((1 << frac) - 1)`: the mask if the product is negative, or 0.
+pub bias_64 : (frac : ℕ) (product : ℤ) → frac < 63 → fits i64 product ≡ true
+    → bitwise bit_and i64 (floor_div product (2 ^ (64 - 1))) (wrap i64 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)
+        ≡ cond (ltb_ℤ product (pos 0)) (pos (2 ^ frac - 1)) (pos 0)
+bias_64 frac (pos m) small fit =
+    let sign : floor_div (pos m) (2 ^ (64 - 1)) ≡ pos 0 = grind (integers) in
+    ap (λ it. bitwise bit_and i64 it (wrap i64 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)) sign
+        ∙ ap (from_bits i64) (zero-bit_and (to_bits i64 (wrap i64 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1))) ∙ grind integers
+bias_64 frac (negsuc m) small fit =
+    let most : 2 ^ frac < 2 ^ 63 = two-pow-lt-two-pow frac 63 small in
+    let some : 0 < 2 ^ frac = two-pow-pos frac in
+    let sign : floor_div (negsuc m) (2 ^ (64 - 1)) ≡ negsuc 0 = grind (integers) in
+    let mask : wrap i64 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1 ≡ pos (2 ^ frac - 1) = grind (integers, most, some) in
+    let bits : to_bits i64 (pos (2 ^ frac - 1)) ≡ 2 ^ frac - 1 = mod-eq_of_lt (omega (most, some)) in
+    ap (λ it. bitwise bit_and i64 it (wrap i64 (pos 1 *ℤ pos (2 ^ frac)) -ℤ pos 1)) sign
+        ∙ ap (λ it. bitwise bit_and i64 (negsuc 0) it) mask
+        ∙ ap (λ it. from_bits i64 (bit_and (2 ^ 64 - 1) it)) bits
+        ∙ ap (from_bits i64) (sign_mask 64 frac omega)
+        ∙ grind (integers, most, some)
+
+-- ---- Products, as the code rounds them
+
+pub cut_toward_zero : (frac : ℕ) (product bias : ℤ)
+    → (pos 0 ≤ℤ product → bias ≡ pos 0)
+    → (product <ℤ pos 0 → bias ≡ pos (2 ^ frac - 1))
+    → floor_div (product +ℤ bias) (2 ^ frac) ≡ toward_zero frac product
+cut_toward_zero frac (pos m) bias above below =
+    ap (λ it. floor_div (pos m +ℤ it) (2 ^ frac)) (above (grind integers))
+        ∙ symmetric_above 0 (2 ^ frac) (pos m) (grind integers)
+cut_toward_zero frac (negsuc m) bias above below =
+    let same : negsuc m +ℤ bias ≡ negsuc m +ℤ pos (2 ^ frac - 1 - 0) =
+            grind (integers, below (grind integers)) in
+    ap (λ it. floor_div it (2 ^ frac)) same
+        ∙ symmetric_below 0 (2 ^ frac) (negsuc m) (two-pow-pos frac) (grind integers)
+
+pub cut_nearest : (frac : ℕ) (product sign : ℤ) → 1 ≤ frac
+    → (pos 0 ≤ℤ product → sign ≡ pos 0)
+    → (product <ℤ pos 0 → sign ≡ negsuc 0)
+    → floor_div (product +ℤ pos (2 ^ (frac - 1)) +ℤ sign) (2 ^ frac) ≡ nearest frac product
+cut_nearest zero product sign some above below = absurd omega
+cut_nearest (suc frac) (pos m) sign some above below =
+    let same : pos m +ℤ pos (2 ^ (suc frac - 1)) +ℤ sign ≡ pos m +ℤ pos (2 ^ (suc frac - 1)) =
+            grind (integers, above (grind integers)) in
+    ap (λ it. floor_div it (2 ^ suc frac)) same
+        ∙ symmetric_above (2 ^ (suc frac - 1)) (2 ^ suc frac) (pos m) (grind integers)
+cut_nearest (suc frac) (negsuc m) sign some above below =
+    let same : negsuc m +ℤ pos (2 ^ (suc frac - 1)) +ℤ sign
+                ≡ negsuc m +ℤ pos (2 ^ suc frac - 1 - 2 ^ (suc frac - 1)) =
+            grind (integers, below (grind integers), two-pow-pos frac) in
+    ap (λ it. floor_div it (2 ^ suc frac)) same
+        ∙ symmetric_below (2 ^ (suc frac - 1)) (2 ^ suc frac) (negsuc m) (half_less true (suc frac) (inr some))
+            (grind integers)
+
+pub saturating_toward_zero : (bits frac : ℕ) (product value bias : ℤ)
+    → value ≡ clamped bits frac product
+    → bias ≡ cond (ltb_ℤ value (pos 0)) (pos (2 ^ frac - 1)) (pos 0)
+    → floor_div (value +ℤ bias) (2 ^ frac) ≡ saturated bits (toward_zero frac product)
+saturating_toward_zero bits frac product value bias is mask =
+    cut_toward_zero frac value bias (grind only (integers, mask)) (grind only (integers, mask)) ∙ ap (toward_zero frac) is
+        ∙ clamped_toward_zero bits frac product
+
+pub saturating_nearest : (bits frac : ℕ) (product value sign : ℤ) → 1 ≤ frac
+    → value ≡ clamped bits frac product
+    → (pos 0 ≤ℤ value → sign ≡ pos 0)
+    → (value <ℤ pos 0 → sign ≡ negsuc 0)
+    → floor_div (value +ℤ pos (2 ^ (frac - 1)) +ℤ sign) (2 ^ frac) ≡ saturated bits (nearest frac product)
+saturating_nearest bits frac product value sign some is above below =
+    cut_nearest frac value sign some above below ∙ ap (nearest frac) is
+        ∙ clamped_nearest bits frac product some
+
+-- What the products of every format need. `Saturating`'s also need the lemma
+-- of their rounding, from above.
+pub ruleset products = (with_powers, bias_32, bias_64, cut_nearest, cut_toward_zero)

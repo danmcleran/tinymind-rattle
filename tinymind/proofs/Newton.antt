@@ -1,0 +1,91 @@
+-- Newton's square root of whole numbers, from above, for qformat.rt.
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.specs use IsRoot
+from std.Path use ap, subst, sym
+from native.Nat use div-add-mod', le-div_iff_mul-le, mod-lt, mul-le-mul, mul-le-mul_left, mul-lt-mul_of_pos_right
+
+-- The guess after `x` for the root of `n`: the mean of `x` and `n / x`.
+abbrev pub next : (n x : ℕ) → ℕ
+next n x = (x + n / x) / 2
+
+-- The guess `x` is at the root of `n` or above it, and `y` is the next one.
+abbrev pub Newton : (n x y : ℤ) → Type 0
+Newton n x y =
+    (pos 1 ≤ℤ x) × (x ≤ℤ n)
+        × (positive_part n < (positive_part x + 1) * (positive_part x + 1))
+        × (y ≡ pos (next (positive_part n) (positive_part x)))
+
+mean_up : (a d : ℕ) → 4 * (a * (a + d)) ≤ (a + (a + d)) * (a + (a + d))
+mean_up a d = omega
+
+-- Twice the geometric mean is at most the sum, squared.
+mean : (a b : ℕ) → 4 * (a * b) ≤ (a + b) * (a + b)
+mean a b =
+    let order : (a ≤ b) ⊎ (b ≤ a) = omega in
+    elim order [
+        inl up ↦ let gap : a + (b - a) ≡ b = omega in subst (λ it. 4 * (a * it) ≤ (a + it) * (a + it)) gap (mean_up a (b - a))
+      | inr up ↦ let gap : b + (a - b) ≡ a = omega in
+            subst (λ it. 4 * (it * b) ≤ (it + b) * (it + b)) gap (omega (mean_up b (a - b)))
+    ]
+
+-- The next guess is at the root or above it too, since a mean is at least the
+-- geometric mean: 4 x (n / x) is at most (x + n / x) ^ 2.
+pub stays_above : (n x : ℕ) → 1 ≤ x → n < (next n x + 1) * (next n x + 1)
+stays_above n x some =
+    let whole : n / x * x + n % x ≡ n = div-add-mod' n x in
+    let part : n % x < x = mod-lt n some in
+    let half : x + n / x + 1 ≤ 2 * (next n x + 1) = omega in
+    let squares : (x + (n / x + 1)) * (x + (n / x + 1)) ≤ 2 * (next n x + 1) * (2 * (next n x + 1)) =
+            mul-le-mul (omega half) (omega half) in
+    omega (whole, part, squares, mean x (n / x + 1))
+
+-- If the next guess isn't lower, the guess is at the root or below it.
+pub stops_below : (n x : ℕ) → 1 ≤ x → x ≤ next n x → x * x ≤ n
+stops_below n x some stops =
+    let whole : n / x * x + n % x ≡ n = div-add-mod' n x in
+    let low : x ≤ n / x = omega stops in
+    let square : x * x ≤ n / x * x = mul-le-mul low omega in
+    omega (whole, square)
+
+-- ---- The loop, on the code's integers
+
+pub turn : (n x y : ℤ) → Newton n x y → y <ℤ x → pos 1 ≤ℤ y
+    → Newton n y (pos (next (positive_part n) (positive_part y)))
+turn n x y (some , most , above , is) lower least =
+    (least , grind only (integers, most, lower)
+      , subst (λ it. positive_part n < (it + 1) * (it + 1)) (sym (ap positive_part is))
+            (stays_above (positive_part n) (positive_part x) (grind only (integers, some)))
+      , refl)
+
+-- A guess is never 0, so there is always something to divide by.
+pub never_zero : (n x y : ℤ) → Newton n x y → pos 1 ≤ℤ y
+never_zero n x y (some , most , above , is) =
+    let low : 1 ≤ positive_part n / positive_part x =
+            (le-div_iff_mul-le (grind only (integers, some))).1 (grind only (integers, some, most)) in
+    let sum : 2 ≤ positive_part x + positive_part n / positive_part x = grind only (integers, some, low) in
+    let half : 1 ≤ next (positive_part n) (positive_part x) = omega sum in
+    grind only (integers, half, is)
+
+pub settled : (n x y : ℤ) → Newton n x y → x ≤ℤ y → IsRoot (positive_part n) x
+settled n x y (some , most , above , is) stops =
+    (grind only (integers, some)
+      , stops_below (positive_part n) (positive_part x) (grind only (integers, some))
+            (grind only (integers, some, stops, is))
+      , above)
+
+-- The root of a number below `most` squared is below `most`: it always fits.
+pub fits_storage : (most n : ℕ) (root : ℤ) → n < most * most → IsRoot n root → root <ℤ pos most
+fits_storage most n root below (least , square , _) =
+    let order : (most ≤ positive_part root) ⊎ (positive_part root < most) = omega in
+    elim order [
+        inl large ↦ absurd (let squares = mul-le-mul large large in omega (squares, below, square))
+      | inr small ↦ grind only (integers, small, least)
+    ]
+
+pub mul-lt : (most a b : ℕ) → a < most → b ≤ most → a * b < most * most
+mul-lt most a b less most_b =
+    let first : a * b ≤ a * most = mul-le-mul_left a most_b in
+    let second : a * most < most * most = mul-lt-mul_of_pos_right less omega in
+    omega (first, second)

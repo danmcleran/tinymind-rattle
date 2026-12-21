@@ -36,6 +36,9 @@ These operations on tinymind's fixed-point Q values are proved to compute the ri
 | `a * b` on `QValue` | The exact product, rounded down, then wrapped |
 | `a * b` on `QValueRoundUp` | The exact product, rounded to nearest with ties up, then wrapped |
 | `a * b` on `Saturating` | The exact product, rounded as the format inside does, then clamped |
+| `mul_round_toward_zero` | The exact product, rounded toward zero, then wrapped, or clamped on `Saturating` |
+| `mul_round_nearest` | The exact product, rounded to nearest with ties away from zero, then wrapped, or clamped on `Saturating` |
+| `sqrt` | The exact root, rounded down; 0 for 0 and below. It always fits the format |
 | `Saturating::mul_int(n)` | The exact product, clamped |
 | `Saturating::div_int(n)` | The exact quotient, rounded toward zero, clamped. Dividing by zero gives the largest value for a positive dividend, the smallest for a negative one, and 0 for 0 |
 
@@ -79,9 +82,34 @@ The last two clauses are there because of [the trade-off]({{ site.baseurl }}/wha
 
 As tinymind (C++) does, `*` on `Saturating` clamps the product *before* it rounds, to the format's bounds scaled by 2^`FRAC`. The contract says what a reader expects, that the rounded product is clamped. That the two are the same is the main lemma of the proof, `clamp_round` in `proofs/Rounding.antt`.
 
+### The two roundings of training
+
+Rounding down pulls every result the same way, so a training step uses two other roundings: `mul_round_toward_zero` for momentum, so that it decays to 0, and `mul_round_nearest` for the step itself. Both are the same on either side of zero, and one spec says so for both:
+
+```
+symmetric extra n (pos m) = pos ((m + extra) / n)
+symmetric extra n (negsuc m) = negative ((suc m + extra) / n)
+```
+
+`negsuc m` is the number -(*m* + 1), so the second line rounds the magnitude and puts the sign back. With `extra` 0 that rounds toward zero, and with half of the last place, to nearest.
+
+The code does it without a branch. For rounding toward zero it adds `(product >> 63) & ((1 << FRAC) - 1)`, which is 2^`FRAC` - 1 for a negative product and 0 for any other, and then shifts. The proof has to show what that mask is, and that the shift then gives what the spec says.
+
+### The fixed-point square root
+
+`sqrt` on a Q value runs Newton's method on whole numbers: from a guess *x* for the root of *n*, the next guess is the mean of *x* and *n* / *x*. It starts from *n* and stops when the guess no longer falls. Three facts prove it, in `proofs/Newton.antt`:
+
+- **It never goes below the root.** A mean of two numbers is at least their geometric mean, and here that is the root. This also holds with both divisions rounded down.
+- **It stops at the root.** If the next guess isn't lower than *x*, then *x* is at most *n* / *x*, so *x*² is at most *n*.
+- **It stops.** Each guess is lower than the one before.
+
+The proof also shows that the root always fits the format, so narrowing it at the end never loses a bit. A comment in tinymind-rs's tests says otherwise about formats with one integer bit, such as Q1.15: that the root of a value near 1 doesn't fit, and wraps. It does fit: the root of the largest value, 32767, is 32767.
+
+tinymind-rs has no Kani proof of this function. Its tests check every Q8.8 value and about 100,000 of Q16.16.
+
 ### Where the operators' contracts are
 
-`+`, `-` and `*` come from the library traits `Add`, `Sub` and `Mul`, and an impl can't add clauses to a trait. So the patch moves each operator's body to a private method, `sum`, `difference` or `product`, which has the contract, and the operator only calls it:
+`+`, `-` and `*` come from the library traits `Add`, `Sub` and `Mul`, and an impl can't add clauses to a trait. So the patch moves each operator's body to a private method, `sum`, `difference` or `product`, which has the contract, and the operator only calls it. It does the same for `sqrt`, with a method `root`. The method for `+` is:
 
 ```rust
 #[total]
@@ -96,15 +124,15 @@ That last step, from `+` to `sum`, you check by reading one line. Code that uses
 
 ### How they are proved
 
-Rattle's default tactic proves every goal of the sums, `mul_int`, `div_int` and `*` on `QValue`, with no lemma of ours. The other products need bounds on powers of two, so that adding the half can't overflow, and `clamp_round`. The private helpers that these functions call have contracts of their own, since a caller never sees its callee's body.
+Rattle's default tactic proves every goal of the sums, `mul_int`, `div_int` and `*` on `QValue`, with no lemma of ours. The other products need bounds on powers of two, so that adding the half can't overflow, and lemmas about rounding and clamping, in `proofs/Rounding.antt`. Most of those are in a rule set that the tactic uses for the whole file, so that only the results on `Saturating` need an answer of their own. The private helpers that these functions call have contracts of their own, since a caller never sees its callee's body.
 
 A contract needs a `.rt` file. `sync.sh` moves `qformat.rs` to `qformat.rt`, which starts with `#![dialect(Rust)]` and keeps its meaning, and `patches/qformat.rt.patch` adds the contracts. tinymind-rs is unchanged.
 
-To check that the proofs have teeth, six functions were broken on purpose, such as a wrapping sum that saturates, a subtraction with its operands swapped, and a division that doesn't clamp. Rattle refused all six, in all four types, each on the goal that breaks. It had refused two broken versions of `mul_int` before that. Multiplication was broken in six more ways, such as a division in place of the shift, which rounds negative products the wrong way, a half that is one too small, and no clamp. Rattle refused each of those too.
+To check that the proofs have teeth, six functions were broken on purpose, such as a wrapping sum that saturates, a subtraction with its operands swapped, and a division that doesn't clamp. Rattle refused all six, in all four types, each on the goal that breaks. It had refused two broken versions of `mul_int` before that. Multiplication was broken in six more ways, such as a division in place of the shift, which rounds negative products the wrong way, a half that is one too small, and no clamp. Rattle refused each of those too. So it did seven more: four of the training roundings, such as a tie that goes the wrong way, and three of the square root, one of which could loop forever.
 
 ### Compared with Kani
 
-tinymind-rs already has [Kani](https://github.com/model-checking/kani) proofs that these sums and products wrap and clamp as they should, for six formats. Rattle's cover every format at once, and its verdict reaches the machine code. For `Saturating::div_int`, the Kani proofs in `v0.4.8` only check that it never panics. Rattle's also proves its result. tinymind-rs has since gained a Kani proof of that result on `i16` storage.
+tinymind-rs already has [Kani](https://github.com/model-checking/kani) proofs that these sums and products, those of training included, wrap and clamp as they should, for six formats. Rattle's cover every format at once, and its verdict reaches the machine code. For `Saturating::div_int`, the Kani proofs in `v0.4.8` only check that it never panics. Rattle's also proves its result. tinymind-rs has since gained a Kani proof of that result on `i16` storage.
 
 ## The square root
 
@@ -140,5 +168,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The two products that training rounds in other ways, toward zero and to nearest with ties away from zero, the fixed-point square root, then the int8 dot product that every dense layer rests on.
+- **More contracts.** The int8 dot product that every dense layer rests on, then division of one Q value by another.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

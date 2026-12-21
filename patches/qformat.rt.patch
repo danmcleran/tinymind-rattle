@@ -1,6 +1,6 @@
 --- a/qformat.rt
 +++ b/qformat.rt
-@@ -28,6 +28,12 @@
+@@ -28,6 +28,13 @@
  //! functions take.
  
  use core::fmt;
@@ -10,10 +10,11 @@
 +// `wrapped bits n` is `n` modulo 2^bits, in that range. `quotient a b` is the
 +// exact quotient rounded toward zero.
 +ghost { from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped };
++ghost { from RattleIntegers.Integer use positive_part };
  use core::ops::{Add, AddAssign, Div, Mul, Sub};
  
  /// A signed fixed-point value stored in `S` (`i16` or `i32`) with `FRAC`
-@@ -250,14 +256,18 @@
+@@ -250,14 +257,18 @@
  /// `$wide` the C++ `MultiplicationResultFullWidthValueType` /
  /// `DivisionResultFullWidthValueType` for it (twice the width).
  macro_rules! impl_qvalue {
@@ -34,7 +35,33 @@
                  assert!(
                  FRAC >= 1 && FRAC < <$s>::BITS,
                  "QValue needs at least 1 fractional bit and fewer than the storage width"
-@@ -391,7 +401,12 @@
+@@ -332,7 +343,11 @@
+             /// wrap to the storage width as `*`. SGD uses it for the momentum
+             /// and acceleration terms: floored, `0.5 * (-1 LSB)` stays -1 LSB,
+             /// so a delta weight no gradient refreshes would never decay.
+-            pub fn mul_round_toward_zero(self, rhs: Self) -> Self {
++            pub fn mul_round_toward_zero(self, rhs: Self) -> Self
++                ensures { result.field-0 ≡ wrapped $bits (specs.toward_zero FRAC (self.field-0 *ℤ rhs.field-0)) }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
+                 let () = Self::format_ok();
+                 let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
+                 // Toward zero without a branch: a negative product gets
+@@ -348,7 +363,11 @@
+             /// for the step `learning rate * gradient`: floored, a step smaller
+             /// than one LSB is 0 when positive but a whole -1 LSB when
+             /// negative, so weights with small gradients drift down.
+-            pub fn mul_round_nearest(self, rhs: Self) -> Self {
++            pub fn mul_round_nearest(self, rhs: Self) -> Self
++                ensures { result.field-0 ≡ wrapped $bits (specs.nearest FRAC (self.field-0 *ℤ rhs.field-0)) }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
+                 let () = Self::format_ok();
+                 let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
+                 // Half away from zero without a branch: adding half and then
+@@ -391,7 +410,12 @@
  
              /// The bound a quotient by zero saturates to: max for a positive dividend,
              /// min for a negative one, 0 for 0 (C++ `WrapPolicy` division case).
@@ -48,7 +75,7 @@
                  if dividend > 0 {
                      Self(<$s>::MAX)
                  } else if dividend < 0 {
-@@ -400,14 +415,48 @@
+@@ -400,14 +424,75 @@
                      Self(0)
                  }
              }
@@ -70,6 +97,33 @@
 +                ensures { result.field-0 ≡ wrapped $bits (self.field-0 -ℤ rhs.field-0) }
 +            {
 +                Self(self.0.wrapping_sub(rhs.0))
++            }
++
++            /// `sqrt`, with its contract. It panics only if the format is invalid.
++            fn root(self) -> Self
++                ensures not_positive { self.field-0 ≤ℤ pos 0 → result.field-0 ≡ pos 0 }
++                ensures positive { pos 0 <ℤ self.field-0 → specs.IsRoot (positive_part self.field-0 * 2 ^ FRAC) result.field-0 }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
++                let () = Self::format_ok();
++                if self.0 <= 0 {
++                    return Self(0);
++                }
++                // n < 2^(storage bits - 1 + FRAC), so it and every sum below fit
++                // the wide type, and x stays >= 1.
++                let n = <$wide>::from(self.0) << FRAC;
++                let mut x = n;
++                let mut y = (x + 1) / 2;
++                while y < x {
++                    x = y;
++                    // x >= 1 here, but the compiler cannot prove it; the
++                    // fallback is unreachable and keeps the function panic-free.
++                    y = (x + n.checked_div(x).unwrap_or(0)) / 2;
++                }
++                // n < 2^(2 * storage bits - 2), so the root is below 2^(storage
++                // bits - 1) and the narrowing (the C++ static_cast) never truncates.
++                Self(x as $s)
 +            }
 +
 +            /// `*`, as `sum` is `+`. It panics only if the format is invalid.
@@ -100,7 +154,7 @@
              }
          }
  
-@@ -420,22 +469,14 @@
+@@ -420,22 +505,14 @@
          impl<const FRAC: u32> Sub for $name<$s, FRAC> {
              type Output = Self;
              fn sub(self, rhs: Self) -> Self {
@@ -125,7 +179,30 @@
              }
          }
  
-@@ -477,6 +518,35 @@
+@@ -455,28 +532,50 @@
+ 
+         impl<const FRAC: u32> Sqrt for $name<$s, FRAC> {
+             fn sqrt(self) -> Self {
+-                let () = Self::format_ok();
+-                if self.0 <= 0 {
+-                    return Self(0);
+-                }
+-                // n < 2^(storage bits - 1 + FRAC), so it and every sum below fit
+-                // the wide type, and x stays >= 1.
+-                let n = <$wide>::from(self.0) << FRAC;
+-                let mut x = n;
+-                let mut y = (x + 1) / 2;
+-                while y < x {
+-                    x = y;
+-                    // x >= 1 here, but the compiler cannot prove it; the
+-                    // fallback is unreachable and keeps the function panic-free.
+-                    y = (x + n.checked_div(x).unwrap_or(0)) / 2;
+-                }
+-                // n < 2^(2 * storage bits - 2), so the root is below 2^(storage
+-                // bits - 1) and the narrowing (the C++ static_cast) never truncates.
+-                Self(x as $s)
++                self.root()
+             }
          }
  
          impl<const FRAC: u32> Saturating<$name<$s, FRAC>> {
@@ -145,6 +222,16 @@
 +                Saturating($name(self.0.0.saturating_sub(rhs.0.0)))
 +            }
 +
++            /// `sqrt`, with its contract, as the inner format's `root`.
++            fn root(self) -> Self
++                ensures not_positive { self.field-0.field-0 ≤ℤ pos 0 → result.field-0.field-0 ≡ pos 0 }
++                ensures positive { pos 0 <ℤ self.field-0.field-0 → specs.IsRoot (positive_part self.field-0.field-0 * 2 ^ FRAC) result.field-0.field-0 }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
++                Saturating(self.0.root())
++            }
++
 +            /// `*`, with its contract. It panics only if the format is invalid.
 +            fn product(self, rhs: Self) -> Self
 +                ensures { result.field-0.field-0 ≡ saturated $bits (specs.rounded $round_up FRAC (self.field-0.field-0 *ℤ rhs.field-0.field-0)) }
@@ -161,7 +248,7 @@
              /// 0.0
              pub const fn zero() -> Self {
                  Saturating($name::<$s, FRAC>::zero())
-@@ -491,7 +561,11 @@
+@@ -491,7 +590,11 @@
              /// `2^FRAC`, as the C++ multiplication does before its rounding
              /// policy shifts it. The scaled bounds fit the wide type: at most
              /// `2^(2 * storage bits - 2)` in magnitude.
@@ -174,7 +261,7 @@
                  let scale = (1 as $wide) << FRAC;
                  let lo = (<$s>::MIN as $wide) * scale;
                  let hi = (<$s>::MAX as $wide) * scale;
-@@ -505,7 +579,10 @@
+@@ -505,7 +608,10 @@
              }
  
              /// An exact value clamped to the storage type.
@@ -186,7 +273,7 @@
                  let v = if v < <$s>::MIN as i64 {
                      <$s>::MIN
                  } else if v > <$s>::MAX as i64 {
-@@ -517,14 +594,22 @@
+@@ -517,14 +623,22 @@
              }
  
              /// The exact product of the raw words, clamped.
@@ -211,7 +298,7 @@
                  Self::clamp_to_storage(self.0.0 as i64 * n as i64)
              }
  
-@@ -532,7 +617,13 @@
+@@ -532,7 +646,13 @@
              /// `QValue::operator/=(int)`), then clamp (only `MIN / -1` can
              /// overflow). A zero divisor gives the bound for the dividend's
              /// sign, 0 for 0.
@@ -226,7 +313,33 @@
                  if n == 0 {
                      return Saturating($name::<$s, FRAC>::div_by_zero(self.0.0));
                  }
-@@ -563,7 +654,7 @@
+@@ -541,7 +661,11 @@
+ 
+             /// `self * rhs` with the clamped product rounded toward zero (C++
+             /// `multiplyRoundTowardZero` under `MinMaxSaturatePolicy`).
+-            pub fn mul_round_toward_zero(self, rhs: Self) -> Self {
++            pub fn mul_round_toward_zero(self, rhs: Self) -> Self
++                ensures { result.field-0.field-0 ≡ saturated $bits (specs.toward_zero FRAC (self.field-0.field-0 *ℤ rhs.field-0.field-0)) }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
+                 let product = self.clamped_product(rhs);
+                 // As in the wrapping form; the clamped product is no larger.
+                 let bias = (product >> (<$wide>::BITS - 1)) & ((1 << FRAC) - 1);
+@@ -551,7 +675,11 @@
+             /// `self * rhs` with the clamped product rounded to nearest, ties
+             /// away from zero (C++ `multiplyRoundNearest` under
+             /// `MinMaxSaturatePolicy`).
+-            pub fn mul_round_nearest(self, rhs: Self) -> Self {
++            pub fn mul_round_nearest(self, rhs: Self) -> Self
++                ensures { result.field-0.field-0 ≡ saturated $bits (specs.nearest FRAC (self.field-0.field-0 *ℤ rhs.field-0.field-0)) }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
+                 let product = self.clamped_product(rhs);
+                 let sign = product >> (<$wide>::BITS - 1);
+                 Saturating($name::<$s, FRAC>(
+@@ -563,7 +691,7 @@
          impl<const FRAC: u32> Add for Saturating<$name<$s, FRAC>> {
              type Output = Self;
              fn add(self, rhs: Self) -> Self {
@@ -235,7 +348,7 @@
              }
          }
  
-@@ -576,18 +667,14 @@
+@@ -576,18 +704,14 @@
          impl<const FRAC: u32> Sub for Saturating<$name<$s, FRAC>> {
              type Output = Self;
              fn sub(self, rhs: Self) -> Self {
@@ -256,7 +369,16 @@
              }
          }
  
-@@ -715,10 +802,10 @@
+@@ -610,7 +734,7 @@
+         /// exceeds the format's maximum except in Q1.15 and Q1.31.
+         impl<const FRAC: u32> Sqrt for Saturating<$name<$s, FRAC>> {
+             fn sqrt(self) -> Self {
+-                Saturating(self.0.sqrt())
++                self.root()
+             }
+         }
+ 
+@@ -715,10 +839,10 @@
      };
  }
  
