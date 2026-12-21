@@ -4,9 +4,41 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Dots
 pub mod Newton
+pub mod Rescaling
 pub mod Roots
 pub mod Rounding
 
+from Prim.Native.Nat use bit_and, bit_or, min
+from Rattle.core.specs.Numbers.Int use saturated
+from RattleGenerated.Prelude use cond, ltb, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negative_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleLanguage.Operators use bitwise, wrap
+from RattleLanguage.Syntax use i8, i32, i64
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.specs use clipped, rescaled
+from Rattle.tinymind.crate.proofs.Rescaling use
+    by_pot, divided_from_zero, extra, far_inside, fused, in_two_steps, masked, nearest_by_remainder, nudge, nudged, one_shift, scaled_far, scaled_inside, scaled_over, scaled_under,
+    sum_range,
+    fast_shift, joined_words, low_word, zero_point_range
+from Rattle.tinymind.crate.needs use
+    int8-saturating_shl-mul-allowed-goal,
+    int8-saturating_shl-returns-goal,
+    int8-rounding_divide_by_pot-sub-allowed-goal,
+    int8-rounding_divide_by_pot-returns-goal,
+    int8-multiply_by_quantized_multiplier-mul-shifted-allowed-goal,
+    int8-multiply_by_quantized_multiplier-returns-goal,
+    int8-rounding_high_mul_divide_by_pot-known-7,
+    int8-rounding_high_mul_divide_by_pot-returns-goal,
+    int8-rounding_high_mul_divide_by_pot-returns-clause-small-goal,
+    int8-impl-Requantizer-apply_one_rounding-returns-goal,
+    int8-impl-Requantizer-apply-rounding_high_mul_divide_by_pot-scaled-allowed-goal,
+    int8-impl-Requantizer-apply_one_rounding-rounding_high_mul_divide_by_pot-allowed-goal
+from Rattle.tinymind.crate.needs use
+    int8-impl-FastRequantizer-new-mul-zp_term-allowed-goal,
+    int8-impl-FastRequantizer-new-abs-allowed-goal,
+    int8-impl-FastRequantizer-new-add-allowed-goal,
+    int8-impl-FastRequantizer-new-returns-goal,
+    int8-impl-FastRequantizer-apply-returns-goal
 from Rattle.tinymind.crate.needs use
     int8-dot_with_zero_point-returns-clause-wraps-goal,
     int8-dot_with_zero_point-returns-clause-exact-goal,
@@ -24,7 +56,9 @@ from Rattle.tinymind.crate.proofs.Roots use left, taken
 from Rattle.tinymind.crate.proofs.Rounding use
     bias_32, bias_64, power_most, saturating_nearest, saturating_product, saturating_toward_zero
 from Rattle.core.specs.Lemmas.Auto use with_powers
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
 from native.List use length
+from RattleIntegers.Proofs.Modulo use modulo-lt
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.crate.proofs.Newton use fits_storage, mul-lt, never_zero, settled, turn
 from Rattle.tinymind.crate.needs use
@@ -304,3 +338,233 @@ int8-dot_rows4-returns generics known =
     let sum3 = ended known.args.zero_point known.args.x.now known.element-w-4.value.now known.element-start-4.value known.loop-x.a3
             known.loop-x.x-iterator.left.left.left.left known.loop-x.x-iterator.right known.loop-x.invariant.3 none_left known.ranges-loop-x.a3 in
     grind only (rows, starts, sum0, sum1, sum2, sum3)
+
+-- ---- Rescaling
+
+pub int8-saturating_shl-mul-allowed {𝓁} : int8-saturating_shl-mul-allowed-goal {𝓁}
+int8-saturating_shl-mul-allowed known =
+    grind (with_powers, scaled_inside known.args.n known.args.x, power_most 30 known.args.n)
+
+pub int8-saturating_shl-returns {𝓁} : int8-saturating_shl-returns-goal {𝓁}
+int8-saturating_shl-returns known =
+    grind (with_powers, scaled_far known.args.n known.args.x, scaled_over known.args.n known.args.x, scaled_under known.args.n known.args.x, scaled_inside known.args.n known.args.x,
+        power_most 30 known.args.n)
+
+pub int8-rounding_divide_by_pot-sub-allowed {𝓁} : int8-rounding_divide_by_pot-sub-allowed-goal {𝓁}
+int8-rounding_divide_by_pot-sub-allowed known =
+    grind (with_powers, power_most 31 known.exponent.result)
+
+pub int8-rounding_divide_by_pot-returns {𝓁} : int8-rounding_divide_by_pot-returns-goal {𝓁}
+int8-rounding_divide_by_pot-returns known =
+    let e : ℕ = known.exponent.result in
+    let x : ℤ = known.args.x in
+    let e_is : e ≡ min 31 (positive_part known.args.exponent) = grind (with_powers, known) in
+    let e_small : e ≤ 31 = grind only (e_is) in
+    let powers : 2 ^ e ≤ 2 ^ 31 = power_most 31 e e_small in
+    let mask_is : known.mask.result ≡ pos (2 ^ e - 1) = grind (with_powers, powers) in
+    let remainder_is : known.remainder.result ≡ pos (modulo x (2 ^ e)) =
+            known.remainder.is ∙ ap (bitwise bit_and i32 x) mask_is ∙ masked e x e_small in
+    let threshold_is : known.threshold.result ≡ pos ((2 ^ e - 1) / 2 + cond (ltb_ℤ x (pos 0)) 1 0) =
+            grind (with_powers, mask_is) in
+    grind (with_powers, remainder_is, threshold_is, by_pot known.args.exponent x e known.if-exponent-le0.is e_is)
+
+pub int8-multiply_by_quantized_multiplier-mul-shifted-allowed {𝓁} : int8-multiply_by_quantized_multiplier-mul-shifted-allowed-goal {𝓁}
+int8-multiply_by_quantized_multiplier-mul-shifted-allowed known =
+    let n : ℕ = known.if-shift-lt0.left_shift in
+    grind (with_powers, scaled_inside n known.args.x, power_most 30 n)
+
+pub int8-multiply_by_quantized_multiplier-returns {𝓁} : int8-multiply_by_quantized_multiplier-returns-goal {𝓁}
+int8-multiply_by_quantized_multiplier-returns known =
+    let n : ℕ = known.if-shift-lt0.left_shift in
+    let x : ℤ = known.args.x in
+    let n_is : n ≡ negative_part known.args.shift = grind (with_powers) in
+    let shifted_is : known.if-left_shift-gt30.shifted ≡ saturated 32 (x *ℤ pos (2 ^ n)) =
+            grind (with_powers, scaled_far n x, scaled_over n x, scaled_under n x, scaled_inside n x, power_most 30 n) in
+    let right_is = divided_from_zero known.args.shift known.saturating_rounding_doubling_high_mul.result in
+    grind only (with_powers, known.rounding_divide_by_pot.ensures.value, known.max-right_shift.ensures.value,
+        known.saturating_rounding_doubling_high_mul.ensures.value, shifted_is, n_is, right_is)
+
+-- What the code computes in 64 bits, as one sum and one shift.
+one_shift_here {𝓁} : (known : int8-rounding_high_mul_divide_by_pot-known-7 {𝓁})
+    → (pos 2 ≤ℤ known.args.exponent) × (known.args.exponent ≤ℤ pos 31)
+    → floor_div (wrap i32 (pos (known.wrapping_add-v.result / 2 ^ 32 % 2 ^ 32))) (2 ^ modulo (known.args.exponent -ℤ pos 1) (2 ^ 64))
+        ≡ floor_div (known.args.x *ℤ known.args.multiplier +ℤ pos (extra (positive_part known.args.exponent) known.args.x))
+            (2 ^ 31 * 2 ^ positive_part known.args.exponent)
+one_shift_here known fits =
+    let e : ℕ = positive_part known.args.exponent in
+    let x : ℤ = known.args.x in
+    let sign : ℕ = cond (ltb_ℤ x (pos 0)) 1 0 in
+    let half : ℕ = 2 ^ (e - 2) in
+    let least : 2 ≤ e = grind only (integers, fits) in
+    let most : e ≤ 31 = grind only (integers, fits) in
+    let some : 0 < half = two-pow-pos (e - 2) in
+    let small : half ≤ 2 ^ 29 = power_most 29 (e - 2) omega in
+    let sign_is : known.negative.result ≡ sign = grind (with_powers) in
+    let high_is : known.wrapping_sub-nudge_high.result ≡ half - sign = grind (with_powers, small, some, sign_is) in
+    let low_is : known.nudge_low.result ≡ bit_or ((sign * 2 ^ 31) % 2 ^ 32) (2 ^ 30) =
+            known.nudge_low.is ∙ ap (λ it. bit_or ((it * 2 ^ 31) % 2 ^ 32) (2 ^ 30)) sign_is in
+    let nudge_is : known.nudge.result ≡ extra e x =
+            known.nudge.is
+                ∙ ap (λ it. bit_or ((it * 2 ^ 32) % 2 ^ 64) known.from-2.result) (known.from.ensures.value ∙ high_is)
+                ∙ ap (bit_or (((half - sign) * 2 ^ 32) % 2 ^ 64)) (known.from-2.ensures.value ∙ low_is)
+                ∙ nudge half sign some small (grind) in
+    let multiplier : ℤ = known.args.multiplier in
+    let factor : known.from-3.result *ℤ known.from-4.result ≡ x *ℤ multiplier =
+            grind only (known.from-3.ensures.value, known.from-4.ensures.value) in
+    let sum_is : known.wrapping_add-v.result ≡ (extra e x + modulo (x *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 =
+            known.wrapping_add-v.ensures.value
+                ∙ ap (λ it. (it + modulo (known.from-3.result *ℤ known.from-4.result) (2 ^ 64)) % 2 ^ 64) nudge_is
+                ∙ ap (λ it. (extra e x + modulo it (2 ^ 64)) % 2 ^ 64) factor in
+    let last : modulo (known.args.exponent -ℤ pos 1) (2 ^ 64) ≡ e - 1 = grind only (integers, fits) in
+    ap (λ it. floor_div (wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) (2 ^ modulo (known.args.exponent -ℤ pos 1) (2 ^ 64))) sum_is
+        ∙ ap (λ it. floor_div (wrap i32 (pos ((extra e x + modulo (x *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32))) (2 ^ it)) last
+        ∙ one_shift e x multiplier least most known.ranges.x known.ranges.multiplier
+
+pub int8-rounding_high_mul_divide_by_pot-returns {𝓁} : int8-rounding_high_mul_divide_by_pot-returns-goal {𝓁}
+int8-rounding_high_mul_divide_by_pot-returns known one =
+    let multiplier_some = one.0 in
+    let fits : (pos 2 ≤ℤ known.args.exponent) × (known.args.exponent ≤ℤ pos 31) = (one.1, one.2) in
+    let e : ℕ = positive_part known.args.exponent in
+    let x : ℤ = known.args.x in
+    let least : 2 ≤ e = grind only (integers, fits) in
+    let most : e ≤ 31 = grind only (integers, fits) in
+    one_shift_here known fits ∙ ap (λ it. floor_div it (2 ^ 31 * 2 ^ e)) (nudged e x known.args.multiplier least)
+        ∙ fused e x known.args.multiplier omega multiplier_some
+        ∙ in_two_steps e known.args.exponent x known.args.multiplier least most (grind only (integers, fits))
+            known.ranges.x known.ranges.multiplier multiplier_some
+
+pub int8-rounding_high_mul_divide_by_pot-returns-clause-small {𝓁} : int8-rounding_high_mul_divide_by_pot-returns-clause-small-goal {𝓁}
+int8-rounding_high_mul_divide_by_pot-returns-clause-small known fits =
+    let e : ℕ = positive_part known.args.exponent in
+    let x : ℤ = known.args.x in
+    let least : 2 ≤ e = grind only (integers, fits) in
+    let most : e ≤ 31 = grind only (integers, fits) in
+    let range = sum_range e x known.args.multiplier most known.ranges.x known.ranges.multiplier in
+    let inside = far_inside e (x *ℤ known.args.multiplier +ℤ pos (extra e x)) least range.0 range.1 in
+    grind only (one_shift_here known fits, inside)
+
+pub int8-impl-Requantizer-apply_one_rounding-returns {𝓁} : int8-impl-Requantizer-apply_one_rounding-returns-goal {𝓁}
+int8-impl-Requantizer-apply_one_rounding-returns known =
+    let shift : ℤ = known.args.self.now.shift in
+    λ in_range.
+    let less : known.wrapping_sub.result ≡ shift -ℤ pos 2 = grind (with_powers) in
+    let masked_is : bitwise bit_and i32 known.wrapping_sub.result (pos 31) ≡ shift -ℤ pos 2 =
+            masked 5 known.wrapping_sub.result omega ∙ grind only (integers, less, in_range) in
+    let shift_is : known.shift.result ≡ shift = grind (with_powers, masked_is) in
+    let scaled = known.rounding_high_mul_divide_by_pot.ensures.value (grind only (integers, in_range, shift_is)) in
+    known.add_zero_point_and_clamp.ensures.value
+        ∙ ap (λ it. clipped known.args.self.now.qmin known.args.self.now.qmax (it +ℤ known.args.self.now.zero_point))
+            (scaled ∙ ap (λ it. rescaled known.args.self.now.multiplier it known.args.acc) shift_is)
+
+pub int8-impl-Requantizer-apply-rounding_high_mul_divide_by_pot-scaled-allowed {𝓁} : int8-impl-Requantizer-apply-rounding_high_mul_divide_by_pot-scaled-allowed-goal {𝓁}
+int8-impl-Requantizer-apply-rounding_high_mul_divide_by_pot-scaled-allowed known =
+    let one = known.one_rounding.ensures.value.0 known.if-one_rounding.is in
+    grind (one)
+
+pub int8-impl-Requantizer-apply_one_rounding-rounding_high_mul_divide_by_pot-allowed {𝓁} : int8-impl-Requantizer-apply_one_rounding-rounding_high_mul_divide_by_pot-allowed-goal {𝓁}
+int8-impl-Requantizer-apply_one_rounding-rounding_high_mul_divide_by_pot-allowed known =
+    let low : (pos 0 ≤ℤ known.min.result) × (known.min.result ≤ℤ pos 29) =
+            grind (with_powers, masked 5 known.wrapping_sub.result omega, modulo-lt 32 omega known.wrapping_sub.result) in
+    grind (low)
+
+-- ---- The prepared requantizer
+
+pub int8-impl-FastRequantizer-new-mul-zp_term-allowed {𝓁} : int8-impl-FastRequantizer-new-mul-zp_term-allowed-goal {𝓁}
+int8-impl-FastRequantizer-new-mul-zp_term-allowed known =
+    let shift : ℤ = known.args.rq.now.shift in
+    let z : ℤ = known.args.rq.now.zero_point in
+    let k : ℕ = positive_part shift - 1 in
+    let k_is : modulo (shift -ℤ pos 1) (2 ^ 64) ≡ k = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    let small : k ≤ 30 = grind only (integers, known.if-shift-gt31.is) in
+    let power : 2 ^ k ≤ 2 ^ 30 = power_most 30 k small in
+    let range = zero_point_range k z small known.ranges.rq-zero_point in
+    grind (with_powers, k_is, power, range)
+
+pub int8-impl-FastRequantizer-new-abs-allowed {𝓁} : int8-impl-FastRequantizer-new-abs-allowed-goal {𝓁}
+int8-impl-FastRequantizer-new-abs-allowed known =
+    let shift : ℤ = known.args.rq.now.shift in
+    let z : ℤ = known.args.rq.now.zero_point in
+    let k : ℕ = positive_part shift - 1 in
+    let k_is : modulo (shift -ℤ pos 1) (2 ^ 64) ≡ k = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    let small : k ≤ 30 = grind only (integers, known.if-shift-gt31.is) in
+    let power : 2 ^ k ≤ 2 ^ 30 = power_most 30 k small in
+    let range = zero_point_range k z small known.ranges.rq-zero_point in
+    let term_is : known.zp_term.result ≡ z *ℤ pos (2 ^ k) = grind (with_powers, k_is, power) in
+    grind (with_powers, term_is, range)
+
+pub int8-impl-FastRequantizer-new-add-allowed {𝓁} : int8-impl-FastRequantizer-new-add-allowed-goal {𝓁}
+int8-impl-FastRequantizer-new-add-allowed known =
+    let shift : ℤ = known.args.rq.now.shift in
+    let z : ℤ = known.args.rq.now.zero_point in
+    let k : ℕ = positive_part shift - 1 in
+    let k_is : modulo (shift -ℤ pos 1) (2 ^ 64) ≡ k = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    let small : k ≤ 30 = grind only (integers, known.if-shift-gt31.is) in
+    let power : 2 ^ k ≤ 2 ^ 30 = power_most 30 k small in
+    let range = zero_point_range k z small known.ranges.rq-zero_point in
+    let term_is : known.zp_term.result ≡ z *ℤ pos (2 ^ k) = grind (with_powers, k_is, power) in
+    let half : 2 ^ (k - 1) ≤ 2 ^ 30 = power_most 30 (k - 1) omega in
+    let k2_is : modulo (shift -ℤ pos 2) (2 ^ 64) ≡ k - 1 = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    grind (with_powers, term_is, range, half, k2_is)
+
+pub int8-impl-FastRequantizer-new-returns {𝓁} : int8-impl-FastRequantizer-new-returns-goal {𝓁}
+int8-impl-FastRequantizer-new-returns known =
+    let shift : ℤ = known.args.rq.now.shift in
+    let z : ℤ = known.args.rq.now.zero_point in
+    let k : ℕ = positive_part shift - 1 in
+    let k_is : modulo (shift -ℤ pos 1) (2 ^ 64) ≡ k = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    let small : k ≤ 30 = grind only (integers, known.if-shift-gt31.is) in
+    let power : 2 ^ k ≤ 2 ^ 30 = power_most 30 k small in
+    let range = zero_point_range k z small known.ranges.rq-zero_point in
+    let term_is : known.zp_term.result ≡ z *ℤ pos (2 ^ k) = grind (with_powers, k_is, power) in
+    let half : 2 ^ (k - 1) ≤ 2 ^ 30 = power_most 30 (k - 1) omega in
+    let k2_is : modulo (shift -ℤ pos 2) (2 ^ 64) ≡ k - 1 = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    let same : k - 1 ≡ positive_part shift - 2 = omega in
+    let held : wrap i64 (pos (1 * 2 ^ modulo (shift -ℤ pos 2) (2 ^ 64))) ≡ pos (2 ^ (positive_part shift - 2)) =
+            ap (λ it. wrap i64 (pos (1 * 2 ^ it))) (k2_is ∙ same) ∙ grind (with_powers, half, same) in
+    let amount : modulo (shift -ℤ pos 1) (2 ^ 32) ≡ k = grind only (integers, known.if-shift-lt2.is, known.if-shift-gt31.is) in
+    λ fast is. grind (with_powers, is, term_is, held, amount)
+
+pub int8-impl-FastRequantizer-apply-returns {𝓁} : int8-impl-FastRequantizer-apply-returns-goal {𝓁}
+int8-impl-FastRequantizer-apply-returns known =
+    λ multiplier shift zero_point low high prepared.
+    let x : ℤ = known.args.acc in
+    let e : ℕ = positive_part shift in
+    let sign : ℕ = known.negative.result in
+    let word : ℕ = known.args.self.now.nudge_high in
+    let one = prepared.0 in
+    let least : 2 ≤ e = grind only (integers, one) in
+    let most : e ≤ 31 = grind only (integers, one) in
+    let shift_is : pos e ≡ shift = grind only (integers, one) in
+    let sign_is : sign ≡ cond (ltb_ℤ x (pos 0)) 1 0 = grind (with_powers) in
+    let sign_most : sign ≤ 1 = grind only (sign_is) in
+    let factor : known.from-3.result *ℤ known.from-4.result ≡ x *ℤ multiplier =
+            grind only (known.from-3.ensures.value, known.from-4.ensures.value, prepared.7) in
+    let low_is : known.from-2.result ≡ sign * 2 ^ 31 + 2 ^ 30 =
+            known.from-2.ensures.value ∙ known.low.is ∙ low_word sign sign_most in
+    let high_is : known.from.result ≡ (word + 2 ^ 32 - sign) % 2 ^ 32 =
+            known.from.ensures.value ∙ known.wrapping_sub-high.ensures.value in
+    let nudge_is : known.nudge.result ≡ (word + 2 ^ 32 - sign) % 2 ^ 32 * 2 ^ 32 + (sign * 2 ^ 31 + 2 ^ 30) =
+            known.nudge.is
+                ∙ joined_words known.from.result known.from-2.result
+                    (grind only (known.from.ensures.value, known.wrapping_sub-high.range)) (omega (low_is, sign_most))
+                ∙ ap (λ it. it * 2 ^ 32 + known.from-2.result) high_is
+                ∙ ap (λ it. (word + 2 ^ 32 - sign) % 2 ^ 32 * 2 ^ 32 + it) low_is in
+    let sum_is : known.wrapping_add-v.result
+                    ≡ ((word + 2 ^ 32 - sign) % 2 ^ 32 * 2 ^ 32 + (sign * 2 ^ 31 + 2 ^ 30) + modulo (x *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 =
+            known.wrapping_add-v.ensures.value
+                ∙ ap (λ it. (it + modulo (known.from-3.result *ℤ known.from-4.result) (2 ^ 64)) % 2 ^ 64) nudge_is
+                ∙ ap (λ it. ((word + 2 ^ 32 - sign) % 2 ^ 32 * 2 ^ 32 + (sign * 2 ^ 31 + 2 ^ 30) + modulo it (2 ^ 64)) % 2 ^ 64) factor in
+    let amount : bit_and known.args.self.now.high_shift 31 ≡ e - 1 =
+            bit_and-two-pow-sub-one 5 known.args.self.now.high_shift ∙ omega (prepared.9, most) in
+    let held : Fits i32 multiplier = grind only (prepared.7, known.ranges.self-multiplier) in
+    let r_is : known.r.result ≡ rescaled multiplier shift x +ℤ zero_point =
+            known.r.is
+                ∙ ap (λ it. floor_div (wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) (2 ^ bit_and known.args.self.now.high_shift 31)) sum_is
+                ∙ ap (λ it. floor_div (wrap i32 (pos (((word + 2 ^ 32 - sign) % 2 ^ 32 * 2 ^ 32 + (sign * 2 ^ 31 + 2 ^ 30)
+                        + modulo (x *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32))) (2 ^ it)) amount
+                ∙ fast_shift e word x multiplier zero_point least most known.ranges.acc held one.0 prepared.1 prepared.2 prepared.8
+                    sign sign_is
+                ∙ ap (λ it. rescaled multiplier it x +ℤ zero_point) shift_is in
+    let clip : known.if-r-qmax.r ≡ clipped low high known.r.result = grind only (integers, known.if-r-qmin, known.if-r-qmax, prepared) in
+    let kept : wrap i8 known.if-r-qmax.r ≡ known.if-r-qmax.r = grind only (integers, clip, prepared) in
+    kept ∙ clip ∙ ap (clipped low high) r_is

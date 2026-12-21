@@ -146,7 +146,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The int8 dot product is proved.** `dot_with_zero_point`, the sum that every
   int8 dense layer rests on, never panics and returns the exact sum for vectors
   of any length, wrapped to 32 bits. With up to 65,793 inputs it can't wrap.
-  `dot_rows4`, which does four rows at a time, gives the same four sums. See
+  `dot_rows4`, which does four rows at a time, gives the same four sums.
+- **The int8 rescaling is proved.** `Requantizer::apply`, which turns a layer's
+  32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
+  roundings, the zero point and the clamp give, for every sum and every
+  requantizer. So does the faster form that the layers prepare. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:
@@ -167,7 +171,7 @@ What it took:
 - **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
   `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
-  which a `.rt` file can't have.
+  which a `.rt` file can't have, and writes two range checks as comparisons.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

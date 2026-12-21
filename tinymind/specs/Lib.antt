@@ -1,9 +1,10 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Int use greatest, least, wrapped
-from RattleIntegers.Integer use floor_div, ltb_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
-from std.Bool use Bool, cond
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from std.Bool use Bool, cond, true
+from RattleGenerated.Prelude use ◌≡◌
 from std.List use List, [], ◌∷◌
 
 -- A Q format in `bits` bits has a fractional bit, and a bit besides them.
@@ -52,3 +53,49 @@ abbrev pub dots : (zero_point : ℤ) (inputs : List ℤ) (rows : List (RefValue 
 dots zero_point inputs (row ∷ rows) (start ∷ starts) =
     wrapped 32 (start +ℤ dot zero_point inputs row.now) ∷ dots zero_point inputs rows starts
 dots _ _ _ _ = []
+
+-- ---- Rescaling, as gemmlowp and TFLite do it
+
+-- The product of two Q0.31 numbers, to nearest with ties up. Only the square of
+-- the least one is too large.
+abbrev pub high_product : (a b : ℤ) → ℤ
+high_product a b = saturated 32 (rounded true 31 (a *ℤ b))
+
+-- `n / 2^exponent`, to nearest with ties away from zero. An exponent below 0
+-- counts as 0, and one above 31 as 31.
+abbrev pub divided : (exponent n : ℤ) → ℤ
+divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positive_part exponent)) n)
+
+-- `n` times `multiplier / 2^31 / 2^shift`. A shift below 0 scales up first.
+abbrev pub rescaled : (multiplier shift n : ℤ) → ℤ
+rescaled multiplier shift n =
+    divided shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
+
+-- `n` raised to `low` and then lowered to `high`, so `high` if they cross.
+abbrev pub clipped : (low high n : ℤ) → ℤ
+clipped low high n =
+    let raised : ℤ = cond (ltb_ℤ n low) low n in
+    cond (ltb_ℤ high raised) high raised
+
+-- What a requantizer makes of a sum.
+abbrev pub requantized : (multiplier shift zero_point low high sum : ℤ) → ℤ
+requantized multiplier shift zero_point low high sum =
+    clipped low high (rescaled multiplier shift sum +ℤ zero_point)
+
+-- When one 64-bit rounding does for the two steps.
+abbrev pub OneRounding : (multiplier shift : ℤ) → Type 0
+OneRounding multiplier shift = (pos 0 ≤ℤ multiplier) × (pos 2 ≤ℤ shift) × (shift ≤ℤ pos 31)
+
+-- What a prepared requantizer holds: `zero_point` is folded into the nudge's
+-- high word, where it can't carry out.
+abbrev pub Prepared :
+    (multiplier shift zero_point low high : ℤ) (held_multiplier : ℤ) (nudge_high high_shift : ℕ) (qmin qmax : ℤ) → Type 0
+Prepared multiplier shift zero_point low high held_multiplier nudge_high high_shift qmin qmax =
+    let folded : ℤ = zero_point *ℤ pos (2 ^ (positive_part shift - 1)) in
+    OneRounding multiplier shift
+        × (negsuc 536870911 ≤ℤ folded) × (folded ≤ℤ pos 536870912)
+        × (negsuc 127 ≤ℤ low) × (low ≤ℤ pos 127) × (negsuc 127 ≤ℤ high) × (high ≤ℤ pos 127)
+        × (held_multiplier ≡ multiplier)
+        × (nudge_high ≡ modulo (pos (2 ^ (positive_part shift - 2)) +ℤ folded) (2 ^ 32))
+        × (high_shift ≡ positive_part shift - 1)
+        × (qmin ≡ low) × (qmax ≡ high)

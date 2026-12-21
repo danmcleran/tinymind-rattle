@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some fixed-point operations and one square root have a contract so far: see [The contracts](#the-contracts) and [The square root](#the-square-root).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) of int8 layers.
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -183,7 +183,42 @@ The second clause says when wrapping doesn't matter. A term is at most 128 · 25
 
 Four breaks were refused: a zero point that is added, a row that uses another's weights, two results swapped, and the bound of the second clause raised by one.
 
-This is the sum, not yet the layer: the code that calls it, adds the bias and rescales the result has no contract.
+This is the sum, not yet the layer: the loop that calls it and adds the bias has no contract.
+
+## The int8 rescaling
+
+An int8 layer's sum has 32 bits and its output has 8, so each sum is multiplied by a ratio of scales, moved by the output's zero point and clamped. `Requantizer::apply` does this in integers. The ratio is `multiplier` / 2³¹ / 2^`shift`, and the rounding is that of gemmlowp and TFLite. It is proved to compute this, for every sum and every requantizer, and never to panic:
+
+```rust
+#[total]
+pub fn apply(&self, acc: i32) -> i8
+    ensures { result ≡ specs.requantized self.now.multiplier self.now.shift self.now.zero_point self.now.qmin self.now.qmax acc }
+```
+
+`requantized` is in `tinymind/specs/Lib.antt`, in a few short definitions:
+
+```
+high_product a b = saturated 32 (rounded true 31 (a *ℤ b))
+divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positive_part exponent)) n)
+rescaled multiplier shift n =
+    divided shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
+```
+
+`rounded` and `nearest` are the ones from the fixed-point products above. So the scheme rounds twice, once with ties up and once with ties away from zero, and the contract says so. Two roundings aren't always the nearest: 3 times 1/8 is 0.375, and this scheme gives 1. That is what gemmlowp defines, and the proof is that tinymind does the same.
+
+### One rounding for two
+
+The code usually does it with one 64-bit sum and one shift, for a multiplier that isn't negative and a shift from 2 to 31. It adds 2^(30+*e*) + 2³⁰ to the product, less 2³¹ for a negative sum, and shifts by 31 + *e*. The proof shows why that is the same as rounding twice:
+
+- 2³⁰ rounds the first division, and 2^(30+*e*) is 2^(*e*-1), half of the second divisor, seen through the first. Dividing by 2³¹ and then by 2^*e*, rounding down, is one division.
+- Taking off 2³¹ takes 1 off that half, which turns a tie that would go up into one that goes down, away from zero, for negative numbers.
+- A small negative sum can round to 0 in the first step. Then the second one gives 0 with either half, so the sign that the code took from the sum does no harm.
+
+The layers prepare a requantizer once, as a `FastRequantizer`, with the zero point folded into the same sum. The contract of its `new` says what it holds, and that of `apply` that one prepared so gives `requantized` too. The zero point's share is at most 2²⁹ in the high word, and the proof needs a multiplier that isn't negative to fit the whole sum in 64 bits.
+
+tinymind-rs's Kani proofs already show that these forms agree with each other, and that none panics. The contracts add what the number is, in terms of rounding and clamping, and the lemmas in `proofs/Rescaling.antt` say why.
+
+In all, nine breaks were refused. Among them were ties that round the wrong way, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
 
 ## What is trusted
 
@@ -191,5 +226,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The rescaling of an int8 layer's sums, which with the dot product gives a whole dense layer, then division of one Q value by another.
+- **More contracts.** The loop around the dot product and the rescaling, which makes a whole int8 dense layer, then division of one Q value by another.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.
