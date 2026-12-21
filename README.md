@@ -110,6 +110,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   | `*` on `QValue` | Rounded down, then wrapped |
   | `*` on `QValueRoundUp` | Rounded to nearest, ties up, then wrapped |
   | `*` on `Saturating` | Rounded as the format inside does, then clamped |
+  | `/` on `QValue`, `QValueRoundUp` | Rounded toward zero, then wrapped; by zero, the bound for the dividend's sign |
+  | `/` on `Saturating` | The same, clamped instead of wrapped |
   | `mul_round_toward_zero`, `mul_round_nearest` | Rounded toward zero, or to nearest with ties away from zero, then wrapped, or clamped on `Saturating` |
   | `sqrt` | The root, rounded down, which always fits; 0 for 0 and below |
   | `Saturating::mul_int` | Clamped |
@@ -126,9 +128,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   `saturated` is Rattle's own spec of a saturating result; `tinymind/specs/` has the
   ones of rounding and of roots. Rattle's default tactic proves most goals, and
   `Rounding.antt` and `Newton.antt` in `tinymind/proofs/` have the lemmas for the
-  rest. An impl can't add clauses to the library's `Add`, `Sub` and `Mul`, so the
-  contracts of `+`, `-` and `*`, and of `sqrt`, are on private methods that these
-  only call. A contract needs a `.rt` file, so `sync.sh` moves `qformat.rs` to
+  rest. An impl can't add clauses to the library's `Add`, `Sub`, `Mul` and
+  `Div`, so the contracts of `+`, `-`, `*` and `/`, and of `sqrt`, are on private
+  methods that these only call. A contract needs a `.rt` file, so `sync.sh` moves `qformat.rs` to
   `qformat.rt` in Rattle's Rust dialect, which keeps its meaning, and
   `patches/qformat.rt.patch` adds the contracts. Breaking any of these functions
   makes the build fail, as it should.

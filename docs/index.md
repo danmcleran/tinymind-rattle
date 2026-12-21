@@ -32,7 +32,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
 | **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **29 integration tests pass** | tinymind-rs's golden tests that need no file at run time match tinymind (C++) bit for bit under Rattle too. 23 of them are proved. |
-| **Fixed-point contracts are proved** | Addition, subtraction and multiplication, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
+| **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
 | **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact for vectors of any length, wrapped to 32 bits, and can't wrap with up to 65,793 inputs. The faster form, four rows at a time, gives the same sums. |
