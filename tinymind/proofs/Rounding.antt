@@ -1,0 +1,115 @@
+-- Rounded products of Q values, for qformat.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, cond, false, inl, inr, true, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use
+    floor_div, ltb_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated
+from Rattle.tinymind.specs use clamped, rounded
+from RattleIntegers.Proofs.Integer use integers
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from std.Path use ap, ◌∙◌
+from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le
+
+-- ---- What `rounded` says, with one bit to drop
+
+-- 3 halves and -3 halves, down and then up.
+three_down : rounded false 1 (pos 3) ≡ pos 1
+three_down = refl
+
+minus_three_down : rounded false 1 (negsuc 2) ≡ negsuc 1
+minus_three_down = refl
+
+three_up : rounded true 1 (pos 3) ≡ pos 2
+three_up = refl
+
+minus_three_up : rounded true 1 (negsuc 2) ≡ negsuc 0
+minus_three_up = refl
+
+-- ---- Division that rounds down
+
+pub floor_ge : (q a : ℤ) (n : ℕ) → 0 < n → q *ℤ pos n ≤ℤ a → q ≤ℤ floor_div a n
+floor_ge (pos k) (pos x) n some below =
+    let it : k ≤ x / n = (le-div_iff_mul-le some).1 (grind integers) in grind integers
+floor_ge (pos k) (negsuc x) n some below = absurd (grind integers)
+floor_ge (negsuc k) (pos x) n some below = grind integers
+floor_ge (negsuc k) (negsuc x) n some below =
+    let it : x / n < suc k = (div-lt_iff_lt-mul some).1 (grind integers) in grind integers
+
+pub floor_lt : (q a : ℤ) (n : ℕ) → 0 < n → a <ℤ q *ℤ pos n → floor_div a n <ℤ q
+floor_lt (pos k) (pos x) n some above =
+    let it : x / n < k = (div-lt_iff_lt-mul some).1 (grind integers) in grind integers
+floor_lt (pos k) (negsuc x) n some above = grind integers
+floor_lt (negsuc k) (pos x) n some above = absurd (grind integers)
+floor_lt (negsuc k) (negsuc x) n some above =
+    let it : suc k ≤ x / n = (le-div_iff_mul-le some).1 (grind integers) in grind integers
+
+next_multiple : (q : ℤ) (n : ℕ) → (q +ℤ pos 1) *ℤ pos n ≡ q *ℤ pos n +ℤ pos n
+next_multiple (pos k) n = grind integers
+next_multiple (negsuc zero) n = grind integers
+next_multiple (negsuc (suc k)) n = grind integers
+
+-- A multiple of `n` and a part of `n` more.
+floor_at : (q : ℤ) (half n : ℕ) → half < n → floor_div (q *ℤ pos n +ℤ pos half) n ≡ q
+floor_at q half n less =
+    let low : q ≤ℤ floor_div (q *ℤ pos n +ℤ pos half) n =
+            floor_ge q (q *ℤ pos n +ℤ pos half) n omega (grind integers) in
+    let high : floor_div (q *ℤ pos n +ℤ pos half) n <ℤ q +ℤ pos 1 =
+            floor_lt (q +ℤ pos 1) (q *ℤ pos n +ℤ pos half) n omega (grind (integers, next_multiple q n)) in
+    grind only (integers, low, high)
+
+-- ---- Clamping
+
+abbrev pub within : (low high : ℤ) → ℤ → ℤ
+within low high a = cond (ltb_ℤ a low) low (cond (ltb_ℤ high a) high a)
+
+-- To clamp a product and then round it is to round it and then clamp that.
+pub clamp_round : (low high a : ℤ) (half n : ℕ)
+    → half < n
+    → low *ℤ pos n ≤ℤ high *ℤ pos n
+    → low ≤ℤ high
+    → floor_div (within (low *ℤ pos n) (high *ℤ pos n) a +ℤ pos half) n
+        ≡ within low high (floor_div (a +ℤ pos half) n)
+clamp_round low high a half n less order order' =
+    let some : 0 < n = omega in
+    let cases : (a <ℤ low *ℤ pos n) ⊎ (high *ℤ pos n <ℤ a) ⊎ (low *ℤ pos n ≤ℤ a × a ≤ℤ high *ℤ pos n) =
+            grind integers in
+    elim cases [
+        inl below ↦
+            let clamps : within (low *ℤ pos n) (high *ℤ pos n) a ≡ low *ℤ pos n = grind integers in
+            let rounds : floor_div (a +ℤ pos half) n <ℤ low +ℤ pos 1 =
+                    floor_lt (low +ℤ pos 1) (a +ℤ pos half) n some (grind (integers, next_multiple low n)) in
+            ap (λ it. floor_div (it +ℤ pos half) n) clamps ∙ floor_at low half n less
+                ∙ grind only (integers, rounds, order')
+      | inr (inl above) ↦
+            let clamps : within (low *ℤ pos n) (high *ℤ pos n) a ≡ high *ℤ pos n = grind integers in
+            let rounds : high ≤ℤ floor_div (a +ℤ pos half) n =
+                    floor_ge high (a +ℤ pos half) n some (grind integers) in
+            ap (λ it. floor_div (it +ℤ pos half) n) clamps ∙ floor_at high half n less
+                ∙ grind only (integers, rounds, order')
+      | inr (inr (from , to)) ↦
+            let clamps : within (low *ℤ pos n) (high *ℤ pos n) a ≡ a = grind integers in
+            let least : low ≤ℤ floor_div (a +ℤ pos half) n =
+                    floor_ge low (a +ℤ pos half) n some (grind integers) in
+            let most : floor_div (a +ℤ pos half) n <ℤ high +ℤ pos 1 =
+                    floor_lt (high +ℤ pos 1) (a +ℤ pos half) n some (grind (integers, next_multiple high n)) in
+            ap (λ it. floor_div (it +ℤ pos half) n) clamps ∙ grind only (integers, least, most)
+    ]
+
+-- ---- Products
+
+pub power_most : (most frac : ℕ) → frac ≤ most → 2 ^ frac ≤ 2 ^ most
+power_most most frac = two-pow-le-two-pow frac most
+
+-- Half of the last place, for a rounding that goes up.
+pub half_less : (up : Bool) (frac : ℕ) → up ≡ false ⊎ 1 ≤ frac → cond up (2 ^ (frac - 1)) 0 < 2 ^ frac
+half_less false frac _ = two-pow-pos frac
+half_less true zero none = absurd (grind none)
+half_less true (suc frac) _ = grind (two-pow-pos frac)
+
+pub saturating_product : (up : Bool) (bits frac : ℕ) (product : ℤ)
+    → up ≡ false ⊎ 1 ≤ frac
+    → rounded up frac (clamped bits frac product) ≡ saturated bits (rounded up frac product)
+saturating_product up bits frac product some =
+    clamp_round (least bits) (greatest bits) product (cond up (2 ^ (frac - 1)) 0) (2 ^ frac)
+        (half_less up frac some) (grind integers) (grind integers)

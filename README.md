@@ -27,7 +27,7 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 | `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` and its `tests/` into `itests/src/` (both ignored by git), then applies `rewrite.py` and `patches/` |
 | `rewrite.py` | The mechanical changes Rattle needs, applied to every file (see [Results](#results)) |
 | `patches/` | Hand edits and contracts, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
-| `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `proofs/` holds what the contracts need. |
+| `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `specs/` and `proofs/` hold what the contracts say and need. |
 | `itests/` | tinymind-rs's integration tests that need no files at run time, each a crate with its test |
 | `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
 | `smoke-cargo/` | The same `smoke/src/main.rs`, built by rustc against the real crate |
@@ -100,13 +100,16 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   `itests/BUILD.bazel` says which and why. The rest of the tests read files
   through `CARGO_MANIFEST_DIR`, which needs more plumbing.
 - **Fixed-point contracts are proved.** These never panic, and return the exact
-  result over the integers, wrapped or clamped to the storage type. Each holds for
-  `QValue` and `QValueRoundUp`, in `i32` and `i16`, with any number of fractional bits:
+  result over the integers, rounded, then wrapped or clamped to the storage type.
+  Each holds in `i32` and `i16`, with any valid number of fractional bits:
 
   | Operation | Result |
   |---|---|
-  | `+`, `-` on `QValue` | Wrapped |
+  | `+`, `-` on `QValue`, `QValueRoundUp` | Wrapped |
   | `+`, `-` on `Saturating` | Clamped |
+  | `*` on `QValue` | Rounded down, then wrapped |
+  | `*` on `QValueRoundUp` | Rounded to nearest, ties up, then wrapped |
+  | `*` on `Saturating` | Rounded as the format inside does, then clamped |
   | `Saturating::mul_int` | Clamped |
   | `Saturating::div_int` | Rounded toward zero, then clamped; by zero, the bound for the dividend's sign |
 
@@ -118,13 +121,14 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
       ensures { result.field-0.field-0 ≡ saturated $bits (self.field-0.field-0 *ℤ n) }
   ```
 
-  `saturated` is Rattle's own spec of a saturating result, and Rattle's default
-  tactic proves every goal. An impl can't add clauses to the library's `Add` and
-  `Sub`, so the contracts of `+` and `-` are on private methods that the operators
-  only call. A contract needs a `.rt` file, so `sync.sh` moves `qformat.rs` to
-  `qformat.rt` in Rattle's Rust dialect, which keeps its meaning, and
-  `patches/qformat.rt.patch` adds the contracts. Breaking any of these
-  functions makes the build fail, as it should.
+  `saturated` is Rattle's own spec of a saturating result; `tinymind/specs/` has the
+  one of rounding. Rattle's default tactic proves most goals, and
+  `tinymind/proofs/Rounding.antt` has the lemmas for the rest. An impl can't add
+  clauses to the library's `Add`, `Sub` and `Mul`, so the contracts of `+`, `-` and
+  `*` are on private methods that the operators only call. A contract needs a
+  `.rt` file, so `sync.sh` moves `qformat.rs` to `qformat.rt` in Rattle's Rust
+  dialect, which keeps its meaning, and `patches/qformat.rt.patch` adds the
+  contracts. Breaking any of these functions makes the build fail, as it should.
 - **An integer square root is proved.** `sqrt_u64`, which layer norm and test-time
   adaptation use, returns the exact floor of the root for all 2^64 inputs, and
   always ends without a panic:
