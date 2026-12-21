@@ -1,0 +1,95 @@
+---
+title: What Rattle needed
+layout: default
+nav_order: 3
+---
+
+# What Rattle needed
+{: .no_toc }
+
+Rattle accepted almost all of tinymind-rs as it is. The exceptions are in this page, with how each is handled. None of them changes tinymind-rs itself.
+{: .fs-6 .fw-300 }
+
+1. TOC
+{:toc}
+
+## Rattle's `std`, even for `#![no_std]` code
+
+tinymind-rs is `#![no_std]`, but its first line of Rattle failed:
+
+```text
+error: nothing named `fmt` is in scope
+  --> tinymind/src/qformat.rs:29:11
+   |
+29 | use core::fmt;
+```
+
+Rattle's `core` has no `fmt`. A crate whose root is a `.rs` file and that depends on Rattle's `std` reads `core::` and `alloc::` as `std::`, so the fix is a dependency in `tinymind/BUILD.bazel`, with no change to the source. Rattle only targets x86-64 Linux, so this costs nothing here.
+
+## No constant that depends on a generic parameter
+
+This is the main one. Rattle [refuses](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md#limits) a constant whose value depends on a generic parameter:
+
+```text
+error: a constant can't depend on a generic parameter, except to forward a
+       bound's constant, or its impl's const parameter (a `usize` in a trait's impl)
+   --> tinymind/src/qformat.rs:269:35
+    |
+269 |             pub const ONE: Self = Self::from_int(1);
+```
+
+tinymind-rs uses such constants in three ways, and `rewrite.py` changes each one mechanically, in every file.
+
+### Associated constants become functions
+
+`Q16_16::ZERO`, the `Scalar` trait's `ZERO` and `ONE`, `FIXED_BITS`, and the `CHECK` constants that assert a layer's dimensions all depend on a const generic such as `FRAC`.
+
+```rust
+// tinymind-rs
+pub const ZERO: Self = Self::from_raw(0);
+
+// What Rattle builds
+pub const fn zero() -> Self {
+    Self::from_raw(0)
+}
+```
+
+A constant that was inherent becomes a `const fn`, and one in a trait or a trait's impl a plain `fn`. Every `X::ZERO` becomes `X::zero()`.
+
+### `const { .. }` blocks become plain blocks
+
+tinymind-rs checks shapes at compile time, 108 times, with inline `const` blocks:
+
+```rust
+// tinymind-rs
+const { assert!(NODES > 0 && FEATURES > 0, "a tree needs nodes and features") };
+
+// What Rattle builds
+{ assert!(NODES > 0 && FEATURES > 0, "a tree needs nodes and features") };
+```
+
+### Repeated values are bound first
+
+`[V::ZERO; OUT]` repeats a constant. `[V::zero(); OUT]` would repeat a call, which an array's repeated value can't be in Rattle. So the value gets a name first. It is `Copy`, as every `Scalar` is:
+
+```rust
+// tinymind-rs
+outputs: [V::ZERO; OUT],
+
+// What Rattle builds
+outputs: { let z = V::zero(); [z; OUT] },
+```
+
+## One hand patch
+
+Two constructors in `int8/uncertainty.rs`, `QScoreHistogram::new` and `QTemporalUncertainty::new`, were `const fn`s that filled an array with a trait's `ZERO`. A `const fn` can't call a trait's `zero()`, so `patches/int8__uncertainty.rs.patch` drops their `const`. Nothing in tinymind-rs calls them in a const context.
+
+## One build setting
+
+tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBDT.is_valid());`. A constant that runs the crate's own `const fn`s needs `const_eval = True` in the crate's rule.
+
+## The trade-off
+
+Under rustc, an invalid format such as `QValue<i32, 40>`, or a tree with no nodes, fails to compile. In what Rattle builds, the same check runs when the code does, and aborts. That's why these changes live in the experiment, not in tinymind-rs.
+
+The rewritten sources still compile with rustc and pass the same 131 unit tests, so the rewrite changes no result.

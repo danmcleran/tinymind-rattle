@@ -1,0 +1,48 @@
+---
+title: "tinymind-rattle: tinymind-rs, built and proved with Rattle"
+layout: default
+nav_order: 1
+nav_exclude: true
+---
+
+<img src="{{ site.baseurl }}/assets/tinymind_logo.png" alt="tinymind logo" width="160" style="display:block;margin:0 auto 1rem;">
+
+# tinymind-rs, built and proved with Rattle
+{: .fs-9 }
+
+An experiment: build [tinymind-rs](https://danmcleran.github.io/tinymind-rs/), a `no_std` neural-network library for embedded Rust, with [Rattle](https://github.com/anthropics/rattle), a Rust-like language whose compiler proves programs memory safe, without changing either project.
+{: .fs-6 .fw-300 }
+
+[Getting started]({{ site.baseurl }}/getting-started){: .btn .btn-primary .fs-5 .mb-4 .mb-md-0 .mr-2 }
+[What Rattle needed]({{ site.baseurl }}/what-rattle-needed){: .btn .fs-5 .mb-4 .mb-md-0 .mr-2 }
+[What is proved]({{ site.baseurl }}/what-is-proved){: .btn .fs-5 .mb-4 .mb-md-0 .mr-2 }
+[View on GitHub](https://github.com/danmcleran/tinymind-rattle){: .btn .fs-5 .mb-4 .mb-md-0 }
+
+---
+
+{: .warning }
+Rattle is a research preview: unmaintained, and not security audited. Its proofs rest on a [trusted base](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). Don't use what this builds for anything real.
+
+## Results
+
+With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
+
+| | |
+|---|---|
+| **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
+| **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
+| **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
+
+"Proved" here means memory safe and free of undefined behavior, for every input. No contracts are written yet, so nothing is proved about the results. See [What is proved]({{ site.baseurl }}/what-is-proved).
+
+## How it works
+
+Rattle reads `.rs` files in its Rust dialect, in which overflow and a bad index abort, as in a Rust debug build. So tinymind's sources mostly go in as they are, and a sync script does the rest:
+
+1. **Copy** tinymind-rs's `src/` into the Rattle crate.
+2. **Rewrite** it mechanically (`rewrite.py`), for the few things Rattle refuses: [constants that depend on a generic parameter]({{ site.baseurl }}/what-rattle-needed).
+3. **Patch** what the rewrite can't do. One hand patch is left.
+4. **Build** with Bazel, Rattle's build system, which proves the crate, runs its tests, and links a verified executable.
+
+A Cargo project builds the same smoke program against the real crate, and `compare.sh` diffs the two outputs.

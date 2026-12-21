@@ -6,6 +6,8 @@ An experiment: build [tinymind-rs](https://github.com/danmcleran/tinymind-rs), a
 proves programs memory safe (and more, given contracts), without changing either
 repository. This is a personal experiment, not affiliated with the Rattle project.
 
+Site: <https://danmcleran.github.io/tinymind-rattle/>
+
 > [!WARNING]
 > Rattle is a research preview: unmaintained, and not security audited. Its
 > proofs rest on a trusted base (see its
