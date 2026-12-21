@@ -124,7 +124,18 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   only call. A contract needs a `.rt` file, so `sync.sh` moves `qformat.rs` to
   `qformat.rt` in Rattle's Rust dialect, which keeps its meaning, and
   `patches/qformat.rt.patch` adds the contracts. Breaking any of these
-  functions makes the build fail, as it should. See
+  functions makes the build fail, as it should.
+- **An integer square root is proved.** `sqrt_u64`, which layer norm and test-time
+  adaptation use, returns the exact floor of the root for all 2^64 inputs, and
+  always ends without a panic:
+
+  ```rust
+  #[total]
+  pub(crate) fn sqrt_u64(mut x: u64) -> u64
+      ensures { (result * result ≤ x) × (x < (result + 1) * (result + 1)) }
+  ```
+
+  Its loops need invariants, which are in `tinymind/proofs/`. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:

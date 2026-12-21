@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some fixed-point operations have a contract so far: see [The contracts](#the-contracts).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some fixed-point operations and one square root have a contract so far: see [The contracts](#the-contracts) and [The square root](#the-square-root).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -72,7 +72,7 @@ That last step, from `+` to `sum`, you check by reading one line. Code that uses
 
 ### How they are proved
 
-Rattle's default tactic proves every goal, so `proofs/Lib.antt` only names it. Two private helpers, `clamp_to_storage` and `div_by_zero`, have contracts of their own, since a caller never sees its callee's body.
+Rattle's default tactic proves every goal of these, with no lemma of ours. Two private helpers, `clamp_to_storage` and `div_by_zero`, have contracts of their own, since a caller never sees its callee's body.
 
 A contract needs a `.rt` file. `sync.sh` moves `qformat.rs` to `qformat.rt`, which starts with `#![dialect(Rust)]` and keeps its meaning, and `patches/qformat.rt.patch` adds the contracts. tinymind-rs is unchanged.
 
@@ -80,7 +80,35 @@ To check that the proofs have teeth, six functions were broken on purpose, such 
 
 ### Compared with Kani
 
-tinymind-rs already has [Kani](https://github.com/model-checking/kani) proofs that these sums and products wrap and clamp as they should, for six formats. Rattle's cover every format at once, and its verdict reaches the machine code. For `Saturating::div_int`, Kani only checks that it never panics, so the proof of its result is new.
+tinymind-rs already has [Kani](https://github.com/model-checking/kani) proofs that these sums and products wrap and clamp as they should, for six formats. Rattle's cover every format at once, and its verdict reaches the machine code. For `Saturating::div_int`, the Kani proofs in `v0.4.8` only check that it never panics; Rattle's also proves its result.
+
+## The square root
+
+`sqrt_u64`, in `int8/tta.rs`, finds the integer square root of a `u64` one bit at a time, with no division. Layer norm and test-time adaptation use it. It is proved to return the exact floor of the root, for all 2⁶⁴ inputs, and never to panic or loop forever:
+
+```rust
+#[total]
+pub(crate) fn sqrt_u64(mut x: u64) -> u64
+    ensures { (result * result ≤ x) × (x < (result + 1) * (result + 1)) }
+```
+
+`×` is "and", so this says that the result's square is at most `x`, and that the next number's square is more than `x`. Until now, a unit test covered that, on every number below 5,000, the edges and 200,000 others, because, as its comment says, "a 64-bit functional proof does not finish in Kani". tinymind-rs's Kani proofs check that its callers stay in range, and leave the exact value to that test.
+
+### The invariant
+
+Unlike the fixed-point operations, this has loops, so the proof needs to say what stays true on each turn. At any point the code has found the high bits of the root. Call their value *p*, and the weight of the last bit tried *h*, a power of two. Then:
+
+| Variable | Its value |
+|---|---|
+| `root` | *p* · *h* |
+| `bit` | *h*² / 4 rounded down: the square of the next bit's weight, or 0 when none is left |
+| `x` | The number less *p*² |
+
+and the root lies from *p* up to, but not including, *p* + *h*. Each turn halves *h*. After the last, *h* is 1, so `root` is *p*, and it is the root. Since *p* + *h* never exceeds 2³², no sum overflows.
+
+`proofs/Roots.antt` states this and proves each turn, once for a bit that is in the root and once for one that isn't. The default tactic does the rest: that the first loop shrinks `bit` as it should, that both loops end, that nothing overflows, and that the last `root` meets the contract.
+
+It was broken on purpose too, in five ways: a comparison that misses perfect squares, a start that is too low for large numbers, a wrong shift, a result that is one too large, and an extra sum that overflows. Rattle refused each, as it did a contract that asks for too much.
 
 ## What is trusted
 
@@ -88,5 +116,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** `Q * Q` with its rounding, the integer square roots, then the int8 dot product that every dense layer rests on.
+- **More contracts.** `Q * Q` with its rounding, the fixed-point square root, then the int8 dot product that every dense layer rests on.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.
