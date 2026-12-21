@@ -7,9 +7,11 @@ proves programs memory safe (and more, given contracts), without changing either
 repository. This is a personal experiment, not affiliated with the Rattle project.
 
 > [!WARNING]
-> Rattle is a research preview: unmaintained, and not security audited. A build
-> with `proved = False`, as here at first, comes with no guarantees at all, and
-> even safe code can corrupt memory. Don't use what this builds for anything real.
+> Rattle is a research preview: unmaintained, and not security audited. Its
+> proofs rest on a trusted base (see its
+> [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md)),
+> and a build with `proved = False` comes with no guarantees at all, where even
+> safe code can corrupt memory. Don't use what this builds for anything real.
 
 Rattle reads `.rs` files in its Rust dialect, so tinymind's sources go in as they
 are. Overflow, a bad index and the like then abort at run time, as in a Rust debug
@@ -20,10 +22,11 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 
 | Path | What |
 |---|---|
-| `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` (ignored by git) and applies `patches/` |
-| `patches/` | One patch per file of tinymind-rs that Rattle needs changed, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
-| `tinymind/` | The `rattle_library` crate `tinymind`, unproved at first |
-| `smoke/` | A `rattle_binary` that exercises the slice and prints raw values |
+| `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` (ignored by git), then applies `rewrite.py` and `patches/` |
+| `rewrite.py` | The mechanical changes Rattle needs, applied to every file (see [Results](#results)) |
+| `patches/` | Hand edits, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
+| `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved |
+| `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
 | `smoke-cargo/` | The same `smoke/src/main.rs`, built by rustc against the real crate |
 | `compare.sh` | Runs both builds of the smoke program and diffs their output |
 
@@ -60,35 +63,50 @@ and Rust for the reference build.
 
 ```sh
 cd tinymind-rattle
-./sync.sh                 # default slice: qformat lut activation rand tree
-bazel build //tinymind    # does Rattle compile it?
-./compare.sh              # same output as rustc?
+./sync.sh                             # the whole crate
+bazel test //tinymind:tinymind_test   # prove the crate and run its tests
+./compare.sh                          # same output as rustc?
 ```
 
-`./sync.sh all` takes the whole crate. A slice gets a generated `lib.rs`;
-the whole crate keeps tinymind's own.
+The first build also checks Rattle's logic and standard library, which takes a
+few minutes. `./sync.sh slice`, or a list of modules such as
+`./sync.sh "qformat lut"`, takes part of the crate with a generated `lib.rs`.
 
 To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 `./sync.sh save FILE` to keep the edit as a patch. A sync overwrites
-`tinymind/src`, so save first.
+`tinymind/src`, so save first. For faster iteration on compile errors, set
+`proved = False` in the BUILD files.
 
-Once it compiles, set `proved = True` in `tinymind/BUILD.bazel` (and in
-`smoke/BUILD.bazel`) to get the memory-safety proofs.
+## Results
 
-## What to expect
+With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 
-From Rattle's [dialect limits](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md#limits)
-and [what is missing](https://github.com/anthropics/rattle/blob/main/rattle/docs/REFERENCE.md#what-is-missing):
+- **The whole crate builds proved**, with the `std` feature, in under two minutes
+  once Rattle's own library is checked (about three more the first time).
+  The verdicts rest on no axioms. Proved means memory safe and free of undefined
+  behavior: no contracts are written yet, so nothing is proved about results.
+- **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
+  including those that use floats with Rattle's own `exp` and `tanh`.
+  The golden tests in tinymind-rs's `tests/` aren't run here.
+- **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 
-- **Constants computed from a generic parameter are refused.** They have to
-  become functions. `qformat.rs` has several in its `impl<const FRAC: u32>`
-  blocks (`FIXED_BITS`, `ZERO`, `ONE`, `FORMAT_OK`), and `int8/int4.rs`
-  and `int8/palette.rs` have `UNPACKS_WEIGHTS` and `DECODES_WEIGHTS`.
-- **Floats with `std` won't match the C++ bit for bit.** Rattle's `exp`, `tanh`
-  and `ln` are its own, not glibc's, so the float goldens may differ.
-  The Q formats and int8 should be unaffected.
-- **No `include_bytes!`.** Some of tinymind's tests use it; the library itself doesn't.
-- **Proofs of very large crates may hit AnTT's step limit.** Prove a slice before the whole crate.
+What it took:
+
+- **`@rattle//library/std` as a dependency, even for `#![no_std]` code.**
+  Rattle's `core` has no `fmt`, and a `.rs` root that depends on `std` reads
+  `core::` as `std::`. Its tests' constants call `const fn`s, so the crate needs
+  `const_eval = True` too.
+- **No constant that depends on a generic parameter** ([Rattle's limits](https://github.com/anthropics/rattle/blob/main/rattle/tests/dialect/README.md#limits)).
+  `rewrite.py` turns the associated constants that do (`ZERO`, `ONE`,
+  `FIXED_BITS`, the `CHECK`s, ...) into functions, every `const { .. }` block
+  into a plain block, and `[V::ZERO; N]` into `{ let z = V::zero(); [z; N] }`.
+  So checks that rustc runs at compile time, such as a valid Q format or a
+  tree with nodes, run when the code does instead. tinymind-rs itself keeps them.
+- **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors
+  in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
+  `zero()`.
+
+The rewritten sources still compile with rustc, and pass the same 131 tests.
 
 ## License
 

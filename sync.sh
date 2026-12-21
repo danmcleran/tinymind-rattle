@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Copies tinymind-rs's sources into tinymind/src and applies patches/.
+# Copies tinymind-rs's sources into tinymind/src, applies rewrite.py to each
+# file and then patches/.
 #
-#   ./sync.sh                      the default slice (see SLICE below)
+#   ./sync.sh                      the whole crate, with its own lib.rs
 #   ./sync.sh "qformat lut"        only these top-level modules, with a generated lib.rs
-#   ./sync.sh all                  the whole crate, with its own lib.rs
+#   ./sync.sh slice                SLICE below, with a generated lib.rs
 #   ./sync.sh save int8/conv.rs    record your edit of tinymind/src/int8/conv.rs
-#                                  as patches/int8__conv.rs.patch
+#                                  as patches/int8__conv.rs.patch, a diff from
+#                                  the rewritten upstream file
 #
 # tinymind/src is overwritten on every sync, so save an edit before syncing.
 # TINYMIND_RS overrides where the upstream checkout is.
@@ -20,11 +22,16 @@ dest=$here/tinymind/src
 SLICE="qformat lut activation rand tree"
 
 patch_name() { echo "$here/patches/${1//\//__}.patch"; }
+rewrite() { python3 "$here/rewrite.py" "$@"; }
 
 if [ "${1:-}" = save ]; then
     file=${2:?usage: ./sync.sh save PATH, relative to src/}
     out=$(patch_name "$file")
-    if diff -u --label "a/$file" --label "b/$file" "$upstream/src/$file" "$dest/$file" > "$out"; then
+    base=$(mktemp)
+    trap 'rm -f "$base"' EXIT
+    cp "$upstream/src/$file" "$base"
+    rewrite "$base"
+    if diff -u --label "a/$file" --label "b/$file" "$base" "$dest/$file" > "$out"; then
         rm "$out"
         echo "no change in $file"
     else
@@ -33,7 +40,8 @@ if [ "${1:-}" = save ]; then
     exit 0
 fi
 
-modules=${1:-$SLICE}
+modules=${1:-all}
+[ "$modules" = slice ] && modules=$SLICE
 rm -rf "$dest"
 mkdir -p "$dest"
 if [ "$modules" = all ]; then
@@ -49,6 +57,7 @@ else
         for m in $modules; do echo "pub mod $m;"; done
     } > "$dest/lib.rs"
 fi
+find "$dest" -name "*.rs" -exec python3 "$here/rewrite.py" {} +
 (cd "$upstream" && git describe --always --dirty 2>/dev/null || echo unknown) > "$here/tinymind/UPSTREAM"
 
 shopt -s nullglob
