@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [the walk of a decision tree](#decision-trees), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -313,6 +313,57 @@ These are short, and Rattle's default tactic proves them all without help:
 
 The pooling layers that call these have no contract yet. Five breaks were refused.
 
+## Batch normalization
+
+`QBatchNorm1D` and `QBatchNorm2D` are proved whole, for tensors of any size. Each value has the input's zero point taken off, is rescaled by its channel's ratio, is moved by its channel's offset and the output's zero point, and is clamped. Here is the first of the two:
+
+```rust
+pub fn forward<const L: usize>(&self, input: &[[i8; C]; L], output: &mut [[i8; C]; L])
+    ensures {
+        specs.Each
+            (λ _ row made. specs.Each
+                (λ channel x y. (p : _) → specs.At self.now.params.now channel p
+                    → y ≡ specs.normalized p.multiplier p.shift p.bias_addend
+                        self.now.input_zero_point self.now.output_zero_point self.now.qmin self.now.qmax x)
+                0 row made)
+            0 input.now output.new
+    }
+    panics_only_if { ¬ ((0 < C) × (0 < L)) }
+```
+
+`Each` is the one of the dense layer, here one inside the other: every row, and in it every channel, with that channel's parameters. `normalized` is the rescaling above, then the two offsets, wrapped to 32 bits, then the clamp. The 2D form has one more `Each` around it. The last clause says that nothing but an empty tensor makes it panic, which tinymind-rs refuses at compile time.
+
+As for the dense layer, the invariants say that if what is left comes out right, then all does. The loops had to name the output first: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch).
+
+Four breaks were refused: a zero point that is added, an offset left out, the two limits swapped, and an upper limit that isn't checked.
+
+`QPRelu`, a ReLU with a learned slope below zero, has a contract on the step for one value: at or above the zero point it is rescaled by one ratio, and below it is multiplied by the slope first and rescaled by the other. The product always fits in 32 bits. Two breaks were refused. Its loop over the tensor goes through a trait, and has no contract yet.
+
+## Decision trees
+
+`walk_tree` follows a quantized decision tree from its root to a leaf. Its contract is a relation, `Walk`, that says what the walk gives after at most `most` splits:
+
+```
+Walk nodes inputs feature value Goes zero n result = Stops nodes value n result
+Walk nodes inputs feature value Goes (suc most) n result =
+    (((index : ℕ) → n ≡ pos index → length nodes ≤ index) × (result ≡ pos 0))
+        ⊎ ((node : _) × (index : ℕ) × (n ≡ pos index) × At nodes index node
+            × (((feature node <ℤ pos 0) × (result ≡ value node))
+                ⊎ ((pos inputs ≤ℤ feature node) × (result ≡ pos 0))
+                ⊎ ((next : ℤ) × (pos 0 ≤ℤ feature node) × Goes node next
+                    × Walk nodes inputs feature value Goes most next result)))
+```
+
+Read `⊎` as "or" and `×` as "and". Either there is no node `n`, and the result is 0. Or there is, and it is a leaf, whose value is the result; or a split on an input that doesn't exist, which gives 0; or a split, and then the result is that of the walk from the child that `Goes` picks. `Follows`, which is put there, says which: the left one if the input is at most the threshold, else the right one.
+
+So the contract covers malformed trees too, which the C++ reads out of bounds for: a child that isn't there, a feature that isn't there, and a cycle, where the walk stops after as many splits as the tree has nodes. `QDecisionTree::predict` is proved to be this walk, from node 0.
+
+The function works for any type of number that converts to an `i32`, and the contract speaks of what the conversion gives. It doesn't promise that the function never panics, since a conversion could.
+
+Five breaks were refused: a strict comparison, the children swapped, a leaf's value that is one off, a missing node that gives 1, and a walk that starts at node 1.
+
+The ensembles, `QGbdt`, and the packed form, `QCompactTree`, have no contract yet.
+
 ## glibc's rand
 
 tinymind's C++ examples draw their weights with `rand()`, so tinymind-rs has its own copy of glibc's generator, to repeat a C++ run bit for bit. It is proved to give the sequence that glibc's algorithm defines, for all 2³² seeds and however many draws.
@@ -350,5 +401,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution, pooling and layer norm, whose steps are partly proved.
+- **More contracts.** The other int8 layers, such as convolution, pooling and layer norm, whose steps are partly proved. Ensembles of trees.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

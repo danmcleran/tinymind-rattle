@@ -156,11 +156,16 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Whole int8 dense layers are proved.** `QDense::forward` and
   `QDensePerChannel::forward`, for layers of any size, never panic and return for
   every output the dot product plus its bias, rescaled as above.
+- **Batch normalization is proved.** `QBatchNorm1D` and `QBatchNorm2D`, of any
+  size, rescale, offset and clamp every value with its channel's parameters.
+- **A decision tree's walk is proved.** `QDecisionTree::predict` gives the value
+  of the leaf that the splits lead to, also for malformed and cyclic trees.
 - **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
   algorithm defines, for every seed and number of draws, until its `usize` count
   of them is full.
 - **Steps of other int8 layers are proved**, though not yet the layers:
-  `inv_sqrt_q30` of layer norm, `qrelu`, `qrelu6`, `apply_lut`, and the rounding,
+  `inv_sqrt_q30` of layer norm, `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
+  `apply_lut`, and the rounding,
   clamping and windows of pooling. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
@@ -183,7 +188,8 @@ What it took:
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
   `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
   which a `.rt` file can't have, writes two range checks as comparisons, and
-  writes the loops of the dense layer in another way, for its proof.
+  writes the loops of the dense layer in another way, for its proof. That of
+  `batchnorm.rs` does the like.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

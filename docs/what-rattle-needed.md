@@ -91,6 +91,8 @@ The same patch rewrites the loops of the int8 dense layer, for the sake of [its 
 - `for (out4, w) in (&mut outs4).zip(&mut rows4)` becomes `while let (Some(out4), Some(w)) = (outs4.next(), rows4.next())`. The code goes on to use what the two iterators have left, and after the `for` the proof has no facts about that.
 - `outs.iter_mut().zip(rows)` becomes `core::iter::zip(outs, rows)`, in the two loops that write outputs. The method borrows the slice once more, and the proof isn't told how that second borrow ends. The function takes the slice itself.
 
+The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `input.iter().zip(output.iter_mut())` to `core::iter::zip(output, input)`. When a zip ends, the proof is told how the borrows on its left end, but not those on its right, so the output has to come first.
+
 ## One build setting
 
 tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBDT.is_valid());`. A constant that runs the crate's own `const fn`s needs `const_eval = True` in the crate's rule.

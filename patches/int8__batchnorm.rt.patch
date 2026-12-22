@@ -1,0 +1,107 @@
+--- a/int8/batchnorm.rt
++++ b/int8/batchnorm.rt
+@@ -1,4 +1,5 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use negsuc, positive_part };
+ //! Standalone int8 batch normalization, ported from tinymind (C++)
+ //! `cpp/qbatchnorm.hpp`.
+ //!
+@@ -29,7 +30,13 @@
+ 
+ /// `saturate(mult_shift(x - zp_in) + bias_addend + zp_out)` for one element.
+ /// The sum wraps where the C++ `int32_t` sum would be undefined.
+-fn normalize(x: i8, p: &QBatchNormChannelParams, zp_in: i32, zp_out: i32, lo: i32, hi: i32) -> i8 {
++#[total]
++fn normalize(x: i8, p: &QBatchNormChannelParams, zp_in: i32, zp_out: i32, lo: i32, hi: i32) -> i8
++    requires { (negsuc 127 ≤ℤ zp_in) × (zp_in ≤ℤ pos 127) }
++    requires { (negsuc 127 ≤ℤ lo) × (lo ≤ℤ pos 127) }
++    requires { (negsuc 127 ≤ℤ hi) × (hi ≤ℤ pos 127) }
++    ensures { result ≡ specs.normalized p.now.multiplier p.now.shift p.now.bias_addend zp_in zp_out lo hi x }
++{
+     let centered = i32::from(x) - zp_in;
+     let scaled = multiply_by_quantized_multiplier(centered, p.multiplier, p.shift);
+     let mut v = scaled.wrapping_add(p.bias_addend).wrapping_add(zp_out);
+@@ -43,17 +50,30 @@
+ }
+ 
+ /// Normalize every row of `C` channels.
++#[never_panics]
+ fn normalize_rows<const C: usize>(
+     params: &[QBatchNormChannelParams; C],
+     zero_points: (i8, i8),
+     range: (i8, i8),
+     input: &[[i8; C]],
+     output: &mut [[i8; C]],
+-) {
++)
++    requires { length input.now ≡ length output.old }
++    ensures {
++        specs.Each
++            (λ _ row made. specs.Each
++                (λ channel x y. (p : _) → specs.At params.now channel p
++                    → y ≡ specs.normalized p.multiplier p.shift p.bias_addend zero_points.0 zero_points.1 range.0 range.1 x)
++                0 row made)
++            0 input.now output.new
++    }
++{
+     let (zp_in, zp_out) = (i32::from(zero_points.0), i32::from(zero_points.1));
+     let (lo, hi) = (i32::from(range.0), i32::from(range.1));
+-    for (row_in, row_out) in input.iter().zip(output.iter_mut()) {
+-        for ((x, y), p) in row_in.iter().zip(row_out.iter_mut()).zip(params) {
++    // Upstream has `input.iter().zip(output.iter_mut())`, and the like below. A zip
++    // tells the proof how the borrows on its left end, but not those on its right.
++    for (row_out, row_in) in core::iter::zip(output, input) {
++        for ((y, x), p) in core::iter::zip(row_out, row_in).zip(params) {
+             *y = normalize(*x, p, zp_in, zp_out, lo, hi);
+         }
+     }
+@@ -98,14 +118,27 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; W]; H],
+-    ) {
++    )
++        ensures {
++            specs.Each
++                (λ _ rows made. specs.Each
++                    (λ _ row made. specs.Each
++                        (λ channel x y. (p : _) → specs.At self.now.params.now channel p
++                            → y ≡ specs.normalized p.multiplier p.shift p.bias_addend
++                                self.now.input_zero_point self.now.output_zero_point self.now.qmin self.now.qmax x)
++                        0 row made)
++                    0 rows made)
++                0 input.now output.new
++        }
++        panics_only_if { ¬ ((0 < C) × (0 < H) × (0 < W)) }
++    {
+         {
+             assert!(
+                 C > 0 && H > 0 && W > 0,
+                 "QBatchNorm2D needs a non-empty tensor"
+             )
+         };
+-        for (rows_in, rows_out) in input.iter().zip(output.iter_mut()) {
++        for (rows_out, rows_in) in core::iter::zip(output, input) {
+             normalize_rows(
+                 self.params,
+                 (self.input_zero_point, self.output_zero_point),
+@@ -136,7 +169,18 @@
+ 
+ impl<const C: usize> QBatchNorm1D<'_, C> {
+     /// Normalize `input` into `output`.
+-    pub fn forward<const L: usize>(&self, input: &[[i8; C]; L], output: &mut [[i8; C]; L]) {
++    pub fn forward<const L: usize>(&self, input: &[[i8; C]; L], output: &mut [[i8; C]; L])
++        ensures {
++            specs.Each
++                (λ _ row made. specs.Each
++                    (λ channel x y. (p : _) → specs.At self.now.params.now channel p
++                        → y ≡ specs.normalized p.multiplier p.shift p.bias_addend
++                            self.now.input_zero_point self.now.output_zero_point self.now.qmin self.now.qmax x)
++                    0 row made)
++                0 input.now output.new
++        }
++        panics_only_if { ¬ ((0 < C) × (0 < L)) }
++    {
+         { assert!(C > 0 && L > 0, "QBatchNorm1D needs a non-empty tensor") };
+         normalize_rows(
+             self.params,

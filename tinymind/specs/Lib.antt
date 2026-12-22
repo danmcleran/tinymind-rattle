@@ -2,13 +2,13 @@
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
-from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, true
 from RattleGenerated.Prelude use ◌≡◌
 from std.List use List, [], ◌∷◌
-from native.List use get_elem?, get_or
+from native.List use get_elem?, get_or, length
 from std.Option use Option, none, some
-from RattleGenerated.Prelude use Lift, ⊤
+from RattleGenerated.Prelude use Lift, ⊤, ◌⊎◌
 
 -- A Q format in `bits` bits has a fractional bit, and a bit besides them.
 abbrev pub IsFormat : (bits frac : ℕ) → Type 0
@@ -115,7 +115,7 @@ abbrev pub total : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefV
 total zero_point inputs biases output weights = wrapped 32 (bias_at biases output +ℤ dot zero_point inputs weights)
 
 -- `Is` holds of each item and its output, counting from `first`.
-abbrev pub Each {ℓ} : {A : Type 0} (Is : ℕ → A → ℤ → Type ℓ) (first : ℕ) (items : List A) (outputs : List ℤ) → Type ℓ
+abbrev pub Each {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (first : ℕ) (items : List A) (outputs : List B) → Type ℓ
 Each Is first (item ∷ items) (output ∷ outputs) = Is first item output × Each Is (suc first) items outputs
 Each Is first [] [] = Lift ⊤
 Each Is first _ _ = Lift ⊥
@@ -165,3 +165,47 @@ abbrev pub Holds : (seed at : ℕ) (ring : List ℕ) (next : ℕ) → Type 0
 Holds seed at ring next =
     (next ≡ at) × (34 ≤ at)
         × ((index : ℕ) → index < at → at ≤ index + 34 → get_or ring (index % 34) 0 ≡ word seed index)
+
+-- ---- Trees
+
+-- `found` is node `n`, if there is one.
+abbrev pub NodeAt : {A : Type 0} (nodes : List A) (n : ℤ) (found : Option (RefValue A)) → Type 0
+NodeAt nodes n (some node) = (index : ℕ) × (n ≡ pos index) × At nodes index node.now
+NodeAt nodes n none = (index : ℕ) → n ≡ pos index → length nodes ≤ index
+
+-- What a tree gives when it has to stop at node `n`: the node's value, or 0 if
+-- there is no such node.
+abbrev pub Stops : {A : Type 0} (nodes : List A) (value : A → ℤ) (n result : ℤ) → Type 0
+Stops nodes value n result =
+    ((node : _) × (index : ℕ) × (n ≡ pos index) × At nodes index node × (result ≡ value node))
+        ⊎ (((index : ℕ) → n ≡ pos index → length nodes ≤ index) × (result ≡ pos 0))
+
+-- A walk from node `n` gives `result`, after at most `most` splits. A node whose
+-- `feature` is below 0 is a leaf. `Goes` says which node follows a split. A
+-- split on a feature that the input doesn't have gives 0.
+abbrev pub Walk : {A : Type 0} (nodes : List A) (inputs : ℕ) (feature value : A → ℤ) (Goes : A → ℤ → Type 0)
+    (most : ℕ) (n result : ℤ) → Type 0
+Walk nodes inputs feature value Goes zero n result = Stops nodes value n result
+Walk nodes inputs feature value Goes (suc most) n result =
+    (((index : ℕ) → n ≡ pos index → length nodes ≤ index) × (result ≡ pos 0))
+        ⊎ ((node : _) × (index : ℕ) × (n ≡ pos index) × At nodes index node
+            × (((feature node <ℤ pos 0) × (result ≡ value node))
+                ⊎ ((pos inputs ≤ℤ feature node) × (result ≡ pos 0))
+                ⊎ ((next : ℤ) × (pos 0 ≤ℤ feature node) × Goes node next
+                    × Walk nodes inputs feature value Goes most next result)))
+
+-- ---- Batch normalization
+
+-- One value, rescaled by its channel's ratio and moved by its offset. The sum
+-- wraps to 32 bits before it is clamped.
+abbrev pub normalized : (multiplier shift bias zero_in zero_out low high : ℤ) → ℤ → ℤ
+normalized multiplier shift bias zero_in zero_out low high x =
+    clipped low high (wrapped 32 (rescaled multiplier shift (x -ℤ zero_in) +ℤ bias +ℤ zero_out))
+
+-- `next` is `left` if the input's item at `feature` is at most the threshold,
+-- and else `right`. Both numbers are compared as what `into` makes of them.
+abbrev pub Follows : {I T : Type 0} (Gives : I → ℤ → Type 0) (Gives' : T → ℤ → Type 0) (inputs : List I)
+    (feature : ℤ) (threshold : T) (left right next : ℤ) → Type 0
+Follows Gives Gives' inputs feature threshold left right next =
+    (item : _) × (a : ℤ) × (b : ℤ) × At inputs (positive_part feature) item × Gives item a × Gives' threshold b
+        × (next ≡ cond (leb_ℤ a b) left right)
