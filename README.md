@@ -188,8 +188,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Layer norm is proved.** `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives
   the rounded mean and variance, the inverse square root, and each item scaled, shifted
   and clamped by them.
-- **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D` without padding, and
-  `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
+- **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D`, with and without padding,
+  and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.
 - **Packed trees are proved.** `QCompactTree::predict` ends at the leaf that the
   splits lead to, and gives 0 for a malformed tree.
@@ -209,7 +209,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   of them is full.
 - **Steps of other int8 layers are proved**, though not yet the layers:
   `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
-  `apply_lut`, and the windows of padded pooling. See
+  and `apply_lut`. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:

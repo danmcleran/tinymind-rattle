@@ -12,6 +12,9 @@ from RattleIntegers.Integer use ◌*ℤ◌
 from Rattle.tinymind.crate.proofs.Pointwise use Halves, Written, WrittenBoth
 from Rattle.tinymind.crate.given use int8-conv-pointwise-given, int8-conv-pointwise_pixel-given, int8-conv-pointwise_filter-given, int8-conv-pointwise_filter_pair-given
 from Rattle.tinymind.specs use bias_at
+from Rattle.tinymind.crate.given use int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded-given, int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded-given
+from Rattle.tinymind.specs use cut, larger, map_max, pool_first, pool_last, symmetric
+from Rattle.tinymind.crate.proofs.Clipping use Averaged, MaxInRow, MaxLeft, Passed, SumInRow, SumLeft, wrapping_sum
 from Rattle.tinymind.crate.given use
     int8-conv-impl-DepthwiseChannel-KH-KW-run-given,
     int8-conv-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given,
@@ -1051,3 +1054,45 @@ int8-conv-pointwise_pixel g =
               × (Each {0} (Is now.args item_at) now.f rows outs.new → Whole now.args item_at);
 }
 
+abbrev pub int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded {𝓁} : (g : _) → int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded-given {𝓁, _} g
+int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded g =
+    let Cell = λ (input : List (List (List ℤ))) (oh ow channel : ℕ) (made : ℤ). made ≡ map_max channel
+            (cut (pool_first oh g.SH g.PT) (pool_last oh g.SH g.PT g.PH g.H) (pool_first ow g.SW g.PL) (pool_last ow g.SW g.PL g.PW g.W) input) in
+    let Columns = λ (ow : ℕ) (rows : List (List (List ℤ))). map (λ row. drop (pool_first ow g.SW g.PL) (take (pool_last ow g.SW g.PL g.PW g.W) row)) rows in
+    record {
+  loop-oh = λ now.
+      Filling (λ oh. Every (λ ow. Every {0} (Cell now.input.now oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      Filling (λ ow. Every {0} (Cell now.input.now now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-row = λ now.
+      MaxLeft g.C now.out_pixel.old (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-pixel = λ now.
+      MaxInRow g.C now.out_pixel.old now.pixel-iterator (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-out = λ now.
+      Passed larger now.out-iterator-initial.left.rest.old now.out-iterator-initial.right now.out-iterator-initial.left.rest.new
+          now.out-iterator.left.rest.old now.out-iterator.right now.out-iterator.left.rest.new;
+}
+
+abbrev pub int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded {𝓁} : (g : _) → int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded-given {𝓁, _} g
+int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward_padded g =
+    let Cell = λ (low high : ℤ) (input : List (List (List ℤ))) (oh ow channel : ℕ) (made : ℤ).
+            let taps = (pool_last oh g.SH g.PT g.PH g.H - pool_first oh g.SH g.PT) * (pool_last ow g.SW g.PL g.PW g.W - pool_first ow g.SW g.PL) in
+            g.PH * g.PW ≤ 16711935 → low ≤ℤ high → made ≡ clipped low high (symmetric (taps / 2) taps (map_sum channel
+                (cut (pool_first oh g.SH g.PT) (pool_last oh g.SH g.PT g.PH g.H) (pool_first ow g.SW g.PL) (pool_last ow g.SW g.PL g.PW g.W) input))) in
+    let Columns = λ (ow : ℕ) (rows : List (List (List ℤ))). map (λ row. drop (pool_first ow g.SW g.PL) (take (pool_last ow g.SW g.PL g.PW g.W) row)) rows in
+    record {
+  loop-oh = λ now.
+      Filling (λ oh. Every (λ ow. Every {0} (Cell now.self.now.qmin now.self.now.qmax now.input.now oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      Filling (λ ow. Every {0} (Cell now.self.now.qmin now.self.now.qmax now.input.now now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-row = λ now.
+      SumLeft g.C now.sums (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-pixel = λ now.
+      SumInRow g.C now.sums now.pixel-iterator (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-sum = λ now.
+      Passed wrapping_sum now.sum-iterator-initial.left.rest.old now.sum-iterator-initial.right now.sum-iterator-initial.left.rest.new
+          now.sum-iterator.left.rest.old now.sum-iterator.right now.sum-iterator.left.rest.new;
+  loop-out = λ now.
+      Averaged now.self.now.qmin now.self.now.qmax now.count now.out-iterator-initial.right now.out-iterator-initial.left.rest.new
+          now.out-iterator.left.rest.old now.out-iterator.right now.out-iterator.left.rest.new;
+}

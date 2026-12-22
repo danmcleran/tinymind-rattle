@@ -551,7 +551,7 @@ These are short, and Rattle's default tactic proves them all without help:
 | `lut_index`, `apply_lut` | The table's entry at the input plus 128, which is always in the table |
 | `rounded_divide`, for average pooling | The mean, rounded to nearest with ties away from zero, for a divisor above zero, if adding half of the divisor stays within 32 bits |
 | `saturate`, `saturate_low_first`, for average pooling | The value, clamped to the layer's range; for the second, if that range isn't empty |
-| `pool_window`, for padded pooling | The rows, or columns, of the input that lie under an output |
+| `pool_window`, for [padded pooling](#with-padding) | The rows, or columns, of the input that lie under an output |
 
 Five breaks were refused. The [pooling layers](#pooling) use the last three.
 
@@ -583,7 +583,7 @@ Four breaks were refused: a zero point that is added, an offset left out, the tw
 
 ## Pooling
 
-The three int8 pooling layers are proved for maps, windows and strides of any size: `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`. This is the average:
+The three int8 pooling layers are proved for maps, windows and strides of any size: `QMaxPool2D` and `QAvgPool2D`, with and without padding, and `QGlobalAvgPool2D`. This is the average without padding:
 
 ```rust
 ensures unpadded {
@@ -607,9 +607,27 @@ The bound, 16,711,935 pixels in a window, is where the sum of that many bytes, w
 
 Each layer is five loops, one inside the other, or three. Once the invariants were right, Rattle's default tactic did nearly all of the steps. What is left, in `proofs/Pooling.antt`, is that the sum doesn't overflow, and that a missing place adds nothing.
 
-The padded forms run another function, which has no contract yet.
+### With padding
 
-Seven breaks were refused: strides swapped, a maximum that starts at 0, a window one column too far, a mean divided by the wrong size, the two limits swapped, one channel read for all, and a sum that starts at 1.
+With padding, the code runs another function, which cuts each window to what lies in the input. The contract says the same with lists:
+
+```rust
+made ≡ specs.map_max channel (specs.cut
+    (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H)
+    (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now)
+```
+
+`cut` takes the rows from the first bound up to the second, and the same of each row's columns. `pool_first` is where the window starts, less the padding, or 0, and `pool_last` where it ends, or the size of the input if that comes first. So the padding never counts, as in TFLite's SAME pooling.
+
+The average has the sum over the same part of the input, divided by the number of pixels in it, not by the size of the window. It needs the bound above, and a range that isn't empty: with `qmin` above `qmax` the padded form gives `qmin` where the other gives `qmax`, as tinymind-rs says in a comment.
+
+That every window has at least one pixel, which the size check is there for, is not proved. For a window without any, the contracts would give -128, and 0 clamped to the range.
+
+Eleven breaks of the padded forms were refused: a maximum that starts at 0, a minimum in its place, strides, extents or paddings taken for each other, the bounds of the rows used for the columns, a window one row too long, a padding left out, a sum that starts at 1, a wrong count of pixels, and the two limits swapped.
+
+### Breaks
+
+Seven breaks of the forms without padding were refused: strides swapped, a maximum that starts at 0, a window one column too far, a mean divided by the wrong size, the two limits swapped, one channel read for all, and a sum that starts at 1.
 
 ## The matrix product
 
@@ -748,5 +766,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as padded pooling and the transpose.
+- **More contracts.** The other int8 layers, such as the transpose and the dense layer with a palette.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

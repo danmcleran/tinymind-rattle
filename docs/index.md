@@ -50,14 +50,14 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **Depthwise convolution is proved** | `QDepthwiseConv2D` does the same for each channel with its own filter, on all three of its paths, and the arm that the code calls unreachable is. |
 | **Pointwise convolution is proved** | `QPointwiseConv2D` and its per-channel form give every pixel what the int8 dense layer gives, whether the code takes filters and pixels one, two or four at a time. |
 | **Layer norm is proved** | `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives the rounded mean and variance, the inverse square root, and each item scaled, shifted and clamped by them. |
-| **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
+| **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D`, with and without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. Padding never counts. |
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
 | **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. |
 | **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
-| **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, the lookup of a table's entry, and the windows of padded pooling. The layers that use them are not, yet. |
+| **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, and the lookup of a table's entry. The layers that use them are not, yet. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 

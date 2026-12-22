@@ -1,0 +1,388 @@
+-- Pooling windows that are clipped to the input, for int8/pool.rt.
+from Prim.Native.Nat use bit_or, max, min, suc, zero, ◌%◌
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Dense use bias_added
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Pooling use Bytes, Items, Map, a_map, map_small, mean
+from Rattle.tinymind.specs use Each, Every, HasRoom, clipped, cut, larger, map_max, map_sum, row_max, row_sum, symmetric
+from RattleLanguage.Options use pair_up
+from RattleLanguage.Syntax use i8, i32
+from native.Bits use bit_or_comm, bit_or_step
+from Rattle.core.specs.Sequences.Slice use Gets, IsRange, between
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use RefValue
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-drop, length-take, replicate, take
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Greatest bytes
+
+pub larger_grouped : (a b c : ℤ) → larger (larger a b) c ≡ larger a (larger b c)
+larger_grouped a b c = grind integers
+
+-- What a pass over one pixel makes of the outputs so far.
+pub at_both : (f : ℤ → ℤ → ℤ) (xs ys : List ℤ) (c : ℕ) (d e g : ℤ) → length xs ≡ length ys → c < length xs → get_or (pair_up f xs ys) c g ≡ f (get_or xs c d) (get_or ys c e)
+at_both f [] ys c d e g long inside = absurd (omega inside)
+at_both f (x ∷ xs) [] c d e g long inside = absurd (grind only (long))
+at_both f (x ∷ xs) (y ∷ ys) zero d e g long inside = refl
+at_both f (x ∷ xs) (y ∷ ys) (suc c) d e g long inside = at_both f xs ys c d e g (grind only (long)) (omega inside)
+
+pub both_long : (f : ℤ → ℤ → ℤ) (xs ys : List ℤ) → length xs ≡ length ys → length (pair_up f xs ys) ≡ length xs
+both_long f [] ys long = refl
+both_long f (x ∷ xs) [] long = absurd (grind only (long))
+both_long f (x ∷ xs) (y ∷ ys) long = ap suc (both_long f xs ys (grind only (long)))
+
+-- The outputs so far, and the rows that are left, give what the whole window gives.
+abbrev pub MaxLeft : (count : ℕ) (out : List ℤ) (rows whole : List (List (List ℤ))) → Type 0
+MaxLeft count out rows whole =
+    (length out ≡ count) × ((c : ℕ) → c < count → larger (get_or out c (negsuc 127)) (map_max c rows) ≡ map_max c whole)
+
+abbrev pub MaxInRow : (count : ℕ) (out : List ℤ) (pixels : List (List ℤ)) (rows whole : List (List (List ℤ))) → Type 0
+MaxInRow count out pixels rows whole =
+    (length out ≡ count) × ((c : ℕ) → c < count → larger (get_or out c (negsuc 127)) (larger (row_max c pixels) (map_max c rows)) ≡ map_max c whole)
+
+row_least : (c : ℕ) (pixels : List (List ℤ)) → negsuc 127 ≤ℤ row_max c pixels
+row_least c [] = grind integers
+row_least c (pixel ∷ pixels) = let more = row_least c pixels in grind (integers, more)
+
+map_least : (c : ℕ) (rows : List (List (List ℤ))) → negsuc 127 ≤ℤ map_max c rows
+map_least c [] = grind integers
+map_least c (row ∷ rows) = let more = map_least c rows in grind (integers, more)
+
+least_first : (x : ℤ) → negsuc 127 ≤ℤ x → larger (negsuc 127) x ≡ x
+least_first x low = grind (integers, low)
+
+all_least : (count c : ℕ) → get_or (replicate count (negsuc 127)) c (negsuc 127) ≡ negsuc 127
+unfolding replicate
+all_least zero c = refl
+all_least (suc count) zero = refl
+all_least (suc count) (suc c) = all_least count c
+
+pub length_of : (count : ℕ) (x : ℤ) → length (replicate count x) ≡ count
+unfolding replicate
+length_of zero x = refl
+length_of (suc count) x = ap suc (length_of count x)
+
+pub max_starts : (count : ℕ) (out : List ℤ) (whole : List (List (List ℤ))) → out ≡ replicate count (negsuc 127) → MaxLeft count out whole whole
+max_starts count out whole is =
+    (ap length is ∙ length_of count (negsuc 127)
+        , λ c inside. ap (λ l. larger (get_or l c (negsuc 127)) (map_max c whole)) is
+            ∙ ap (λ x. larger x (map_max c whole)) (all_least count c) ∙ least_first (map_max c whole) (map_least c whole))
+
+pub max_enters : (count : ℕ) (out : List ℤ) (pixels : List (List ℤ)) (rows whole : List (List (List ℤ)))
+    → MaxLeft count out (pixels ∷ rows) whole → MaxInRow count out pixels rows whole
+max_enters count out pixels rows whole (long , so_far) = (long , so_far)
+
+pub max_leaves : (count : ℕ) (out : List ℤ) (pixels : List (List ℤ)) (rows whole : List (List (List ℤ))) → pixels ≡ []
+    → MaxInRow count out pixels rows whole → MaxLeft count out rows whole
+max_leaves count out pixels rows whole none_left (long , so_far) =
+    (long , λ c inside. ap (larger (get_or out c (negsuc 127))) (sym (least_first (map_max c rows) (map_least c rows))
+            ∙ ap (λ p. larger (row_max c p) (map_max c rows)) (sym none_left)) ∙ so_far c inside)
+
+pub max_pass : (count : ℕ) (out after pixel : List ℤ) (pixels later : List (List ℤ)) (rows whole : List (List (List ℤ))) → pixels ≡ pixel ∷ later → length pixel ≡ count
+    → after ≡ pair_up larger out pixel → MaxInRow count out pixels rows whole → MaxInRow count after later rows whole
+max_pass count out after pixel pixels later rows whole split wide is (long , so_far) =
+    (ap length is ∙ both_long larger out pixel (long ∙ sym wide) ∙ long
+        , λ c inside.
+            let x = get_or out c (negsuc 127) in
+            let y = get_or pixel c (negsuc 127) in
+            ap (λ l. larger (get_or l c (negsuc 127)) (larger (row_max c later) (map_max c rows))) is
+                ∙ ap (λ v. larger v (larger (row_max c later) (map_max c rows))) (at_both larger out pixel c (negsuc 127) (negsuc 127) (negsuc 127) (long ∙ sym wide) (subst (λ n. c < n) (sym long) inside))
+                ∙ regrouped x y (row_max c later) (map_max c rows)
+                ∙ ap (λ p. larger x (larger (row_max c p) (map_max c rows))) (sym split) ∙ so_far c inside)
+  where
+    regrouped : (x y r m : ℤ) → larger (larger x y) (larger r m) ≡ larger x (larger (larger y r) m)
+    regrouped x y r m = larger_grouped x y (larger r m) ∙ ap (larger x) (sym (larger_grouped y r m))
+
+-- What holds at every place holds of each output.
+pub every_from : (Is : ℕ → ℤ → Type 0) (first : ℕ) (d : ℤ) (outputs : List ℤ) → ((c : ℕ) → c < length outputs → Is (first + c) (get_or outputs c d)) → Every {0} Is first outputs
+every_from Is first d [] each = record { lower = tt }
+every_from Is first d (x ∷ outputs) each =
+    (subst (λ n. Is n x) omega (each 0 omega)
+        , every_from Is (suc first) d outputs (λ c inside. subst (λ n. Is n (get_or outputs c d)) (shifted first c) (each (suc c) (omega inside))))
+  where
+    shifted : (first c : ℕ) → first + suc c ≡ suc first + c
+    shifted first c = omega
+
+pub max_done : (count : ℕ) (out : List ℤ) (rows whole : List (List (List ℤ))) → rows ≡ [] → Items (Fits i8) out → MaxLeft count out rows whole
+    → Every {0} (λ c made. made ≡ map_max c whole) 0 out
+max_done count out rows whole none_left fit (long , so_far) =
+    every_from (λ c made. made ≡ map_max c whole) 0 (negsuc 127) out (λ c inside.
+        subst (λ n. get_or out c (negsuc 127) ≡ map_max n whole) omega
+            (last_least (get_or out c (negsuc 127)) (low out c fit) ∙ ap (λ r. larger (get_or out c (negsuc 127)) (map_max c r)) (sym none_left) ∙ so_far c (subst (λ n. c < n) long inside)))
+  where
+    last_least : (x : ℤ) → negsuc 127 ≤ℤ x → x ≡ larger x (negsuc 127)
+    last_least x low = grind (integers, low)
+    low : (out : List ℤ) (c : ℕ) → Items (Fits i8) out → negsuc 127 ≤ℤ get_or out c (negsuc 127)
+    low [] c fit = grind integers
+    low (x ∷ out) zero fit = let it = fit 0 x refl in grind (integers, it)
+    low (x ∷ out) (suc c) fit = low out c (λ i item at. fit (suc i) item at)
+
+-- ---- Sums
+
+abbrev pub wrapping_sum : ℤ → ℤ → ℤ
+wrapping_sum a b = wrapped 32 (a +ℤ b)
+
+abbrev pub SumLeft : (count : ℕ) (sums : List ℤ) (rows whole : List (List (List ℤ))) → Type 0
+SumLeft count sums rows whole =
+    (length sums ≡ count) × ((c : ℕ) → c < count → wrapped 32 (get_or sums c (pos 0) +ℤ map_sum c rows) ≡ wrapped 32 (map_sum c whole))
+
+abbrev pub SumInRow : (count : ℕ) (sums : List ℤ) (pixels : List (List ℤ)) (rows whole : List (List (List ℤ))) → Type 0
+SumInRow count sums pixels rows whole =
+    (length sums ≡ count) × ((c : ℕ) → c < count → wrapped 32 (get_or sums c (pos 0) +ℤ (row_sum c pixels +ℤ map_sum c rows)) ≡ wrapped 32 (map_sum c whole))
+
+all_zero : (count c : ℕ) → get_or (replicate count (pos 0)) c (pos 0) ≡ pos 0
+unfolding replicate
+all_zero zero c = refl
+all_zero (suc count) zero = refl
+all_zero (suc count) (suc c) = all_zero count c
+
+pub sum_starts : (count : ℕ) (sums : List ℤ) (whole : List (List (List ℤ))) → sums ≡ replicate count (pos 0) → SumLeft count sums whole whole
+sum_starts count sums whole is =
+    (ap length is ∙ length_of count (pos 0)
+        , λ c inside. ap (λ l. wrapped 32 (get_or l c (pos 0) +ℤ map_sum c whole)) is ∙ ap (λ x. wrapped 32 (x +ℤ map_sum c whole)) (all_zero count c)
+            ∙ ap (wrapped 32) (zero_first (map_sum c whole)))
+  where
+    zero_first : (x : ℤ) → pos 0 +ℤ x ≡ x
+    zero_first x = grind integers
+
+pub sum_leaves : (count : ℕ) (sums : List ℤ) (pixels : List (List ℤ)) (rows whole : List (List (List ℤ))) → pixels ≡ []
+    → SumInRow count sums pixels rows whole → SumLeft count sums rows whole
+sum_leaves count sums pixels rows whole none_left (long , so_far) =
+    (long , λ c inside. ap (λ x. wrapped 32 (get_or sums c (pos 0) +ℤ x)) (zero_first (map_sum c rows) ∙ ap (λ p. row_sum c p +ℤ map_sum c rows) (sym none_left)) ∙ so_far c inside)
+  where
+    zero_first : (x : ℤ) → x ≡ pos 0 +ℤ x
+    zero_first x = grind integers
+
+pub sum_pass : (count : ℕ) (sums after pixel : List ℤ) (pixels later : List (List ℤ)) (rows whole : List (List (List ℤ))) → pixels ≡ pixel ∷ later → length pixel ≡ count
+    → after ≡ pair_up wrapping_sum sums pixel → SumInRow count sums pixels rows whole → SumInRow count after later rows whole
+sum_pass count sums after pixel pixels later rows whole split wide is (long , so_far) =
+    (ap length is ∙ both_long wrapping_sum sums pixel (long ∙ sym wide) ∙ long
+        , λ c inside.
+            let x = get_or sums c (pos 0) in
+            let y = get_or pixel c (pos 0) in
+            ap (λ l. wrapped 32 (get_or l c (pos 0) +ℤ (row_sum c later +ℤ map_sum c rows))) is
+                ∙ ap (λ v. wrapped 32 (v +ℤ (row_sum c later +ℤ map_sum c rows))) (at_both wrapping_sum sums pixel c (pos 0) (pos 0) (pos 0) (long ∙ sym wide) (subst (λ n. c < n) (sym long) inside))
+                ∙ regrouped x y (row_sum c later) (map_sum c rows)
+                ∙ ap (λ p. wrapped 32 (x +ℤ (row_sum c p +ℤ map_sum c rows))) (sym split) ∙ so_far c inside)
+  where
+    turned : (a b : ℤ) → a +ℤ b ≡ b +ℤ a
+    turned a b = grind integers
+    same : (x y r m : ℤ) → (r +ℤ m) +ℤ (x +ℤ y) ≡ x +ℤ ((y +ℤ r) +ℤ m)
+    same x y r m = grind integers
+    regrouped : (x y r m : ℤ) → wrapped 32 (wrapped 32 (x +ℤ y) +ℤ (r +ℤ m)) ≡ wrapped 32 (x +ℤ ((y +ℤ r) +ℤ m))
+    regrouped x y r m = ap (wrapped 32) (turned (wrapped 32 (x +ℤ y)) (r +ℤ m)) ∙ bias_added (r +ℤ m) (x +ℤ y) ∙ ap (wrapped 32) (same x y r m)
+
+-- ---- What the window holds
+
+items_dropped : {A : Type 0} (P : A → Type 0) (count : ℕ) (xs : List A) → Items P xs → Items P (drop count xs)
+items_dropped P zero xs each = each
+items_dropped P (suc count) [] each = each
+items_dropped P (suc count) (x ∷ xs) each = items_dropped P count xs (λ i item at. each (suc i) item at)
+
+items_taken : {A : Type 0} (P : A → Type 0) (count : ℕ) (xs : List A) → Items P xs → (i : ℕ) (item : A) → get_elem? (take count xs) i ≡ some item → P item
+items_taken P zero xs each i item at = absurd (grind only (at))
+items_taken P (suc count) [] each i item at = each i item at
+items_taken P (suc count) (x ∷ xs) each zero item at = each 0 item at
+items_taken P (suc count) (x ∷ xs) each (suc i) item at = items_taken P count xs (λ i item at. each (suc i) item at) i item at
+
+items_mapped : {A B : Type 0} (P : A → Type 0) (Q : B → Type 0) (f : A → B) → ((x : A) → P x → Q (f x)) → (xs : List A) → Items P xs → (i : ℕ) (item : B) → get_elem? (map f xs) i ≡ some item → Q item
+items_mapped P Q f gives [] each i item at = absurd (grind only (at))
+items_mapped P Q f gives (x ∷ xs) each zero item at = subst Q (grind only (at)) (gives x (each 0 x refl))
+items_mapped P Q f gives (x ∷ xs) each (suc i) item at = items_mapped P Q f gives xs (λ i item at. each (suc i) item at) i item at
+
+pub window_map : (top bottom left right width channel : ℕ) (rows : List (List (List ℤ))) → right ≤ width
+    → Items (λ row. length row ≡ width) rows → Items (Items (Items (Fits i8))) rows → Map (cut top bottom left right rows) (right - left) channel
+window_map top bottom left right width channel rows inside wide fit =
+    a_map (cut top bottom left right rows) (right - left) channel
+        (items_mapped (λ row. length row ≡ width) (λ row. length row ≡ right - left) (λ row. drop left (take right row))
+            (λ row long. length-drop left (take right row) ∙ ap (λ n. n - left) (length-take right row ∙ ap (λ n. min right n) long ∙ omega inside))
+            (drop top (take bottom rows)) (items_dropped _ top (take bottom rows) (items_taken _ bottom rows wide)))
+        (items_mapped (Items (Items (Fits i8))) (Items (Items (Fits i8))) (λ row. drop left (take right row))
+            (λ row each. items_dropped _ left (take right row) (items_taken _ right row each))
+            (drop top (take bottom rows)) (items_dropped _ top (take bottom rows) (items_taken _ bottom rows fit)))
+
+-- ---- One pass over the outputs
+
+-- Once the outputs that are left have been combined with the bytes that are left, all have.
+abbrev pub Passed : (f : ℤ → ℤ → ℤ) (olds bytes_ news : List ℤ) (left bytes_left left_new : List ℤ) → Type 0
+Passed f olds bytes_ news left bytes_left left_new =
+    (length left ≡ length bytes_left) × (left_new ≡ pair_up f left bytes_left → news ≡ pair_up f olds bytes_)
+
+pub passed_one : (f : ℤ → ℤ → ℤ) (olds bytes_ news left bytes_left left_new later bytes_later later_new : List ℤ) (old byte new : ℤ)
+    → left ≡ old ∷ later → bytes_left ≡ byte ∷ bytes_later → left_new ≡ new ∷ later_new → new ≡ f old byte
+    → Passed f olds bytes_ news left bytes_left left_new → Passed f olds bytes_ news later bytes_later later_new
+passed_one f olds bytes_ news left bytes_left left_new later bytes_later later_new old byte new left_is bytes_is new_is made (long , so_far) =
+    (grind only (long, left_is, bytes_is)
+        , λ rest. so_far (new_is ∙ ap (λ v. v ∷ later_new) made ∙ ap (λ l. f old byte ∷ l) rest ∙ ap (λ l. pair_up f l (byte ∷ bytes_later)) (sym left_is) ∙ ap (pair_up f left) (sym bytes_is)))
+
+pub passed_all : (f : ℤ → ℤ → ℤ) (olds bytes_ news left bytes_left left_new : List ℤ) → left ≡ [] → left_new ≡ []
+    → Passed f olds bytes_ news left bytes_left left_new → news ≡ pair_up f olds bytes_
+passed_all f olds bytes_ news left bytes_left left_new gone new_gone (long , so_far) =
+    so_far (new_gone ∙ ap (λ l. pair_up f l bytes_left) (sym gone))
+
+-- What the division gives, as its contract says it.
+abbrev pub Divides : (sum area divided : ℤ) → Type 0
+Divides sum area divided =
+    (pos 0 <ℤ area → HasRoom area sum → divided ≡ symmetric (positive_part area / 2) (positive_part area) sum) × (area ≡ pos 0 → divided ≡ pos 0)
+
+abbrev pub Mean : (low high area : ℤ) (index : ℕ) (sum made : ℤ) → Type 0
+Mean low high area index sum made = (divided : ℤ) × Divides sum area divided × (low ≤ℤ high → made ≡ clipped low high divided)
+
+abbrev pub Averaged : (low high area : ℤ) (sums news left sums_left left_new : List ℤ) → Type 0
+Averaged low high area sums news left sums_left left_new =
+    (length left ≡ length sums_left) × (Each {0} (Mean low high area) 0 sums_left left_new → Each {0} (Mean low high area) 0 sums news)
+
+each_at : (Is : ℤ → ℤ → Type 0) (first : ℕ) (xs ys : List ℤ) → Each {0} (λ _ x y. Is x y) first xs ys → (c : ℕ) → c < length ys → Is (get_or xs c (pos 0)) (get_or ys c (pos 0))
+each_at Is first [] [] each c inside = absurd (omega inside)
+each_at Is first [] (y ∷ ys) each c inside = absurd each.lower
+each_at Is first (x ∷ xs) [] each c inside = absurd (omega inside)
+each_at Is first (x ∷ xs) (y ∷ ys) (is , each) zero inside = is
+each_at Is first (x ∷ xs) (y ∷ ys) (is , each) (suc c) inside = each_at Is (suc first) xs ys each c (omega inside)
+
+pub mean_steps : (low high area : ℤ) (first second : ℕ) (xs ys : List ℤ) → Each {0} (Mean low high area) first xs ys → Each {0} (Mean low high area) second xs ys
+mean_steps low high area first second [] [] each = record { lower = tt }
+mean_steps low high area first second [] (y ∷ ys) each = absurd each.lower
+mean_steps low high area first second (x ∷ xs) [] each = absurd each.lower
+mean_steps low high area first second (x ∷ xs) (y ∷ ys) (is , each) = (is , mean_steps low high area (suc first) (suc second) xs ys each)
+
+-- The means of a window.
+pub means_done : (low high area : ℤ) (count taps width : ℕ) (sums news : List ℤ) (rows whole : List (List (List ℤ)))
+    → rows ≡ [] → length news ≡ count → taps ≤ 16711935 → area ≡ pos taps → length whole * width ≡ taps → ((c : ℕ) → Map whole width c) → low ≤ℤ high
+    → ((c : ℕ) → (negsuc 2147483647 ≤ℤ get_or sums c (pos 0)) × (get_or sums c (pos 0) ≤ℤ pos 2147483647))
+    → SumLeft count sums rows whole → Each {0} (Mean low high area) 0 sums news
+    → Every {0} (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 news
+means_done low high area count taps width sums news rows whole none_left long few area_is taps_is maps ordered fits (_ , so_far) each =
+    every_from (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 (pos 0) news (λ c inside.
+        let (divided , divides , made) = each_at (λ sum made. Mean low high area 0 sum made) 0 sums news (mean_as 0 sums news each) c inside in
+        let (small , big) = map_small c width whole (maps c) in
+        let same : wrapped 32 (get_or sums c (pos 0)) ≡ wrapped 32 (map_sum c whole) =
+                ap (wrapped 32) (and_none (get_or sums c (pos 0))) ∙ ap (λ r. wrapped 32 (get_or sums c (pos 0) +ℤ map_sum c r)) (sym none_left) ∙ so_far c (subst (λ n. c < n) long inside) in
+        subst (λ n. get_or news c (pos 0) ≡ clipped low high (symmetric (taps / 2) taps (map_sum n whole))) omega
+            (made ordered ∙ ap (clipped low high) (mean taps (map_sum c whole) (get_or sums c (pos 0)) area divided few area_is (fits c).0 (fits c).1 same
+                (subst (λ n. pos 0 -ℤ pos 128 *ℤ pos n ≤ℤ map_sum c whole) taps_is small) (subst (λ n. map_sum c whole ≤ℤ pos 128 *ℤ pos n) taps_is big) divides.0 divides.1)))
+  where
+    and_none : (x : ℤ) → x ≡ x +ℤ pos 0
+    and_none x = grind integers
+    mean_as : (first : ℕ) (xs ys : List ℤ) → Each {0} (Mean low high area) first xs ys → Each {0} (λ _ sum made. Mean low high area 0 sum made) first xs ys
+    mean_as first [] [] each = record { lower = tt }
+    mean_as first [] (y ∷ ys) each = absurd each.lower
+    mean_as first (x ∷ xs) [] each = absurd each.lower
+    mean_as first (x ∷ xs) (y ∷ ys) (is , each) = (is , mean_as (suc first) xs ys each)
+
+-- ---- What the loops read
+
+abbrev nil_of : (A : Type 0) → List A
+nil_of A = []
+
+pub taken_part : {A : Type 0} (items : List A) (first last : ℕ) (got : Option (RefValue (List A))) (default result : RefValue (List A))
+    → Gets (IsRange items first last) (λ part. part.now ≡ between items first last) got → last ≤ length items → default.now ≡ []
+    → result ≡ elim got [ some value ↦ value | none ↦ default ] → result.now ≡ drop first (take last items)
+taken_part items first last (some part) default result (_ , is) inside empty_ chosen = ap (λ r. r.now) chosen ∙ is
+taken_part items first last none default result gone inside empty_ chosen =
+    ap (λ r. r.now) chosen ∙ empty_ ∙ sym (nothing (take last items) first (length-take last items) past)
+  where
+    past : last < first
+    past = elim either [ inl fits ↦ absurd (gone (fits , inside)) | inr over ↦ over ]
+      where
+        either : (first ≤ last) ⊎ (last < first)
+        either = omega
+    nothing : {A : Type 0} (part : List A) (first : ℕ) → length part ≡ min last (length items) → last < first → drop first part ≡ []
+    nothing [] first long past = none_from first
+      where
+        none_from : {A : Type 0} (n : ℕ) → drop n (nil_of A) ≡ []
+        none_from zero = refl
+        none_from (suc n) = refl
+    nothing (x ∷ part) first long past = drop_of_length-le (x ∷ part) (omega (long, past))
+
+pub pair_over {ℓ} : (before after : Zipping (Lending ℤ) (List ℤ)) → length before.left.rest.old ≡ length before.right
+    → Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef) before none after → (before.left.rest.old ≡ []) × (before.left.rest.new ≡ [])
+pair_over before after long (inl (left , _)) = (left.lower.0.0 , left.lower.1.0)
+pair_over before after long (inr (x , left , right)) = absurd (no_more (left.lower.0) (right.lower.0) long)
+  where
+    no_more : {a : ℤ} {olds later rights : List ℤ} → olds ≡ a ∷ later → rights ≡ [] → length olds ≡ length rights → ⊥
+    no_more olds rights long = grind only (olds, rights, long)
+
+-- An OR is 0 only if both sides are.
+or_none : (fuel a b : ℕ) → a ≤ fuel → bit_or a b ≡ 0 → a ≡ 0
+or_none zero a b small gone = omega small
+or_none (suc fuel) a b small gone =
+    let split : bit_or (a / 2) (b / 2) * 2 + max (a % 2) (b % 2) ≡ 0 = sym (bit_or_step a b) ∙ gone in
+    let half : a / 2 ≡ 0 = or_none fuel (a / 2) (b / 2) (omega small) (omega split) in
+    omega (half, split)
+
+pub no_or : (a b c d : ℕ) → bit_or (bit_or (bit_or a b) c) d ≡ 0 → a + b + c + d ≡ 0
+no_or a b c d gone =
+    let abc : bit_or (bit_or a b) c ≡ 0 = or_none _ _ d (le_refl _) gone in
+    let d_ : d ≡ 0 = or_none d d _ (le_refl _) (bit_or_comm d (bit_or (bit_or a b) c) ∙ gone) in
+    let ab : bit_or a b ≡ 0 = or_none _ _ c (le_refl _) abc in
+    let c_ : c ≡ 0 = or_none c c _ (le_refl _) (bit_or_comm c (bit_or a b) ∙ abc) in
+    let a_ : a ≡ 0 = or_none a a b (le_refl _) ab in
+    let b_ : b ≡ 0 = or_none b b a (le_refl _) (bit_or_comm b a ∙ ab) in
+    omega (a_, b_, c_, d_)
+  where
+    le_refl : (n : ℕ) → n ≤ n
+    le_refl n = omega
+
+pub on_two : {First Second : Type 0} (Is : ℕ → ℤ → Type 0) (first : ℕ) (outputs : List ℤ) → (First → Second → Every {0} Is first outputs) → Every {0} (λ i made. First → Second → Is i made) first outputs
+on_two Is first [] all = record { lower = tt }
+on_two Is first (x ∷ outputs) all = ((λ one two. (all one two).0) , on_two Is (suc first) outputs (λ one two. (all one two).1))
+
+pub averaged_one : (low high area : ℤ) (sums news left sums_left left_new later sums_later later_new : List ℤ) (old sum new : ℤ)
+    → left ≡ old ∷ later → sums_left ≡ sum ∷ sums_later → left_new ≡ new ∷ later_new → Mean low high area 0 sum new
+    → Averaged low high area sums news left sums_left left_new → Averaged low high area sums news later sums_later later_new
+averaged_one low high area sums news left sums_left left_new later sums_later later_new old sum new left_is sums_is new_is made (long , so_far) =
+    (grind only (long, left_is, sums_is)
+        , λ rest. so_far (subst (λ l. Each {0} (Mean low high area) 0 l left_new) (sym sums_is)
+            (subst (Each {0} (Mean low high area) 0 (sum ∷ sums_later)) (sym new_is) (made , mean_steps low high area 0 1 sums_later later_new rest))))
+
+pub averaged_all : (low high area : ℤ) (sums news left sums_left left_new : List ℤ) → left ≡ [] → left_new ≡ []
+    → Averaged low high area sums news left sums_left left_new → Each {0} (Mean low high area) 0 sums news
+averaged_all low high area sums news left sums_left left_new gone new_gone (long , so_far) = so_far (empty sums_left (sym long ∙ ap length gone))
+  where
+    empty : (sums_left : List ℤ) → length sums_left ≡ 0 → Each {0} (Mean low high area) 0 sums_left left_new
+    empty [] none_ = subst (Each {0} (Mean low high area) 0 []) (sym new_gone) (record { lower = tt })
+    empty (x ∷ sums_left) none_ = absurd (grind only (none_))
+
+pub wide_fits : (sums : List ℤ) → Items (Fits i32) sums → (c : ℕ) → (negsuc 2147483647 ≤ℤ get_or sums c (pos 0)) × (get_or sums c (pos 0) ≤ℤ pos 2147483647)
+wide_fits [] fit c = (grind integers , grind integers)
+wide_fits (x ∷ sums) fit zero = let it = fit 0 x refl in (grind (integers, it) , grind (integers, it))
+wide_fits (x ∷ sums) fit (suc c) = wide_fits sums (λ i item at. fit (suc i) item at) c
+
+-- A clipped window is no larger than the kernel.
+pub few_taps : (a b c d height width most : ℕ) → b ≤ a + height → d ≤ c + width → height * width ≤ most → (b - a) * (d - c) ≤ most
+few_taps a b c d height width most tall wide few = le_trans (mul_le (b - a) height (d - c) width omega omega) few
+  where
+    le_trans : {x y z : ℕ} → x ≤ y → y ≤ z → x ≤ z
+    le_trans one two = omega
+    mul_le : (x y u v : ℕ) → x ≤ y → u ≤ v → x * u ≤ y * v
+    mul_le x y u v one two = le_trans (left x u v two) (right x y v one)
+      where
+        left : (x u v : ℕ) → u ≤ v → x * u ≤ x * v
+        left zero u v two = omega
+        left (suc x) u v two = let more = left x u v two in omega
+        right : (x y v : ℕ) → x ≤ y → x * v ≤ y * v
+        right zero y v one = omega
+        right (suc x) zero v one = absurd (omega one)
+        right (suc x) (suc y) v one = let more = right x y v (omega one) in omega
+
+pub columns_long : (f : List (List ℤ) → List (List ℤ)) (rows : List (List (List ℤ))) → length (map f rows) ≡ length rows
+columns_long f [] = refl
+columns_long f (row ∷ rows) = ap suc (columns_long f rows)
+
+pub as_long : (Is : ℕ → ℤ → ℤ → Type 0) (first : ℕ) (xs ys : List ℤ) → Each {0} Is first xs ys → length ys ≡ length xs
+as_long Is first [] [] each = refl
+as_long Is first [] (y ∷ ys) each = absurd each.lower
+as_long Is first (x ∷ xs) [] each = absurd each.lower
+as_long Is first (x ∷ xs) (y ∷ ys) (_ , each) = ap suc (as_long Is (suc first) xs ys each)
+
+pub kept_whole : (product result total size : ℕ) → result ≡ product % size → product ≡ total → total < size → result ≡ total
+kept_whole product result total size is same small = is ∙ ap (λ n. n % size) same ∙ mod_small total size small
+  where
+    mod_small : (n size : ℕ) → n < size → n % size ≡ n
+    mod_small n size small = grind only (small)
