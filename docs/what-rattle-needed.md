@@ -97,6 +97,8 @@ The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_ro
 
 The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
 
+The patch of `int8/layernorm.rs` puts the output first in two zips, and adds up the mean and the variance with `for` loops in place of `map` and `sum`.
+
 In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If a closure that holds a `&mut` is never called, the proof isn't told that what it borrows stays as it was.
 
 The packed tree reads its tag from a function, `leaf_tag()`, that returns the same number as the constant `LEAF_TAG`, since a trait's constant can't have a contract.

@@ -6,7 +6,7 @@
  //! Int8 layer normalization, ported from tinymind (C++) `cpp/qlayernorm.hpp`.
  //! Re-exported from [`int8`](super).
  
-@@ -7,7 +8,12 @@
+@@ -7,7 +8,13 @@
  
  /// `1 / sqrt(x)` in Q1.30 (C++ `qInvSqrtQ30`): `2^44 / floor(sqrt(x * 2^28))`,
  /// truncated, saturating to `0x7FFF_FFFF`; 0 gives `0x7FFF_FFFF` too.
@@ -15,8 +15,77 @@
 +pub fn inv_sqrt_q30(x: u32) -> u32
 +    ensures of_zero { x ≡ 0 → result ≡ 2147483647 }
 +    ensures of_root { (root : ℕ) → specs.IsRoot (x * 2 ^ 28) (pos root) → ¬ (x ≡ 0) → result ≡ min 2147483647 (2 ^ 44 / root) }
++    ensures most { result ≤ 2147483647 }
 +    ensures not_low { result < 2147483647 → 2 ^ 60 < (result + 1) * (result + 1) * x }
 +{
      if x == 0 {
          return 0x7FFF_FFFF;
      }
+@@ -64,39 +71,53 @@
+ 
+ impl<const ROWS: usize, const FEATURES: usize> QLayerNorm1D<'_, ROWS, FEATURES> {
+     /// Normalize every row of `input` into `output`.
+-    pub fn forward(&self, input: &[[i8; FEATURES]; ROWS], output: &mut [[i8; FEATURES]; ROWS]) {
+-        for (row_in, row_out) in input.iter().zip(output.iter_mut()) {
++    pub fn forward(&self, input: &[[i8; FEATURES]; ROWS], output: &mut [[i8; FEATURES]; ROWS])
++        ensures {
++            0 < FEATURES → FEATURES ≤ 2147483647
++                → specs.Each (λ _ row made. specs.LayerNormed self.now.gamma.now self.now.beta.now self.now.epsilon_q self.now.output_multiplier self.now.output_shift
++                    self.now.output_zero_point self.now.qmin self.now.qmax row made)
++                    0 input.now output.new
++        }
++    {
++        for (row_out, row_in) in output.iter_mut().zip(input.iter()) {
+             self.row(row_in, row_out);
+         }
+     }
+ 
+-    fn row(&self, row_in: &[i8; FEATURES], row_out: &mut [i8; FEATURES]) {
++    fn row(&self, row_in: &[i8; FEATURES], row_out: &mut [i8; FEATURES])
++        ensures {
++            0 < FEATURES → FEATURES ≤ 2147483647
++                → specs.LayerNormed self.now.gamma.now self.now.beta.now self.now.epsilon_q self.now.output_multiplier self.now.output_shift
++                    self.now.output_zero_point self.now.qmin self.now.qmax row_in.now row_out.new
++        }
++    {
+         // FEATURES is a const > 0 in every useful shape; 0 gives an empty row.
+         let n = FEATURES as i64;
+         let Some(half) = n.checked_div(2) else {
+             return;
+         };
+-        let sum: i64 = row_in.iter().map(|&x| i64::from(x)).sum();
++        let mut sum = 0i64;
++        for &x in row_in {
++            sum += i64::from(x);
++        }
+         let bias = if sum >= 0 { half } else { -half };
+         // |sum| < 2^7 * FEATURES, so the mean is an int8-range value.
+         let mean = (sum + bias).checked_div(n).unwrap_or(0) as i32;
+ 
+-        let ssum: i64 = row_in
+-            .iter()
+-            .map(|&x| {
+-                let dev = i64::from(i32::from(x) - mean);
+-                dev * dev
+-            })
+-            .sum();
++        let mut ssum = 0i64;
++        for &x in row_in {
++            let dev = i64::from(i32::from(x) - mean);
++            ssum += dev * dev;
++        }
+         let var = (ssum + half).checked_div(n).unwrap_or(0).min(0x7FFF_FFFF);
+         let denom = (var + i64::from(self.epsilon_q)).clamp(0, i64::from(u32::MAX)) as u32;
+         let inv_stddev = i64::from(inv_sqrt_q30(denom));
+ 
+         let (lo, hi) = (i32::from(self.qmin), i32::from(self.qmax));
+         let zp = i32::from(self.output_zero_point);
+-        for (((&x, out), &gamma), &beta) in row_in
+-            .iter()
+-            .zip(row_out.iter_mut())
++        for (((out, &x), &gamma), &beta) in row_out
++            .iter_mut()
++            .zip(row_in.iter())
+             .zip(self.gamma)
+             .zip(self.beta)
+         {

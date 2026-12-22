@@ -513,3 +513,40 @@ padded nothing rows top left row column = ahead nothing (ahead [] rows top row) 
 -- An output's sum in a 16x8 layer, which is kept in 64 bits.
 abbrev pub total_64 : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → ℤ
 total_64 zero_point inputs biases output weights = wrapped 64 (bias_at biases output +ℤ dot zero_point inputs weights)
+
+-- ---- Layer norm
+
+abbrev pub sum_of : (items : List ℤ) → ℤ
+sum_of [] = pos 0
+sum_of (x ∷ items) = x +ℤ sum_of items
+
+-- A row's mean, rounded to the nearest, ties away from zero.
+abbrev pub mean_of : (items : List ℤ) → ℤ
+mean_of items = symmetric (length items / 2) (length items) (sum_of items)
+
+-- The sum of the squares of what the items differ from the mean by.
+abbrev pub spread : (mean : ℤ) (items : List ℤ) → ℤ
+spread mean [] = pos 0
+spread mean (x ∷ items) = (x -ℤ mean) *ℤ (x -ℤ mean) +ℤ spread mean items
+
+-- A row's variance about its rounded mean, rounded, and at most 2^31 - 1.
+abbrev pub variance : (items : List ℤ) → ℕ
+variance items = min 2147483647 ((positive_part (spread (mean_of items) items) + length items / 2) / length items)
+
+-- `inverse` is 2^30 divided by the square root of `x`, as `inv_sqrt_q30` rounds it.
+abbrev pub InverseRoot : (x inverse : ℕ) → Type 0
+InverseRoot x inverse =
+    (x ≡ 0 → inverse ≡ 2147483647)
+        × ((root : ℕ) → IsRoot (x * 2 ^ 28) (pos root) → ¬ (x ≡ 0) → inverse ≡ min 2147483647 (2 ^ 44 / root))
+
+-- One item, less the mean, divided by the deviation, scaled by `gamma`, rescaled, and moved by `beta`.
+abbrev pub layer_normed : (mean inverse gamma beta multiplier shift zero_point low high x : ℤ) → ℤ
+layer_normed mean inverse gamma beta multiplier shift zero_point low high x =
+    let scaled = saturated 32 (floor_div ((x -ℤ mean) *ℤ inverse) 65536 *ℤ gamma) in
+    clipped low high (wrapped 32 (wrapped 32 (rescaled multiplier shift scaled +ℤ beta) +ℤ zero_point))
+
+abbrev pub LayerNormed : (gammas betas : List ℤ) (epsilon multiplier shift zero_point low high : ℤ) (items made : List ℤ) → Type 0
+LayerNormed gammas betas epsilon multiplier shift zero_point low high items made =
+    (inverse : ℕ) × InverseRoot (positive_part (pos (variance items) +ℤ epsilon)) inverse
+        × Each (λ at x out. (gamma beta : ℤ) → At gammas at gamma → At betas at beta
+            → out ≡ layer_normed (mean_of items) (pos inverse) gamma beta multiplier shift zero_point low high x) 0 items made

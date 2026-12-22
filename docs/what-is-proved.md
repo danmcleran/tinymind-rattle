@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -463,7 +463,22 @@ The second clause is the formula, with an exact root rounded down. The third say
 
 The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lemmas in `proofs/InverseRoots.antt`: that a number has one root, rounded down, and the bound. Two breaks were refused, a dividend that is half as large and a root of half as much.
 
-This is one step of layer norm. The layer itself has no contract yet.
+[Layer norm](#layer-norm) rests on it.
+
+## Layer norm
+
+`QLayerNorm1D::forward` normalizes each row of its input. For every number of rows, and rows of 1 to 2³¹ − 1 items, each row of the output is proved to be what these steps give:
+
+1. The mean of the row, rounded to the nearest, with ties away from zero.
+2. The variance about that rounded mean, rounded too. The code also limits it to 2³¹ − 1, and so does the contract.
+3. The inverse square root of the variance plus `epsilon_q`, by the contract [above](#the-inverse-square-root). A sum below zero counts as zero.
+4. For each item: its difference from the mean times that inverse, without the lowest 16 bits, times the item's `gamma`, limited to 32 bits, [rescaled](#the-int8-rescaling), plus the item's `beta` and the zero point, clamped to the layer's range.
+
+The code converts to `i32` twice on the way, for the mean and for the product without its 16 bits. The proof shows that neither conversion loses anything. The two additions at the end can wrap, and the contract says so.
+
+What it doesn't say is how close this comes to a layer norm in real numbers.
+
+Ten breaks were refused, among them a sum that starts at one, a variance that isn't rounded or is taken about zero, a bit more kept, a limit that is one too high, a `beta` left out, and a row of zeros in place of the input's.
 
 ## Small int8 steps
 
@@ -673,5 +688,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm.
+- **More contracts.** The other int8 layers, such as convolution and padded pooling.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

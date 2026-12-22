@@ -1,0 +1,108 @@
+-- The arithmetic of a layer norm's row, for int8/layernorm.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, min, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, ltb_ℤ, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.crate.proofs.Dots use AllFit, Fits
+from Rattle.tinymind.specs use mean_of, spread, sum_of, symmetric, variance
+from RattleLanguage.Syntax use i8, i32
+from native.List use length
+from native.Nat use div-lt_iff_lt-mul, mul-le-mul
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The items of a row add up to at most 128 for each of them, on either side of zero.
+pub sum_small : (items : List ℤ) → AllFit items
+    → (negative (128 * length items) ≤ℤ sum_of items) × (sum_of items ≤ℤ pos (128 * length items))
+sum_small [] fits = grind integers
+sum_small (x ∷ items) fits =
+    let first : Fits i8 x = fits 0 x refl in
+    let rest = sum_small items (λ i. fits (suc i)) in
+    grind (integers, first, rest)
+
+-- Adding half of the divisor on the side of the sum, and dividing toward zero, rounds to the nearest.
+pub rounded_up : (count m : ℕ) → (pos m +ℤ pos (count / 2)) /ℤ pos count ≡ symmetric (count / 2) count (pos m)
+rounded_up count m = refl
+
+pub rounded_down : (count m : ℕ) → (negsuc m +ℤ neg_ℤ (pos (count / 2))) /ℤ pos count ≡ symmetric (count / 2) count (negsuc m)
+rounded_down count m =
+    let moved : negsuc m +ℤ neg_ℤ (pos (count / 2)) ≡ negsuc (m + count / 2) = grind integers in
+    ap (λ it. it /ℤ pos count) moved ∙ ap (λ it. negative (it / count)) omega
+
+-- A mean of bytes is a byte, but for a mean of 128.
+pub quotient_small : (count m : ℕ) → 0 < count → m ≤ 128 * count → (m + count / 2) / count < 129
+quotient_small count m some_ small = (div-lt_iff_lt-mul {k = count} {x = m + count / 2} {y = 129} some_).1 omega
+
+pub mean_small : (count : ℕ) (sum : ℤ) → 0 < count → negative (128 * count) ≤ℤ sum → sum ≤ℤ pos (128 * count)
+    → (negsuc 127 ≤ℤ symmetric (count / 2) count sum) × (symmetric (count / 2) count sum ≤ℤ pos 128)
+mean_small count (pos m) some_ low high =
+    let small = quotient_small count m some_ (grind (integers, high)) in grind (integers, small)
+mean_small count (negsuc m) some_ low high =
+    let small = quotient_small count (suc m) some_ (grind (integers, low)) in grind (integers, small)
+
+-- One square more.
+pub square_positive : (x mean : ℤ) → pos 0 ≤ℤ (x -ℤ mean) *ℤ (x -ℤ mean)
+square_positive x mean = by_sign (x -ℤ mean)
+  where
+    by_sign : (d : ℤ) → pos 0 ≤ℤ d *ℤ d
+    by_sign (pos m) = grind integers
+    by_sign (negsuc m) = grind integers
+
+pub added_on : (sum x rest whole : ℤ) → sum +ℤ (x +ℤ rest) ≡ whole → (sum +ℤ x) +ℤ rest ≡ whole
+added_on sum x rest whole is = grind (integers, is)
+
+pub nothing_more : (sum whole : ℤ) → sum +ℤ pos 0 ≡ whole → sum ≡ whole
+nothing_more sum whole is = grind (integers, is)
+
+-- The mean, from what each step of its computation gives.
+pub mean_found : (items : List ℤ) (n half sum bias quotient_ mean : ℤ) → 0 < length items → AllFit items
+    → n ≡ pos (length items) → half ≡ pos (length items / 2) → sum ≡ sum_of items
+    → ((pos 0 ≤ℤ sum) × (bias ≡ half)) ⊎ ((sum <ℤ pos 0) × (bias ≡ neg_ℤ half)) → quotient_ ≡ (sum +ℤ bias) /ℤ n
+    → (negsuc 127 ≤ℤ quotient_ → quotient_ ≤ℤ pos 128 → mean ≡ quotient_)
+    → (mean ≡ mean_of items) × (negsuc 127 ≤ℤ mean) × (mean ≤ℤ pos 128)
+mean_found items n half sum bias quotient_ mean some_ fits n_is half_is sum_is bias_is quotient_is kept =
+    let bounds = sum_small items fits in
+    let small = mean_small (length items) (sum_of items) some_ bounds.0 bounds.1 in
+    let exact : quotient_ ≡ mean_of items =
+            quotient_is ∙ ap (λ it. (sum +ℤ bias) /ℤ it) n_is ∙ by_sign sum bias (subst (λ it. ((pos 0 ≤ℤ sum) × (bias ≡ it)) ⊎ ((sum <ℤ pos 0) × (bias ≡ neg_ℤ it))) half_is bias_is)
+                ∙ ap (symmetric (length items / 2) (length items)) sum_is in
+    let mean_is : mean ≡ mean_of items =
+            kept (subst (λ it. negsuc 127 ≤ℤ it) (sym exact) small.0) (subst (λ it. it ≤ℤ pos 128) (sym exact) small.1) ∙ exact in
+    (mean_is , subst (λ it. negsuc 127 ≤ℤ it) (sym mean_is) small.0 , subst (λ it. it ≤ℤ pos 128) (sym mean_is) small.1)
+  where
+    by_sign : (s b : ℤ) → ((pos 0 ≤ℤ s) × (b ≡ pos (length items / 2))) ⊎ ((s <ℤ pos 0) × (b ≡ neg_ℤ (pos (length items / 2))))
+        → (s +ℤ b) /ℤ pos (length items) ≡ symmetric (length items / 2) (length items) s
+    by_sign (pos m) b (inl (_ , is)) = ap (λ it. (pos m +ℤ it) /ℤ pos (length items)) is ∙ rounded_up (length items) m
+    by_sign (pos m) b (inr (less , _)) = absurd (grind (integers, less))
+    by_sign (negsuc m) b (inl (more , _)) = absurd (grind (integers, more))
+    by_sign (negsuc m) b (inr (_ , is)) = ap (λ it. (negsuc m +ℤ it) /ℤ pos (length items)) is ∙ rounded_down (length items) m
+
+-- The variance likewise, with the limit that the code puts on it.
+pub variance_found : (items : List ℤ) (n half sum quotient_ limited : ℤ) → n ≡ pos (length items) → half ≡ pos (length items / 2)
+    → pos 0 ≤ℤ sum → sum ≡ spread (mean_of items) items → quotient_ ≡ (sum +ℤ half) /ℤ n
+    → limited ≡ cond (ltb_ℤ (pos 2147483647) quotient_) (pos 2147483647) quotient_ → limited ≡ pos (variance items)
+variance_found items n half (negsuc m) quotient_ limited n_is half_is some_ sum_is quotient_is limited_is = absurd (grind (integers, some_))
+variance_found items n half (pos m) quotient_ limited n_is half_is some_ sum_is quotient_is limited_is =
+    let exact : quotient_ ≡ pos ((m + length items / 2) / length items) =
+            quotient_is ∙ ap (λ it. (pos m +ℤ it) /ℤ n) half_is ∙ ap (λ it. pos (m + length items / 2) /ℤ it) n_is in
+    let whole : (m + length items / 2) / length items ≡ (positive_part (spread (mean_of items) items) + length items / 2) / length items =
+            ap (λ it. (positive_part it + length items / 2) / length items) sum_is in
+    limited_is ∙ ap (λ it. cond (ltb_ℤ (pos 2147483647) it) (pos 2147483647) it) exact ∙ least_is ((m + length items / 2) / length items)
+        ∙ ap (λ it. pos (min 2147483647 it)) whole
+  where
+    least_is : (v : ℕ) → cond (ltb_ℤ (pos 2147483647) (pos v)) (pos 2147483647) (pos v) ≡ pos (min 2147483647 v)
+    least_is v = grind integers
+
+-- A difference of bytes times an inverse root loses nothing in 32 bits once it is shifted.
+pub normalized_fits : (difference inverse : ℤ) → negsuc 255 ≤ℤ difference → difference ≤ℤ pos 256 → pos 0 ≤ℤ inverse → inverse ≤ℤ pos 2147483647
+    → Fits i32 (floor_div (difference *ℤ inverse) 65536)
+normalized_fits difference (negsuc m) low high some_ most = absurd (grind (integers, some_))
+normalized_fits (pos d) (pos m) low high some_ most =
+    let first : d ≤ 256 = grind (integers, high) in
+    let second : m ≤ 2147483647 = grind (integers, most) in
+    let small : d * m ≤ 256 * 2147483647 = mul-le-mul first second in grind (integers, small)
+normalized_fits (negsuc d) (pos m) low high some_ most =
+    let first : suc d ≤ 256 = grind (integers, low) in
+    let second : m ≤ 2147483647 = grind (integers, most) in
+    let small : suc d * m ≤ 256 * 2147483647 = mul-le-mul first second in grind (integers, small)

@@ -177,6 +177,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The int16 dense layers are proved.** `int16x8::QDense` and `QDensePerChannel`, of any
   size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32
   bits never overflows.
+- **Layer norm is proved.** `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives
+  the rounded mean and variance, the inverse square root, and each item scaled, shifted
+  and clamped by them.
 - **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D` without padding, and
   `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.
@@ -197,7 +200,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   algorithm defines, for every seed and number of draws, until its `usize` count
   of them is full.
 - **Steps of other int8 layers are proved**, though not yet the layers:
-  `inv_sqrt_q30` of layer norm, `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
+  `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
   `apply_lut`, and the windows of padded pooling. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
