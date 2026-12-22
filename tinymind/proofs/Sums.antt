@@ -6,10 +6,12 @@ from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleLanguage.Operators use wrap
 from RattleLanguage.Syntax use i8
-from Rattle.tinymind.specs use paired
+from Rattle.tinymind.specs use Filled, Fills, broadcast, paired
+from Rattle.core.specs.Traits.Iterator use Cycling, Drains, Steps
+from std.Option use Option, none, some
 from native.List use drop, get_elem?, get_or, length, length-drop, take, take-append-drop
 from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
-from native.Nat use mul-le-mul
+from native.Nat use mod-add-mod, mod-eq_of_lt, mod_self
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.crate.proofs.Copies use point
 from Rattle.tinymind.specs use Every, add_input
@@ -69,3 +71,109 @@ pub ranged_rest : (items rest : List ℤ) (item : ℤ) → items ≡ item ∷ re
 ranged_rest items rest item is all index inside =
     subst (λ it. Ranged it) is all (suc index) (grind only (inside))
 
+-- An iterator lends the slots `slots` with the inputs `xs` and `ys`, one of each at a time. If each slot that it
+-- lends is filled with `f` of its inputs, the slots end as `f` of the two lists.
+pub drained {ℓ} : {S : Type 0} (steps : Steps {ℓ} S (MutValue ℤ × ℤ × ℤ)) (f : ℤ → ℤ → ℤ)
+    (slots : S → MutValue (List ℤ)) (xs ys : S → List ℤ)
+    → ((before : S) (item : MutValue ℤ × ℤ × ℤ) (after : S) → steps before (some item) after
+        → ((slots before).old ≡ item.0.old ∷ (slots after).old) × ((slots before).new ≡ item.0.new ∷ (slots after).new)
+          × (xs before ≡ item.1 ∷ xs after) × (ys before ≡ item.2 ∷ ys after))
+    → ((before after : S) → steps before none after → Made f (slots before) (xs before) (ys before))
+    → (items : List (MutValue ℤ × ℤ × ℤ)) (source : S) → Drains steps source items → Filled f items
+    → Made f (slots source) (xs source) (ys source)
+drained steps f slots xs ys one last [] source (after , ends) _ = last source after ends
+drained steps f slots xs ys one last (item ∷ items) source (next , step , drains) (is , are) =
+    let (old_is , new_is , x_is , y_is) = one source item next step in
+    made_one f (slots source) (slots next) (xs source) (xs next) (ys source) (ys next) item.0.old item.0.new item.1 item.2
+        x_is y_is old_is new_is is (drained steps f slots xs ys one last items next drains are)
+
+-- The same, with what the types already say left out.
+pub used_up {ℓ} : {S : Type 0} {steps : Steps {ℓ} S (MutValue ℤ × ℤ × ℤ)} {f : ℤ → ℤ → ℤ} {items : List (MutValue ℤ × ℤ × ℤ)} {source : S}
+    → Drains steps source items → Filled f items → (slots : S → MutValue (List ℤ)) (xs ys : S → List ℤ)
+    → ((before : S) (item : MutValue ℤ × ℤ × ℤ) (after : S) → steps before (some item) after
+        → ((slots before).old ≡ item.0.old ∷ (slots after).old) × ((slots before).new ≡ item.0.new ∷ (slots after).new)
+          × (xs before ≡ item.1 ∷ xs after) × (ys before ≡ item.2 ∷ ys after))
+    → ((before after : S) → steps before none after → Made f (slots before) (xs before) (ys before))
+    → Made f (slots source) (xs source) (ys source)
+used_up {S} {steps} {f} {items} {source} drains filled slots xs ys one last = drained steps f slots xs ys one last items source drains filled
+
+pub known_result {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (before after : S) {found made : Option A}
+    → steps before found after → found ≡ made → steps before made after
+known_result steps before after gives is = subst (λ it. steps before it after) is gives
+
+-- One more slot is filled, before the others.
+pub fill_one {ℓ} : {S : Type 0} (steps : Steps {ℓ} S (MutValue ℤ × ℤ × ℤ)) (f : ℤ → ℤ → ℤ) (before after : S)
+    (item : MutValue ℤ × ℤ × ℤ) {found : Option (MutValue ℤ × ℤ × ℤ)} → steps before found after → found ≡ some item
+    → item.0.new ≡ f item.1 item.2 → Fills steps f after → Fills steps f before
+fill_one steps f before after item gives is filled (items , drains , rest) =
+    (item ∷ items , (after , known_result steps before after gives is , drains) , (filled , rest))
+
+pub fill_none {ℓ} : {S : Type 0} (steps : Steps {ℓ} S (MutValue ℤ × ℤ × ℤ)) (f : ℤ → ℤ → ℤ) (before after : S)
+    {found : Option (MutValue ℤ × ℤ × ℤ)} → steps before found after → found ≡ none → Fills steps f before
+fill_none steps f before after gives is = ([] , (after , known_result steps before after gives is) , tt)
+
+-- ---- One input starts over when it ends
+
+-- What is left of `whole` starts at the item number `at`, counted on through the repeats.
+abbrev pub Stands : (whole : List ℤ) (at : ℕ) (rest : List ℤ) → Type 0
+Stands whole at rest = (j : ℕ) × (rest ≡ drop j whole) × (j ≤ length whole) × (j % length whole ≡ at % length whole)
+
+-- An item came, from the rest or from a new start.
+abbrev pub Came : (whole before : List ℤ) (y : ℤ) (after : List ℤ) → Type 0
+Came whole before y after = (before ≡ y ∷ after) ⊎ ((before ≡ []) × (whole ≡ y ∷ after))
+
+drop_one : (items : List ℤ) (j : ℕ) (y : ℤ) (rest : List ℤ) → drop j items ≡ y ∷ rest
+    → (j < length items) × (get_or items j (pos 0) ≡ y) × (drop (j + 1) items ≡ rest)
+drop_one [] zero y rest is = absurd (grind only (is))
+drop_one [] (suc j) y rest is = absurd (grind only (is))
+drop_one (x ∷ items) zero y rest is = (grind only , grind only (is) , grind only (is))
+drop_one (x ∷ items) (suc j) y rest is =
+    let (inside , here , next) = drop_one items j y rest is in
+    let count : suc j + 1 ≡ suc (j + 1) = omega in
+    (grind only (inside) , here , ap (λ it. drop it (x ∷ items)) count ∙ next)
+
+drop_none : (items : List ℤ) (j : ℕ) → drop j items ≡ [] → length items ≤ j
+drop_none [] j _ = grind only
+drop_none (x ∷ items) zero is = absurd (grind only (is))
+drop_none (x ∷ items) (suc j) is = let shorter = drop_none items j is in grind only (shorter)
+
+next_mod : (a b n : ℕ) → 0 < n → a % n ≡ b % n → (a + 1) % n ≡ (b + 1) % n
+next_mod a b n some_n same = sym (mod-add-mod a n 1) ∙ ap (λ it. (it + 1) % n) same ∙ mod-add-mod b n 1
+
+pub stands_on : (whole before after : List ℤ) (y : ℤ) (at : ℕ) → 0 < length whole → Stands whole at before → Came whole before y after
+    → (y ≡ get_or whole (at % length whole) (pos 0)) × Stands whole (at + 1) after
+stands_on whole before after y at filled (j , rest_is , inside , same) (inl more) =
+    let (below , here , next) = drop_one whole j y after (sym rest_is ∙ more) in
+    let where_ : j ≡ at % length whole = sym (mod-eq_of_lt below) ∙ same in
+    (sym here ∙ ap (λ it. get_or whole it (pos 0)) where_
+        , (j + 1 , sym next , grind only (below) , next_mod j at (length whole) filled same))
+stands_on whole before after y at filled (j , rest_is , inside , same) (inr (ended , again)) =
+    let past = drop_none whole j (sym rest_is ∙ ended) in
+    let j_is : j ≡ length whole = grind only (past, inside) in
+    let start : at % length whole ≡ 0 = sym same ∙ ap (λ it. it % length whole) j_is ∙ mod_self (length whole) in
+    let zero_mod : 0 % length whole ≡ at % length whole = mod-eq_of_lt filled ∙ sym start in
+    let (below , here , next) = drop_one whole 0 y after again in
+    (sym here ∙ ap (λ it. get_or whole it (pos 0)) (sym start)
+        , (1 , sym next , grind only (filled) , next_mod 0 at (length whole) filled zero_mod))
+
+pub drained_over {ℓ} : {S : Type 0} (steps : Steps {ℓ} S (MutValue ℤ × ℤ × ℤ)) (f : ℤ → ℤ → ℤ)
+    (slots : S → MutValue (List ℤ)) (xs : S → List ℤ) (ys : S → Cycling (List ℤ)) (whole : List ℤ) → 0 < length whole
+    → ((before : S) (item : MutValue ℤ × ℤ × ℤ) (after : S) → steps before (some item) after → (ys before).whole ≡ whole
+        → ((slots before).old ≡ item.0.old ∷ (slots after).old) × ((slots before).new ≡ item.0.new ∷ (slots after).new)
+          × (xs before ≡ item.1 ∷ xs after) × ((ys after).whole ≡ whole) × Came whole (ys before).rest item.2 (ys after).rest)
+    → ((before after : S) → steps before none after → (ys before).whole ≡ whole → length (slots before).old ≡ length (xs before)
+        → (xs before ≡ []) × ((slots before).new ≡ []))
+    → (items : List (MutValue ℤ × ℤ × ℤ)) (source : S) (at : ℕ) → (ys source).whole ≡ whole → Stands whole at (ys source).rest
+    → Drains steps source items → Filled f items → length (slots source).old ≡ length (xs source)
+    → (slots source).new ≡ broadcast f whole (xs source) at
+drained_over steps f slots xs ys whole filled one last [] source at same stands (after , ends) _ long =
+    let (no_xs , no_slots) = last source after ends same long in
+    no_slots ∙ sym (ap (λ it. broadcast f whole it at) no_xs)
+drained_over steps f slots xs ys whole filled one last (item ∷ items) source at same stands (next , step , drains) (is , are) long =
+    let (old_is , new_is , x_is , same_next , came) = one source item next step same in
+    let (y_is , stands_next) = stands_on whole (ys source).rest (ys next).rest item.2 at filled stands came in
+    let made : (slots next).new ≡ broadcast f whole (xs next) (at + 1) =
+            drained_over steps f slots xs ys whole filled one last items next (at + 1) same_next stands_next drains are
+                (grind only (old_is, x_is, long)) in
+    new_is ∙ ap (◌∷ (slots next).new) (is ∙ ap (f item.1) y_is) ∙ ap (f item.1 (get_or whole (at % length whole) (pos 0)) ∷◌) made
+        ∙ sym (ap (λ it. broadcast f whole it at) x_is)

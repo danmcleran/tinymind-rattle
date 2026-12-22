@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [the int8 addition](#the-int8-addition), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -335,7 +335,7 @@ Its loops had to be written another way for this: see [What Rattle needed]({{ si
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
 
-## The int8 addition
+## Int8 addition, subtraction and multiplication
 
 `QAdd` adds two int8 tensors that have different scales. Each input is rescaled to a common scale, the two are added, and the sum is rescaled to the output's scale. From 256 elements up, the code first computes what every possible `i8` becomes, in two tables, and then only looks numbers up. Below that it computes each element directly.
 
@@ -352,6 +352,21 @@ The proof follows the tables from where they are filled to where they are read. 
 `QAdd::forward` checks nothing about lengths, so the contract asks for three tensors with equally many elements. The arrays' types ensure that for a caller.
 
 Six breaks were refused: a difference instead of a sum on the direct path, a second table filled from the first input's settings, tables filled with the wrong numbers, the two inputs swapped in the lookup, a scaling left out, and the other input's shift.
+
+### Subtraction, multiplication and broadcasting
+
+`QSub`, `QMul`, and the forms of `QAdd` that write over an input share two loops. Such a loop takes any iterator over an output slot and its two inputs. Its contract speaks of whatever iterator it gets: the iterator is used up, and each slot that it lent ends as the layer's function of the two inputs beside it. Each layer's result follows from what its own iterator lends.
+
+| Function | What it is proved to give for each element |
+|---|---|
+| `QSub::forward` and its two in-place forms | the rescaled difference, wrapped to 32 bits before the last rescaling |
+| `QMul::forward` and its two in-place forms | the product of the differences from the zero points, rescaled |
+| `QAdd`'s two in-place forms | what `QAdd::forward` gives |
+| `QAddBroadcast`, `QSubBroadcast`, `QMulBroadcast`, both forms | the same with `b[i % n]`, where `n` is the size of `b` |
+
+The in-place forms are proved to use the element that was there before the write. `QSubBroadcast` can subtract in either order, and the contract covers both. The broadcasting contracts ask that `b` isn't empty, which the layers check at compile time in tinymind-rs.
+
+Nine more breaks were refused, among them an input used twice, inputs swapped in an in-place form, the two tables swapped, a second table that is off by one, zero points or shifts of the two inputs mixed up, and a `QSubBroadcast` that ignores its order.
 
 ## Checksums and packed weights
 

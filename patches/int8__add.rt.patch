@@ -6,7 +6,7 @@
  
 +ghost { from native.List use get_or, length };
 +ghost { from std.List use List };
-+ghost { from RattleIntegers.Integer use modulo, ℤ };
++ghost { from RattleIntegers.Integer use modulo, ℤ, ◌+ℤ◌, ◌-ℤ◌ };
 +ghost { from Rattle.core.specs.Numbers.Int use wrapped };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
  use super::{FastRequantizer, Requantizer, multiply_by_quantized_multiplier, saturating_shl};
@@ -47,7 +47,107 @@
              table_a[usize::from(x as u8)].wrapping_add(table_b[usize::from(y as u8)])
          });
          match FastRequantizer::new(&self.output_requantizer) {
-@@ -230,7 +252,9 @@
+@@ -150,7 +172,17 @@
+     /// add.forward_in_place(&mut a, &b);
+     /// assert_eq!(a, sum);
+     /// ```
+-    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
++        ensures {
++            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
++                → T-Tensor.flat a.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.old) (T-Tensor.flat b.now)
++        }
++    {
+         let a = a.as_flat_mut();
+         let n = a.len();
+         self.add_elements(
+@@ -165,7 +197,17 @@
+     /// `b = a + b` element by element: [`forward`](Self::forward) with its
+     /// result written over the second input (see
+     /// [`forward_in_place`](Self::forward_in_place)).
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         let b = b.as_flat_mut();
+         let n = b.len();
+         self.add_elements(
+@@ -181,7 +223,16 @@
+     /// arithmetic of [`forward`](Self::forward), tables included. `forward`
+     /// keeps its own loop over three slices (its code on the boards is
+     /// tuned).
+-    fn add_elements<'o>(&self, n: usize, elements: impl Iterator<Item = (&'o mut i8, i8, i8)>) {
++    fn add_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, n: usize, elements: I)
++        ensures {
++            specs.Fills I-Iterator.next_gives
++                (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                elements
++        }
++    {
+         self.combine_elements(n, elements, i32::wrapping_add);
+     }
+ 
+@@ -190,12 +241,22 @@
+     /// (tabulated from 256 elements), `combine` applied to the two rescaled
+     /// values, the result requantized.
+     #[inline(always)]
+-    fn combine_elements<'o>(
++    fn combine_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>, F: Fn(i32, i32) -> i32>(
+         &self,
+         n: usize,
+-        elements: impl Iterator<Item = (&'o mut i8, i8, i8)>,
+-        combine: impl Fn(i32, i32) -> i32,
+-    ) {
++        elements: I,
++        combine: F,
++    )
++        ensures {
++            (f : ℤ → ℤ → ℤ) → ((x y made : ℤ) → F-Fn.post combine (x, y) made → made ≡ f x y)
++                → specs.Fills I-Iterator.next_gives
++                    (specs.combined f
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    elements
++        }
++    {
+         if n < TABLE_MIN_ELEMENTS {
+             for (o, x, y) in elements {
+                 *o = self
+@@ -211,8 +272,14 @@
+             *ta = self.scaled_a(x);
+             *tb = self.scaled_b(x);
+         }
+-        let sum =
+-            |x: i8, y: i8| combine(table_a[usize::from(x as u8)], table_b[usize::from(y as u8)]);
++        let sum = |x: i8, y: i8| -> i32
++            ensures {
++                F-Fn.post combine.now
++                    (get_or table_a.now (modulo x 256) (pos 0), get_or table_b.now (modulo y 256) (pos 0)) result
++            }
++        {
++            combine(table_a[usize::from(x as u8)], table_b[usize::from(y as u8)])
++        };
+         match FastRequantizer::new(&self.output_requantizer) {
+             Some(rq) => {
+                 for (o, x, y) in elements {
+@@ -230,7 +297,9 @@
      /// The first input less its zero point, shifted left and rescaled to the
      /// common scale.
      #[inline]
@@ -58,7 +158,7 @@
          let a_minus_zp = i32::from(a) - i32::from(self.input_a_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(a_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -241,7 +265,9 @@
+@@ -241,7 +310,9 @@
  
      /// The same for the second input.
      #[inline]
@@ -69,7 +169,231 @@
          let b_minus_zp = i32::from(b) - i32::from(self.input_b_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(b_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -626,14 +652,20 @@
+@@ -319,7 +390,18 @@
+ 
+ impl QAddBroadcast {
+     /// The same parameters as a [`QAdd`], whose arithmetic this layer runs.
+-    fn as_add(&self) -> QAdd {
++    fn as_add(&self) -> QAdd
++        ensures {
++            (result.input_a_zero_point ≡ self.now.input_a_zero_point)
++                × (result.input_b_zero_point ≡ self.now.input_b_zero_point)
++                × (result.left_shift ≡ self.now.left_shift)
++                × (result.input_a_multiplier ≡ self.now.input_a_multiplier)
++                × (result.input_a_shift ≡ self.now.input_a_shift)
++                × (result.input_b_multiplier ≡ self.now.input_b_multiplier)
++                × (result.input_b_shift ≡ self.now.input_b_shift)
++                × (result.output_requantizer ≡ self.now.output_requantizer)
++        }
++    {
+         QAdd {
+             input_a_zero_point: self.input_a_zero_point,
+             input_b_zero_point: self.input_b_zero_point,
+@@ -335,7 +417,17 @@
+     /// `out[i] = a[i] + b[i % NB]`. `out` has `a`'s type; `b`'s size must
+     /// divide `a`'s (a compile error otherwise). From 256 elements each
+     /// input's rescaling is tabulated first, as in [`QAdd::forward`].
+-    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
++    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        ensures {
++            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat out.new ≡ specs.broadcast
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.now) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -355,7 +447,17 @@
+     /// `a[i] = a[i] + b[i % NB]`: [`forward`](Self::forward) with its result
+     /// written over `a`, as a generated model runs an Add whose first input
+     /// dies there. Each element is read before it is written.
+-    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
++    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        ensures {
++            0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat a.new ≡ specs.broadcast
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.old) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -433,7 +535,18 @@
+     input_b_multiplier: i32,
+     input_b_shift: i32,
+     output_requantizer: Requantizer,
+-) -> QAdd {
++) -> QAdd
++    ensures {
++        (result.input_a_zero_point ≡ input_a_zero_point)
++            × (result.input_b_zero_point ≡ input_b_zero_point)
++            × (result.left_shift ≡ left_shift)
++            × (result.input_a_multiplier ≡ input_a_multiplier)
++            × (result.input_a_shift ≡ input_a_shift)
++            × (result.input_b_multiplier ≡ input_b_multiplier)
++            × (result.input_b_shift ≡ input_b_shift)
++            × (result.output_requantizer ≡ output_requantizer)
++    }
++{
+     QAdd {
+         input_a_zero_point,
+         input_b_zero_point,
+@@ -447,7 +560,18 @@
+ }
+ 
+ impl QSub {
+-    fn as_add(&self) -> QAdd {
++    fn as_add(&self) -> QAdd
++        ensures {
++            (result.input_a_zero_point ≡ self.now.input_a_zero_point)
++                × (result.input_b_zero_point ≡ self.now.input_b_zero_point)
++                × (result.left_shift ≡ self.now.left_shift)
++                × (result.input_a_multiplier ≡ self.now.input_a_multiplier)
++                × (result.input_a_shift ≡ self.now.input_a_shift)
++                × (result.input_b_multiplier ≡ self.now.input_b_multiplier)
++                × (result.input_b_shift ≡ self.now.input_b_shift)
++                × (result.output_requantizer ≡ self.now.output_requantizer)
++        }
++    {
+         add_with(
+             self.input_a_zero_point,
+             self.input_b_zero_point,
+@@ -463,7 +587,17 @@
+     /// `out = a - b` element by element; the three tensors have one type, as
+     /// in [`QAdd::forward`]. From 256 elements each input's rescaling is
+     /// tabulated first.
+-    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
++        ensures {
++            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat out.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
++        }
++    {
+         let out = out.as_flat_mut();
+         let n = out.len();
+         let triples = out.iter_mut().zip(a.as_flat()).zip(b.as_flat());
+@@ -475,7 +609,17 @@
+     }
+ 
+     /// `a = a - b`: [`forward`](Self::forward) written over the first input.
+-    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
++        ensures {
++            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
++                → T-Tensor.flat a.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.old) (T-Tensor.flat b.now)
++        }
++    {
+         let a = a.as_flat_mut();
+         let n = a.len();
+         let pairs = a.iter_mut().zip(b.as_flat());
+@@ -490,7 +634,17 @@
+     }
+ 
+     /// `b = a - b`: [`forward`](Self::forward) written over the second input.
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         let b = b.as_flat_mut();
+         let n = b.len();
+         let pairs = b.iter_mut().zip(a.as_flat());
+@@ -551,7 +705,18 @@
+ }
+ 
+ impl<const REVERSED: bool> QSubBroadcast<REVERSED> {
+-    fn as_add(&self) -> QAdd {
++    fn as_add(&self) -> QAdd
++        ensures {
++            (result.input_a_zero_point ≡ self.now.input_a_zero_point)
++                × (result.input_b_zero_point ≡ self.now.input_b_zero_point)
++                × (result.left_shift ≡ self.now.left_shift)
++                × (result.input_a_multiplier ≡ self.now.input_a_multiplier)
++                × (result.input_a_shift ≡ self.now.input_a_shift)
++                × (result.input_b_multiplier ≡ self.now.input_b_multiplier)
++                × (result.input_b_shift ≡ self.now.input_b_shift)
++                × (result.output_requantizer ≡ self.now.output_requantizer)
++        }
++    {
+         add_with(
+             self.input_a_zero_point,
+             self.input_b_zero_point,
+@@ -565,7 +730,9 @@
+     }
+ 
+     /// The rescaled operands' difference in the layer's order.
+-    fn difference(sa: i32, sb: i32) -> i32 {
++    fn difference(sa: i32, sb: i32) -> i32
++        ensures { result ≡ specs.difference REVERSED sa sb }
++    {
+         if REVERSED {
+             sb.wrapping_sub(sa)
+         } else {
+@@ -576,7 +743,17 @@
+     /// `out[i] = a[i] - b[i % NB]` (`b[i % NB] - a[i]` when `REVERSED`).
+     /// `out` has `a`'s type; `b`'s size must divide `a`'s (a compile error
+     /// otherwise).
+-    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
++    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        ensures {
++            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat out.new ≡ specs.broadcast
++                    (specs.combined (specs.difference REVERSED)
++                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.now) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -594,7 +771,17 @@
+     }
+ 
+     /// [`forward`](Self::forward) written over `a`.
+-    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
++    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        ensures {
++            0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat a.new ≡ specs.broadcast
++                    (specs.combined (specs.difference REVERSED)
++                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.old) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -626,14 +813,20 @@
  pub trait Tensor: sealed::Sealed {
      /// The number of elements.
      fn flat_len() -> usize;
@@ -92,7 +416,7 @@
      fn flat_len() -> usize {
          N
      }
-@@ -647,6 +679,7 @@
+@@ -647,6 +840,7 @@
  
  impl<const W: usize, const C: usize> sealed::Sealed for [[i8; C]; W] {}
  impl<const W: usize, const C: usize> Tensor for [[i8; C]; W] {
@@ -100,7 +424,7 @@
      fn flat_len() -> usize {
          W * C
      }
-@@ -660,6 +693,7 @@
+@@ -660,6 +854,7 @@
  
  impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i8; C]; W]; H] {}
  impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i8; C]; W]; H] {

@@ -157,8 +157,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
   roundings, the zero point and the clamp give, for every sum and every
   requantizer. So does the faster form that the layers prepare.
-- **The int8 addition is proved.** Adding two int8 tensors gives the same numbers from
-  lookup tables as from the direct computation, for any size and every setting.
+- **Int8 addition, subtraction and multiplication are proved.** Each element is what
+  the definition gives, from lookup tables or directly, also written over an input and with a
+  smaller second input that repeats.
 - **Checksums and packed weights are proved.** The CRC-32 matches its definition for
   data of any length, and weights packed as 4-bit numbers come back as they were.
 - **The int16 rescaling is proved.** The step that turns a 64-bit sum into a 16-bit

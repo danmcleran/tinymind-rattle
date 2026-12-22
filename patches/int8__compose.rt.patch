@@ -1,0 +1,128 @@
+--- a/int8/compose.rt
++++ b/int8/compose.rt
+@@ -4,6 +4,9 @@
+ //! broadcast), explicit padding and channel concatenation (of two inputs, or
+ //! of any number one slice at a time). Re-exported from [`int8`](super).
+ 
++ghost { from native.List use length };
++ghost { from RattleIntegers.Integer use ℤ };
++ghost { from std.List use List };
+ use super::add::broadcasts;
+ use super::{FastRequantizer, Requantizer, Tensor};
+ 
+@@ -43,7 +46,15 @@
+ impl QMul {
+     /// `out = a * b` element by element. The three tensors have the same type,
+     /// so the same shape (see [`Tensor`]).
+-    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
++        ensures {
++            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat out.new ≡ specs.paired
++                    (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                        self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
++        }
++    {
+         let triples = out
+             .as_flat_mut()
+             .iter_mut()
+@@ -67,7 +78,15 @@
+     /// mul.forward_in_place(&mut a, &b);
+     /// assert_eq!(a, product);
+     /// ```
+-    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
++        ensures {
++            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
++                → T-Tensor.flat a.new ≡ specs.paired
++                    (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                        self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                    (T-Tensor.flat a.old) (T-Tensor.flat b.now)
++        }
++    {
+         let pairs = a.as_flat_mut().iter_mut().zip(b.as_flat());
+         self.mul_elements(pairs.map(|(o, &y)| {
+             let x = *o;
+@@ -78,7 +97,15 @@
+     /// `b = a * b` element by element: [`forward`](Self::forward) with its
+     /// result written over the second input (see
+     /// [`forward_in_place`](Self::forward_in_place)).
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired
++                    (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                        self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         let pairs = b.as_flat_mut().iter_mut().zip(a.as_flat());
+         self.mul_elements(pairs.map(|(o, &x)| {
+             let y = *o;
+@@ -89,7 +116,14 @@
+     /// The loop over (output slot, a, b) triples shared by every form: the
+     /// requantizer prepared once.
+     #[inline(always)]
+-    fn mul_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i8, i8, i8)>) {
++    fn mul_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, elements: I)
++        ensures {
++            specs.Fills I-Iterator.next_gives
++                (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                    self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                elements
++        }
++    {
+         let (za, zb) = (
+             i32::from(self.input_a_zero_point),
+             i32::from(self.input_b_zero_point),
+@@ -146,7 +180,13 @@
+ 
+ impl QMulBroadcast {
+     /// The same parameters as a [`QMul`], whose arithmetic this layer runs.
+-    fn as_mul(&self) -> QMul {
++    fn as_mul(&self) -> QMul
++        ensures {
++            (result.input_a_zero_point ≡ self.now.input_a_zero_point)
++                × (result.input_b_zero_point ≡ self.now.input_b_zero_point)
++                × (result.requantizer ≡ self.now.requantizer)
++        }
++    {
+         QMul {
+             input_a_zero_point: self.input_a_zero_point,
+             input_b_zero_point: self.input_b_zero_point,
+@@ -156,7 +196,15 @@
+ 
+     /// `out[i] = a[i] * b[i % NB]`. `out` has `a`'s type; `b`'s size must
+     /// divide `a`'s (a compile error otherwise).
+-    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
++    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        ensures {
++            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat out.new ≡ specs.broadcast
++                    (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                        self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.now) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -174,7 +222,15 @@
+ 
+     /// `a[i] = a[i] * b[i % NB]`: [`forward`](Self::forward) with its result
+     /// written over `a` (see [`QMul::forward_in_place`]).
+-    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
++    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        ensures {
++            0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat a.new ≡ specs.broadcast
++                    (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
++                        self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax)
++                    (B-Tensor.flat b.now) (A-Tensor.flat a.old) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
