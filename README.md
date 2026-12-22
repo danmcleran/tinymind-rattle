@@ -27,6 +27,7 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 | `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` and its `tests/` into `itests/src/` (both ignored by git), then applies `rewrite.py` and `patches/` |
 | `rewrite.py` | The mechanical changes Rattle needs, applied to every file (see [Results](#results)) |
 | `patches/` | Hand edits and contracts, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
+| `upstream/` | A ledger of what the proofs turned up in tinymind-rs, with a patch that proposes each fix |
 | `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `specs/` and `proofs/` hold what the contracts say and need. |
 | `itests/` | tinymind-rs's integration tests that need no files at run time, each a crate with its test |
 | `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
@@ -161,6 +162,12 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D` without padding, and
   `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.
+- **The matrix product is proved.** `QBatchMatMul`, for matrices of any size,
+  stored transposed or not, gives the exact sum of products at every place,
+  rescaled.
+- **Ensembles of trees are proved.** `QGbdt::forward` gives each class its base
+  score and the leaves of its trees, and `predict` the first class with the
+  greatest score.
 - **A decision tree's walk is proved.** `QDecisionTree::predict` gives the value
   of the leaf that the splits lead to, also for malformed and cyclic trees.
 - **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
@@ -190,8 +197,8 @@ What it took:
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
   `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
   which a `.rt` file can't have, writes two range checks as comparisons, and
-  writes the loops of the dense layer in another way, for its proof. That of
-  `batchnorm.rs`, and that of `pool.rs`, do the like.
+  writes the loops of the dense layer in another way, for its proof. Those of
+  `batchnorm.rs`, `pool.rs`, `matmul.rs` and `tree.rs` do the like.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

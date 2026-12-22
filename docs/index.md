@@ -40,6 +40,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Batch normalization is proved** | `QBatchNorm1D` and `QBatchNorm2D`, of any size, rescale, offset and clamp every value with its own channel's parameters. |
 | **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
+| **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
+| **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
 | **Steps of other int8 layers are proved** | Layer norm's inverse square root, for all 2³² inputs, ReLU, ReLU6, PReLU's step for one value, the lookup of a table's entry, and the windows of padded pooling. The layers that use them are not, yet. |

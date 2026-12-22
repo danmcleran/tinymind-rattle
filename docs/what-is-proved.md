@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the walk of a decision tree](#decision-trees), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees and their ensembles](#decision-trees), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -369,6 +369,34 @@ The padded forms run another function, which has no contract yet.
 
 Seven breaks were refused: strides swapped, a maximum that starts at 0, a window one column too far, a mean divided by the wrong size, the two limits swapped, one channel read for all, and a sum that starts at 1.
 
+## The matrix product
+
+`QBatchMatMul` multiplies two batches of int8 matrices, as an attention layer does. Its contract covers sizes of any kind, either operand stored transposed or not, and an operand that holds one matrix for all batches:
+
+```rust
+ensures {
+    specs.Every
+        (λ b matrix. specs.Every
+            (λ i row. specs.Every
+                (λ j made. made ≡ specs.requantized … (specs.sum_over (cond ADJ_X LO LI) (λ k.
+                    (specs.entry ADJ_X (specs.batch lhs.now b) i k -ℤ self.now.lhs_zero_point)
+                        *ℤ (specs.entry ADJ_Y (specs.batch rhs.now b) k j -ℤ self.now.rhs_zero_point))))
+                0 row)
+            0 matrix)
+        0 output.new
+}
+```
+
+Here `…` is the requantizer's five fields. `entry` is what a matrix has at a row and a column, which change places if it is stored transposed, and `batch` picks a batch's matrix, or the only one. So each output is the sum of the products of its row and its column, without their zero points, and that sum is [rescaled](#the-int8-rescaling).
+
+The sum is the exact one. The code adds in 32 bits and wraps, but a product is at most 65,025 in size, and tinymind-rs allows no more than 33,025 of them: 2,147,450,625, which is 33,022 short of the 32-bit limit. One product more would exceed it, so the limit that tinymind-rs checks is the largest that is safe.
+
+The code reads the matrices flat, at `i * li + k * lk`, with steps that depend on how each is stored. Most of the proof, in `proofs/Products.antt`, is that this is the element at row `i` and column `k`, in all four cases.
+
+The contract speaks of what the function gives if it returns. That sizes which disagree are refused is checked at compile time in tinymind-rs, and at run time in this copy.
+
+Five breaks were refused: the two steps swapped, a zero point that is added, one zero point used for both operands, a single matrix that isn't shared, and a first product left out.
+
 ## Decision trees
 
 `walk_tree` follows a quantized decision tree from its root to a leaf. Its contract is a relation, `Walk`, that says what the walk gives after at most `most` splits:
@@ -392,7 +420,22 @@ The function works for any type of number that converts to an `i32`, and the con
 
 Five breaks were refused: a strict comparison, the children swapped, a leaf's value that is one off, a missing node that gives 1, and a walk that starts at node 1.
 
-The ensembles, `QGbdt`, and the packed form, `QCompactTree`, have no contract yet.
+### Ensembles
+
+`QGbdt` adds up many trees, each of which scores one class. `forward` is proved to start from the base scores, or zeros, and to add to them the leaf that each tree reaches, in order:
+
+```
+Boosted Reaches (root ∷ roots) (class ∷ classes) scores result =
+    (leaf : ℤ) × Reaches root leaf × Boosted Reaches roots classes (scored scores class leaf) result
+```
+
+`Reaches` is the walk above. `scored` adds a leaf to the score of a class, wrapped to 32 bits, which the C++ leaves undefined. A tree whose class doesn't exist changes nothing.
+
+`predict` is proved to give the class with the greatest of those scores, and the first one on a tie.
+
+Four breaks were refused: a score that is dropped before the leaf is added, base scores that are ignored, a tie that goes to the last class, and a second class that is never tried.
+
+The packed form, `QCompactTree`, has no contract yet.
 
 ## glibc's rand
 
@@ -431,5 +474,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm. Ensembles of trees.
+- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm. The packed form of a decision tree.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

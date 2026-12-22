@@ -1,13 +1,19 @@
 -- The walk of a decision tree, for tree.rt.
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
-from RattleIntegers.Integer use pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
-from RattleOwnership.References use RefValue
-from Rattle.tinymind.specs use At, NodeAt, Stops, Walk
-from native.List use length
-from std.List use List
+from RattleGenerated.Prelude use ThisTarget, refl, ⊤, ◌⊎◌, inl, inr, ℕ, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use usize_bits
+from Rattle.core.specs.Traits.Iterator use Counting, Enumerates, Enumerating, Lifted, Skips, Yields, YieldsFirstRef
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌+ℤ◌
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Sequences.Slice use GetsOr, LendsAt
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.specs use At, Boosted, NodeAt, scored, Stops, Walk
+from native.List use drop, drop-drop, get_or, get_or-drop, length, length-drop, length-set, set, set_of_length-le
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, subst, sym
+from std.Path use ap, subst, sym, ◌∙◌
 
 mod _ {A : Type 0} (nodes : List A) (inputs : ℕ) (feature value : A → ℤ) (Goes : A → ℤ → Type 0) where
 
@@ -47,3 +53,111 @@ mod _ {A : Type 0} (nodes : List A) (inputs : ℕ) (feature value : A → ℤ) (
     stops n result none Mapped Default is_value is_zero gone made = inr (gone , is_zero made)
     stops n result (some it) Mapped Default is_value is_zero (index , n_is , is) made =
         inl (it.now , index , n_is , is , is_value it made)
+
+-- ---- The class with the greatest score
+
+-- `best` is the place and the score of the first greatest among the first `until`.
+abbrev pub BestOf : (scores : List ℤ) (until : ℕ) (best : ℕ × ℤ) → Type 0
+BestOf scores until best =
+    (best.0 < length scores) × (best.0 < until) × (best.1 ≡ get_or scores best.0 (pos 0)) × ((index : ℕ) → index < until
+        → (get_or scores index (pos 0) ≤ℤ best.1) × (index < best.0 → get_or scores index (pos 0) <ℤ best.1))
+
+-- What an enumeration of the scores has left.
+abbrev pub Left : (scores : List ℤ) (it : Enumerating (List ℤ)) → Type 0
+Left scores it = it.source ≡ drop it.count scores
+
+mod _ {ℓ} ⦃this_target : ThisTarget⦄ (scores : List ℤ) (short : length scores < 2 ^ usize_bits) where
+    abbrev Steps : Enumerating (List ℤ) → Option (ℕ × RefValue ℤ) → Enumerating (List ℤ) → Type ℓ
+    Steps = Enumerates (Lifted {ℓ} YieldsFirstRef)
+
+    one_on : (before after : Enumerating (List ℤ)) (x : ℕ × RefValue ℤ) → Left scores before → Steps before (some x) after
+        → Left scores after × (after.count ≡ before.count + 1) × (x.0 ≡ before.count) × (before.count < length scores)
+            × (x.1.now ≡ get_or scores before.count (pos 0))
+    one_on before after x left (yields , place , sum) =
+        let all : drop before.count scores ≡ x.1.now ∷ after.source = sym left ∙ yields.lower in
+        let some_left : length scores - before.count ≡ suc (length after.source) = sym (length-drop before.count scores) ∙ ap length all in
+        let within : before.count < length scores = omega some_left in
+        let one_more : after.count ≡ before.count + 1 = elim sum [ inl it ↦ it | inr far ↦ absurd (omega (far, within, short)) ] in
+        let here : x.1.now ≡ get_or scores before.count (pos 0) =
+                sym (ap (λ it. get_or it 0 (pos 0)) all) ∙ get_or-drop before.count scores 0 (pos 0) ∙ ap (λ it. get_or scores it (pos 0)) omega in
+        let rest : after.source ≡ drop after.count scores =
+                sym (ap (drop 1) all) ∙ drop-drop 1 before.count scores ∙ ap (λ it. drop it scores) (sym one_more) in
+        (rest , one_more , place , within , here)
+
+    passed : (before next : Enumerating (List ℤ)) (xs : List (ℕ × RefValue ℤ)) → Left scores before → Yields Steps before xs next
+        → Left scores next × (next.count ≡ before.count + length xs)
+    passed before next [] left same = subst (λ it. Left scores it × (it.count ≡ before.count + 0)) same.lower (left , omega)
+    passed before next (x ∷ xs) left (second , step , others) =
+        let (left_two , one_more , _ , _ , _) = one_on before second x left step in
+        let (left_all , all_more) = passed second next xs left_two others in
+        (left_all , omega (one_more, all_more))
+
+    -- One turn of the loop: its item is the next score, with its place.
+    pub next_score : (before after : Counting (Enumerating (List ℤ))) (x : ℕ × RefValue ℤ) → Left scores before.source
+        → Skips Steps before (some x) after
+        → Left scores after.source × (after.source.count + after.count ≡ before.source.count + before.count + 1)
+            × (x.0 ≡ before.source.count + before.count) × (x.0 < length scores) × (x.1.now ≡ get_or scores x.0 (pos 0))
+    next_score before after x left ((xs , (next , yields , step) , many) , spent) =
+        let (left_two , more) = passed before.source next xs left yields in
+        let (left_all , one_more , place , within , is) = one_on next after.source x left_two step in
+        (left_all , omega (more, one_more, many, spent) , omega (more, place, many) , omega (place, within)
+            , is ∙ ap (λ it. get_or scores it (pos 0)) (sym place))
+
+    pub no_score : (before after : Counting (Enumerating (List ℤ))) → Left scores before.source
+        → Skips Steps before none after → length scores ≤ before.source.count + before.count
+    no_score before after left ((xs , (next , yields , step) , many) , spent) =
+        let (left_two , more) = passed before.source next xs left yields in
+        let over : drop next.count scores ≡ [] = sym left_two ∙ step.0.lower.0 in
+        let gone : length scores - next.count ≡ 0 = sym (length-drop next.count scores) ∙ ap length over in
+        omega (gone, more, many)
+
+-- The best so far, after one more score.
+pub better : (scores : List ℤ) (until : ℕ) (best after : ℕ × ℤ) (x : ℤ) → BestOf scores until best → until < length scores
+    → x ≡ get_or scores until (pos 0)
+    → ((best.1 <ℤ x) × (after ≡ (until , x))) ⊎ ((x ≤ℤ best.1) × (after ≡ best))
+    → BestOf scores (until + 1) after
+better scores until best after x (within , before , is , all) more x_is (inl (above , taken)) =
+    subst (BestOf scores (until + 1)) (sym taken) (more , omega , x_is , λ index below.
+        let which : (index < until) ⊎ (index ≡ until) = omega in
+        elim which [
+            inl earlier ↦ let (low , _) = all index earlier in (grind only (integers, low, above) , λ _. grind only (integers, low, above))
+          | inr same ↦ let here : get_or scores index (pos 0) ≡ x = ap (λ it. get_or scores it (pos 0)) same ∙ sym x_is in
+                (grind only (integers, here) , λ sooner. absurd (omega (sooner, same)))
+        ])
+better scores until best after x (within , before , is , all) more x_is (inr (below_it , kept)) =
+    subst (BestOf scores (until + 1)) (sym kept) (within , omega before , is , λ index below.
+        let which : (index < until) ⊎ (index ≡ until) = omega in
+        elim which [
+            inl earlier ↦ all index earlier
+          | inr same ↦ let here : get_or scores index (pos 0) ≡ x = ap (λ it. get_or scores it (pos 0)) same ∙ sym x_is in
+                (grind only (integers, here, below_it) , λ sooner. absurd (omega (sooner, same, before)))
+        ])
+
+-- ---- The scores after a tree
+
+-- If the class was there, its score has the leaf added.
+abbrev pub Bumped : (leaf : ℤ) → Option (MutValue ℤ) → Type 0
+Bumped leaf (some s) = s.new ≡ wrapped 32 (s.old +ℤ leaf)
+Bumped leaf none = ⊤
+
+pub one_scored : (scores new : List ℤ) (class leaf : ℤ) (n : ℕ) (it : Option (MutValue ℤ)) → class ≡ pos n
+    → GetsOr (n < length scores) (λ part. LendsAt (record { old = scores; new = new }) n part) (new ≡ scores) it
+    → Bumped leaf it → new ≡ scored scores class leaf
+one_scored scores new class leaf n none is (past , kept) _ =
+    rw is (kept ∙ sym (set_of_length-le scores n _ (omega past)))
+one_scored scores new class leaf n (some s) is (within , (at , writes)) made =
+    rw is (writes ∙ ap (set scores n) (made ∙ ap (λ old. wrapped 32 (old +ℤ leaf)) (sym ((found scores n s.old at).1 (pos 0)))))
+
+pub not_scored : (scores : List ℤ) (class leaf : ℤ) → class <ℤ pos 0 → scores ≡ scored scores class leaf
+not_scored scores (pos n) leaf below = absurd (grind (integers, below))
+not_scored scores (negsuc n) leaf below = refl
+
+pub same_length : (scores : List ℤ) (class leaf : ℤ) → length (scored scores class leaf) ≡ length scores
+same_length scores (pos n) leaf = length-set scores n _
+same_length scores (negsuc n) leaf = refl
+
+pub one_tree : (Reaches : ℤ → ℤ → Type 0) (roots classes roots_left classes_left : List ℤ) (root class leaf : ℤ) (scores new result : List ℤ)
+    → roots ≡ root ∷ roots_left → classes ≡ class ∷ classes_left → Reaches root leaf → new ≡ scored scores class leaf
+    → Boosted Reaches roots_left classes_left new result → Boosted Reaches roots classes scores result
+one_tree Reaches roots classes roots_left classes_left root class leaf scores new result one_root one_class reaches added rest =
+    rw one_root (rw one_class (leaf , reaches , subst (λ it. Boosted Reaches roots_left classes_left it result) added rest))

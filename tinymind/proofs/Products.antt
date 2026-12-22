@@ -1,0 +1,139 @@
+-- Products of matrices, for int8/matmul.rs.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i8
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.crate.proofs.Dense use found
+from std.Option use Option, none, some
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Pooling use Items, pixel_small
+from Rattle.tinymind.specs use At, batch, entry, sum_over
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append
+from RattleGenerated.Logic.Constants use bool_parameter
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- One product of the sum for row `i` and column `j`.
+abbrev pub product : (adj_x adj_y : Bool) (zero_left zero_right : ℤ) (left right : List (List ℤ)) (i j : ℕ) → ℕ → ℤ
+product adj_x adj_y zero_left zero_right left right i j k =
+    (entry adj_x left i k -ℤ zero_left) *ℤ (entry adj_y right k j -ℤ zero_right)
+
+-- ---- A matrix that is read flat
+
+pub flat_at : (rows : List (List ℤ)) (size row column : ℕ) → Items (λ it. length it ≡ size) rows → row < length rows → column < size
+    → get_or (flattened rows) (row * size + column) (pos 0) ≡ get_or (get_or rows row []) column (pos 0)
+flat_at [] size row column sized inside within = absurd (omega inside)
+flat_at (cells ∷ rows) size zero column sized inside within =
+    let long : column < length cells = omega (sized 0 cells refl, within) in
+    ap (λ it. get_or (cells ++ flattened rows) it (pos 0)) omega ∙ get_or-append cells (flattened rows) (pos 0) column long
+flat_at (cells ∷ rows) size (suc row) column sized inside within =
+    let long : length cells ≡ size = sized 0 cells refl in
+    let next : suc row * size ≡ size + row * size = omega in
+    let past : length cells ≤ suc row * size + column = omega (long, next) in
+    let rest : suc row * size + column - length cells ≡ row * size + column = omega (long, next) in
+    get_or-append_right cells (flattened rows) (pos 0) (suc row * size + column) past
+        ∙ ap (λ it. get_or (flattened rows) it (pos 0)) rest
+        ∙ flat_at rows size row column (λ i item at. sized (suc i) item at) (omega inside) within
+
+pub inside_flat : (rows : List (List ℤ)) (size row column : ℕ) → Items (λ it. length it ≡ size) rows → row < length rows → column < size
+    → row * size + column < length (flattened rows)
+inside_flat [] size row column sized inside within = absurd (omega inside)
+inside_flat (cells ∷ rows) size zero column sized inside within =
+    let long : length cells ≡ size = sized 0 cells refl in
+    omega (long, within, length-append cells (flattened rows))
+inside_flat (cells ∷ rows) size (suc row) column sized inside within =
+    let long : length cells ≡ size = sized 0 cells refl in
+    let next : suc row * size ≡ size + row * size = omega in
+    let rest : row * size + column < length (flattened rows) = inside_flat rows size row column (λ i item at. sized (suc i) item at) (omega inside) within in
+    omega (long, next, rest, length-append cells (flattened rows))
+
+-- Where the element at `row` and `column` lies, if `rows` may be stored transposed.
+abbrev pub LiesAt : (adj : Bool) (count size row column index : ℕ) → Type 0
+LiesAt false count size row column index = (row < count) × (column < size) × (index ≡ row * size + column)
+LiesAt true count size row column index = (column < count) × (row < size) × (index ≡ column * size + row)
+
+pub lies : (flag : Bool) (count size row column a b : ℕ)
+    → (flag ≡ true → (a ≡ 1) × (b ≡ size) × (column < count) × (row < size))
+    → (flag ≡ false → (a ≡ size) × (b ≡ 1) × (row < count) × (column < size))
+    → LiesAt flag count size row column (row * a + column * b)
+lies false count size row column a b turned plain =
+    let (a_is , b_is , inside , within) = plain refl in
+    (inside , within , rw a_is (rw b_is omega))
+lies true count size row column a b turned plain =
+    let (a_is , b_is , inside , within) = turned refl in
+    (inside , within , rw a_is (rw b_is omega))
+
+pub is_on {ℓ} : (bits : ℕ) → bool_parameter {ℓ} bits ≡ true → ¬ (bits ≡ 0)
+is_on bits on = grind
+
+pub is_off {ℓ} : (bits : ℕ) → bool_parameter {ℓ} bits ≡ false → bits ≡ 0
+is_off bits off = grind
+
+pub stored : (adj : Bool) (rows : List (List ℤ)) (size row column index : ℕ) → Items (λ it. length it ≡ size) rows
+    → LiesAt adj (length rows) size row column index
+    → (index < length (flattened rows)) × (get_or (flattened rows) index (pos 0) ≡ entry adj rows row column)
+stored false rows size row column index sized (inside , within , is) =
+    rw is (inside_flat rows size row column sized inside within , flat_at rows size row column sized inside within)
+stored true rows size row column index sized (inside , within , is) =
+    rw is (inside_flat rows size column row sized inside within , flat_at rows size column row sized inside within)
+
+-- What the code makes of the element that it reads.
+pub less_zero {ℓ} : (flat : List ℤ) (index : ℕ) (x : Option (RefValue ℤ)) (zero_point e made : ℤ) (Mapped : RefValue ℤ → Type ℓ) (Default : Type ℓ)
+    → ((it : RefValue ℤ) → Mapped it → made ≡ it.now -ℤ zero_point)
+    → Gets (index < length flat) (λ y. HasAt flat index y.now) x → index < length flat → get_or flat index (pos 0) ≡ e
+    → elim x [ some it ↦ Mapped it | none ↦ Default ] → made ≡ e -ℤ zero_point
+less_zero flat index (some it) zero_point e made Mapped Default gives (_ , at) inside is mapped =
+    gives it mapped ∙ ap (λ it. it -ℤ zero_point) (sym ((found flat index it.now at).1 (pos 0)) ∙ is)
+less_zero flat index none zero_point e made Mapped Default gives gone inside is mapped = absurd (gone inside)
+
+pub one_more : (sum a b x y wrapped_product kept after : ℤ) → x ≡ a → y ≡ b → wrapped_product ≡ wrapped 32 (x *ℤ y)
+    → kept ≡ wrapped 32 sum → after ≡ wrapped 32 (kept +ℤ wrapped_product) → after ≡ wrapped 32 (sum +ℤ a *ℤ b)
+one_more sum a b x y wrapped_product kept after x_is y_is product_is kept_is after_is =
+    let same : wrapped_product ≡ wrapped 32 (a *ℤ b) = product_is ∙ ap (wrapped 32) (ap (λ x. x *ℤ y) x_is ∙ ap (λ y. a *ℤ y) y_is) in
+    grind only (integers, same, kept_is, after_is)
+
+-- ---- How large a sum of products is
+
+pub entry_small : (adj : Bool) (rows : List (List ℤ)) (row column : ℕ) → Items (Items (Fits i8)) rows
+    → (negsuc 127 ≤ℤ entry adj rows row column) × (entry adj rows row column ≤ℤ pos 127)
+entry_small false rows row column fit = pixel_small rows row column fit
+entry_small true rows row column fit = pixel_small rows column row fit
+
+pub products_small : (count : ℕ) (term : ℕ → ℤ) → ((k : ℕ) → (pos 0 -ℤ pos 65025 ≤ℤ term k) × (term k ≤ℤ pos 65025))
+    → (pos 0 -ℤ pos 65025 *ℤ pos count ≤ℤ sum_over count term) × (sum_over count term ≤ℤ pos 65025 *ℤ pos count)
+products_small zero term small = (grind integers , grind integers)
+products_small (suc count) term small =
+    let (low , high) = small count in
+    let (more_low , more_high) = products_small count term small in
+    (grind only (integers, low, more_low) , grind only (integers, high, more_high))
+
+pub one_small : (x y zero_left zero_right : ℤ) → negsuc 127 ≤ℤ x → x ≤ℤ pos 127 → negsuc 127 ≤ℤ y → y ≤ℤ pos 127
+    → Fits i8 zero_left → Fits i8 zero_right
+    → (pos 0 -ℤ pos 65025 ≤ℤ (x -ℤ zero_left) *ℤ (y -ℤ zero_right)) × ((x -ℤ zero_left) *ℤ (y -ℤ zero_right) ≤ℤ pos 65025)
+one_small x y zero_left zero_right x_low x_high y_low y_high left_fits right_fits = (grind integers , grind integers)
+
+-- The sum that the code keeps is the exact one.
+pub exact : (count : ℕ) (term : ℕ → ℤ) (kept : ℤ) → count ≤ 33025
+    → ((k : ℕ) → (pos 0 -ℤ pos 65025 ≤ℤ term k) × (term k ≤ℤ pos 65025))
+    → kept ≡ wrapped 32 (sum_over count term) → kept ≡ sum_over count term
+exact count term kept few small is =
+    let (low , high) = products_small count term small in
+    let fits : wrapped 32 (sum_over count term) ≡ sum_over count term = grind only (integers, few, low, high) in
+    is ∙ fits
+
+-- The matrix that the code picks for a batch: its own, or the only one.
+pub batch_is : (matrices : List (List (List ℤ))) (index place : ℕ) (matrix : List (List ℤ))
+    → (length matrices ≡ 1 → place ≡ 0) → (¬ (length matrices ≡ 1) → place ≡ index) → At matrices place matrix
+    → matrix ≡ batch matrices index
+batch_is [] index place matrix one many at = absurd (omega (found [] place matrix at).0)
+batch_is (only ∷ []) index place matrix one many at =
+    let (_ , is) = found (only ∷ []) 0 matrix (subst (λ it. At (only ∷ []) it matrix) (one refl) at) in sym (is [])
+batch_is (first ∷ (second ∷ rest)) index place matrix one many at =
+    let same : place ≡ index = many (λ is. absurd (omega is)) in
+    let (_ , is) = found (first ∷ (second ∷ rest)) index matrix (subst (λ it. At (first ∷ (second ∷ rest)) it matrix) same at) in sym (is [])

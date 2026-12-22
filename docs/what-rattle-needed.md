@@ -93,7 +93,11 @@ The same patch rewrites the loops of the int8 dense layer, for the sake of [its 
 
 The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `input.iter().zip(output.iter_mut())` to `core::iter::zip(output, input)`. When a zip ends, the proof is told how the borrows on its left end, but not those on its right, so the output has to come first.
 
-The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_row.into_iter()` for `out_row.iter_mut()`, which hands the borrow over in place of borrowing once more. `QGlobalAvgPool2D` sums with two `for` loops, in place of `flatten`, `filter_map` and `fold`, since Rattle's library has no lemmas for `flatten`.
+The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_row.into_iter()` for `out_row.iter_mut()`, which hands the borrow over in place of borrowing once more. `QGlobalAvgPool2D` sums with two `for` loops, in place of `flatten`, `filter_map` and `fold`, since Rattle's library has no lemmas for `flatten`. The patch of `int8/matmul.rs` writes `into_iter()` too.
+
+In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If a closure that holds a `&mut` is never called, the proof isn't told that what it borrows stays as it was.
+
+None of these rewrites changes a result, and tinymind-rs doesn't need them. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
 
 ## One build setting
 
