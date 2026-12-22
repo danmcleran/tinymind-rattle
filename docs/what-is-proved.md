@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -367,6 +367,25 @@ Six breaks were refused: a difference instead of a sum on the direct path, a sec
 The in-place forms are proved to use the element that was there before the write. `QSubBroadcast` can subtract in either order, and the contract covers both. The broadcasting contracts ask that `b` isn't empty, which the layers check at compile time in tinymind-rs.
 
 Nine more breaks were refused, among them an input used twice, inputs swapped in an in-place form, the two tables swapped, a second table that is off by one, zero points or shifts of the two inputs mixed up, and a `QSubBroadcast` that ignores its order.
+
+## Uncertainty scores
+
+A classifier can also say how sure it is, so that a device can abstain. `int8/uncertainty.rs` computes such scores from a layer's outputs, collects them in a histogram, and picks a threshold from it.
+
+| Function | What it is proved to do |
+|---|---|
+| `max_prob_uncertainty` | Give the largest possible value less the greatest probability, and the index of the first greatest one |
+| `margin_uncertainty` | Give the largest possible score less the gap between the two greatest logits, and the index of the first greatest one |
+| `QScoreHistogram::add` | Add one to the score's bin, where the last bin takes every larger score. The total stays the sum of the bins, also when a bin is full and the score is dropped |
+| `QScoreHistogram::conformal_threshold` | Give the first bin at which the running count reaches the number of scores that is needed |
+
+Both scores hold for `i8` and `i16` values and for any number of classes. The number of scores that is needed is `(total + 1) * (65536 - alpha) / 65536`, rounded up, which is the usual rule of split conformal prediction. If it's more than there are, the threshold is past every bin. The proof is about this rule being computed as it is written. That the rule bounds the rate of false alarms is a theorem of statistics, which isn't proved here.
+
+## Two more layers and a cache
+
+`QMinMaxBroadcast` and `QPRelu` repeat their second input as the broadcasting addition does. Each element is proved to be the greater or the smaller of the two, or the input rescaled on its own side of the zero point, with its channel's slope below it. `QSoftmaxKvCache::append` is proved to put the new key and the new value after the ones that were there and to leave those as they are, and to change nothing when the cache is full.
+
+Twelve breaks were refused in these functions, among them a tie that goes to the last class, a second-greatest logit that is forgotten, a score past the last bin, a threshold rounded down, one score too few, a key stored in place of a value, and a cache that doesn't count its new row. One of them was first refused only because a step of the proof no longer fit the code. With a step that fits both, it is refused at the index that is wrong.
 
 ## Checksums and packed weights
 

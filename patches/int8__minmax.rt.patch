@@ -3,12 +3,63 @@
 @@ -1,4 +1,7 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use negsuc };
-+ghost { from native.List use get_or };
++ghost { from native.List use get_or, length };
 +ghost { from std.List use [], map };
  //! Int8 MAXIMUM / MINIMUM, REDUCE_MAX and ARG_MAX, ported from
  //! tinymind (C++) `cpp/qminmax.hpp`. Re-exported from [`int8`](super).
  //!
-@@ -102,14 +105,22 @@
+@@ -34,13 +37,20 @@
+ 
+ impl<const MAXIMUM: bool> QMinMaxBroadcast<MAXIMUM> {
+     #[inline]
+-    fn pick(x: i8, y: i8) -> i8 {
++    fn pick(x: i8, y: i8) -> i8
++        ensures { result ≡ specs.larger_or_smaller MAXIMUM x y }
++    {
+         if MAXIMUM { x.max(y) } else { x.min(y) }
+     }
+ 
+     /// `out[i] = max(a[i], b[i % NB])` (or the minimum). `out` has `a`'s
+     /// type; `b`'s size must divide `a`'s (a compile error otherwise).
+-    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
++    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        ensures {
++            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat out.new ≡ specs.broadcast (specs.larger_or_smaller MAXIMUM) (B-Tensor.flat b.now) (A-Tensor.flat a.now) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -58,7 +68,12 @@
+     }
+ 
+     /// [`forward`](Self::forward) written over `a`.
+-    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
++    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        ensures {
++            0 < length (B-Tensor.flat b.now)
++                → A-Tensor.flat a.new ≡ specs.broadcast (specs.larger_or_smaller MAXIMUM) (B-Tensor.flat b.now) (A-Tensor.flat a.old) 0
++        }
++    {
+         {
+             assert!(
+                 broadcasts(A::flat_len(), B::flat_len()),
+@@ -73,7 +88,12 @@
+     /// [`forward`](Self::forward) of two tensors of one type, written over
+     /// `b` (a generated model's plan may give the output either input's
+     /// bytes).
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired (specs.larger_or_smaller MAXIMUM) (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         for (o, &x) in b.as_flat_mut().iter_mut().zip(a.as_flat()) {
+             *o = Self::pick(x, *o);
+         }
+@@ -102,14 +122,22 @@
          &self,
          input: &[[[i8; INNER]; AXIS]; OUTER],
          output: &mut [[i8; INNER]; OUTER],
@@ -33,7 +84,7 @@
              *out = [i8::MIN; INNER];
              for row in block {
                  for (o, &v) in out.iter_mut().zip(row) {
-@@ -142,14 +153,23 @@
+@@ -142,14 +170,23 @@
          &self,
          input: &[[[i8; INNER]; AXIS]; OUTER],
          output: &mut [[i8; INNER]; OUTER],

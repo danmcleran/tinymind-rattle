@@ -1,0 +1,261 @@
+--- a/int8/uncertainty.rt
++++ b/int8/uncertainty.rt
+@@ -54,6 +54,11 @@
+ //! assert_eq!(predicted, 0);
+ //! assert!(gate.abstain(score.into())); // a near tie: abstain
+ //! ```
++ghost { from Prim.Native.Nat use suc };
++ghost { from native.List use get_or, length, set, take };
++ghost { from std.List use List, map };
++ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
++ghost { from RattleGenerated.Prelude use ◌≢◌ };
+ 
+ /// The values a score is taken from: `i8` (scores `u8`) or `i16` (scores
+ /// `u16`). Sealed.
+@@ -61,15 +66,26 @@
+     /// The score type: `u8` for `i8` values, `u16` for `i16`.
+     type Score: Copy + Into<u32>;
+     /// The largest value, 127 or 32767.
+-    const STORAGE_MAX: i32;
++    fn storage_max() -> i32
++        ensures { result ≡ largest };
+     /// The largest score, 255 or 65535.
+-    const SCORE_MAX: i32;
++    fn score_max() -> i32
++        ensures { result ≡ largest +ℤ largest +ℤ pos 1 };
++    /// The number that a value or a score is, for contracts.
++    ghost number: { Self → ℤ };
++    ghost shown: { Self-Score → ℕ };
++    /// The largest value, for contracts.
++    ghost largest: { ℤ };
+     /// Zero.
+     fn zero() -> Self;
+     #[doc(hidden)]
+-    fn widen(self) -> i32;
++    fn widen(self) -> i32
++        ensures { result ≡ number self }
++        ensures in_range { (pos 0 -ℤ largest -ℤ pos 1 ≤ℤ number self) × (number self ≤ℤ largest) };
+     #[doc(hidden)]
+-    fn score(value: i32) -> Self::Score;
++    fn score(value: i32) -> Self::Score
++        ensures score { pos 0 ≤ℤ value → value ≤ℤ largest +ℤ largest +ℤ pos 1 → pos (shown result) ≡ value }
++        ensures zero { value ≡ pos 0 → shown result ≡ 0 };
+ }
+ 
+ mod sealed {
+@@ -80,8 +96,15 @@
+ 
+ impl UncertaintyValue for i8 {
+     type Score = u8;
+-    const STORAGE_MAX: i32 = 127;
+-    const SCORE_MAX: i32 = 255;
++    fn storage_max() -> i32 {
++        127
++    }
++    fn score_max() -> i32 {
++        255
++    }
++    ghost number = { λ it. it };
++    ghost shown = { λ it. it };
++    ghost largest = { pos 127 };
+     fn zero() -> Self {
+         0
+     }
+@@ -95,8 +118,15 @@
+ 
+ impl UncertaintyValue for i16 {
+     type Score = u16;
+-    const STORAGE_MAX: i32 = 32767;
+-    const SCORE_MAX: i32 = 65535;
++    fn storage_max() -> i32 {
++        32767
++    }
++    fn score_max() -> i32 {
++        65535
++    }
++    ghost number = { λ it. it };
++    ghost shown = { λ it. it };
++    ghost largest = { pos 32767 };
+     fn zero() -> Self {
+         0
+     }
+@@ -114,12 +144,21 @@
+ /// on a tie. The logits must share one grid, as a layer's outputs do. The
+ /// class is the index of the first largest. With fewer than two logits
+ /// there is no runner-up: the score is 0.
+-pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> (T::Score, usize) {
++pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> (T::Score, usize)
++    ensures {
++        0 < length logits.now
++            → specs.FirstGreatest (map T-UncertaintyValue.number logits.now) result.1
++                × ((second : ℤ) → specs.GreatestBut (map T-UncertaintyValue.number logits.now) result.1 second
++                    → pos (T-UncertaintyValue.shown result.0)
++                        ≡ T-UncertaintyValue.largest +ℤ T-UncertaintyValue.largest +ℤ pos 1 -ℤ (get_or (map T-UncertaintyValue.number logits.now) result.1 (pos 0) -ℤ second))
++    }
++    ensures nothing { length logits.now ≡ 0 → (T-UncertaintyValue.shown result.0 ≡ 0) × (result.1 ≡ 0) }
++{
+     let Some((&first, rest)) = logits.split_first() else {
+         return (T::score(0), 0);
+     };
+     let mut best = first.widen();
+-    let mut second = -T::STORAGE_MAX - 1;
++    let mut second = -T::storage_max() - 1;
+     let mut best_index = 0;
+     for (i, &v) in rest.iter().enumerate() {
+         let v = v.widen();
+@@ -134,7 +173,7 @@
+     if rest.is_empty() {
+         return (T::score(0), 0);
+     }
+-    (T::score(T::SCORE_MAX - (best - second)), best_index)
++    (T::score(T::score_max() - (best - second)), best_index)
+ }
+ 
+ /// The probability score and the predicted class (C++
+@@ -144,8 +183,15 @@
+ /// `255 - 256 p_max`; on its int16 grid (scale 1/32768, zero point 0)
+ /// `32767 - 32768 p_max`, so the int16 score uses only `0..=32767`. The
+ /// class is the index of the first largest. Empty input: `(0, 0)`.
+-pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> (T::Score, usize) {
+-    let mut best = -T::STORAGE_MAX - 1;
++pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> (T::Score, usize)
++    ensures {
++        0 < length probabilities.now
++            → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1
++                × (pos (T-UncertaintyValue.shown result.0) ≡ T-UncertaintyValue.largest -ℤ get_or (map T-UncertaintyValue.number probabilities.now) result.1 (pos 0))
++    }
++    ensures nothing { length probabilities.now ≡ 0 → (T-UncertaintyValue.shown result.0 ≡ 0) × (result.1 ≡ 0) }
++{
++    let mut best = -T::storage_max() - 1;
+     let mut best_index = 0;
+     for (i, &v) in probabilities.iter().enumerate() {
+         let v = v.widen();
+@@ -157,17 +203,26 @@
+     if probabilities.is_empty() {
+         return (T::score(0), 0);
+     }
+-    (T::score(T::STORAGE_MAX - best), best_index)
++    (T::score(T::storage_max() - best), best_index)
+ }
+ 
+ /// The count types of a [`QScoreHistogram`]: `u8`, `u16` or `u32`. Sealed.
+ pub trait ScoreCount: Copy + Into<u64> + count_sealed::Sealed {
++    /// The number that a count is, for contracts.
++    ghost count: { Self → ℕ };
++    /// The largest count, for contracts.
++    ghost most: { ℕ };
++    /// Its `u64` is that number.
++    ghost converts: { (it : Self) (wide : ℕ) → Self-Into.into_gives it wide → wide ≡ count it };
+     #[doc(hidden)]
+-    fn zero() -> Self;
++    fn zero() -> Self
++        ensures { count result ≡ 0 };
+     #[doc(hidden)]
+-    const MAX: Self;
++    fn max() -> Self
++        ensures { count result ≡ most };
+     #[doc(hidden)]
+-    fn increment(self) -> Self;
++    fn increment(self) -> Self
++        ensures { count self ≢ most → count result ≡ count self + 1 };
+ }
+ 
+ mod count_sealed {
+@@ -178,19 +233,24 @@
+ }
+ 
+ macro_rules! score_count {
+-    ($($t:ty),*) => {$(
++    ($($t:ty, $bits:literal);*) => {$(
+         impl ScoreCount for $t {
++            ghost count = { λ it. it };
++            ghost most = { 2 ^ $bits - 1 };
++            ghost converts = { λ it wide is. is };
+             fn zero() -> Self {
+                 0
+             }
+-            const MAX: Self = <$t>::MAX;
++            fn max() -> Self {
++                <$t>::MAX
++            }
+             fn increment(self) -> Self {
+                 self.wrapping_add(1)
+             }
+         }
+     )*};
+ }
+-score_count!(u8, u16, u32);
++score_count!(u8, 8; u16, 16; u32, 32);
+ 
+ /// A histogram of scores in `0..BINS` (a larger score is counted in the
+ /// last bin), for choosing a threshold on clean data (C++
+@@ -213,7 +273,9 @@
+ 
+ impl<const BINS: usize, C: ScoreCount> QScoreHistogram<BINS, C> {
+     /// An empty histogram.
+-    pub const fn new() -> Self {
++    pub fn new() -> Self
++        ensures { (result.total ≡ 0) × (specs.tally (map C-ScoreCount.count result.counts) ≡ 0) }
++    {
+         {
+             assert!(
+                 BINS >= 2 && BINS <= 65536,
+@@ -227,15 +289,27 @@
+     }
+ 
+     /// Forget every score.
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { (self.new.total ≡ 0) × (specs.tally (map C-ScoreCount.count self.new.counts) ≡ 0) }
++    {
+         *self = Self::new();
+     }
+ 
+     /// Count one score.
+-    pub fn add(&mut self, score: u32) {
++    pub fn add(&mut self, score: u32)
++        ensures agrees {
++            self.old.total ≡ specs.tally (map C-ScoreCount.count self.old.counts) → self.new.total ≡ specs.tally (map C-ScoreCount.count self.new.counts)
++        }
++        ensures counted {
++            get_or (map C-ScoreCount.count self.old.counts) (specs.bin_of BINS score) 0 < C-ScoreCount.most
++                → self.old.total < 4294967295 → 0 < BINS
++                → (map C-ScoreCount.count self.new.counts
++                    ≡ set (map C-ScoreCount.count self.old.counts) (specs.bin_of BINS score) (get_or (map C-ScoreCount.count self.old.counts) (specs.bin_of BINS score) 0 + 1))
++        }
++    {
+         let bin = (score as usize).min(BINS - 1);
+         if let Some(count) = self.counts.get_mut(bin) {
+-            let full: u64 = C::MAX.into();
++            let full: u64 = C::max().into();
+             if (*count).into() != full && self.total != u32::MAX {
+                 *count = count.increment();
+                 self.total += 1;
+@@ -259,7 +333,17 @@
+     /// it. With exchangeable frames the chance that a clean test frame
+     /// scores above it is at most alpha. With too few scores for that alpha
+     /// (k > n) the threshold is `BINS`, above every score: never abstain.
+-    pub fn conformal_threshold(&self, alpha_q16: u32) -> u32 {
++    pub fn conformal_threshold(&self, alpha_q16: u32) -> u32
++        ensures none { specs.scores_needed self.now.total alpha_q16 ≡ 0 → result ≡ 0 }
++        ensures too_few { self.now.total < specs.scores_needed self.now.total alpha_q16 → BINS < 4294967296 → result ≡ BINS }
++        ensures found {
++            0 < specs.scores_needed self.now.total alpha_q16 → specs.scores_needed self.now.total alpha_q16 ≤ self.now.total
++                → BINS < 4294967296
++                → (specs.tally (take result (map C-ScoreCount.count self.now.counts)) < specs.scores_needed self.now.total alpha_q16)
++                    × (result ≤ BINS)
++                    × (result < BINS → specs.scores_needed self.now.total alpha_q16 ≤ specs.tally (take (suc result) (map C-ScoreCount.count self.now.counts)))
++        }
++    {
+         let keep: u64 = if alpha_q16 >= 65536 {
+             0
+         } else {
+@@ -676,7 +760,7 @@
+ 
+     /// An empty tracker for probabilities and features on these zero
+     /// points, with the default combiner (weights 2, bias -4).
+-    pub const fn new(probability_zero_point: i32, feature_zero_point: i32) -> Self {
++    pub fn new(probability_zero_point: i32, feature_zero_point: i32) -> Self {
+         { assert!(C >= 2, "QTemporalUncertainty needs at least two classes") };
+         Self {
+             probabilities: { let z = T::zero(); [[z; C]; 4] },

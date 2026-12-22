@@ -1,0 +1,147 @@
+-- Scans for the greatest score and the one after it, and sums over a histogram, for int8/uncertainty.rs.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.specs use FirstGreatest, GreatestBut, tally
+from native.List use get_or, length, length-map, replicate, set, take
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub at_map : {A B : Type 0} (f : A → B) (items : List A) (at : ℕ) (item : A) (z : B) → at < length items
+    → get_or items at item ≡ item → get_or (map f items) at z ≡ f item
+at_map f [] at item z inside is = absurd (grind only (inside))
+at_map f (x ∷ items) zero item z inside is = ap f is
+at_map f (x ∷ items) (suc at) item z inside is = at_map f items at item z (grind only (inside)) is
+
+-- The first `at` scores were seen. The greatest of them is `best`, first at `index`.
+abbrev pub Leading : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) → Type 0
+Leading scores low high at best index =
+    (((at ≡ 0) × (best ≡ low) × (index ≡ 0)) ⊎ ((index < at) × (best ≡ get_or scores index (pos 0)) × (best ≤ℤ high)))
+    × (low ≤ℤ best)
+    × ((i : ℕ) → i < at → (low ≤ℤ get_or scores i (pos 0)) × (get_or scores i (pos 0) ≤ℤ best)
+        × (i < index → get_or scores i (pos 0) <ℤ best))
+
+pub lead_new : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) (v : ℤ) → Leading scores low high at best index
+    → get_or scores at (pos 0) ≡ v → low ≤ℤ v → v ≤ℤ high → best <ℤ v → Leading scores low high (at + 1) v at
+lead_new scores low high at best index v (_ , _ , all) here above below more =
+    (inr (omega , sym here , below) , above , λ i inside. elim (split i at inside) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in
+            (grind only (integers, v_is, above) , grind only (integers, v_is) , λ less. absurd (omega (is, less)))
+      | inr before ↦ let (low_i , up , _) = all i before in
+            (low_i , grind only (integers, up, more) , λ _. grind only (integers, up, more)) ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+
+pub lead_same : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) (v : ℤ) → Leading scores low high at best index
+    → get_or scores at (pos 0) ≡ v → low ≤ℤ v → v ≤ℤ high → v ≤ℤ best → Leading scores low high (at + 1) best index
+lead_same scores low high at best index v (from , least , all) here above below less =
+    (elim from [
+        inl (at_is , best_is , index_is) ↦
+            let v_is : v ≡ best = grind only (integers, best_is, above, less) in
+            let place : at ≡ index = at_is ∙ sym index_is in
+            inr (omega (at_is, index_is) , sym v_is ∙ sym here ∙ ap (λ it. get_or scores it (pos 0)) place , subst (λ it. it ≤ℤ high) v_is below)
+      | inr (inside , best_is , up) ↦ inr (omega inside , best_is , up) ]
+    , least , λ i inside. elim (split i at inside) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in
+            (grind only (integers, v_is, above) , grind only (integers, v_is, less) , λ first. absurd (early is first from))
+      | inr before ↦ all i before ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+    early : {i : ℕ} → i ≡ at → i < index → ((at ≡ 0) × (best ≡ low) × (index ≡ 0)) ⊎ ((index < at) × (best ≡ get_or scores index (pos 0)) × (best ≤ℤ high)) → ⊥
+    early is first (inl (_ , _ , index_is)) = omega (is, first, index_is)
+    early is first (inr (inside , _ , _)) = omega (is, first, inside)
+
+pub lead_all : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) → Leading scores low high at best index
+    → at ≡ length scores → 0 < length scores → FirstGreatest scores index × (best ≡ get_or scores index (pos 0)) × (best ≤ℤ high)
+lead_all scores low high at best index (inl (at_is , _ , _) , _ , _) long some_ = absurd (omega (at_is, long, some_))
+lead_all scores low high at best index (inr (inside , best_is , up) , _ , all) long some_ =
+    ((omega (inside, long) , λ i within.
+        let (_ , most , first) = all i (omega (within, long)) in
+        (subst (λ it. get_or scores i (pos 0) ≤ℤ it) best_is most , λ before. subst (λ it. get_or scores i (pos 0) <ℤ it) best_is (first before)))
+    , best_is , up)
+
+-- Of the first `at` scores but the one at `index`, `second` is the greatest, or `low` if there is none.
+abbrev pub Next : (scores : List ℤ) (low : ℤ) (at : ℕ) (index : ℕ) (second : ℤ) → Type 0
+Next scores low at index second =
+    ((second ≡ low) ⊎ ((i : ℕ) × (i < at) × (i ≢ index) × (get_or scores i (pos 0) ≡ second)))
+    × (low ≤ℤ second)
+    × ((i : ℕ) → i < at → i ≢ index → get_or scores i (pos 0) ≤ℤ second)
+
+pub next_all : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) (second wanted : ℤ) → Leading scores low high at best index
+    → Next scores low at index second → at ≡ length scores → GreatestBut scores index wanted → wanted ≡ second
+next_all scores low high at best index second wanted (_ , _ , all) (from , _ , most) long (up , (j , inside , other , is)) =
+    let below : wanted ≤ℤ second = subst (λ it. it ≤ℤ second) is (most j (omega (inside, long)) other) in
+    let above : second ≤ℤ wanted = elim from [
+            inl low_is ↦ let least = (all j (omega (inside, long))).0 in grind only (integers, low_is, is, least)
+          | inr (i , here , differs , i_is) ↦ let it = up i (omega (here, long)) differs in subst (λ v. v ≤ℤ wanted) i_is it ] in
+    grind only (integers, below, above)
+
+-- A new greatest score `v` pushes the one before it down.
+pub next_new : (scores : List ℤ) (low high : ℤ) (at : ℕ) (best : ℤ) (index : ℕ) → 0 < at → Leading scores low high at best index
+    → Next scores low (at + 1) at best
+next_new scores low high at best index some_ (inl (none_yet , _ , _) , _ , _) = absurd (omega (some_, none_yet))
+next_new scores low high at best index some_ (inr (inside , best_is , _) , least , all) =
+    (inr (index , omega inside , (λ is. omega (is, inside)) , sym best_is) , least
+        , λ i within differs. (all i (before i at within differs)).1)
+  where
+    before : (i at : ℕ) → i < at + 1 → i ≢ at → i < at
+    before i at within differs = omega
+
+-- The score `v` at `at` isn't the greatest, but it is above the second.
+pub next_second : (scores : List ℤ) (low : ℤ) (at index : ℕ) (second v : ℤ) → index < at → Next scores low at index second
+    → get_or scores at (pos 0) ≡ v → second <ℤ v → Next scores low (at + 1) index v
+next_second scores low at index second v inside (_ , least , most) here more =
+    (inr (at , omega , (λ is. omega (is, inside)) , here) , grind only (integers, least, more) , λ i within differs. elim (split i at within) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in grind only (integers, v_is)
+      | inr before ↦ let up = most i before differs in grind only (integers, up, more) ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+
+pub next_same : (scores : List ℤ) (low : ℤ) (at index : ℕ) (second v : ℤ) → Next scores low at index second
+    → get_or scores at (pos 0) ≡ v → v ≤ℤ second → Next scores low (at + 1) index second
+next_same scores low at index second v (from , least , most) here less =
+    (elim from [ inl low_is ↦ inl low_is | inr (i , inside , differs , is) ↦ inr (i , omega inside , differs , is) ]
+        , least , λ i within differs. elim (split i at within) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in grind only (integers, v_is, less)
+      | inr before ↦ most i before differs ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+
+-- ---- Sums over the bins
+
+pub tally_next : (ns : List ℕ) (i : ℕ) → tally (take (suc i) ns) ≡ tally (take i ns) + get_or ns i 0
+tally_next [] zero = refl
+tally_next [] (suc i) = refl
+tally_next (n ∷ ns) zero = omega
+tally_next (n ∷ ns) (suc i) = let rest = tally_next ns i in omega rest
+
+pub tally_set : (ns : List ℕ) (i new : ℕ) → i < length ns → tally (set ns i new) + get_or ns i 0 ≡ tally ns + new
+tally_set [] i new inside = absurd (grind only (inside))
+tally_set (n ∷ ns) zero new inside = omega
+tally_set (n ∷ ns) (suc i) new inside = let rest = tally_set ns i new (grind only (inside)) in omega rest
+
+pub map_set : {A B : Type 0} (f : A → B) (items : List A) (i : ℕ) (item : A) → map f (set items i item) ≡ set (map f items) i (f item)
+map_set f [] i item = refl
+map_set f (x ∷ items) zero item = refl
+map_set f (x ∷ items) (suc i) item = ap (f x ∷◌) (map_set f items i item)
+
+pub tally_none : {A : Type 0} (f : A → ℕ) (n : ℕ) (item : A) → f item ≡ 0 → tally (map f (replicate n item)) ≡ 0
+unfolding replicate
+tally_none f zero item is = refl
+tally_none f (suc n) item is = let rest = tally_none f n item is in omega (rest, is)
+
+-- One bin is counted anew.
+pub counted_anew : {A : Type 0} (f : A → ℕ) (old new : List A) (bin : ℕ) (was now : A) → bin < length old → get_or old bin was ≡ was
+    → new ≡ set old bin now → (tally (map f new) + f was ≡ tally (map f old) + f now) × (map f new ≡ set (map f old) bin (f now))
+counted_anew f old new bin was now inside there is =
+    let long : length (map f old) ≡ length old = length-map old f in
+    let placed : map f new ≡ set (map f old) bin (f now) = ap (map f) is ∙ map_set f old bin now in
+    let had : get_or (map f old) bin 0 ≡ f was = at_map f old bin was 0 inside there in
+    let sums : tally (set (map f old) bin (f now)) + get_or (map f old) bin 0 ≡ tally (map f old) + f now =
+            tally_set (map f old) bin (f now) (subst (λ n. bin < n) (sym long) inside) in
+    (ap (λ it. tally it + f was) placed ∙ ap (λ it. tally (set (map f old) bin (f now)) + it) (sym had) ∙ sums , placed)

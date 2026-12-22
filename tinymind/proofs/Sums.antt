@@ -2,14 +2,14 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from RattleOwnership.References use MutValue
-from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌≤ℤ◌
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleLanguage.Operators use wrap
 from RattleLanguage.Syntax use i8
-from Rattle.tinymind.specs use Filled, Fills, broadcast, paired
+from Rattle.tinymind.specs use Filled, Fills, broadcast, leaky, paired
 from Rattle.core.specs.Traits.Iterator use Cycling, Drains, Steps
 from std.Option use Option, none, some
-from native.List use drop, get_elem?, get_or, length, length-drop, take, take-append-drop
+from native.List use drop, get_elem?, get_or, length, length-drop, set, take, take-append-drop
 from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
 from native.Nat use mod-add-mod, mod-eq_of_lt, mod_self
 from Rattle.core.specs.Numbers.Int use wrapped
@@ -177,3 +177,52 @@ drained_over steps f slots xs ys whole filled one last (item ∷ items) source a
                 (grind only (old_is, x_is, long)) in
     new_is ∙ ap (◌∷ (slots next).new) (is ∙ ap (f item.1) y_is) ∙ ap (f item.1 (get_or whole (at % length whole) (pos 0)) ∷◌) made
         ∙ sym (ap (λ it. broadcast f whole it at) x_is)
+
+-- ---- The same for a loop
+
+-- What a loop knows when `left`, `xs` and `cycle` are still to come, and it started with `first` and `first_xs`.
+abbrev pub Repeating : (f : ℤ → ℤ → ℤ) (left : MutValue (List ℤ)) (xs : List ℤ) (cycle : Cycling (List ℤ))
+    (first : MutValue (List ℤ)) (first_xs whole : List ℤ) → Type 0
+Repeating f left xs cycle first first_xs whole =
+    length first.old ≡ length first_xs → 0 < length whole
+        → (at : ℕ) × Stands whole at cycle.rest × (cycle.whole ≡ whole) × (length left.old ≡ length xs)
+            × (left.new ≡ broadcast f whole xs at → first.new ≡ broadcast f whole first_xs 0)
+
+pub repeat_start : (f : ℤ → ℤ → ℤ) (left : MutValue (List ℤ)) (xs : List ℤ) (cycle : Cycling (List ℤ)) (whole : List ℤ)
+    → cycle.whole ≡ whole → cycle.rest ≡ whole → Repeating f left xs cycle left xs whole
+repeat_start f left xs cycle whole whole_is rest_is long filled =
+    (0 , (0 , rest_is , grind only , refl) , whole_is , long , λ made. made)
+
+pub repeat_one : (f : ℤ → ℤ → ℤ) (left after : MutValue (List ℤ)) (xs xs_after : List ℤ) (cycle cycle_after : Cycling (List ℤ))
+    (first : MutValue (List ℤ)) (first_xs whole : List ℤ) (old new x y : ℤ) → Repeating f left xs cycle first first_xs whole
+    → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → xs ≡ x ∷ xs_after
+    → cycle_after.whole ≡ cycle.whole → Came cycle.whole cycle.rest y cycle_after.rest → new ≡ f x y
+    → Repeating f after xs_after cycle_after first first_xs whole
+repeat_one f left after xs xs_after cycle cycle_after first first_xs whole old new x y so_far old_is new_is x_is same came is long filled =
+    let (at , stands , whole_is , lengths , rest) = so_far long filled in
+    let (y_is , next) = stands_on whole cycle.rest cycle_after.rest y at filled stands (subst (λ it. Came it cycle.rest y cycle_after.rest) whole_is came) in
+    (at + 1 , next , same ∙ whole_is , grind only (old_is, x_is, lengths)
+        , λ made. rest (new_is ∙ ap (◌∷ after.new) (is ∙ ap (f x) y_is) ∙ ap (f x (get_or whole (at % length whole) (pos 0)) ∷◌) made
+            ∙ sym (ap (λ it. broadcast f whole it at) x_is)))
+
+pub repeat_all : (f : ℤ → ℤ → ℤ) (left : MutValue (List ℤ)) (xs : List ℤ) (cycle : Cycling (List ℤ))
+    (first : MutValue (List ℤ)) (first_xs whole : List ℤ) → Repeating f left xs cycle first first_xs whole
+    → length left.new ≡ length left.old → (cycle.whole ≡ whole → 0 < length whole → (length left.old ≡ 0) ⊎ (length xs ≡ 0))
+    → length first.old ≡ length first_xs → 0 < length whole → first.new ≡ broadcast f whole first_xs 0
+repeat_all f left xs cycle first first_xs whole so_far kept ended long filled =
+    let (at , _ , whole_is , lengths , rest) = so_far long filled in
+    let none_left : length xs ≡ 0 = grind only (ended whole_is filled, lengths) in
+    rest (nothing left.new (grind only (kept, lengths, none_left)) ∙ sym (ap (λ it. broadcast f whole it at) (nothing xs none_left)))
+
+-- An item is put after the first `count`.
+pub put_next : {A : Type 0} (items : List A) (count : ℕ) (item : A) → count < length items
+    → take (suc count) (set items count item) ≡ take count items ++ [ item ]
+put_next [] count item inside = absurd (grind only (inside))
+put_next (first ∷ items) zero item inside = refl
+put_next (first ∷ items) (suc count) item inside = ap (first ∷◌) (put_next items count item (grind only (inside)))
+
+pub leaked : (zero_point slope_zero_point : ℤ) (above below : ℤ → ℤ) (x slope made : ℤ)
+    → (zero_point ≤ℤ x → made ≡ above (x -ℤ zero_point))
+    → (x <ℤ zero_point → made ≡ below ((x -ℤ zero_point) *ℤ (slope -ℤ slope_zero_point)))
+    → made ≡ leaky zero_point slope_zero_point above below x slope
+leaked zero_point slope_zero_point above below x slope made if_above if_below = grind (integers)

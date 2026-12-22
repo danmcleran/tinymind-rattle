@@ -160,6 +160,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Int8 addition, subtraction and multiplication are proved.** Each element is what
   the definition gives, from lookup tables or directly, also written over an input and with a
   smaller second input that repeats.
+- **Uncertainty scores are proved.** The two scores are what their definitions say, and the
+  conformal threshold is the first bin that holds enough scores.
 - **Checksums and packed weights are proved.** The CRC-32 matches its definition for
   data of any length, and weights packed as 4-bit numbers come back as they were.
 - **The int16 rescaling is proved.** The step that turns a 64-bit sum into a 16-bit

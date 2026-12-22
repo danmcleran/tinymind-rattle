@@ -1,0 +1,42 @@
+--- a/int8/attention.rt
++++ b/int8/attention.rt
+@@ -11,6 +11,8 @@
+ //! would overflow (undefined behaviour there); within the C++ contract the
+ //! results are identical.
+ 
++ghost { from native.List use drop, get_or, length, set, take };
++ghost { from std.List use [], ◌++◌ };
+ use super::Requantizer;
+ 
+ /// Number of entries in a softmax exp table (C++ `kQSoftmaxExpLUTSize`).
+@@ -633,7 +635,15 @@
+ 
+     /// Append one key and value row and return its slot, or `None` when the
+     /// cache is full (the C++ returns `MaxSeq`).
+-    pub fn append(&mut self, k: &[i8; P], v: &[i8; P]) -> Option<usize> {
++    pub fn append(&mut self, k: &[i8; P], v: &[i8; P]) -> Option<usize>
++        ensures full { MAX ≤ self.old.length → (result ≡ None) × (self.new ≡ self.old) }
++        ensures appended {
++            self.old.length < MAX
++                → (result ≡ Some self.old.length) × (self.new.length ≡ self.old.length + 1)
++                    × (take self.new.length self.new.k ≡ take self.old.length self.old.k ++ [ k.now ])
++                    × (take self.new.length self.new.v ≡ take self.old.length self.old.v ++ [ v.now ])
++        }
++    {
+         let slot = self.length;
+         let (k_slot, v_slot) = (self.k.get_mut(slot)?, self.v.get_mut(slot)?);
+         *k_slot = *k;
+@@ -643,7 +653,12 @@
+     }
+ 
+     /// The valid key and value rows.
+-    pub(super) fn rows(&self) -> (&[[i8; P]], &[[i8; P]]) {
++    pub(super) fn rows(&self) -> (&[[i8; P]], &[[i8; P]])
++        ensures {
++            self.now.length ≤ MAX
++                → (result.0.now ≡ take self.now.length self.now.k) × (result.1.now ≡ take self.now.length self.now.v)
++        }
++    {
+         let n = self.length.min(MAX);
+         (
+             self.k.get(..n).unwrap_or(&[]),
