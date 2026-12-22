@@ -192,6 +192,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   window.
 - **Packed trees are proved.** `QCompactTree::predict` ends at the leaf that the
   splits lead to, and gives 0 for a malformed tree.
+- **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
+  that it accepts, gives the exact mix of the four pixels around each place,
+  rounded.
 - **Layers that copy and pick are proved.** `QEmbedding`, `QSlice`,
   `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take
   every value from the right place.

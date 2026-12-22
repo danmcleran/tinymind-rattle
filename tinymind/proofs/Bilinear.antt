@@ -1,0 +1,288 @@
+-- Places and weights of a bilinear resize, for int8/resize.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌
+from RattleGenerated.Prelude use Lift, cond, inl, inr, ltb, min, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, ltb_ℤ, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.specs use Every, between, mixed, nearest, resize_at, resize_scale, symmetric, tap_after, tap_before, tap_weight, texel
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_assoc, *ℤ_comm, *ℤ-+ℤ, +ℤ-*ℤ
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, Steps, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use MutValue, RefValue
+from std.Option use none, some
+from native.List use drop, get_elem?, get_or, length, length-drop
+from native.Nat use div-mul-le_self, mul-le-mul, mul-le-mul_left, mul-le-mul_right
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- How far the places go
+
+-- With sizes up to 65536, no place comes near 2^31.
+up_to : (index output : ℕ) → index < output → index ≤ output
+up_to index output less = omega (less)
+
+scaled_small : (input output index : ℕ) → input ≤ 65536 → output ≤ 65536 → index < output → index * ((1024 * input + output / 2) / output) ≤ 67141632
+scaled_small input output index few_in few_out less =
+    omega (mul-le-mul_right ((1024 * input + output / 2) / output) (up_to index output less), div-mul-le_self (1024 * input + output / 2) output, few_in, few_out)
+
+scale_small : (input output : ℕ) → input ≤ 65536 → output ≤ 65536 → (1024 * input + output / 2) / output ≤ 67141632
+scale_small input zero few_in few_out = grind (few_in)
+scale_small input (suc output) few_in few_out = omega (scaled_small input (suc output) 1 few_in few_out)
+
+pub far_enough : (align : Bool) (input output index : ℕ) → input ≤ 65536 → output ≤ 65536 → index < output
+    → (index * resize_scale align input output ≤ 67141632) × (resize_scale align input output ≤ 67141632)
+far_enough false input output index few_in few_out less = (scaled_small input output index few_in few_out less , scale_small input output few_in few_out)
+far_enough true input output index few_in few_out less = grind
+
+-- ---- The taps
+
+-- Either the weight lies between the two pixels, or they are the same.
+abbrev pub Fair : (weight : ℤ) (one other : ℕ) → Type 0
+Fair weight one other = (pos (0 - 0) -ℤ pos 512 ≤ℤ weight) × (weight ≤ℤ pos 1023) × ((pos 0 ≤ℤ weight) ⊎ (one ≡ other))
+
+pub tap_fair : (half : Bool) (scale index size : ℕ) → Fair (tap_weight (resize_at half scale index)) (tap_before (resize_at half scale index) size) (tap_after (resize_at half scale index) size)
+tap_fair false scale index size = (grind integers , grind integers , inl (grind integers))
+tap_fair true scale index size = (grind integers , grind integers , grind integers)
+
+-- ---- Mixing
+
+abbrev pub Byte : ℤ → Type 0
+Byte v = (negsuc 127 ≤ℤ v) × (v ≤ℤ pos 127)
+
+grows : (a b : ℤ) (n : ℕ) → a ≤ℤ b → a *ℤ pos n ≤ℤ b *ℤ pos n
+grows a b n order =
+    let more : ℕ = positive_part (b -ℤ a) in
+    let b_is : b ≡ a +ℤ pos more = grind only (integers, order) in
+    grind only (integers, ap (λ it. it *ℤ pos n) b_is ∙ +ℤ-*ℤ a (pos more) (pos n))
+
+mix_same : (weight one : ℤ) → mixed weight one one ≡ one *ℤ pos 1024
+mix_same weight one = sym (*ℤ-+ℤ one (pos 1024 -ℤ weight) weight) ∙ ap (λ it. one *ℤ it) (back weight)
+  where
+    back : (weight : ℤ) → (pos 1024 -ℤ weight) +ℤ weight ≡ pos 1024
+    back weight = grind integers
+
+-- A mix lies between any bounds on its two values, if its weight lies between them or they are
+-- the same.
+pub mix_within : (weight one other low high : ℤ) → low ≤ℤ one → one ≤ℤ high → low ≤ℤ other → other ≤ℤ high
+    → weight ≤ℤ pos 1023 → (pos 0 ≤ℤ weight) ⊎ (one ≡ other)
+    → (low *ℤ pos 1024 ≤ℤ mixed weight one other) × (mixed weight one other ≤ℤ high *ℤ pos 1024)
+mix_within weight one other low high a b c d most (inl least) =
+    let v : ℕ = positive_part weight in
+    let u : ℕ = 1024 - v in
+    let is_v : weight ≡ pos v = grind only (integers, least) in
+    let is_u : pos 1024 -ℤ weight ≡ pos u = grind only (integers, least, most) in
+    let parted : (x : ℤ) → x *ℤ pos u +ℤ x *ℤ pos v ≡ x *ℤ pos 1024 = λ x.
+            sym (*ℤ-+ℤ x (pos u) (pos v)) ∙ ap (λ it. x *ℤ it) (ap (λ it. it +ℤ pos v) (sym is_u) ∙ ap (λ it. (pos 1024 -ℤ weight) +ℤ it) (sym is_v) ∙ back weight) in
+    let mix_is : mixed weight one other ≡ one *ℤ pos u +ℤ other *ℤ pos v = ap (λ it. one *ℤ it +ℤ other *ℤ weight) is_u ∙ ap (λ it. one *ℤ pos u +ℤ other *ℤ it) is_v in
+    (grind only (integers, mix_is, parted low, grows low one u a, grows low other v c) , grind only (integers, mix_is, parted high, grows one high u b, grows other high v d))
+  where
+    back : (weight : ℤ) → (pos 1024 -ℤ weight) +ℤ weight ≡ pos 1024
+    back weight = grind integers
+mix_within weight one other low high a b c d most (inr same) =
+    let mix_is : mixed weight one other ≡ one *ℤ pos 1024 = ap (λ it. mixed weight one it) (sym same) ∙ mix_same weight one in
+    (grind only (integers, mix_is, grows low one 1024 a) , grind only (integers, mix_is, grows one high 1024 b))
+
+-- ---- The sum of four products
+
+pub sum_is : (a b c d wy wx : ℤ)
+    → a *ℤ ((pos 1024 -ℤ wy) *ℤ (pos 1024 -ℤ wx)) +ℤ b *ℤ (wy *ℤ (pos 1024 -ℤ wx)) +ℤ c *ℤ ((pos 1024 -ℤ wy) *ℤ wx) +ℤ d *ℤ (wy *ℤ wx)
+        ≡ mixed wy (mixed wx a c) (mixed wx b d)
+sum_is a b c d wy wx =
+    let x = pos 1024 -ℤ wx in
+    let y = pos 1024 -ℤ wy in
+    let each : (v p q : ℤ) → v *ℤ (q *ℤ p) ≡ (v *ℤ p) *ℤ q = λ v p q. ap (λ it. v *ℤ it) (*ℤ_comm q p) ∙ sym (*ℤ_assoc v p q) in
+    ap (λ it. it +ℤ b *ℤ (wy *ℤ x) +ℤ c *ℤ (y *ℤ wx) +ℤ d *ℤ (wy *ℤ wx)) (each a x y)
+        ∙ ap (λ it. (a *ℤ x) *ℤ y +ℤ it +ℤ c *ℤ (y *ℤ wx) +ℤ d *ℤ (wy *ℤ wx)) (each b x wy)
+        ∙ ap (λ it. (a *ℤ x) *ℤ y +ℤ (b *ℤ x) *ℤ wy +ℤ it +ℤ d *ℤ (wy *ℤ wx)) (each c wx y)
+        ∙ ap (λ it. (a *ℤ x) *ℤ y +ℤ (b *ℤ x) *ℤ wy +ℤ (c *ℤ wx) *ℤ y +ℤ it) (each d wx wy)
+        ∙ turned ((a *ℤ x) *ℤ y) ((b *ℤ x) *ℤ wy) ((c *ℤ wx) *ℤ y) ((d *ℤ wx) *ℤ wy)
+        ∙ ap (λ it. it +ℤ ((b *ℤ x) *ℤ wy +ℤ (d *ℤ wx) *ℤ wy)) (sym (+ℤ-*ℤ (a *ℤ x) (c *ℤ wx) y))
+        ∙ ap (λ it. (a *ℤ x +ℤ c *ℤ wx) *ℤ y +ℤ it) (sym (+ℤ-*ℤ (b *ℤ x) (d *ℤ wx) wy))
+  where
+    turned : (p q r s : ℤ) → p +ℤ q +ℤ r +ℤ s ≡ (p +ℤ r) +ℤ (q +ℤ s)
+    turned p q r s = grind integers
+
+both : (a b c d : ℕ) → a ≤ b → c ≤ d → a * c ≤ b * d
+both a b c d one two = mul-le-mul one two
+
+product_small : (x y : ℤ) (m n : ℕ) → negative m ≤ℤ x → x ≤ℤ pos m → negative n ≤ℤ y → y ≤ℤ pos n
+    → (negative (m * n) ≤ℤ x *ℤ y) × (x *ℤ y ≤ℤ pos (m * n))
+product_small (pos x) (pos y) m n a b c d = let it = both x m y n (grind) (grind) in (grind , grind)
+product_small (pos x) (negsuc y) m n a b c d = let it = both x m (suc y) n (grind) (grind) in (grind , grind)
+product_small (negsuc x) (pos y) m n a b c d = let it = both (suc x) m y n (grind) (grind) in (grind , grind)
+product_small (negsuc x) (negsuc y) m n a b c d = let it = both (suc x) m (suc y) n (grind) (grind) in (grind , grind)
+
+-- ---- Loops that count from 0 and write each item
+
+abbrev pub CountingUp {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total : ℕ) (start : ℤ) (left : Lending B) (whole : List B) → Type ℓ
+CountingUp Is total start left whole =
+    (index : ℕ) × (start ≡ pos index) × (index + length left.rest.old ≡ total) × (Every Is index left.rest.new → Every Is 0 whole)
+
+abbrev pub Channel : (half align : Bool) (h w oh ow : ℕ) (input : List (List (List ℤ))) (y x channel : ℕ) (made : ℤ) → Type 0
+Channel half align h w oh ow input y x channel made =
+    made ≡ nearest 20 (between input h w channel (resize_at half (resize_scale align h oh) y) (resize_at half (resize_scale align w ow) x))
+
+abbrev pub Pixel : (half align : Bool) (h w oh ow : ℕ) (input : List (List (List ℤ))) (y x : ℕ) (pixel : List ℤ) → Type 0
+Pixel half align h w oh ow input y x pixel = Every {0} (Channel half align h w oh ow input y x) 0 pixel
+
+-- ---- What the calls of `taps` give
+
+pub taps_are : (half align : Bool) (input output index : ℕ) (value scale size : ℤ) (result : ℕ × ℕ × ℤ)
+    → 1 ≤ input → input ≤ 65536 → output ≤ 65536 → index < output
+    → value ≡ pos index → scale ≡ pos (resize_scale align input output) → size ≡ pos input
+    → ((index scale_ size_ : ℕ) → value ≡ pos index → scale ≡ pos scale_ → size ≡ pos (size_ + 1) → index * scale_ + scale_ ≤ 200000000
+        → result ≡ (tap_before (resize_at half scale_ index) (size_ + 1) , tap_after (resize_at half scale_ index) (size_ + 1) , tap_weight (resize_at half scale_ index)))
+    → result ≡ (tap_before (resize_at half (resize_scale align input output) index) input , tap_after (resize_at half (resize_scale align input output) index) input
+        , tap_weight (resize_at half (resize_scale align input output) index))
+taps_are half align zero output index value scale size result some_ _ _ _ _ _ _ _ = absurd (omega (some_))
+taps_are half align (suc input) output index value scale size result some_ few_in few_out less value_is scale_is size_is gives =
+    let (one , two) = far_enough align (suc input) output index few_in few_out less in
+    subst (λ n. result ≡ (tap_before (at half align (suc input) output index) n , tap_after (at half align (suc input) output index) n , tap_weight (at half align (suc input) output index))) (up input)
+        (gives index (resize_scale align (suc input) output) input value_is scale_is (size_is ∙ ap pos (sym (up input))) (omega (one, two)))
+  where
+    at : (half align : Bool) (input output index : ℕ) → ℤ
+    at half align input output index = resize_at half (resize_scale align input output) index
+    up : (n : ℕ) → n + 1 ≡ suc n
+    up n = omega
+
+pub tap_inside : (at : ℤ) (size : ℕ) → 1 ≤ size → (tap_before at size < size) × (tap_after at size < size)
+tap_inside at size some_ = (grind (some_) , grind (some_))
+
+-- ---- One value
+
+-- The code's rounding: half of 2^20 is added away from zero, then it divides toward zero.
+rounded : (sum moved : ℤ) → negsuc 134217727 ≤ℤ sum → sum ≤ℤ pos 133169152
+    → ((pos 0 <ℤ sum) × (moved ≡ sum +ℤ pos 524288)) ⊎ ((sum ≤ℤ pos 0) × (moved ≡ sum -ℤ pos 524288))
+    → wrapped 8 (moved /ℤ pos 1048576) ≡ nearest 20 sum
+rounded (pos sum) moved least most (inl (_ , is)) = grind (integers, least, most, is)
+rounded (pos sum) moved least most (inr (none_ , is)) = grind (integers, least, most, none_, is)
+rounded (negsuc sum) moved least most (inl (some_ , is)) = absurd (grind (integers, some_))
+rounded (negsuc sum) moved least most (inr (_ , is)) = grind (integers, least, most, is)
+
+abbrev Small : (n : ℕ) → ℤ → Type 0
+Small n x = (negative n ≤ℤ x) × (x ≤ℤ pos n)
+
+one_product : (x y made : ℤ) (m n : ℕ) → Small m x → Small n y → m * n ≤ 2147483647 → made ≡ wrapped 32 (x *ℤ y) → (made ≡ x *ℤ y) × Small (m * n) made
+one_product x y made m n (a , b) (c , d) few is =
+    let (low , high) = product_small x y m n a b c d in
+    (grind only (integers, low, high, few, is) , (grind only (integers, low, high, few, is) , grind only (integers, low, high, few, is)))
+
+pub value_is : (a b c d wy wx wy0 wx0 m1 m2 m3 m4 p1 p2 s1 p3 s2 p4 s moved : ℤ)
+    → Byte a → Byte b → Byte c → Byte d
+    → wy0 ≡ pos 1024 -ℤ wy → wx0 ≡ pos 1024 -ℤ wx
+    → negsuc 511 ≤ℤ wy → wy ≤ℤ pos 1023 → negsuc 511 ≤ℤ wx → wx ≤ℤ pos 1023
+    → (pos 0 ≤ℤ wx) ⊎ ((a ≡ c) × (b ≡ d)) → (pos 0 ≤ℤ wy) ⊎ ((a ≡ b) × (c ≡ d))
+    → m1 ≡ wrapped 32 (wy0 *ℤ wx0) → m2 ≡ wrapped 32 (wy *ℤ wx0) → m3 ≡ wrapped 32 (wy0 *ℤ wx) → m4 ≡ wrapped 32 (wy *ℤ wx)
+    → p1 ≡ wrapped 32 (a *ℤ m1) → p2 ≡ wrapped 32 (b *ℤ m2) → s1 ≡ wrapped 32 (p1 +ℤ p2)
+    → p3 ≡ wrapped 32 (c *ℤ m3) → s2 ≡ wrapped 32 (s1 +ℤ p3) → p4 ≡ wrapped 32 (d *ℤ m4) → s ≡ wrapped 32 (s2 +ℤ p4)
+    → ((pos 0 <ℤ s) × (moved ≡ wrapped 32 (s +ℤ pos 524288))) ⊎ ((s ≤ℤ pos 0) × (moved ≡ wrapped 32 (s -ℤ pos 524288)))
+    → wrapped 8 (moved /ℤ pos 1048576) ≡ nearest 20 (mixed wy (mixed wx a c) (mixed wx b d))
+value_is a b c d wy wx wy0 wx0 m1 m2 m3 m4 p1 p2 s1 p3 s2 p4 s moved byte_a byte_b byte_c byte_d wy0_is wx0_is wy_low wy_high wx_low wx_high fair_x fair_y
+        m1_is m2_is m3_is m4_is p1_is p2_is s1_is p3_is s2_is p4_is s_is moved_is =
+    let small_wy : Small 1536 wy = (grind only (integers, wy_low) , grind only (integers, wy_high)) in
+    let small_wx : Small 1536 wx = (grind only (integers, wx_low) , grind only (integers, wx_high)) in
+    let small_wy0 : Small 1536 wy0 = (grind only (integers, wy_high, wy0_is) , grind only (integers, wy_low, wy0_is)) in
+    let small_wx0 : Small 1536 wx0 = (grind only (integers, wx_high, wx0_is) , grind only (integers, wx_low, wx0_is)) in
+    let (m1_ , small_1) = one_product wy0 wx0 m1 1536 1536 small_wy0 small_wx0 omega m1_is in
+    let (m2_ , small_2) = one_product wy wx0 m2 1536 1536 small_wy small_wx0 omega m2_is in
+    let (m3_ , small_3) = one_product wy0 wx m3 1536 1536 small_wy0 small_wx omega m3_is in
+    let (m4_ , small_4) = one_product wy wx m4 1536 1536 small_wy small_wx omega m4_is in
+    let (p1_ , (low_1 , high_1)) = one_product a m1 p1 128 (1536 * 1536) (small_byte a byte_a) small_1 omega p1_is in
+    let (p2_ , (low_2 , high_2)) = one_product b m2 p2 128 (1536 * 1536) (small_byte b byte_b) small_2 omega p2_is in
+    let (p3_ , (low_3 , high_3)) = one_product c m3 p3 128 (1536 * 1536) (small_byte c byte_c) small_3 omega p3_is in
+    let (p4_ , (low_4 , high_4)) = one_product d m4 p4 128 (1536 * 1536) (small_byte d byte_d) small_4 omega p4_is in
+    let line : s ≡ p1 +ℤ p2 +ℤ p3 +ℤ p4 =
+            grind only (integers, s1_is, s2_is, s_is, low_1, high_1, low_2, high_2, low_3, high_3, low_4, high_4) in
+    let x0 = pos 1024 -ℤ wx in
+    let y0 = pos 1024 -ℤ wy in
+    let q1 : p1 ≡ a *ℤ (y0 *ℤ x0) = p1_ ∙ ap (λ it. a *ℤ it) (m1_ ∙ ap (λ it. it *ℤ wx0) wy0_is ∙ ap (λ it. y0 *ℤ it) wx0_is) in
+    let q2 : p2 ≡ b *ℤ (wy *ℤ x0) = p2_ ∙ ap (λ it. b *ℤ it) (m2_ ∙ ap (λ it. wy *ℤ it) wx0_is) in
+    let q3 : p3 ≡ c *ℤ (y0 *ℤ wx) = p3_ ∙ ap (λ it. c *ℤ it) (m3_ ∙ ap (λ it. it *ℤ wx) wy0_is) in
+    let q4 : p4 ≡ d *ℤ (wy *ℤ wx) = p4_ ∙ ap (λ it. d *ℤ it) m4_ in
+    let sum : s ≡ mixed wy (mixed wx a c) (mixed wx b d) =
+            line ∙ ap (λ it. it +ℤ p2 +ℤ p3 +ℤ p4) q1 ∙ ap (λ it. a *ℤ (y0 *ℤ x0) +ℤ it +ℤ p3 +ℤ p4) q2 ∙ ap (λ it. a *ℤ (y0 *ℤ x0) +ℤ b *ℤ (wy *ℤ x0) +ℤ it +ℤ p4) q3
+                ∙ ap (λ it. a *ℤ (y0 *ℤ x0) +ℤ b *ℤ (wy *ℤ x0) +ℤ c *ℤ (y0 *ℤ wx) +ℤ it) q4 ∙ sum_is a b c d wy wx in
+    let (low_above , high_above) = mix_within wx a c (negsuc 127) (pos 127) byte_a.0 byte_a.1 byte_c.0 byte_c.1 wx_high (elim fair_x [ inl it ↦ inl it | inr it ↦ inr it.0 ]) in
+    let (low_below , high_below) = mix_within wx b d (negsuc 127) (pos 127) byte_b.0 byte_b.1 byte_d.0 byte_d.1 wx_high (elim fair_x [ inl it ↦ inl it | inr it ↦ inr it.1 ]) in
+    let (low , high) = mix_within wy (mixed wx a c) (mixed wx b d) (negsuc 127 *ℤ pos 1024) (pos 127 *ℤ pos 1024) low_above high_above low_below high_below wy_high
+            (elim fair_y [ inl it ↦ inl it | inr it ↦ inr (ap (λ v. mixed wx v c) it.0 ∙ ap (λ v. mixed wx b v) it.1) ]) in
+    let s_low : negsuc 134217727 ≤ℤ s = subst (λ it. negsuc 134217727 ≤ℤ it) (sym sum) low in
+    let s_high : s ≤ℤ pos 133169152 = subst (λ it. it ≤ℤ pos 133169152) (sym sum) high in
+    rounded s moved s_low s_high (elim moved_is [
+          | inl (some_ , is) ↦ inl (some_ , grind only (integers, is, s_low, s_high))
+          | inr (none_ , is) ↦ inr (none_ , grind only (integers, is, s_low, s_high))
+        ])
+        ∙ ap (nearest 20) sum
+  where
+    small_byte : (x : ℤ) → Byte x → Small 128 x
+    small_byte x (low , high) = (grind only (integers, low) , grind only (integers, high))
+
+-- ---- One pixel's channels
+
+abbrev pub Five : Type 0
+Five = Zipping (Zipping (Zipping (Zipping (Lending ℤ) (List ℤ)) (List ℤ)) (List ℤ)) (List ℤ)
+
+abbrev pub FiveSteps {ℓ} : Steps {ℓ} Five ((((MutValue ℤ × RefValue ℤ) × RefValue ℤ) × RefValue ℤ) × RefValue ℤ)
+FiveSteps = Zips (Zips (Zips (Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)
+
+abbrev pub Ahead : (p00 p10 p01 p11 : List ℤ) (channel : ℕ) (it : Five) → Type 0
+Ahead p00 p10 p01 p11 channel it =
+    (it.left.left.left.right ≡ drop channel p00) × (it.left.left.right ≡ drop channel p10) × (it.left.right ≡ drop channel p01) × (it.right ≡ drop channel p11)
+
+step_in : (p list rest : List ℤ) (channel : ℕ) (a : ℤ) → list ≡ drop channel p → list ≡ a ∷ rest → (get_or p channel (pos 0) ≡ a) × (rest ≡ drop (channel + 1) p)
+step_in [] list rest zero a ahead is = absurd (grind only (ahead, is))
+step_in [] list rest (suc channel) a ahead is = absurd (grind only (ahead, is))
+step_in (x ∷ p) list rest zero a ahead is = (grind only (ahead, is) , grind only (ahead, is))
+step_in (x ∷ p) list rest (suc channel) a ahead is =
+    let (one , two) = step_in p list rest channel a ahead is in
+    (one , two ∙ ap (λ n. drop n (x ∷ p)) (up channel))
+  where
+    up : (n : ℕ) → suc (n + 1) ≡ suc n + 1
+    up n = omega
+
+pub five_next {ℓ} : (p00 p10 p01 p11 : List ℤ) (channel : ℕ) (before after : Five) (it : (((MutValue ℤ × RefValue ℤ) × RefValue ℤ) × RefValue ℤ) × RefValue ℤ)
+    → Ahead p00 p10 p01 p11 channel before → FiveSteps {ℓ} before (some it) after
+    → ((get_or p00 channel (pos 0) ≡ it.0.0.0.1.now) × (get_or p10 channel (pos 0) ≡ it.0.0.1.now) × (get_or p01 channel (pos 0) ≡ it.0.1.now) × (get_or p11 channel (pos 0) ≡ it.1.now))
+        × Ahead p00 p10 p01 p11 (channel + 1) after
+five_next p00 p10 p01 p11 channel before after it (a , b , c , d) ((((_ , step_a) , step_b) , step_c) , step_d) =
+    let (one , rest_a) = step_in p00 before.left.left.left.right after.left.left.left.right channel it.0.0.0.1.now a step_a.lower in
+    let (two , rest_b) = step_in p10 before.left.left.right after.left.left.right channel it.0.0.1.now b step_b.lower in
+    let (three , rest_c) = step_in p01 before.left.right after.left.right channel it.0.1.now c step_c.lower in
+    let (four , rest_d) = step_in p11 before.right after.right channel it.1.now d step_d.lower in
+    ((one , two , three , four) , (rest_a , rest_b , rest_c , rest_d))
+
+-- An input ends no sooner than the output.
+short : (p list olds : List ℤ) {rest : List ℤ} {old : ℤ} (channel count : ℕ) → length p ≡ count → channel + length olds ≡ count → list ≡ drop channel p → list ≡ [] → olds ≡ old ∷ rest → ⊥
+short p list olds channel count long at ahead ended some_ = omega (long, at, ap length some_, ap length ahead, ap length ended, length-drop channel p)
+
+-- The five end together.
+pub five_over {ℓ} : (p00 p10 p01 p11 : List ℤ) (count channel : ℕ) (before after : Five)
+    → length p00 ≡ count → length p10 ≡ count → length p01 ≡ count → length p11 ≡ count
+    → channel + length before.left.left.left.left.rest.old ≡ count
+    → Ahead p00 p10 p01 p11 channel before → FiveSteps {ℓ} before none after → before.left.left.left.left.rest.new ≡ []
+five_over p00 p10 p01 p11 count channel before after la lb lc ld at (a , b , c , d) (inl (inl (inl (inl (ended , _) , _) , _) , _)) = ended.lower.1.0
+five_over p00 p10 p01 p11 count channel before after la lb lc ld at (a , b , c , d) (inl (inl (inl (inr (x , some_ , ended) , _) , _) , _)) =
+    absurd (short p00 _ _ channel count la at a ended.lower.0 some_.lower.0)
+five_over p00 p10 p01 p11 count channel before after la lb lc ld at (a , b , c , d) (inl (inl (inr (x , some_ , ended) , _) , _)) =
+    absurd (short p10 _ _ channel count lb at b ended.lower.0 some_.0.lower.0)
+five_over p00 p10 p01 p11 count channel before after la lb lc ld at (a , b , c , d) (inl (inr (x , some_ , ended) , _)) =
+    absurd (short p01 _ _ channel count lc at c ended.lower.0 some_.0.0.lower.0)
+five_over p00 p10 p01 p11 count channel before after la lb lc ld at (a , b , c , d) (inr (x , some_ , ended)) =
+    absurd (short p11 _ _ channel count ld at d ended.lower.0 some_.0.0.0.lower.0)
+
+pub gotten : {A : Type 0} (list : List A) (n : ℕ) (x other : A) → get_elem? list n ≡ some x → get_or list n other ≡ x
+gotten [] n x other is = absurd (grind only (is))
+gotten (y ∷ list) zero x other is = grind only (is)
+gotten (y ∷ list) (suc n) x other is = gotten list n x other is
+
+pub made_is : (image : List (List (List ℤ))) (h w channel : ℕ) (at_y at_x : ℤ) (a b c d : ℤ)
+    → texel image (tap_before at_y h) (tap_before at_x w) channel ≡ a → texel image (tap_after at_y h) (tap_before at_x w) channel ≡ b
+    → texel image (tap_before at_y h) (tap_after at_x w) channel ≡ c → texel image (tap_after at_y h) (tap_after at_x w) channel ≡ d
+    → mixed (tap_weight at_y) (mixed (tap_weight at_x) a c) (mixed (tap_weight at_x) b d) ≡ between image h w channel at_y at_x
+made_is image h w channel at_y at_x a b c d a_is b_is c_is d_is =
+    λ i. mixed (tap_weight at_y) (mixed (tap_weight at_x) (sym a_is i) (sym c_is i)) (mixed (tap_weight at_x) (sym b_is i) (sym d_is i))
+
+-- The example in the code's documentation: 10 and 20 to three pixels, with aligned corners.
+example : (Channel false true 1 2 1 3 [ [ [ pos 10 ], [ pos 20 ] ] ] 0 0 0 (pos 10)) × (Channel false true 1 2 1 3 [ [ [ pos 10 ], [ pos 20 ] ] ] 0 1 0 (pos 15))
+    × (Channel false true 1 2 1 3 [ [ [ pos 10 ], [ pos 20 ] ] ] 0 2 0 (pos 20))
+example = (refl , refl , refl)

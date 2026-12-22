@@ -713,6 +713,24 @@ The contract doesn't say that a packed tree gives what the tree it was made from
 
 Four breaks were refused: a tie that goes right, the children swapped, a leaf that is one place off, and a node before its parent that is let through.
 
+## Bilinear resizing
+
+`QResizeBilinear2D` follows TFLite's integer kernel. Each output pixel has a place in the input, in 1024ths of a pixel, and its value is a mix of the four pixels around that place. The contract, for images of any size up to the 65,536 that the layer accepts:
+
+```rust
+made ≡ specs.nearest 20 (specs.between input.now H W channel
+    (specs.resize_at HALF_PIXEL_CENTERS (specs.resize_scale ALIGN_CORNERS H OH) y)
+    (specs.resize_at HALF_PIXEL_CENTERS (specs.resize_scale ALIGN_CORNERS W OW) x))
+```
+
+`resize_scale` is how far one output pixel goes in the input, `resize_at` where that puts pixel `y` or `x`, and `between` the mix, in 2²⁰ths, all without any limit on the size of a number. `nearest 20` divides by 2²⁰ and rounds to nearest, ties away from zero.
+
+The code computes with `wrapping_mul` and `wrapping_add` on `i32`, and casts the result with `as i8`. So the proof shows that none of these ever wraps, and that the cast never cuts anything off: a mix lies between the pixels that it is made of. That isn't obvious at the edges, where a weight can be negative, or larger than 1024. It holds because both pixels are then the same one.
+
+What the contract says is this formula. That TFLite computes the same isn't proved, but the integration test `layout_sweep` compares the layer with tinymind (C++), and the example in tinymind-rs's documentation is checked against the formula.
+
+Twelve breaks were refused: a lower pixel past the last one, another offset for half pixels, an upper pixel rounded down, a scale that is rounded down or not aligned to the corners, a weight that is one too large, two weights or two pixels taken for each other, the width used for the height in two places, half the rounding, and a division by 2¹⁹.
+
 ## Layers that copy and pick
 
 Some int8 layers do no arithmetic, or none but a comparison. What can go wrong there is the place that a value is taken from.
@@ -777,5 +795,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as bilinear resizing and the dense layer with a palette.
+- **More contracts.** The other int8 layers, such as the dense layer with a palette.
 - **More goldens.** 50 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.
