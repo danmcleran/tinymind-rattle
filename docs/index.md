@@ -55,6 +55,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
 | **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. |
 | **Bilinear resizing is proved** | `QResizeBilinear2D`, for images of any size that it accepts, gives the exact mix of the four pixels around each place, rounded. Nothing overflows, and the cast to `i8` never cuts anything off. |
+| **The int16 depthwise layer is proved** | For every size, stride and padding that it accepts, on both of its paths. Where it sums in 32 bits, the sum is exact. |
 | **The int16 softmax is proved** | For every row that the code accepts, each share is exactly what the two tables define. The sum never wraps, and a larger input never gets a smaller share. |
 | **The int16 sigmoid and tanh are proved** | For every input and allowed setting, both give the exact value that the table defines. A larger input never gives a smaller output, and the curves are symmetric. |
 | **The int16 pools are proved** | Maximum, average and global average over 16-bit values, for any size, with and without padding. The averages hold for up to 65,535 pixels. Past that, the proof turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-same-with-16-bit-values): the sum overflows silently. |

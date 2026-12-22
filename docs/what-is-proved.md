@@ -827,6 +827,21 @@ Eight breaks were refused: the distance taken the wrong way round, the table rea
 
 One loop was changed for this: the row's greatest value was `input.iter().copied().max()`, and Rattle's library doesn't say what `max` returns. [More on such changes]({{ site.baseurl }}/what-rattle-needed#hand-patches).
 
+## Depthwise convolution for int16
+
+`QDepthwiseConv2D::forward` in `int16x8.rs` has 16-bit inputs, 8-bit weights and 64-bit biases. It is proved for every size, stride and padding that its size check accepts. Each output is its channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights. The sum wraps at 64 bits, and the channel's own requantizer rescales it.
+
+The code has two ways to add up a window:
+
+- **At most 255 taps.** It goes through the window once for all channels, and keeps their sums in 32 bits. The proof shows that such a sum is exact: 255 products of a 16-bit difference and an 8-bit weight come to at most 2,139,062,400, just below the limit of 2,147,483,647.
+- **More taps.** It goes channel by channel, and adds each product to the 64-bit sum.
+
+Both give the same result, as the specification has only one. It is the one of the int8 layer but for the wider sum and [the int16 rescaling](#the-int16-rescaling).
+
+The layer's code is the same as in tinymind-rs, but that its size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks).
+
+Six breaks were refused: a zero point that is added, a tap's row and column swapped, the strides taken for each other, every channel reading the first channel's input, the padding at the bottom taken for the one at the top, and the first channel's bias for all.
+
 ## Weights from a palette
 
 A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.

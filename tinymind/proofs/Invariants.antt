@@ -36,6 +36,8 @@ from Rattle.tinymind.crate.given use int16x8-impl-QSoftmax-forward_with-given
 from Rattle.tinymind.specs use greatest_of, larger, power_of
 from Rattle.tinymind.types use int16x8-softmax_tables-EXP
 from RattleIntegers.Integer use floor_div
+from Rattle.tinymind.crate.given use int16x8-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given
+from Rattle.tinymind.specs use depth_total_64
 from Rattle.tinymind.crate.given use
     int8-conv-impl-DepthwiseChannel-KH-KW-run-given,
     int8-conv-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given,
@@ -1294,4 +1296,53 @@ int16x8-impl-QSoftmax-forward_with g = record {
   loop-y = λ now.
       Paired (λ _ power made. made ≡ clipped (pos 0) (pos 32767) (floor_div (wrapped 32 (power *ℤ now.reciprocal +ℤ now.round)) (2 ^ now.right_shift)))
           now.y-iterator.rest now.y-iterator.rest.old now.y-iterator-initial.rest.old now.y-iterator-initial.rest.new;
+}
+
+abbrev pub int16x8-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int16x8-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int16x8-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward g =
+    let Cell = λ (args : _) (oh ow c : ℕ) (made : ℤ). (rq : _) → At args.self.now.requantizers.now c rq
+            → made ≡ requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (depth_total_64 args.self.now.input_zero_point args.input.now g.PT g.PL c args.self.now.biases (oh * g.SH) (ow * g.SW) (get_or args.self.now.weights.now c [])) in
+    let Row = λ (args : _). depth_row args.self.now.input_zero_point args.input.now g.PT g.PL in
+    let Sum = λ (args : _). depth_sum args.self.now.input_zero_point args.input.now g.PT g.PL in
+    let Filter = λ (args : _) (c : ℕ). get_or args.self.now.weights.now c [] in
+    let Total = λ (args : _) (oh ow c : ℕ). wrapped_32 (Sum args c (oh * g.SH) (ow * g.SW) (Filter args c)) in
+    let Total_64 = λ (args : _) (oh ow c : ℕ). depth_total_64 args.self.now.input_zero_point args.input.now g.PT g.PL c args.self.now.biases (oh * g.SH) (ow * g.SW) (Filter args c) in
+    record {
+  loop-oh = λ now. Filling (λ oh. Every {0} (λ ow. Every {0} (Cell now.args oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now. Filling (λ ow. Every {0} (Cell now.args now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-kh = λ now.
+      (length now.sums ≡ g.C)
+          × ((c : ℕ) → c < g.C → wrapped_32 (get_or now.sums c (pos 0) +ℤ Sum now.args c (now.oh * g.SH + now.kh) (now.ow * g.SW) (drop now.kh (Filter now.args c))) ≡ Total now.args now.oh now.ow c);
+  loop-kw = λ now.
+      (length now.sums ≡ g.C)
+          × ((c : ℕ) → c < g.C → wrapped_32 (get_or now.sums c (pos 0)
+                  +ℤ (Row now.args c (now.oh * g.SH + now.kh) (now.ow * g.SW + now.kw) (drop now.kw (get_or (Filter now.args c) now.kh []))
+                      +ℤ Sum now.args c (now.oh * g.SH + (now.kh + 1)) (now.ow * g.SW) (drop (now.kh + 1) (Filter now.args c)))) ≡ Total now.args now.oh now.ow c);
+  loop-sum = λ now.
+      let olds = now.sum-iterator-initial.left.left.rest.old in
+      let zp = now.args.self.now.input_zero_point in
+      let here = now.sum-iterator in
+      (at : ℕ) × (here.left.right ≡ drop at now.x.now) × (here.right ≡ drop at now.args.self.now.weights.now) × (at + length here.left.left.rest.old ≡ g.C)
+          × Updating (λ c made. made ≡ wrapped_32 (get_or olds c (pos 0) +ℤ get_or (get_or (Filter now.args c) now.kh []) now.kw (pos 0) *ℤ (get_or now.x.now c zp -ℤ zp)))
+              at here.left.left.rest olds now.sum-iterator-initial.left.left.rest.new;
+  loop-c = λ now.
+      let here = now.c-iterator in
+      (here.source.left.right ≡ drop here.count now.sums) × (here.source.right ≡ drop here.count now.args.self.now.requantizers.now)
+          × SlotsLeft {0} (Cell now.args now.oh now.ow) 0 g.C here.source.left.left.rest here.count now.c-iterator-initial.source.left.left.rest.new;
+  loop-oh-2 = λ now. Filling (λ oh. Every {0} (λ ow. Every {0} (Cell now.args oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow-2 = λ now. Filling (λ ow. Every {0} (Cell now.args now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-c-2 = λ now.
+      let here = now.c-iterator in
+      (here.source.left.right ≡ drop here.count now.args.self.now.weights.now) × (here.source.right ≡ drop here.count now.args.self.now.requantizers.now)
+          × SlotsLeft {0} (Cell now.args now.oh now.ow) 0 g.C here.source.left.left.rest here.count now.c-iterator-initial.source.left.left.rest.new;
+  loop-kh-2 = λ now.
+      let here = now.kh-iterator in
+      (now.window ≡ pos 0) × (here.count + length here.source ≡ g.KH) × (wrapped 64 (now.acc +ℤ Sum now.args now.c (now.oh * g.SH + here.count) (now.ow * g.SW) here.source) ≡ Total_64 now.args now.oh now.ow now.c);
+  loop-kw-2 = λ now.
+      let here = now.kw-iterator in
+      let later = now.kh-iterator in
+      (now.window ≡ pos 0) × (here.count + length here.source ≡ g.KW)
+          × (wrapped 64 (now.acc +ℤ (Row now.args now.c (now.oh * g.SH + now.kh) (now.ow * g.SW + here.count) here.source
+              +ℤ Sum now.args now.c (now.oh * g.SH + later.count) (now.ow * g.SW) later.source)) ≡ Total_64 now.args now.oh now.ow now.c);
 }

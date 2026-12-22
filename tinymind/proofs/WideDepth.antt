@@ -1,0 +1,212 @@
+-- The windows of the int16 depthwise convolution, for int16x8.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Lift, inl, inr, leb, ltb, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i8, i16, i32
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Depthwise use at_itself, held_or, next_dropped, read
+from Rattle.tinymind.crate.proofs.Gather use Wide, pixel_tapped
+from Rattle.tinymind.crate.proofs.Pooling use Items
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Copies use point
+from Rattle.tinymind.specs use At, Every, Tapped, depth_row, depth_sum, padded_input, padded_pixel, wrapped_32
+from native.List use drop, get_elem?, get_or, get_or-eq_default, length, replicate
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.tinymind.crate.proofs.Decoding use SlotsLeft, part_one
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists
+
+pub no_sum_yet : (count c : ℕ) → get_or (replicate count (pos 0)) c (pos 0) ≡ pos 0
+unfolding replicate
+no_sum_yet zero c = refl
+no_sum_yet (suc count) zero = refl
+no_sum_yet (suc count) (suc c) = no_sum_yet count c
+
+pub all_past : {A : Type 0} (items : List A) (at : ℕ) → length items ≤ at → drop at items ≡ []
+all_past [] zero past = refl
+all_past [] (suc at) past = refl
+all_past (x ∷ items) zero past = absurd (omega past)
+all_past (x ∷ items) (suc at) past = all_past items at (omega past)
+
+-- The first item that is left, and where it stands.
+pub first_left : {A : Type 0} (items left rest : List A) (at : ℕ) (item : A) → left ≡ drop at items → left ≡ item ∷ rest
+    → (At items at item) × ((default : A) → get_or items at default ≡ item) × (rest ≡ drop (at + 1) items) × (at < length items)
+first_left [] left rest zero item is one = absurd (grind only (is, one))
+first_left [] left rest (suc at) item is one = absurd (grind only (is, one))
+first_left (x ∷ items) left rest zero item is one = (grind only (is, one) , λ default. grind only (is, one) , grind only (is, one) , omega)
+first_left (x ∷ items) left rest (suc at) item is one =
+    let (there , value_ , later , inside) = first_left items left rest at item is one in
+    (there , value_ , later ∙ ap (λ n. drop n (x ∷ items)) {x = suc (at + 1)} {y = suc at + 1} omega , omega inside)
+
+pub as_wide : {A : Type 0} (rows : List (List A)) (size c : ℕ) → ((i : ℕ) (item : List A) → get_elem? rows i ≡ some item → length item ≡ size) → c < length rows → length (get_or rows c []) ≡ size
+as_wide rows size c wide inside = wide c (get_or rows c []) (at_itself rows c [] inside)
+
+-- ---- What the code reads
+
+pub weight_read {ℓ ℓ′} : (filter : List (List ℤ)) (kh kw : ℕ) (got : Option (RefValue (List ℤ))) (item : Option (RefValue ℤ)) (w : ℤ)
+    (Some_row : RefValue (List ℤ) → Type ℓ) (No_row : Type ℓ) (Some_weight : RefValue ℤ → Type ℓ′) (No_weight : Type ℓ′)
+    → Gets (kh < length filter) (λ y. HasAt filter kh y.now) got
+    → ((it : RefValue (List ℤ)) → Some_row it → Gets (kw < length it.now) (λ y. HasAt it.now kw y.now) item) → (No_row → item ≡ none)
+    → ((it : RefValue ℤ) → Some_weight it → w ≡ it.now) → (No_weight → w ≡ pos 0)
+    → elim got [ some it ↦ Some_row it | none ↦ No_row ] → elim item [ some it ↦ Some_weight it | none ↦ No_weight ]
+    → w ≡ get_or (get_or filter kh []) kw (pos 0)
+weight_read filter kh kw (some row) (some it) w Some_row No_row Some_weight No_weight (_ , there) gets gone value_ nothing row_made made =
+    value_ it made ∙ sym (read row.now kw (pos 0) (some it) (gets row row_made)) ∙ ap (λ r. get_or r kw (pos 0)) (sym ((found filter kh row.now there).1 []))
+weight_read filter kh kw (some row) none w Some_row No_row Some_weight No_weight (_ , there) gets gone value_ nothing row_made made =
+    nothing made ∙ sym (read row.now kw (pos 0) none (gets row row_made)) ∙ ap (λ r. get_or r kw (pos 0)) (sym ((found filter kh row.now there).1 []))
+weight_read filter kh kw none (some it) w Some_row No_row Some_weight No_weight past gets gone value_ nothing row_made made = absurd (grind only (gone row_made))
+weight_read filter kh kw none none w Some_row No_row Some_weight No_weight past gets gone value_ nothing row_made made =
+    nothing made ∙ ap (λ r. get_or r kw (pos 0)) (sym (get_or-eq_default filter [] (outside past)))
+  where
+    outside : (kh < length filter → ⊥) → length filter ≤ kh
+    outside past = grind only (past)
+
+-- The pixel under a tap, or the padding.
+pub tapped_pixel : (zero_point : ℤ) (map_ : List (List (List ℤ))) (row column top left channel : ℕ) (tapped : Option (RefValue (List ℤ))) (it : RefValue (List ℤ))
+    → Tapped map_ row column top left tapped → tapped ≡ some it → padded_input zero_point map_ top left row column channel ≡ get_or it.now channel zero_point
+tapped_pixel zero_point map_ row column top left channel tapped it is here =
+    ap (λ p. get_or p channel zero_point) (sym (pixel_tapped [] map_ row column top left tapped it is (ap (λ t. elim t [ some value ↦ value | none ↦ record { now = [] } ]) (sym here))))
+
+pub tapped_padding : (zero_point : ℤ) (map_ : List (List (List ℤ))) (row column top left channel : ℕ) (tapped : Option (RefValue (List ℤ)))
+    → Tapped map_ row column top left tapped → tapped ≡ none → padded_input zero_point map_ top left row column channel ≡ zero_point
+tapped_padding zero_point map_ row column top left channel tapped is here =
+    ap (λ p. get_or p channel zero_point) (sym (pixel_tapped [] map_ row column top left tapped (record { now = [] }) is (ap (λ t. elim t [ some value ↦ value | none ↦ record { now = [] } ]) (sym here))))
+
+-- ---- One tap more
+
+pub tap_added : (bits : ℕ) (kept after product w x zero_point later rest : ℤ) → after ≡ wrapped bits (kept +ℤ product) → product ≡ w *ℤ (x -ℤ zero_point)
+    → ((a b : ℤ) → wrapped bits (wrapped bits a +ℤ b) ≡ wrapped bits (a +ℤ b))
+    → wrapped bits (after +ℤ (later +ℤ rest)) ≡ wrapped bits (kept +ℤ ((w *ℤ (x -ℤ zero_point) +ℤ later) +ℤ rest))
+tap_added bits kept after product w x zero_point later rest is product_is once =
+    ap (λ a. wrapped bits (a +ℤ (later +ℤ rest))) is ∙ once (kept +ℤ product) (later +ℤ rest)
+        ∙ ap (λ p. wrapped bits ((kept +ℤ p) +ℤ (later +ℤ rest))) product_is ∙ ap (wrapped bits) (grouped kept (w *ℤ (x -ℤ zero_point)) later rest)
+  where
+    one : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    one a b c = grind integers
+    grouped : (a b c d : ℤ) → (a +ℤ b) +ℤ (c +ℤ d) ≡ a +ℤ ((b +ℤ c) +ℤ d)
+    grouped a b c d = one a b (c +ℤ d) ∙ ap (λ r. a +ℤ r) (sym (one b c d))
+
+pub once_32 : (a b : ℤ) → wrapped 32 (wrapped 32 a +ℤ b) ≡ wrapped 32 (a +ℤ b)
+once_32 a b = grind integers
+
+pub once_64 : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
+once_64 a b = grind integers
+
+pub tap_skipped : (bits : ℕ) (kept after w x zero_point later rest : ℤ) → after ≡ kept → x ≡ zero_point
+    → wrapped bits (after +ℤ (later +ℤ rest)) ≡ wrapped bits (kept +ℤ ((w *ℤ (x -ℤ zero_point) +ℤ later) +ℤ rest))
+tap_skipped bits kept after w x zero_point later rest is x_is =
+    ap (λ a. wrapped bits (a +ℤ (later +ℤ rest))) is ∙ ap (λ r. wrapped bits (kept +ℤ (r +ℤ rest))) (sym (first later))
+        ∙ ap (λ p. wrapped bits (kept +ℤ ((p +ℤ later) +ℤ rest))) (sym (ap (λ v. w *ℤ (v -ℤ zero_point)) x_is ∙ nothing w zero_point))
+  where
+    first : (r : ℤ) → pos 0 +ℤ r ≡ r
+    first r = grind integers
+    nothing : (w z : ℤ) → w *ℤ (z -ℤ z) ≡ pos 0
+    nothing w z = grind integers
+
+pub row_over : (bits : ℕ) (kept over rest : ℤ) → over ≡ pos 0 → wrapped bits (kept +ℤ (over +ℤ rest)) ≡ wrapped bits (kept +ℤ rest)
+row_over bits kept over rest none_ = ap (λ o. wrapped bits (kept +ℤ (o +ℤ rest))) none_ ∙ ap (λ r. wrapped bits (kept +ℤ r)) (nothing rest)
+  where
+    nothing : (r : ℤ) → pos 0 +ℤ r ≡ r
+    nothing r = grind integers
+
+-- ---- A window of at most 255 taps fits in 32 bits
+
+abbrev pub Near : ℤ → Type 0
+Near x = (negsuc 65534 ≤ℤ x) × (x ≤ℤ pos 65535)
+
+abbrev pub Within : (most : ℕ) → ℤ → Type 0
+Within most x = (pos 0 -ℤ pos most ≤ℤ x) × (x ≤ℤ pos most)
+
+pub row_within : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel row column : ℕ) (taps : List ℤ)
+    → ((r c : ℕ) → Near (padded_input zero_point rows top left r c channel -ℤ zero_point)) → Items (Fits i8) taps
+    → Within (8388480 * length taps) (depth_row zero_point rows top left channel row column taps)
+row_within zero_point rows top left channel row column [] near fit = (grind integers , grind integers)
+row_within zero_point rows top left channel row column (w ∷ taps) near fit =
+    more w (padded_input zero_point rows top left row column channel -ℤ zero_point) (depth_row zero_point rows top left channel row (suc column) taps) (length taps)
+        (fit 0 w refl) (near row column) (row_within zero_point rows top left channel row (suc column) taps near (λ i item at. fit (suc i) item at))
+  where
+    more : (w d rest : ℤ) (count : ℕ) → Fits i8 w → Near d → Within (8388480 * count) rest → Within (8388480 * suc count) (w *ℤ d +ℤ rest)
+    more w d rest count fit_ (d_low , d_high) (low , high) =
+        let p_low : negsuc 8388479 ≤ℤ w *ℤ d = grind (integers, fit_, d_low, d_high) in
+        let p_high : w *ℤ d ≤ℤ pos 8388480 = grind (integers, fit_, d_low, d_high) in
+        (grind only (integers, p_low, low) , grind only (integers, p_high, high))
+
+pub sum_within : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel row column width : ℕ) (filter : List (List ℤ))
+    → ((r c : ℕ) → Near (padded_input zero_point rows top left r c channel -ℤ zero_point)) → Items (Items (Fits i8)) filter → Items (λ taps. length taps ≡ width) filter
+    → Within (8388480 * (length filter * width)) (depth_sum zero_point rows top left channel row column filter)
+sum_within zero_point rows top left channel row column width [] near fit wide = (grind integers , grind integers)
+sum_within zero_point rows top left channel row column width (taps ∷ filter) near fit wide =
+    more (depth_row zero_point rows top left channel row column taps) (depth_sum zero_point rows top left channel (suc row) column filter) (length taps) width (length filter) (wide 0 taps refl)
+        (row_within zero_point rows top left channel row column taps near (fit 0 taps refl))
+        (sum_within zero_point rows top left channel (suc row) column width filter near (λ i item at. fit (suc i) item at) (λ i item at. wide (suc i) item at))
+  where
+    more : (a b : ℤ) (long width count : ℕ) → long ≡ width → Within (8388480 * long) a → Within (8388480 * (count * width)) b → Within (8388480 * (suc count * width)) (a +ℤ b)
+    more a b long width count is (a_low , a_high) (b_low , b_high) =
+        let whole : 8388480 * (suc count * width) ≡ 8388480 * long + 8388480 * (count * width) = grind only (is) in
+        (grind only (integers, whole, a_low, b_low) , grind only (integers, whole, a_high, b_high))
+
+items_got : {A : Type 0} (P : A → Type 0) (rows : List (List A)) (i : ℕ) → Items (Items P) rows → Items P (get_or rows i [])
+items_got P [] i fit = λ j item at. absurd (grind only (at))
+items_got P (row ∷ rows) zero fit = fit 0 row refl
+items_got P (row ∷ rows) (suc i) fit = items_got P rows i (λ j item at. fit (suc j) item at)
+
+value_got : (pixel : List ℤ) (c : ℕ) (default : ℤ) → Items (Fits i16) pixel → Fits i16 default → Fits i16 (get_or pixel c default)
+value_got [] c default fit other = other
+value_got (x ∷ pixel) zero default fit other = fit 0 x refl
+value_got (x ∷ pixel) (suc c) default fit other = value_got pixel c default (λ i item at. fit (suc i) item at) other
+
+pub inputs_near : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) → Items (Items (Items (Fits i16))) rows → Fits i16 zero_point
+    → (r c : ℕ) → Near (padded_input zero_point rows top left r c channel -ℤ zero_point)
+inputs_near zero_point rows top left channel fit zero_fits r c =
+    let it = value_got (padded_pixel [] rows top left r c) channel zero_point (pixel (ltb r top) (ltb c left)) zero_fits in
+    (grind only (integers, it, zero_fits) , grind only (integers, it, zero_fits))
+  where
+    pixel : (above before : Bool) → Items (Fits i16) (cond above [] (cond before [] (get_or (get_or rows (r - top) []) (c - left) [])))
+    pixel true before = λ j item at. absurd (grind only (at))
+    pixel false true = λ j item at. absurd (grind only (at))
+    pixel false false = items_got (Fits i16) (get_or rows (r - top) []) (c - left) (items_got (Items (Fits i16)) rows (r - top) fit)
+
+-- So the sum that was kept in 32 bits is the exact one.
+pub exact_window : (sum total : ℤ) (taps : ℕ) → wrapped_32 sum ≡ wrapped_32 total → Fits i32 sum → Within (8388480 * taps) total → taps ≤ 255 → sum ≡ total
+exact_window sum total taps same fit (low , high) few =
+    let below : negsuc 2139062399 ≤ℤ total = grind only (integers, low, few) in
+    let above : total ≤ℤ pos 2139062400 = grind only (integers, high, few) in
+    kept sum fit ∙ same ∙ kept_ total below above
+  where
+    kept : (x : ℤ) → Fits i32 x → x ≡ wrapped_32 x
+    kept x fit = grind (integers, fit)
+    kept_ : (x : ℤ) → negsuc 2139062399 ≤ℤ x → x ≤ℤ pos 2139062400 → wrapped_32 x ≡ x
+    kept_ x low high = grind only (integers, low, high)
+
+pub zero_first : (x : ℤ) → pos 0 +ℤ x ≡ x
+zero_first x = grind integers
+
+pub nothing_more : (x : ℤ) → x +ℤ pos 0 ≡ x
+nothing_more x = grind integers
+
+pub factors_swapped : (a b : ℤ) → a *ℤ b ≡ b *ℤ a
+factors_swapped a b = grind integers
+
+pub value_or {ℓ} : (pixel : List ℤ) (c : ℕ) (zero_point default : ℤ) (got : Option (RefValue ℤ)) (x : ℤ) (Some_value : RefValue ℤ → Type ℓ) (No_value : Type ℓ) → default ≡ zero_point
+    → Gets (c < length pixel) (λ y. HasAt pixel c y.now) got → ((it : RefValue ℤ) → Some_value it → x ≡ it.now) → (No_value → x ≡ default)
+    → elim got [ some it ↦ Some_value it | none ↦ No_value ] → x ≡ get_or pixel c zero_point
+value_or pixel c zero_point default (some it) x Some_value No_value is gets value_ nothing made = value_ it made ∙ sym (read pixel c zero_point (some it) gets)
+value_or pixel c zero_point default none x Some_value No_value is gets value_ nothing made = nothing made ∙ is ∙ sym (read pixel c zero_point none gets)
+
+pub slot_filled {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total : ℕ) (left after : MutValue (List B)) (count next : ℕ) (whole : List B) (old new : B)
+    → SlotsLeft Is 0 total left count whole → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → next ≡ count + 1 → (count < total → Is count new)
+    → SlotsLeft Is 0 total after next whole
+slot_filled Is total left after count next whole old new slots one_old one_new next_is is =
+    subst (λ n. SlotsLeft Is 0 total after n whole) (sym next_is)
+        (part_one Is 0 total left after count whole old new slots one_old one_new (λ inside. subst (λ n. Is n new) {x = count} {y = 0 + count} omega (is inside)))
+
+pub point_at {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (outputs : List B) (index : ℕ) (default : B)
+    → Every Is 0 outputs → index < length outputs → Is index (get_or outputs index default)
+point_at Is outputs index default are inside = subst (λ n. Is n (get_or outputs index default)) {x = 0 + index} {y = index} omega (point Is 0 outputs index default are inside)
