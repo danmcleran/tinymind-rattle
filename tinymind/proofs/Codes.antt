@@ -1,0 +1,276 @@
+-- Bytes and packed codes, for int8/weight_blob.rs and int8/int4.rs.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.tinymind.specs use index_in, nibble_at, nibbles, packed_4, byte, crc_bit, crc_bits, crc_over, signed_4
+from native.Bits use mul-two-pow-bit_or, two-pow-le-two-pow, two-pow-pos, bit_or_comm, bit_and-two-pow-sub-one, bit_xor-div-two-pow, bit_xor-eq-zero_iff, bit_xor-mod-two-pow, bit_xor-zero, bit_xor_assoc, bit_xor_cancel_left, bit_xor_comm, bit_xor_left_comm, bit_xor_self
+from native.Nat use div-div-eq-div-mul, mod-eq_of_lt, mul-le-mul, pow-add
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, get_or, length, take
+from RattleIntegers.Integer use modulo, negsuc, pos, ◌≤ℤ◌, ◌+ℤ◌, ℤ, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from std.Bool use cond, false, true
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- The CRC-32
+
+-- A step takes the exclusive or of two states to that of what it makes of each.
+crc_bit_xor : (a b : ℕ) → crc_bit (bit_xor a b) ≡ bit_xor (crc_bit a) (crc_bit b)
+crc_bit_xor a b =
+    let p : ℕ = 3988292384 in
+    let half : bit_xor a b / 2 ≡ bit_xor (a / 2) (b / 2) = bit_xor-div-two-pow 1 a b in
+    let last : bit_xor a b % 2 ≡ bit_xor (a % 2) (b % 2) = bit_xor-mod-two-pow 1 a b in
+    let first : (a % 2 ≡ 0) ⊎ (a % 2 ≡ 1) = omega in
+    let second : (b % 2 ≡ 0) ⊎ (b % 2 ≡ 1) = omega in
+    let start : crc_bit (bit_xor a b) ≡ cond (eqb (bit_xor (a % 2) (b % 2)) 1) (bit_xor (bit_xor (a / 2) (b / 2)) p) (bit_xor (a / 2) (b / 2)) =
+            ap (λ it. cond (eqb it 1) (bit_xor (bit_xor a b / 2) p) (bit_xor a b / 2)) last
+                ∙ ap (λ it. cond (eqb (bit_xor (a % 2) (b % 2)) 1) (bit_xor it p) it) half in
+    let made : (m : ℕ) (x : ℕ) → x % 2 ≡ m → crc_bit x ≡ cond (eqb m 1) (bit_xor (x / 2) p) (x / 2) =
+            λ m x is. ap (λ it. cond (eqb it 1) (bit_xor (x / 2) p) (x / 2)) is in
+    let all : (m n : ℕ) → a % 2 ≡ m → b % 2 ≡ n
+                → crc_bit (bit_xor a b) ≡ cond (eqb (bit_xor m n) 1) (bit_xor (bit_xor (a / 2) (b / 2)) p) (bit_xor (a / 2) (b / 2)) =
+            λ m n m_is n_is. start
+                ∙ ap (λ it. cond (eqb (bit_xor it (b % 2)) 1) (bit_xor (bit_xor (a / 2) (b / 2)) p) (bit_xor (a / 2) (b / 2))) m_is
+                ∙ ap (λ it. cond (eqb (bit_xor m it) 1) (bit_xor (bit_xor (a / 2) (b / 2)) p) (bit_xor (a / 2) (b / 2))) n_is in
+    let joined : (x y : ℕ) → crc_bit a ≡ x → crc_bit b ≡ y → bit_xor (crc_bit a) (crc_bit b) ≡ bit_xor x y =
+            λ x y x_is y_is. ap (λ it. bit_xor it (crc_bit b)) x_is ∙ ap (bit_xor x) y_is in
+    elim first [
+        inl a_even ↦ elim second [
+            inl b_even ↦ all 0 0 a_even b_even ∙ sym (joined _ _ (made 0 a a_even) (made 0 b b_even))
+          | inr b_odd ↦ all 0 1 a_even b_odd ∙ bit_xor_assoc (a / 2) (b / 2) p ∙ sym (joined _ _ (made 0 a a_even) (made 1 b b_odd))
+        ]
+      | inr a_odd ↦ elim second [
+            inl b_even ↦ all 1 0 a_odd b_even ∙ bit_xor_assoc (a / 2) (b / 2) p ∙ ap (bit_xor (a / 2)) (bit_xor_comm (b / 2) p)
+                ∙ sym (bit_xor_assoc (a / 2) p (b / 2)) ∙ sym (joined _ _ (made 1 a a_odd) (made 0 b b_even))
+          | inr b_odd ↦ all 1 1 a_odd b_odd ∙ sym (joined _ _ (made 1 a a_odd) (made 1 b b_odd)
+                ∙ bit_xor_assoc (a / 2) p (bit_xor (b / 2) p)
+                ∙ ap (bit_xor (a / 2)) (ap (bit_xor p) (bit_xor_comm (b / 2) p) ∙ bit_xor_cancel_left p (b / 2)))
+        ]
+    ]
+
+crc_bits_xor : (count a b : ℕ) → crc_bits count (bit_xor a b) ≡ bit_xor (crc_bits count a) (crc_bits count b)
+crc_bits_xor zero a b = refl
+crc_bits_xor (suc count) a b = ap (crc_bits count) (crc_bit_xor a b) ∙ crc_bits_xor count (crc_bit a) (crc_bit b)
+
+-- An even state is only halved.
+halved : (c : ℕ) → crc_bit (c * 2) ≡ c
+halved c =
+    let even : c * 2 % 2 ≡ 0 = omega in
+    ap (λ it. cond (eqb it 1) (bit_xor (c * 2 / 2) 3988292384) (c * 2 / 2)) even ∙ omega
+
+four_halvings : (c : ℕ) → crc_bits 4 (c * 16) ≡ c
+four_halvings c =
+    let split : c * 16 ≡ c * 2 * 2 * 2 * 2 = omega in
+    ap (crc_bits 4) split ∙ ap (crc_bits 3) (halved (c * 2 * 2 * 2)) ∙ ap (crc_bits 2) (halved (c * 2 * 2))
+        ∙ ap (crc_bits 1) (halved (c * 2)) ∙ halved c
+
+-- A number is the exclusive or of its high part and its low 4 bits.
+low_and_high : (c : ℕ) → c ≡ bit_xor (c / 16 * 16) (c % 16)
+low_and_high c =
+    let high : bit_xor (c / 16 * 16) (c % 16) / 16 ≡ c / 16 =
+            bit_xor-div-two-pow 4 (c / 16 * 16) (c % 16) ∙ ap (λ it. bit_xor (c / 16 * 16 / 16) it) (omega) ∙ bit_xor-zero (c / 16 * 16 / 16) ∙ omega in
+    let low : bit_xor (c / 16 * 16) (c % 16) % 16 ≡ c % 16 =
+            bit_xor-mod-two-pow 4 (c / 16 * 16) (c % 16) ∙ ap (λ it. bit_xor it (c % 16 % 16)) (omega)
+                ∙ bit_xor_comm 0 (c % 16 % 16) ∙ bit_xor-zero (c % 16 % 16) ∙ omega in
+    omega (high, low)
+
+abbrev pub table : List ℕ
+table = 0 ∷ 498536548 ∷ 997073096 ∷ 651767980 ∷ 1994146192 ∷ 1802195444 ∷ 1303535960 ∷ 1342533948 ∷ 3988292384 ∷ 4027552580 ∷ 3604390888 ∷ 3412177804 ∷ 2607071920 ∷ 2262029012 ∷ 2685067896 ∷ 3183342108 ∷ []
+
+some_same : {a b : ℕ} → some a ≡ some b → a ≡ b
+some_same same = grind only (same)
+
+picked : (i : ℕ) → i < 16 → (value : ℕ) → get_elem? table i ≡ some value → crc_bits 4 i ≡ value
+picked zero _ value there = some_same there
+picked (suc zero) _ value there = some_same there
+picked (suc (suc zero)) _ value there = some_same there
+picked (suc (suc (suc zero))) _ value there = some_same there
+picked (suc (suc (suc (suc zero)))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc zero))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc zero)))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc zero))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ value there = some_same there
+picked (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc i)))))))))))))))) small value there = absurd (omega small)
+
+-- Four steps at once: the high part is shifted, and the low 4 bits pick from the table.
+four_steps : (c value : ℕ) → get_elem? table (c % 16) ≡ some value → bit_xor (c / 16) value ≡ crc_bits 4 c
+four_steps c value there =
+    sym (ap (crc_bits 4) (low_and_high c) ∙ crc_bits_xor 4 (c / 16 * 16) (c % 16)
+        ∙ ap (λ it. bit_xor it (crc_bits 4 (c % 16))) (four_halvings (c / 16))
+        ∙ ap (bit_xor (c / 16)) (picked (c % 16) omega value there))
+
+pub eight_steps : (c first second : ℕ) → get_elem? table (bit_and c 15) ≡ some first
+    → get_elem? table (bit_and (bit_xor (c / 2 ^ 4) first) 15) ≡ some second
+    → bit_xor (bit_xor (c / 2 ^ 4) first / 2 ^ 4) second ≡ crc_bits 8 c
+eight_steps c first second one two =
+    let low : (n : ℕ) → n % 16 ≡ bit_and n 15 = λ n. sym (bit_and-two-pow-sub-one 4 n) in
+    let half : bit_xor (c / 16) first ≡ crc_bits 4 c = four_steps c first (ap (get_elem? table) (low c) ∙ one) in
+    four_steps (bit_xor (c / 16) first) second (ap (get_elem? table) (low (bit_xor (c / 16) first)) ∙ two) ∙ ap (crc_bits 4) half
+
+pub bytes_folded : (c : ℕ) (bytes : List ℕ) → foldl (λ c it. crc_bits 8 (bit_xor c it)) c bytes ≡ crc_over c bytes
+bytes_folded c [] = refl
+bytes_folded c (it ∷ rest) = bytes_folded (crc_bits 8 (bit_xor c it)) rest
+
+pub signed_folded : (c : ℕ) (bytes : List ℤ) → foldl (λ c it. crc_bits 8 (bit_xor c (byte it))) c bytes ≡ crc_over c (map byte bytes)
+signed_folded c [] = refl
+signed_folded c (it ∷ rest) = signed_folded (crc_bits 8 (bit_xor c (byte it))) rest
+
+-- ---- Signed numbers of 4 bits
+
+flipped : (m : ℕ) → m < 16 → bit_xor m 8 ≡ cond (leb 8 m) (m - 8) (m + 8)
+flipped zero _ = refl
+flipped (suc zero) _ = refl
+flipped (suc (suc zero)) _ = refl
+flipped (suc (suc (suc zero))) _ = refl
+flipped (suc (suc (suc (suc zero)))) _ = refl
+flipped (suc (suc (suc (suc (suc zero))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+flipped (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n)))))))))))))))) small = absurd (omega small)
+
+pub low_flipped : (n : ℕ) → bit_xor (bit_and n 15) 8 ≡ cond (leb 8 (n % 16)) (n % 16 - 8) (n % 16 + 8)
+low_flipped n = ap (λ it. bit_xor it 8) (bit_and-two-pow-sub-one 4 n) ∙ flipped (n % 16) omega
+
+pub last_bit : (n : ℕ) → bit_and n 1 ≡ n % 2
+last_bit n = bit_and-two-pow-sub-one 1 n
+
+pub half_picked : (b k v : ℕ) → ((bit_and k 1 ≡ 0) × (v ≡ b)) ⊎ (((bit_and k 1 ≡ 0) → ⊥) × (v ≡ b / 16)) → v ≡ b / 16 ^ (k % 2)
+half_picked b k v (inl (even , is)) =
+    let none : k % 2 ≡ 0 = sym (last_bit k) ∙ even in
+    is ∙ sym (ap (λ it. b / 16 ^ it) none ∙ omega)
+half_picked b k v (inr (odd , is)) =
+    let one : k % 2 ≡ 1 = omega (last_bit k, odd) in
+    is ∙ sym (ap (λ it. b / 16 ^ it) one)
+
+pub packed_length : (values : List ℤ) → length (packed_4 values) ≡ (length values + 1) / 2
+packed_length [] = refl
+packed_length (low ∷ []) = refl
+packed_length (low ∷ high ∷ rest) = ap suc (packed_length rest) ∙ omega
+
+-- One byte is packed from the next two values, or from the last one and 0.
+pub packed_next : (values : List ℤ) → 0 < length values
+    → packed_4 values ≡ (modulo (get_or values 0 (pos 0)) 16 + 16 * modulo (get_or values 1 (pos 0)) 16) ∷ packed_4 (drop 2 values)
+packed_next [] none = absurd (omega none)
+packed_next (low ∷ []) _ = grind integers
+packed_next (low ∷ high ∷ rest) _ = refl
+
+-- The code's byte, from the two low halves.
+pub joined_4 : (low high : ℕ) → low < 16 → high < 16 → bit_or low (high * 2 ^ 4 % 2 ^ 8) ≡ low + 16 * high
+joined_4 low high one two =
+    let fits : high * 2 ^ 4 % 2 ^ 8 ≡ high * 2 ^ 4 = omega two in
+    ap (bit_or low) fits ∙ bit_or_comm low (high * 2 ^ 4) ∙ mul-two-pow-bit_or 4 high low one ∙ omega
+
+pub low_4 : (n : ℤ) → bit_and (modulo n (2 ^ 8)) 15 ≡ modulo n 16
+low_4 n = bit_and-two-pow-sub-one 4 (modulo n (2 ^ 8)) ∙ grind integers
+
+signed_back : (n : ℤ) → negsuc 7 ≤ℤ n → n ≤ℤ pos 7 → signed_4 (modulo n 16) ≡ n
+signed_back n low high = grind integers
+
+low_half_of : (a b : ℕ) → a < 16 → signed_4 (a + 16 * b) ≡ signed_4 a
+low_half_of a b small =
+    let is : (a + 16 * b) % 16 ≡ a % 16 = omega in
+    ap (λ it. pos it -ℤ cond (leb 8 it) (pos 16) (pos 0)) is
+
+-- What is packed is read back.
+pub round_trip : (values : List ℤ) (k : ℕ) → k < length values
+    → negsuc 7 ≤ℤ get_or values k (pos 0) → get_or values k (pos 0) ≤ℤ pos 7
+    → nibble_at (packed_4 values) k ≡ get_or values k (pos 0)
+round_trip [] k there low high = absurd (omega there)
+round_trip (a ∷ []) zero there low high =
+    let one : modulo a 16 / 1 ≡ modulo a 16 = omega in
+    ap signed_4 one ∙ signed_back a low high
+round_trip (a ∷ []) (suc k) there low high = absurd (omega there)
+round_trip (a ∷ b ∷ rest) zero there low high =
+    let small : modulo a 16 < 16 = grind integers in
+    let one : (modulo a 16 + 16 * modulo b 16) / 1 ≡ modulo a 16 + 16 * modulo b 16 = omega in
+    ap signed_4 one ∙ low_half_of (modulo a 16) (modulo b 16) small ∙ signed_back a low high
+round_trip (a ∷ b ∷ rest) (suc zero) there low high =
+    let small : modulo a 16 < 16 = grind integers in
+    let top : (modulo a 16 + 16 * modulo b 16) / 16 ≡ modulo b 16 = omega small in
+    ap signed_4 top ∙ signed_back b low high
+round_trip (a ∷ b ∷ rest) (suc (suc k)) there low high =
+    let half : suc (suc k) / 2 ≡ suc (k / 2) = omega in
+    let last : suc (suc k) % 2 ≡ k % 2 = omega in
+    ap (λ it. signed_4 (get_or (packed_4 (a ∷ b ∷ rest)) it 0 / 16 ^ (suc (suc k) % 2))) half
+        ∙ ap (λ it. signed_4 (get_or (packed_4 rest) (k / 2) 0 / 16 ^ it)) last
+        ∙ round_trip rest k (omega there) low high
+
+pub nibbles_length : (packed : List ℕ) (first count : ℕ) → length (nibbles packed first count) ≡ count
+nibbles_length packed first zero = refl
+nibbles_length packed first (suc count) = ap suc (nibbles_length packed (suc first) count)
+
+pub next_nibble : (packed : List ℕ) (first count n m : ℕ) → n ≡ suc m
+    → nibbles packed (first + count) n ≡ nibble_at packed (first + count) ∷ nibbles packed (first + (count + 1)) m
+next_nibble packed first count n m is =
+    let place : suc (first + count) ≡ first + (count + 1) = omega in
+    ap (nibbles packed (first + count)) is ∙ ap (λ it. nibble_at packed (first + count) ∷ nibbles packed it m) place
+
+pub rows_fit : (o width count half : ℕ) → o < count → half ≡ (width * count + 1) / 2 → o * width + width ≤ 2 * half
+rows_fit o width count half inside is =
+    let most : suc o * width ≤ count * width = mul-le-mul {n₂ = count} {m₂ = width} (omega inside) omega in
+    omega (most, is)
+
+-- ---- Indices of 1 to 7 bits
+
+shifted_out : (a b e : ℕ) → 8 ≤ e → b < 256 → (a * 256 + b) / 2 ^ e ≡ a * 256 / 2 ^ e
+shifted_out a b e long small =
+    let powers : 2 ^ e ≡ 256 * 2 ^ (e - 8) =
+            let split : e ≡ 8 + (e - 8) = omega long in
+            ap (2 ^◌) split ∙ pow-add 2 8 (e - 8) in
+    let gone : (a * 256 + b) / 256 ≡ a * 256 / 256 = omega small in
+    ap (λ it. (a * 256 + b) / it) powers ∙ sym (div-div-eq-div-mul (a * 256 + b) 256 (2 ^ (e - 8)))
+        ∙ ap (λ it. it / 2 ^ (e - 8)) gone ∙ div-div-eq-div-mul (a * 256) 256 (2 ^ (e - 8)) ∙ ap (λ it. a * 256 / it) (sym powers)
+
+-- The window has the second byte only if the index reaches it.
+pub windowed : (a b offset bits window space : ℕ) → 65536 ≤ space → a < 256 → b < 256 → offset < 8 → bits ≤ 7
+    → ((8 < offset + bits) × (window ≡ bit_or (a * 2 ^ 8 % space) b)) ⊎ ((offset + bits ≤ 8) × (window ≡ a * 2 ^ 8 % space))
+    → bit_and (window / 2 ^ (16 - offset - bits)) (1 * 2 ^ bits % space - 1) ≡ (a * 256 + b) / 2 ^ (16 - offset - bits) % 2 ^ bits
+windowed a b offset bits window space wide a_small b_small near few which =
+    let power : 2 ^ bits ≤ 2 ^ 7 = two-pow-le-two-pow bits 7 few in
+    let mask : 1 * 2 ^ bits % space - 1 ≡ 2 ^ bits - 1 =
+            let one : 1 * 2 ^ bits ≡ 2 ^ bits = omega in
+            ap (λ it. it % space - 1) one ∙ ap (λ it. it - 1) (mod-eq_of_lt (omega (power, wide))) in
+    let kept : a * 2 ^ 8 % space ≡ a * 2 ^ 8 = mod-eq_of_lt (omega (a_small, wide)) in
+    let window_is : window / 2 ^ (16 - offset - bits) ≡ (a * 256 + b) / 2 ^ (16 - offset - bits) = elim which [
+            inl (_ , is) ↦ ap (λ it. it / 2 ^ (16 - offset - bits))
+                (is ∙ ap (λ it. bit_or it b) kept ∙ mul-two-pow-bit_or 8 a b b_small)
+          | inr (inside , is) ↦ ap (λ it. it / 2 ^ (16 - offset - bits)) (is ∙ kept)
+                ∙ sym (shifted_out a b (16 - offset - bits) (omega inside) b_small)
+        ] in
+    ap (λ it. bit_and it (1 * 2 ^ bits % space - 1)) window_is
+        ∙ ap (bit_and ((a * 256 + b) / 2 ^ (16 - offset - bits))) mask
+        ∙ bit_and-two-pow-sub-one bits ((a * 256 + b) / 2 ^ (16 - offset - bits))
+
+pub too_many : (k bits limit : ℕ) → 1 ≤ bits → limit ≤ k + 1 → limit ≤ (k + 1) * bits
+too_many k bits limit least over =
+    let it : (k + 1) * 1 ≤ (k + 1) * bits = mul-le-mul {n₂ = k + 1} {m₂ = bits} omega least in
+    omega (it, over)
+
+pub before_it : (k bits limit : ℕ) → (k + 1) * bits ≤ limit → k * bits ≤ limit
+before_it k bits limit inside =
+    let it : k * bits ≤ (k + 1) * bits = mul-le-mul {n₂ = k + 1} {m₂ = bits} omega omega in
+    omega (it, inside)
+
+pub wide_word : (space : ℕ) → (space ≡ 2 ^ 32) ⊎ (space ≡ 2 ^ 64) → 65536 ≤ space
+wide_word space (inl is) = omega is
+wide_word space (inr is) = omega is
+
+pub wrapped_inside : (a b : ℤ) → wrapped 32 (a +ℤ wrapped 32 b) ≡ wrapped 32 (a +ℤ b)
+wrapped_inside a b = grind integers

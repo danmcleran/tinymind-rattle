@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -334,6 +334,34 @@ The outputs are written through mutable slices that are cut into blocks, and the
 Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch). They do the same work in the same order.
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
+
+## Checksums and packed weights
+
+A model's weights can come from a separate file, with a checksum, and they can be packed: two 4-bit numbers per byte, or indices of 1 to 7 bits into a table. If one bit is read from the wrong place, the network still runs, and gives wrong answers.
+
+**The CRC-32.** The definition takes one bit at a time, and the code takes four, with a table of 16 entries:
+
+```
+crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 3988292384) (c / 2)
+```
+
+`crc32` and `crc32_update` are proved to give what the definition gives, for data of any length and any starting value. tinymind-rs's Kani proof shows it for two bytes. The proof has two parts. A step takes the exclusive or of two states to the exclusive or of the results, so four steps can be done separately on the high bits, which are only shifted, and on the low four bits. And each of the 16 entries is what four steps make of its index, which the checker computes.
+
+**The rest:**
+
+| Function | What it is proved to do |
+|---|---|
+| `le16`, `le32` | Read 2 or 4 bytes as a number, lowest byte first, and give `None` exactly when they aren't all there |
+| `unpack_int4` | Give element `k` as a number from -8 to 7: the low half of byte `k / 2` for an even `k`, the high half for an odd one. `None` exactly past the end |
+| `pack_int4` | Pack two numbers per byte. Every number from -8 to 7 comes back when it is unpacked, for any count |
+| `palette_index` | Give the `k`-th group of bits, highest bit first, also where it crosses from one byte to the next |
+| `QDenseInt4::forward` | Give each output from the exact sum over that row's packed weights, wrapped to 32 bits and rescaled, for any size and also where a row starts in the middle of a byte |
+
+A machine's word can have 32 or 64 bits here, and these contracts hold for both. That matters for `palette_index`: it gives `None` if the number of bits in the data doesn't fit a word, which on a 32-bit processor is at 512 MiB, and the contract says so.
+
+These contracts say nothing about panics where a function goes through a closure, because the library's contracts don't. tinymind-rs's Kani proofs cover that for small layers.
+
+Twelve breaks were refused, among them one wrong bit in one table entry, two swapped bytes, a lost sign, swapped halves of a byte, a row that starts one element too far, and a second byte that is left out. The wrong table entry was tried with the same change in the proof's own copy of the table, and then the entry's own computation refuses it.
 
 ## The inverse square root
 

@@ -1,0 +1,92 @@
+--- a/int8/int4.rt
++++ b/int8/int4.rt
+@@ -18,6 +18,11 @@
+ //! parameters, so each layer takes it as one more const parameter, `PACKED`,
+ //! checked at compile time: a wrong length does not compile.
+ 
++ghost { from RattleGenerated.Prelude use usize_bits };
++ghost { from native.List use get_or, length };
++ghost { from Rattle.core.specs.Numbers.Int use Fits, wrapped };
++ghost { from RattleIntegers.Integer use negsuc };
++ghost { from Rattle.core.specs.Sequences.Slice use Gets };
+ use super::conv::{tap, window_fits};
+ use super::{QConv2DPerChannel, QDepthwiseConv2D, Requantizer};
+ 
+@@ -34,13 +39,19 @@
+ 
+ /// A 4-bit field as a signed value in `-8..=7`.
+ #[inline]
+-const fn sign_extend(nibble: u8) -> i8 {
++#[total]
++const fn sign_extend(nibble: u8) -> i8
++    ensures { result ≡ specs.signed_4 nibble }
++{
+     ((nibble & 15) ^ 8) as i8 - 8
+ }
+ 
+ /// Element `k` of a packed tensor whose length is known to cover it.
+ #[inline]
+-fn nibble<const P: usize>(packed: &[u8; P], k: usize) -> i8 {
++#[total]
++fn nibble<const P: usize>(packed: &[u8; P], k: usize) -> i8
++    ensures { result ≡ specs.nibble_at packed.now k }
++{
+     let byte = packed.get(k / 2).copied().unwrap_or(0);
+     sign_extend(if k & 1 == 0 { byte } else { byte >> 4 })
+ }
+@@ -57,7 +68,10 @@
+ /// assert_eq!(unpack_int4(&packed, 2), Some(7));
+ /// assert_eq!(unpack_int4(&packed, 4), None);
+ /// ```
+-pub fn unpack_int4(packed: &[u8], index: usize) -> Option<i8> {
++#[total]
++pub fn unpack_int4(packed: &[u8], index: usize) -> Option<i8>
++    ensures { Gets (index / 2 < length packed.now) (λ it. it ≡ specs.nibble_at packed.now index) result }
++{
+     let byte = *packed.get(index / 2)?;
+     Some(sign_extend(if index & 1 == 0 { byte } else { byte >> 4 }))
+ }
+@@ -72,7 +86,13 @@
+ /// assert_eq!(packed, [0x8F, 0x07]);
+ /// assert_eq!(unpack_int4(&packed, 2), Some(7));
+ /// ```
+-pub fn pack_int4<const N: usize, const PACKED: usize>(values: &[i8; N]) -> [u8; PACKED] {
++pub fn pack_int4<const N: usize, const PACKED: usize>(values: &[i8; N]) -> [u8; PACKED]
++    ensures value { result ≡ specs.packed_4 values.now }
++    ensures kept {
++        (k : ℕ) → k < N → negsuc 7 ≤ℤ get_or values.now k (pos 0) → get_or values.now k (pos 0) ≤ℤ pos 7
++            → specs.nibble_at result k ≡ get_or values.now k (pos 0)
++    }
++{
+     { assert!(PACKED == N.div_ceil(2), "PACKED must be (N + 1) / 2") };
+     let mut packed = [0u8; PACKED];
+     for (b, pair) in packed.iter_mut().zip(values.chunks(2)) {
+@@ -85,7 +105,10 @@
+ 
+ /// `sum (x[i] - zp) * w[first + i]` over a packed tensor, in wrapping `i32`.
+ #[inline]
+-fn dot_int4<const P: usize>(x: &[i8], packed: &[u8; P], first: usize, zp: i32) -> i32 {
++fn dot_int4<const P: usize>(x: &[i8], packed: &[u8; P], first: usize, zp: i32) -> i32
++    ensures { result ≡ wrapped 32 (specs.dot zp x.now (specs.nibbles packed.now first (length x.now))) }
++    panics_only_if { ¬ (Fits 8 zp × (first + length x.now < 2 ^ usize_bits)) }
++{
+     let mut acc = 0i32;
+     for (i, &v) in x.iter().enumerate() {
+         let w = i32::from(nibble(packed, first + i));
+@@ -133,7 +156,15 @@
+ 
+ impl<const IN: usize, const OUT: usize, const PACKED: usize> QDenseInt4<'_, IN, OUT, PACKED> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
++    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            specs.Each
++                (λ output rq made. made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.total self.now.input_zero_point input.now self.now.biases output
++                        (specs.nibbles self.now.weights.now (output * IN) IN)))
++                0 self.now.requantizers.now result
++        }
++    {
+         {
+             assert!(IN > 0 && OUT > 0, "at least one input and one output");
+             assert!(IN < 1 << 20, "too many inputs for an i32 row sum");

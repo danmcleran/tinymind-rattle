@@ -157,6 +157,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
   roundings, the zero point and the clamp give, for every sum and every
   requantizer. So does the faster form that the layers prepare.
+- **Checksums and packed weights are proved.** The CRC-32 matches its definition for
+  data of any length, and weights packed as 4-bit numbers come back as they were.
 - **The int16 rescaling is proved.** The step that turns a 64-bit sum into a 16-bit
   output has four forms in the code, for different sums and processors. All four
   give the exact result that TFLite defines.

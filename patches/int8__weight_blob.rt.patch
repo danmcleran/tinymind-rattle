@@ -1,0 +1,71 @@
+--- a/int8/weight_blob.rt
++++ b/int8/weight_blob.rt
+@@ -56,6 +56,10 @@
+ //! application makes with `core::slice::from_raw_parts` (its own `unsafe`,
+ //! with that memory's guarantees).
+ 
++ghost { from native.List use drop, length, take };
++ghost { from std.List use map };
++ghost { from Rattle.core.specs.Sequences.Slice use Gets };
++ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ use super::Requantizer;
+ 
+ /// The blob's first four bytes, "TMWB" read little-endian (C++
+@@ -157,7 +161,10 @@
+ 
+ /// One byte into a running CRC-32 (inverted state).
+ #[inline(always)]
+-fn crc_byte(crc: u32, byte: u8) -> u32 {
++#[total]
++fn crc_byte(crc: u32, byte: u8) -> u32
++    ensures { result ≡ specs.crc_bits 8 (bit_xor crc byte) }
++{
+     let crc = crc ^ u32::from(byte);
+     let crc = (crc >> 4) ^ CRC_TABLE[(crc & 15) as usize];
+     (crc >> 4) ^ CRC_TABLE[(crc & 15) as usize]
+@@ -165,22 +172,30 @@
+ 
+ /// Continue a CRC-32 (IEEE, zlib's) over `data` (C++ `crc32Update`): start
+ /// from 0; the result after the last byte is the CRC.
+-pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
++pub fn crc32_update(crc: u32, data: &[u8]) -> u32
++    ensures { result ≡ specs.crc_32 crc data.now }
++{
+     !data.iter().fold(!crc, |crc, &b| crc_byte(crc, b))
+ }
+ 
+ /// The CRC-32 (IEEE, zlib's) of `data` (C++ `crc32`).
+-pub fn crc32(data: &[u8]) -> u32 {
++pub fn crc32(data: &[u8]) -> u32
++    ensures { result ≡ specs.crc_32 0 data.now }
++{
+     crc32_update(0, data)
+ }
+ 
+ /// [`crc32`] over a blob's `i8` bytes.
+-fn crc32_i8(data: &[i8]) -> u32 {
++fn crc32_i8(data: &[i8]) -> u32
++    ensures { result ≡ specs.crc_32 0 (map specs.byte data.now) }
++{
+     !data.iter().fold(!0u32, |crc, &b| crc_byte(crc, b as u8))
+ }
+ 
+ /// Little-endian `u32` at `at`, or `None` past the end.
+-fn le32(bytes: &[i8], at: usize) -> Option<u32> {
++fn le32(bytes: &[i8], at: usize) -> Option<u32>
++    ensures { Gets (at + 4 ≤ length bytes.now) (λ it. it ≡ of_little_endian (map specs.byte (take 4 (drop at bytes.now)))) result }
++{
+     let b = bytes.get(at..)?.first_chunk::<4>()?;
+     Some(u32::from_le_bytes([
+         b[0] as u8, b[1] as u8, b[2] as u8, b[3] as u8,
+@@ -188,7 +203,9 @@
+ }
+ 
+ /// Little-endian `u16` at `at`, or `None` past the end.
+-fn le16(bytes: &[i8], at: usize) -> Option<u32> {
++fn le16(bytes: &[i8], at: usize) -> Option<u32>
++    ensures { Gets (at + 2 ≤ length bytes.now) (λ it. it ≡ of_little_endian (map specs.byte (take 2 (drop at bytes.now)))) result }
++{
+     let b = bytes.get(at..)?.first_chunk::<2>()?;
+     Some(u32::from(u16::from_le_bytes([b[0] as u8, b[1] as u8])))
+ }
