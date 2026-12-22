@@ -1,0 +1,274 @@
+-- Places in a transposed array, for int8/layout.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists, items, skipped
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Counting, Lending, Lifted, Limits, Skips, Stepping, Steps, StepsBy, Yields, YieldsFirstMut, YieldsFirstRef
+from Rattle.tinymind.specs use Every, transposed_from
+from Rattle.tinymind.crate.proofs.Pooling use first_of, none_of
+from RattleOwnership.References use MutValue, RefValue
+from native.Nat use mul-le-mul, mul-le-mul_left, mul-le-mul_right
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, length-drop
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- A row that is read at every so many places
+
+mod _ {ℓ} {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} (lists : Lists steps view source list) where
+  gone_by : (before : S) (all : List B) (xs : List A) (next : S) → lists.Has before all → Yields steps before xs next → lists.Has next (drop (length xs) all)
+  gone_by before all [] next has same = subst (λ at. lists.Has at all) same.lower has
+  gone_by before all (x ∷ xs) next has (second , step , others) =
+      let (rest , has_rest , parts) = lists.gives before all x second has step in
+      subst (λ whole. lists.Has next (drop (suc (length xs)) whole)) (sym parts) (gone_by second rest xs next has_rest others)
+
+  -- The next item is the one at `place` of `whole`, if there is one.
+  abbrev pub ReadsAt : (step place : ℕ) (whole : List B) (it : Stepping S) → Type 0
+  ReadsAt step place whole it =
+      (all : List B) × lists.Has it.source all × (drop (cond it.has_started it.gap 0) all ≡ drop place whole) × (it.gap + 1 ≡ step)
+
+  pub reads_one : (step place : ℕ) (whole : List B) (before after : Stepping S) (x : A) → ReadsAt step place whole before → StepsBy steps before (some x) after
+      → (get_elem? whole place ≡ some (view x)) × ReadsAt step (place + step) whole after
+  reads_one step place whole before after x (all , has , ahead , gap) ((xs , (next , yields , gives) , count) , gap_kept , started) =
+      let has_next = gone_by before.source all xs next has yields in
+      let (rest , has_rest , parts) = lists.gives next _ x after.source has_next gives in
+      let split : drop place whole ≡ view x ∷ rest = sym ahead ∙ ap (λ n. drop n all) (sym count) ∙ parts in
+      (head_at whole place (view x) rest split
+          , (rest , has_rest
+              , ap (λ on. drop (cond on after.gap 0) rest) started ∙ later whole place (view x) rest after.gap split ∙ ap (λ n. drop n whole) (ap (λ g. place + (g + 1)) gap_kept ∙ ap (λ n. place + n) gap)
+              , ap (λ g. g + 1) gap_kept ∙ gap))
+    where
+      head_at : (whole : List B) (place : ℕ) (x : B) (rest : List B) → drop place whole ≡ x ∷ rest → get_elem? whole place ≡ some x
+      head_at [] zero x rest split = absurd (grind only (split))
+      head_at [] (suc place) x rest split = absurd (grind only (split))
+      head_at (y ∷ whole) zero x rest split = grind only (split)
+      head_at (y ∷ whole) (suc place) x rest split = head_at whole place x rest split
+      later : (whole : List B) (place : ℕ) (x : B) (rest : List B) (gap : ℕ) → drop place whole ≡ x ∷ rest → drop gap rest ≡ drop (place + (gap + 1)) whole
+      later [] zero x rest gap split = absurd (grind only (split))
+      later [] (suc place) x rest gap split = absurd (grind only (split))
+      later (y ∷ whole) zero x rest gap split = ap (drop gap) (tails split) ∙ ap (λ n. drop n (y ∷ whole)) (one_on gap)
+        where
+          tails : y ∷ whole ≡ x ∷ rest → rest ≡ whole
+          tails is = grind only (is)
+          one_on : (gap : ℕ) → suc gap ≡ 0 + (gap + 1)
+          one_on gap = omega
+      later (y ∷ whole) (suc place) x rest gap split = later whole place x rest gap split ∙ ap (λ n. drop n (y ∷ whole)) (one_on place gap)
+        where
+          one_on : (place gap : ℕ) → suc (place + (gap + 1)) ≡ suc place + (gap + 1)
+          one_on place gap = omega
+
+  pub reads_none : (step place : ℕ) (whole : List B) (before after : Stepping S) → ReadsAt step place whole before → StepsBy steps before none after → length whole ≤ place
+  reads_none step place whole before after (all , has , ahead , gap) ((xs , (next , yields , ended) , few) , _ , _) =
+      let has_next = gone_by before.source all xs next has yields in
+      let all_filled = lists.ends next _ after.source has_next ended in
+      let short : length all ≤ length xs = omega (ap length all_filled , length-drop (length xs) all) in
+      let past : length (drop place whole) ≡ 0 = ap length (sym ahead) ∙ ap length (drop_of_length-le all (le_trans short few)) in
+      omega (past , length-drop place whole)
+    where
+      le_trans : {a b c : ℕ} → a ≤ b → b ≤ c → a ≤ c
+      le_trans one two = omega
+
+-- ---- Where each output comes from
+
+-- From `place` on, if the outputs that are left come out right, then all do.
+abbrev pub Filled : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (place : ℕ) (olds news : List A) → Type 0
+Filled from_ total input whole place olds news =
+    (place + length olds ≡ total)
+        × (Every {0} (λ place made. HasAt input (from_ place) made) place news → Every {0} (λ place made. HasAt input (from_ place) made) 0 whole)
+
+pub fills_one : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (place next : ℕ) (olds news olds_later news_later : List A) (old new : A)
+    → olds ≡ old ∷ olds_later → news ≡ new ∷ news_later → next ≡ place + 1 → HasAt input (from_ place) new
+    → Filled from_ total input whole place olds news → Filled from_ total input whole next olds_later news_later
+fills_one from_ total input whole place next olds news olds_later news_later old new olds_is news_is next_is there (long , so_far) =
+    (grind only (long, olds_is, next_is) , λ rest. so_far (first_of (λ place made. HasAt input (from_ place) made) place next new news news_later news_is next_is there rest))
+
+-- ---- Splitting a place
+
+split_div : (q r n : ℕ) → r < n → (q * n + r) / n ≡ q
+split_div q r n small = grind (small)
+
+split_mod : (q r n : ℕ) → r < n → (q * n + r) % n ≡ r
+split_mod q r n small = grind (small)
+
+-- ---- The loops
+
+abbrev pub row_from {ℓ} : {A : Type 0} (base : ℕ) (whole : List A)
+    → Lists {ℓ} (Skips (Lifted {ℓ} YieldsFirstRef)) (λ (x : RefValue A). x.now) (record { source = whole; count = base }) (drop base whole)
+row_from base whole = skipped refl (items refl)
+
+abbrev pub size_of : (d0 d1 d2 d3 p : ℕ) → ℕ
+size_of d0 d1 d2 d3 p = get_or (d0 ∷ d1 ∷ d2 ∷ d3 ∷ []) p 0
+
+abbrev pub step_of : (d1 d2 d3 p : ℕ) → ℕ
+step_of d1 d2 d3 p = get_or (d1 * d2 * d3 ∷ d2 * d3 ∷ d3 ∷ 1 ∷ []) p 0
+
+-- ---- Indices of the result
+
+pub under : (q r n m : ℕ) → q < n → r < m → q * m + r < n * m
+under q r n m less small = omega (mul-le-mul_right m less , small)
+
+pub inside : (n0 n1 n2 n3 i0 i1 i2 i3 : ℕ) → i0 < n0 → i1 < n1 → i2 < n2 → i3 < n3
+    → i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3 < n0 * (n1 * (n2 * n3))
+inside n0 n1 n2 n3 i0 i1 i2 i3 a b c d =
+    omega (under i0 (i1 * (n2 * n3) + (i2 * n3 + i3)) n0 (n1 * (n2 * n3)) a (under i1 (i2 * n3 + i3) n1 (n2 * n3) b (under i2 i3 n2 n3 c d)))
+
+pub lands : (n1 n2 n3 i0 i1 i2 i3 s0 s1 s2 s3 : ℕ) → i1 < n1 → i2 < n2 → i3 < n3
+    → (i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3) / (n1 * (n2 * n3)) * s0
+        + (i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3) / (n2 * n3) % n1 * s1
+        + (i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3) / n3 % n2 * s2
+        + (i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3) % n3 * s3
+        ≡ i0 * s0 + i1 * s1 + i2 * s2 + i3 * s3
+lands n1 n2 n3 i0 i1 i2 i3 s0 s1 s2 s3 b c d =
+    let place = i0 * (n1 * (n2 * n3)) + i1 * (n2 * n3) + i2 * n3 + i3 in
+    let low : i2 * n3 + i3 < n2 * n3 = under i2 i3 n2 n3 c d in
+    let middle : i1 * (n2 * n3) + (i2 * n3 + i3) < n1 * (n2 * n3) = under i1 (i2 * n3 + i3) n1 (n2 * n3) b low in
+    let one : place ≡ i0 * (n1 * (n2 * n3)) + (i1 * (n2 * n3) + (i2 * n3 + i3)) = omega in
+    let two : place ≡ (i0 * n1 + i1) * (n2 * n3) + (i2 * n3 + i3) = grind in
+    let three : place ≡ ((i0 * n1 + i1) * n2 + i2) * n3 + i3 = grind in
+    let first : place / (n1 * (n2 * n3)) ≡ i0 = ap (λ n. n / (n1 * (n2 * n3))) one ∙ split_div i0 (i1 * (n2 * n3) + (i2 * n3 + i3)) (n1 * (n2 * n3)) middle in
+    let second : place / (n2 * n3) % n1 ≡ i1 = ap (λ n. n % n1) (ap (λ n. n / (n2 * n3)) two ∙ split_div (i0 * n1 + i1) (i2 * n3 + i3) (n2 * n3) low) ∙ split_mod i0 i1 n1 b in
+    let third : place / n3 % n2 ≡ i2 = ap (λ n. n % n2) (ap (λ n. n / n3) three ∙ split_div ((i0 * n1 + i1) * n2 + i2) i3 n3 d) ∙ split_mod (i0 * n1 + i1) i2 n2 c in
+    let fourth : place % n3 ≡ i3 = ap (λ n. n % n3) three ∙ split_mod ((i0 * n1 + i1) * n2 + i2) i3 n3 d in
+    ap (λ n. n * s0 + place / (n2 * n3) % n1 * s1 + place / n3 % n2 * s2 + place % n3 * s3) first
+        ∙ ap (λ n. i0 * s0 + n * s1 + place / n3 % n2 * s2 + place % n3 * s3) second
+        ∙ ap (λ n. i0 * s0 + i1 * s1 + n * s2 + place % n3 * s3) third
+        ∙ ap (λ n. i0 * s0 + i1 * s1 + i2 * s2 + n * s3) fourth
+
+-- ---- The four dimensions in another order
+
+abbrev pub Permutes : (p0 p1 p2 p3 : ℕ) → Type 0
+Permutes p0 p1 p2 p3 =
+    (p0 < 4) × (p1 < 4) × (p2 < 4) × (p3 < 4) × (p0 ≢ p1) × (p0 ≢ p2) × (p0 ≢ p3) × (p1 ≢ p2) × (p1 ≢ p3) × (p2 ≢ p3)
+
+abbrev OneOf : (p : ℕ) → Type 0
+OneOf p = (p ≡ 0) ⊎ (p ≡ 1) ⊎ (p ≡ 2) ⊎ (p ≡ 3)
+
+one_of : (p : ℕ) → p < 4 → OneOf p
+one_of zero _ = inl refl
+one_of (suc zero) _ = inr (inl refl)
+one_of (suc (suc zero)) _ = inr (inr (inl refl))
+one_of (suc (suc (suc zero))) _ = inr (inr (inr refl))
+one_of (suc (suc (suc (suc p)))) few = absurd (omega (few))
+
+pub reordered_sum : (f : ℕ → ℕ) (p0 p1 p2 p3 : ℕ) → Permutes p0 p1 p2 p3 → f p0 + f p1 + f p2 + f p3 ≡ f 0 + f 1 + f 2 + f 3
+reordered_sum f p0 p1 p2 p3 (a , b , c , d , ab , ac , ad , bc , bd , cd) =
+    grind (one_of p0 a, one_of p1 b, one_of p2 c, one_of p3 d, ab, ac, ad, bc, bd, cd)
+
+pub reordered_product : (f : ℕ → ℕ) (p0 p1 p2 p3 : ℕ) → Permutes p0 p1 p2 p3 → f p0 * (f p1 * (f p2 * f p3)) ≡ f 0 * (f 1 * (f 2 * f 3))
+reordered_product f p0 p1 p2 p3 (a , b , c , d , ab , ac , ad , bc , bd , cd) =
+    grind (one_of p0 a, one_of p1 b, one_of p2 c, one_of p3 d, ab, ac, ad, bc, bd, cd)
+
+taller : (d t : ℕ) → 0 < d → (d - 1) * t + t ≡ d * t
+taller zero t some_ = absurd (omega (some_))
+taller (suc d) t some_ = ap (λ n. n * t + t) (less_one d) ∙ omega
+  where
+    less_one : (d : ℕ) → suc d - 1 ≡ d
+    less_one d = omega
+
+last_place : (d0 d1 d2 d3 : ℕ) → 0 < d0 → 0 < d1 → 0 < d2 → 0 < d3
+    → (d0 - 1) * (d1 * d2 * d3) + (d1 - 1) * (d2 * d3) + (d2 - 1) * d3 + (d3 - 1) * 1 + 1 ≡ d0 * d1 * d2 * d3
+last_place d0 d1 d2 d3 a b c d =
+    let one : (d1 * d2) * d3 ≡ d1 * (d2 * d3) = grind in
+    let two : d0 * d1 * d2 * d3 ≡ d0 * (d1 * d2 * d3) = grind in
+    omega (taller d0 (d1 * d2 * d3) a, taller d1 (d2 * d3) b, taller d2 d3 c, one, two, d)
+
+to_last : (i n s : ℕ) → i < n → i * s ≤ (n - 1) * s
+to_last i n s less = mul-le-mul_right s (omega (less))
+
+-- Each of the steps stays in the input.
+pub within : (d0 d1 d2 d3 p0 p1 p2 p3 i0 i1 i2 i3 : ℕ) → Permutes p0 p1 p2 p3 → 0 < d0 → 0 < d1 → 0 < d2 → 0 < d3
+    → i0 < size_of d0 d1 d2 d3 p0 → i1 < size_of d0 d1 d2 d3 p1 → i2 < size_of d0 d1 d2 d3 p2 → i3 < size_of d0 d1 d2 d3 p3
+    → i0 * step_of d1 d2 d3 p0 + i1 * step_of d1 d2 d3 p1 + i2 * step_of d1 d2 d3 p2 + i3 * step_of d1 d2 d3 p3 < d0 * d1 * d2 * d3
+within d0 d1 d2 d3 p0 p1 p2 p3 i0 i1 i2 i3 permutes a b c d less0 less1 less2 less3 =
+    let far = λ (p : ℕ). (size_of d0 d1 d2 d3 p - 1) * step_of d1 d2 d3 p in
+    omega (to_last i0 _ (step_of d1 d2 d3 p0) less0, to_last i1 _ (step_of d1 d2 d3 p1) less1, to_last i2 _ (step_of d1 d2 d3 p2) less2, to_last i3 _ (step_of d1 d2 d3 p3) less3
+        , reordered_sum far p0 p1 p2 p3 permutes, last_place d0 d1 d2 d3 a b c d)
+
+pub as_many : (d0 d1 d2 d3 p0 p1 p2 p3 : ℕ) → Permutes p0 p1 p2 p3
+    → size_of d0 d1 d2 d3 p0 * (size_of d0 d1 d2 d3 p1 * (size_of d0 d1 d2 d3 p2 * size_of d0 d1 d2 d3 p3)) ≡ d0 * d1 * d2 * d3
+as_many d0 d1 d2 d3 p0 p1 p2 p3 permutes = reordered_product (size_of d0 d1 d2 d3) p0 p1 p2 p3 permutes ∙ again d0 d1 d2 d3
+  where
+    again : (d0 d1 d2 d3 : ℕ) → d0 * (d1 * (d2 * d3)) ≡ d0 * d1 * d2 * d3
+    again d0 d1 d2 d3 = grind
+
+-- What an array's read gives.
+pub read_as : (list : List ℕ) (p value : ℕ) → get_elem? list p ≡ some value → get_or list p 0 ≡ value
+read_as [] p value is = absurd (grind only (is))
+read_as (x ∷ list) zero value is = grind only (is)
+read_as (x ∷ list) (suc p) value is = read_as list p value is
+
+pub all_filled : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (place : ℕ) (olds news : List A)
+    → olds ≡ news → total ≤ place → Filled from_ total input whole place olds news
+    → Every {0} (λ place made. HasAt input (from_ place) made) 0 whole
+all_filled from_ total input whole place olds news same past (long , so_far) = so_far (none_of _ place news (omega (long, ap length same, past)))
+
+pub on_to : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (place next : ℕ) (olds news : List A)
+    → place ≡ next → Filled from_ total input whole place olds news → Filled from_ total input whole next olds news
+on_to from_ total input whole place next olds news is = subst (λ at. Filled from_ total input whole at olds news) is
+
+-- ---- One row of the result
+
+abbrev pub Row {ℓ} : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (n place step first : ℕ) (out : Lending A)
+    (it : Counting (Stepping (Counting (List A)))) → Type 0
+Row from_ total input whole n place step first out it =
+    (i3 : ℕ) × (i3 + it.count ≡ n)
+        × Filled from_ total input whole (place + i3) out.rest.old out.rest.new
+        × ReadsAt (row_from {ℓ} first input) step (first + i3 * step) input it.source
+
+abbrev pub RowSteps {ℓ} : {A : Type 0} → Steps {ℓ} (Counting (Stepping (Counting (List A)))) (RefValue A)
+RowSteps = Limits (StepsBy (Skips (Lifted {ℓ} YieldsFirstRef)))
+
+pub next_filled {ℓ} : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (n place step first : ℕ) (out later : Lending A)
+    (before after : Counting (Stepping (Counting (List A)))) (o : MutValue A) (v : RefValue A)
+    → ((i3 : ℕ) → i3 < n → from_ (place + i3) ≡ first + i3 * step)
+    → o.new ≡ v.now
+    → YieldsFirstMut out (some o) later
+    → RowSteps {ℓ} before (some v) after
+    → Row {ℓ} from_ total input whole n place step first out before
+    → Row {ℓ} from_ total input whole n place step first later after
+next_filled from_ total input whole n place step first out later before after o v comes set_ takes (inl (_ , none_ , _)) _ = absurd (grind only (none_))
+next_filled from_ total input whole n place step first out later before after o v comes set_ takes (inr (reads , fewer)) (i3 , at , filled , ready) =
+    let (here , ready_next) = reads_one (row_from {ℓ} first input) step (first + i3 * step) input before.source after.source v ready reads in
+    let less : i3 < n = omega (at, fewer) in
+    let there : HasAt input (from_ (place + i3)) o.new = ap (get_elem? input) (comes i3 less) ∙ here ∙ ap some (sym set_) in
+    let on : first + i3 * step + step ≡ first + (i3 + 1) * step = omega in
+    (i3 + 1 , omega (at, fewer)
+        , fills_one from_ total input whole (place + i3) (place + (i3 + 1)) out.rest.old out.rest.new later.rest.old later.rest.new o.old o.new
+            (grind only (takes.0)) (grind only (takes.1)) omega there filled
+        , subst (λ at. ReadsAt (row_from {ℓ} first input) step at input after.source) on ready_next)
+
+-- The result has room for each element of the row.
+pub has_room {ℓ} : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (n place step first : ℕ) (out later : Lending A)
+    (before after : Counting (Stepping (Counting (List A)))) (v : RefValue A)
+    → ((i3 : ℕ) → i3 < n → place + i3 < total)
+    → YieldsFirstMut out none later
+    → RowSteps {ℓ} before (some v) after
+    → Row {ℓ} from_ total input whole n place step first out before
+    → ⊥
+has_room from_ total input whole n place step first out later before after v room ended (inl (_ , none_ , _)) _ = grind only (none_)
+has_room from_ total input whole n place step first out later before after v room ended (inr (_ , fewer)) (i3 , at , filled , _) =
+    let gone : length out.rest.old ≡ 0 = grind (ended.0) in
+    omega (filled.0, gone, room i3 (omega (at, fewer)))
+
+pub end_filled {ℓ} : {A : Type 0} (from_ : ℕ → ℕ) (total : ℕ) (input whole : List A) (n place step first : ℕ) (out : Lending A)
+    (before after : Counting (Stepping (Counting (List A))))
+    → ((i3 : ℕ) → i3 < n → first + i3 * step < length input)
+    → RowSteps {ℓ} before none after
+    → Row {ℓ} from_ total input whole n place step first out before
+    → Filled from_ total input whole (place + n) out.rest.old out.rest.new
+end_filled from_ total input whole n place step first out before after there (inl (spent , _ , _)) (i3 , at , filled , _) =
+    on_to from_ total input whole (place + i3) (place + n) out.rest.old out.rest.new (omega (spent, at)) filled
+end_filled from_ total input whole n place step first out before after there (inr (reads , fewer)) (i3 , at , _ , ready) =
+    absurd (omega (reads_none (row_from {ℓ} first input) step (first + i3 * step) input before.source after.source ready reads, there i3 (omega (at, fewer))))
+
+pub ready_at {ℓ} : {A : Type 0} (base first : ℕ) (input : List A) (at : Counting (List A)) → at ≡ record { source = input; count = base } → base ≡ first
+    → (row_from {ℓ} first input).Has at (drop base input)
+ready_at base first input at is same =
+    subst (λ at. (row_from {ℓ} first input).Has at (drop base input)) (sym (is ∙ ap (λ n. record { source = input; count = n }) same))
+        (subst (λ n. (row_from {ℓ} first input).Has (record { source = input; count = first }) (drop n input)) (sym same) (row_from {ℓ} first input).starts)
+
+-- The example in the code's documentation: 2 rows of 3, turned into 3 rows of 2.
+example : (transposed_from 1 1 2 3 0 1 3 2 0 ≡ 0) × (transposed_from 1 1 2 3 0 1 3 2 1 ≡ 3) × (transposed_from 1 1 2 3 0 1 3 2 2 ≡ 1)
+    × (transposed_from 1 1 2 3 0 1 3 2 3 ≡ 4) × (transposed_from 1 1 2 3 0 1 3 2 4 ≡ 2) × (transposed_from 1 1 2 3 0 1 3 2 5 ≡ 5)
+example = (refl , refl , refl , refl , refl , refl)

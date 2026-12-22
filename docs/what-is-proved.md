@@ -721,13 +721,24 @@ Some int8 layers do no arithmetic, or none but a comparison. What can go wrong t
 |---|---|
 | `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer |
 | `QSlice` | Row `i` of the output is row `OFFSET + i` of the input |
+| `QTranspose` | Each value is the one at the same four indices of the input, once they are put back in the input's order |
 | `QResizeNearest2D` | Each pixel is the one at the row and the column that the two index tables name, if the input has it |
 | `QReduceMax` | Each value is the greatest of its column |
 | `QArgMax` | Each value is the place of the greatest of its column, and the first one on a tie |
 
 `QEmbedding`'s contract asks for as many outputs as tokens. Neither its contract nor that of `QResizeNearest2D` says what happens for a token or an index that isn't there, where the documentation says that the output is left as it was. That the index tables of a resize are the right ones is up to whoever makes them.
 
+`QTranspose` stores both of its arrays flat, so its contract is about places:
+
+```rust
+specs.Every (λ place made. specs.At input.now (specs.transposed_from D0 D1 D2 D3 P0 P1 P2 P3 place) made) 0 output.new
+```
+
+`transposed_from` splits the output's place into its four indices, multiplies each by the step of the input's dimension that it stands for, and adds them up. The contract covers every size and all 24 orders. The code counts four loops instead and never divides, so the proof has to show that the two agree, that the loops fill the output exactly, and that no step leaves the input. The example in tinymind-rs's documentation is checked against `transposed_from` too, which shows that the definition is the usual transpose there.
+
 Eight breaks were refused: a requantizer that is skipped, a token's neighbouring row, half the offset, a neighbouring column, a maximum that starts at 0, one that forgets the old value, a tie that goes to the last place, and a place that is one off.
+
+Ten breaks of the transpose were refused as well: two steps of the input swapped, a last step of 2, two sizes swapped, loops that run over the wrong sizes, two loops that take each other\'s step, two that take each other\'s index, a row that starts one too late, one that is read at another step, one that is one value short, and an order that names a dimension twice.
 
 ## glibc's rand
 
@@ -766,5 +777,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as the transpose and the dense layer with a palette.
-- **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.
+- **More contracts.** The other int8 layers, such as bilinear resizing and the dense layer with a palette.
+- **More goldens.** 50 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

@@ -95,4 +95,9 @@ for p in "$here"/patches/*.patch; do
         echo "applied ${p#"$here"/}"
     fi
 done
+# patches/tests/NAME.rs.patch is for a test.
+for p in "$here"/patches/tests/*.patch; do
+    patch --quiet --batch --forward -p1 -d "$tests" < "$p"
+    echo "applied ${p#"$here"/}"
+done
 echo "synced tinymind-rs $(cat "$here/tinymind/UPSTREAM"): ${modules}"

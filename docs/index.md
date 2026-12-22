@@ -31,7 +31,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 |---|---|
 | **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
 | **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
-| **29 integration tests pass** | tinymind-rs's golden tests that need no file at run time match tinymind (C++) bit for bit under Rattle too. 23 of them are proved. |
+| **50 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 41 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
@@ -54,7 +54,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
 | **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. |
-| **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |
+| **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
 | **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, and the lookup of a table's entry. The layers that use them are not, yet. |

@@ -80,6 +80,10 @@ outputs: [V::ZERO; OUT],
 outputs: { let z = V::zero(); [z; OUT] },
 ```
 
+## Tests
+
+`rewrite.py` also changes how the integration tests read their goldens. Where a test opens its file as it runs, it compiles it in with `include_str!`, so it needs no files. One test is patched, `transformer_sweep`: it doesn't compare the lines about the sinusoidal position tables. Rattle has a `sin` and a `cos` of its own, and in three of those float tables their last bits differ from the C library's. All the int8 results match. `float_mlp`, which trains float networks with `tanh` and `exp`, is left out for the same reason. `itests/BUILD.bazel` lists the others.
+
 ## Hand patches
 
 Two constructors in `int8/uncertainty.rs`, `QScoreHistogram::new` and `QTemporalUncertainty::new`, were `const fn`s that filled an array with a trait's `ZERO`. A `const fn` can't call a trait's `zero()`, so `patches/int8__uncertainty.rs.patch` drops their `const`. Nothing in tinymind-rs calls them in a const context.
@@ -100,6 +104,8 @@ The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `i
 
 The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_row.into_iter()` for `out_row.iter_mut()`, which hands the borrow over in place of borrowing once more. `QGlobalAvgPool2D` sums with two `for` loops, in place of `flatten`, `filter_map` and `fold`, since Rattle's library has no lemmas for `flatten`. The patch of `int8/matmul.rs` writes `into_iter()` too, and those of `int8/embedding.rs`, `int8/layout.rs`, `int8/resize.rs` and `int8/minmax.rs` put the output first in a `core::iter::zip`.
 
+The transpose in `int8/layout.rs` copies a row with `for (o, &v) in out.by_ref().zip(row).take(n)`. Rattle's library doesn't say what a dropped `take` leaves in an iterator that it borrowed, so the patch loops over `row.take(n)` and calls `out.next()` for each value. The two would differ only if a row ended early, since the `zip` would then have used up one more place of the output. The proof shows that no row does.
+
 The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
 
 The patch of `int8/layernorm.rs` puts the output first in two zips, and adds up the mean and the variance with `for` loops in place of `map` and `sum`.
@@ -108,7 +114,7 @@ In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If 
 
 The packed tree reads its tag from a function, `leaf_tag()`, that returns the same number as the constant `LEAF_TAG`, since a trait's constant can't have a contract.
 
-None of these rewrites is meant to change a result. Nothing proves that: the evidence is that the same tests pass. tinymind-rs doesn't need the rewrites. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
+None of these rewrites is meant to change a result. Nothing proves that. The evidence is that the same tests pass, among them, for every layer whose code was rewritten but `QSlice`, one that compares it with tinymind (C++) or is a unit test of its own. `QSlice` has its contract, and no test here. tinymind-rs doesn't need the rewrites. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
 
 ## One build setting
 

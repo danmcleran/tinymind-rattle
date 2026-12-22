@@ -29,7 +29,7 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 | `patches/` | Hand edits and contracts, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
 | `upstream/` | A ledger of what the proofs turned up in tinymind-rs, with a patch that proposes each fix |
 | `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `specs/` and `proofs/` hold what the contracts say and need. |
-| `itests/` | tinymind-rs's integration tests that need no files at run time, each a crate with its test |
+| `itests/` | tinymind-rs's integration tests, but for those that read an example's files, each a crate with its test |
 | `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
 | `smoke-cargo/` | The same `smoke/src/main.rs`, built by rustc against the real crate |
 | `compare.sh` | Runs both builds of the smoke program and diffs their output |
@@ -93,13 +93,12 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
-- **29 of tinymind-rs's integration tests pass**, so what Rattle builds matches
-  tinymind (C++) bit for bit on them: every test that needs no file at run time
-  but two (`glibc_rand` calls glibc, and `detection_sweep` needs a `TryFrom` that
-  Rattle's `std` lacks). 23 of the 29 test crates are proved too; for the other
-  six, Rattle can't generate a proof yet, or checking it needs more than 62 GB.
-  `itests/BUILD.bazel` says which and why. The rest of the tests read files
-  through `CARGO_MANIFEST_DIR`, which needs more plumbing.
+- **50 of tinymind-rs's integration tests pass**, so what Rattle builds matches
+  tinymind (C++) bit for bit on them, but for three float tables that need a
+  `sin` and a `cos`, whose last bits differ. 41 of the 50 test crates are proved
+  too; for the other nine, Rattle can't generate a proof yet, or checking it
+  needs more than 62 GB. `itests/BUILD.bazel` says which and why, and which tests
+  are left out: most of those run a whole example and read its files.
 - **Fixed-point contracts are proved.** These never panic, and return the exact
   result over the integers, rounded, then wrapped or clamped to the storage type.
   Each holds in `i32` and `i16`, with any valid number of fractional bits:
@@ -194,8 +193,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Packed trees are proved.** `QCompactTree::predict` ends at the leaf that the
   splits lead to, and gives 0 for a malformed tree.
 - **Layers that copy and pick are proved.** `QEmbedding`, `QSlice`,
-  `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value
-  from the right place.
+  `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take
+  every value from the right place.
 - **The matrix product is proved.** `QBatchMatMul`, for matrices of any size,
   stored transposed or not, gives the exact sum of products at every place,
   rescaled.

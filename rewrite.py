@@ -15,6 +15,8 @@ does. These rewrites turn each into code that runs and gives the same value:
   repeated value can't be a call that isn't const.
 - `#[path = "../examples/..."]` in a test becomes `"examples/..."`: a `#[path]`
   can't leave the folder of its crate's root, so sync.sh copies examples/ there.
+- A test in tests/ that reads its golden file as it runs, by `std::fs::read` or
+  `read_to_string`, compiles it in by `include_str!`, so that it needs no files.
 
 So an assertion that rustc checked at compile time runs when the code does.
 Comment lines are left alone. tinymind-rs itself keeps every compile-time check.
@@ -37,13 +39,20 @@ CONSTANTS = {
     "SELECTED_PER_CLASS": "selected_per_class",
     "UNPACKS_WEIGHTS": "unpacks_weights",
     "DECODES_WEIGHTS": "decodes_weights",
+    "FORMAT": "format",  # The tests' sweeps/oracle.rs.
 }
 
 NAMES = "|".join(CONSTANTS)
-DEFINITION = re.compile(rf"^(\s*)(pub(?:\([a-z]+\))? )?const ({NAMES}): ([^=;]+?)\s*(=|;)")
+# Indented, since one that is not is a constant of its own, which can stay.
+DEFINITION = re.compile(rf"^(\s+)(pub(?:\([a-z]+\))? )?const ({NAMES}): ([^=;]+?)\s*(=|;)")
 USE = re.compile(rf"::({NAMES})\b")
 ITEM = re.compile(r"^(\s*)(?:pub(?:\([a-z]+\))? )?(?:unsafe )?(impl|trait)\b")
 REPEATED = re.compile(r"\[+([A-Za-z_][\w:<>, ]*?::(?:zero|one)\(\));")
+# `std::fs::read("tests/golden/..").unwrap()`, and with `CARGO_MANIFEST_DIR` before the path.
+GOLDEN = re.compile(
+    r'std::fs::(read|read_to_string)\(\s*(?:concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/|")'
+    r'tests/(golden/[^"]+)"\s*(?:\)\s*)?\)\s*\.unwrap\(\)'
+)
 
 
 def is_comment(line):
@@ -134,6 +143,10 @@ def repeated(line):
 
 
 def rewrite(text):
+    text = GOLDEN.sub(
+        lambda m: f'include_str!("{m.group(2)}")' + (".as_bytes().to_vec()" if m.group(1) == "read" else ""),
+        text,
+    )
     lines = text.splitlines(keepends=True)
     lines = "".join(definitions(lines)).splitlines(keepends=True)
     out = []
