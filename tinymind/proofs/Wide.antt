@@ -1,0 +1,290 @@
+-- Rescaling to 16 bits, for int16x8.rt.
+from Prim.Native.Nat use bit_and, bit_or, suc, zero
+from RattleGenerated.Prelude use cond, ltb, inl, inr, refl, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, magnitude, modulo, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use bitwise, wrap
+from RattleLanguage.Syntax use i32
+from RattleLanguage.Value use to_bits
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_assoc, *ℤ-+ℤ, +ℤ-*ℤ
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.Rescaling use floor_plus, floor_twice, fused, in_one_step, in_two_steps, positive_range, upper_word
+from Rattle.tinymind.crate.proofs.Rounding use floor_at, floor_ge, floor_lt
+from Rattle.tinymind.specs use Prepared16, add_input, clipped, nearest, rescaled, drop_16, reduced, requantized_16, rounded, scaled_16
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod, mod-lt, mul-le-mul, pow-add
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub floor_exact : (a : ℤ) (k : ℕ) → 0 < k → floor_div (a *ℤ pos k) k ≡ a
+floor_exact a k some = ap (λ it. floor_div it k) (grind integers) ∙ floor_at a 0 k some
+
+-- A common factor drops out.
+pub floor_scaled : (a : ℤ) (k n : ℕ) → 0 < k → floor_div (a *ℤ pos k) (k * n) ≡ floor_div a n
+floor_scaled a k n some = sym (floor_twice (a *ℤ pos k) k n) ∙ ap (λ it. floor_div it n) (floor_exact a k some)
+
+-- What isn't a multiple only adds its own whole part.
+pub floor_add : (a : ℤ) (y k : ℕ) → 0 < k → floor_div (a *ℤ pos k +ℤ pos y) k ≡ a +ℤ pos (y / k)
+floor_add a y k some =
+    let split : pos y ≡ pos (y / k) *ℤ pos k +ℤ pos (y % k) = grind (integers, div-add-mod y k) in
+    let same : a *ℤ pos k +ℤ pos y ≡ (a +ℤ pos (y / k)) *ℤ pos k +ℤ pos (y % k) =
+            grind only (integers, split, +ℤ-*ℤ a (pos (y / k)) (pos k)) in
+    ap (λ it. floor_div it k) same ∙ floor_at (a +ℤ pos (y / k)) (y % k) k (mod-lt y some)
+
+-- ---- The low half of a number
+
+pub low_half : (n : ℤ) → negsuc 2147483647 ≤ℤ n → n ≤ℤ pos 2147483647 → bitwise bit_and i32 n (pos 65535) ≡ pos (modulo n 65536)
+low_half n low high =
+    let mask : bit_and (to_bits i32 n) 65535 ≡ to_bits i32 n % 65536 = bit_and-two-pow-sub-one 16 (to_bits i32 n) in
+    let same : to_bits i32 n % 65536 ≡ modulo n 65536 = grind only (integers, low, high) in
+    grind only (integers, mask, same)
+
+-- The code's way to round a multiplier: its high half, and one more if the low half is at least half full.
+pub half_rounded : (m : ℤ) → pos 0 ≤ℤ m → m <ℤ pos 2147418112
+    → floor_div m 65536 +ℤ pos (cond (leb_ℤ (pos 32768) (bitwise bit_and i32 m (pos 65535))) 1 0) ≡ reduced m
+half_rounded m some fits =
+    ap (λ it. floor_div m 65536 +ℤ pos (cond (leb_ℤ (pos 32768) it) 1 0))
+            (low_half m (grind only (integers, some)) (grind only (integers, fits)))
+        ∙ grind only (integers, some, fits)
+
+-- ---- The form in 32-bit halves
+
+pub in_halves : (acc high : ℤ) (low r whole part k : ℕ) → acc ≡ high *ℤ pos 65536 +ℤ pos low
+    → floor_div (high *ℤ pos r +ℤ pos whole +ℤ pos ((low * r + part) / 65536)) (2 ^ k)
+        ≡ floor_div (acc *ℤ pos r +ℤ pos (whole * 65536 + part)) (2 ^ (16 + k))
+in_halves acc high low r whole part k is =
+    let sum : ℤ = high *ℤ pos r +ℤ pos whole in
+    let turned : high *ℤ pos 65536 *ℤ pos r ≡ high *ℤ pos r *ℤ pos 65536 =
+            *ℤ_assoc high (pos 65536) (pos r) ∙ ap (λ it. high *ℤ it) (ap pos (omega)) ∙ sym (*ℤ_assoc high (pos r) (pos 65536)) in
+    let spread : acc *ℤ pos r ≡ high *ℤ pos r *ℤ pos 65536 +ℤ pos (low * r) =
+            ap (λ it. it *ℤ pos r) is ∙ +ℤ-*ℤ (high *ℤ pos 65536) (pos low) (pos r) ∙ ap (λ it. it +ℤ pos (low * r)) turned in
+    let same : acc *ℤ pos r +ℤ pos (whole * 65536 + part) ≡ sum *ℤ pos 65536 +ℤ pos (low * r + part) =
+            grind only (integers, spread) in
+    ap (λ it. floor_div it (2 ^ k)) (sym (floor_add sum (low * r + part) 65536 omega) ∙ ap (λ it. floor_div it 65536) (sym same))
+        ∙ floor_twice (acc *ℤ pos r +ℤ pos (whole * 65536 + part)) 65536 (2 ^ k)
+        ∙ ap (floor_div (acc *ℤ pos r +ℤ pos (whole * 65536 + part))) (sym (pow-add 2 16 k))
+
+-- ---- Ranges
+
+pub reduced_range : (multiplier : ℤ) → pos 0 ≤ℤ multiplier
+    → (r : ℕ) × (reduced multiplier ≡ pos r) × (r ≤ 32767)
+reduced_range multiplier some =
+    (positive_part (reduced multiplier) , grind integers , grind integers)
+
+-- A 32-bit sum times a reduced multiplier.
+pub product_46 : (acc : ℤ) (r : ℕ) → negsuc 2147483647 ≤ℤ acc → acc ≤ℤ pos 2147483647 → r ≤ 32767
+    → (negsuc (2 ^ 46 - 1) ≤ℤ acc *ℤ pos r) × (acc *ℤ pos r ≤ℤ pos (2 ^ 46))
+product_46 (pos m) r low high small =
+    let it : m * r ≤ 2147483647 * 32767 = mul-le-mul {n₂ = 2147483647} (grind only (integers, high)) small in
+    (grind only (integers, it) , grind only (integers, it))
+product_46 (negsuc m) r low high small =
+    let it : suc m * r ≤ 2147483648 * 32767 = mul-le-mul {n₂ = 2147483648} (grind only (integers, low)) small in
+    (grind only (integers, it) , grind only (integers, it))
+
+-- What is left after 16 bits or more are dropped fits far inside 32 bits.
+pub small_quotient : (sum : ℤ) (k : ℕ) → negsuc (2 ^ 46 - 1) ≤ℤ sum → sum ≤ℤ pos (2 ^ 46) +ℤ pos (2 ^ (15 + k))
+    → (negsuc (2 ^ 30 - 1) ≤ℤ floor_div sum (2 ^ (16 + k))) × (floor_div sum (2 ^ (16 + k)) ≤ℤ pos (2 ^ 30))
+small_quotient sum k low high =
+    let whole : 2 ^ (16 + k) ≡ 65536 * 2 ^ k = pow-add 2 16 k in
+    let half : 2 ^ (15 + k) ≡ 32768 * 2 ^ k = pow-add 2 15 k in
+    let some : 0 < 2 ^ k = two-pow-pos k in
+    let n_some : 0 < 2 ^ (16 + k) = two-pow-pos (16 + k) in
+    (floor_ge (negsuc (2 ^ 30 - 1)) sum (2 ^ (16 + k)) n_some (grind only (integers, whole, some, low))
+        , grind only (integers, floor_lt (pos (2 ^ 30 + 1)) sum (2 ^ (16 + k)) n_some (grind only (integers, whole, half, some, high))))
+
+-- The reference, for a 32-bit sum and 16 bits or more to drop.
+pub unsaturated : (multiplier shift acc : ℤ) (r k : ℕ) → negsuc 2147483647 ≤ℤ acc → acc ≤ℤ pos 2147483647
+    → reduced multiplier ≡ pos r → r ≤ 32767 → drop_16 shift ≡ 16 + k
+    → scaled_16 multiplier shift acc ≡ floor_div (acc *ℤ pos r +ℤ pos (2 ^ (15 + k))) (2 ^ (16 + k))
+unsaturated multiplier shift acc r k low high r_is small drop_is =
+    let q : ℤ = floor_div (acc *ℤ pos r +ℤ pos (2 ^ (15 + k))) (2 ^ (16 + k)) in
+    let kept : clipped (negsuc 140737488355327) (pos 140737488355327) acc ≡ acc = grind only (integers, low, high) in
+    let one : 16 + k - 1 ≡ 15 + k = omega in
+    let product = product_46 acc r low high small in
+    let range = small_quotient (acc *ℤ pos r +ℤ pos (2 ^ (15 + k))) k (grind only (integers, product)) (grind only (integers, product)) in
+    let inside : saturated 32 q ≡ q = grind only (integers, range) in
+    ap (λ it. saturated 32 (rounded true (drop_16 shift) (it *ℤ reduced multiplier))) kept
+        ∙ ap (λ it. saturated 32 (rounded true (drop_16 shift) (acc *ℤ it))) r_is
+        ∙ ap (λ it. saturated 32 (rounded true it (acc *ℤ pos r))) drop_is
+        ∙ ap (λ it. saturated 32 (floor_div (acc *ℤ pos r +ℤ pos (2 ^ it)) (2 ^ (16 + k)))) one
+        ∙ inside
+
+-- ---- The form with one 32-bit multiplier
+
+-- `s` is the shift, from 1 to 17, and `k` what it is short of 17.
+pub one_multiply : (acc zero_point : ℤ) (r s k : ℕ) → s + k ≡ 17 → 1 ≤ s
+    → floor_div (acc *ℤ (pos r *ℤ pos (2 ^ k)) +ℤ pos (2 ^ 31) +ℤ zero_point *ℤ pos (2 ^ 32)) (2 ^ 32)
+        ≡ floor_div (acc *ℤ pos r +ℤ pos (2 ^ (14 + s))) (2 ^ (15 + s)) +ℤ zero_point
+one_multiply acc zero_point r s k sum some =
+    let whole : 2 ^ 32 ≡ 2 ^ k * 2 ^ (15 + s) =
+            let it : 32 ≡ k + (15 + s) = omega sum in ap (λ it. 2 ^ it) it ∙ pow-add 2 k (15 + s) in
+    let half : 2 ^ 31 ≡ 2 ^ (14 + s) * 2 ^ k =
+            let it : 31 ≡ 14 + s + k = omega sum in ap (λ it. 2 ^ it) it ∙ pow-add 2 (14 + s) k in
+    let same : acc *ℤ (pos r *ℤ pos (2 ^ k)) +ℤ pos (2 ^ 31) ≡ (acc *ℤ pos r +ℤ pos (2 ^ (14 + s))) *ℤ pos (2 ^ k) =
+            ap (λ it. acc *ℤ (pos r *ℤ pos (2 ^ k)) +ℤ pos it) half
+                ∙ ap (λ it. it +ℤ pos (2 ^ (14 + s)) *ℤ pos (2 ^ k)) (sym (*ℤ_assoc acc (pos r) (pos (2 ^ k))))
+                ∙ sym (+ℤ-*ℤ (acc *ℤ pos r) (pos (2 ^ (14 + s))) (pos (2 ^ k))) in
+    floor_plus (acc *ℤ (pos r *ℤ pos (2 ^ k)) +ℤ pos (2 ^ 31)) zero_point (2 ^ 32) omega
+        ∙ ap (λ it. it +ℤ zero_point)
+            (ap (λ it. floor_div it (2 ^ 32)) same
+                ∙ ap (floor_div ((acc *ℤ pos r +ℤ pos (2 ^ (14 + s))) *ℤ pos (2 ^ k))) whole
+                ∙ floor_scaled (acc *ℤ pos r +ℤ pos (2 ^ (14 + s))) (2 ^ k) (2 ^ (15 + s)) (two-pow-pos k))
+
+-- A 48-bit sum times any reduced multiplier, and half of what is dropped.
+pub product_62 : (x r : ℤ) (half : ℕ) → negsuc 140737488355327 ≤ℤ x → x ≤ℤ pos 140737488355327
+    → negsuc 32767 ≤ℤ r → r ≤ℤ pos 32767 → half ≤ 2 ^ 61
+    → (negsuc (2 ^ 63 - 1) ≤ℤ x *ℤ r +ℤ pos half) × (x *ℤ r +ℤ pos half ≤ℤ pos (2 ^ 63 - 1))
+product_62 x r half x_low x_high r_low r_high small =
+    let it : magnitude x * magnitude r ≤ 140737488355328 * 32768 =
+            mul-le-mul {n₂ = 140737488355328} {m₂ = 32768} (grind only (integers, x_low, x_high)) (grind only (integers, r_low, r_high)) in
+    let size : magnitude (x *ℤ r) ≡ magnitude x * magnitude r = grind integers in
+    (grind only (integers, it, size, small) , grind only (integers, it, size, small))
+
+sized : (h : ℤ) (r : ℕ) → magnitude h * r ≤ 1073709056 → negsuc (2 ^ 30 - 1) ≤ℤ h *ℤ pos r
+sized (pos h) r it = grind integers
+sized (negsuc h) r it = grind only (integers, it)
+
+top : (h : ℤ) (r : ℕ) → h ≤ℤ pos 32767 → r ≤ 32767 → h *ℤ pos r ≤ℤ pos 1073676289
+top (pos h) r above small =
+    let it : h * r ≤ 32767 * 32767 = mul-le-mul {n₂ = 32767} (grind only (integers, above)) small in grind only (integers, it)
+top (negsuc h) r above small = grind integers
+
+-- The parts of the form in halves stay inside 32 bits.
+pub parts_small : (acc : ℤ) (r : ℕ) → negsuc 2147483647 ≤ℤ acc → acc ≤ℤ pos 2147483647 → r ≤ 32767
+    → (negsuc (2 ^ 30 - 1) ≤ℤ floor_div acc 65536 *ℤ pos r) × (floor_div acc 65536 *ℤ pos r ≤ℤ pos 1073676289)
+        × (modulo acc 65536 * r ≤ 2147385345)
+parts_small acc r low high small =
+    let h : ℤ = floor_div acc 65536 in
+    let it : magnitude h * r ≤ 32768 * 32767 = mul-le-mul {n₂ = 32768} (grind only (integers, low, high)) small in
+    let few : modulo acc 65536 * r ≤ 65535 * 32767 = mul-le-mul {n₂ = 65535} (grind integers) small in
+    let above : h ≤ℤ pos 32767 = grind only (integers, high) in
+    (sized h r it , top h r above small , few)
+
+-- What the two parts add up to: half of what is dropped.
+pub halves_of : (t : ℕ) → 16 ≤ t → cond (ltb 16 t) (2 ^ (t - 17)) 0 * 65536 + cond (ltb 16 t) 0 32768 ≡ 2 ^ (15 + (t - 16))
+halves_of t enough =
+    let which : (t ≡ 16) ⊎ (17 ≤ t) = omega enough in
+    elim which [
+        inl is ↦ rw is refl
+      | inr more ↦
+            let split : 15 + (t - 16) ≡ 16 + (t - 17) = omega more in
+            let power : 2 ^ (15 + (t - 16)) ≡ 65536 * 2 ^ (t - 17) = ap (λ it. 2 ^ it) split ∙ pow-add 2 16 (t - 17) in
+            grind (power, more)
+    ]
+
+-- The code's 64-bit sum: the product, half of 2^32, and the zero point in the high word.
+pub high_word : (product zero_point : ℤ) (nudge : ℕ) → negsuc (2 ^ 62 - 1) ≤ℤ product → product ≤ℤ pos (2 ^ 62)
+    → negsuc 32767 ≤ℤ zero_point → zero_point ≤ℤ pos 32767 → nudge ≡ modulo zero_point (2 ^ 32) * 2 ^ 32 + 2 ^ 31
+    → wrap i32 (pos ((modulo product (2 ^ 64) + nudge) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32))
+        ≡ floor_div (product +ℤ pos (2 ^ 31) +ℤ zero_point *ℤ pos (2 ^ 32)) (2 ^ 32)
+high_word product zero_point nudge low high zero_low zero_high nudge_is =
+    let sum : ℤ = product +ℤ pos (2 ^ 31) +ℤ zero_point *ℤ pos (2 ^ 32) in
+    let same : (modulo product (2 ^ 64) + nudge) % 2 ^ 64 ≡ modulo sum (2 ^ 64) = grind only (integers, nudge_is, zero_low, zero_high) in
+    ap (λ it. wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) same
+        ∙ upper_word sum (grind only (integers, low, zero_low)) (grind only (integers, high, zero_high))
+
+-- A 32-bit sum times a multiplier below 2^31.
+pub product_61 : (acc : ℤ) (m : ℕ) → negsuc 2147483647 ≤ℤ acc → acc ≤ℤ pos 2147483647 → m ≤ 2147418112
+    → (negsuc (2 ^ 62 - 1) ≤ℤ acc *ℤ pos m) × (acc *ℤ pos m ≤ℤ pos (2 ^ 62))
+product_61 (pos n) m low high small =
+    let it : n * m ≤ 2147483647 * 2147418112 = mul-le-mul {n₂ = 2147483647} (grind only (integers, high)) small in
+    (grind only (integers, it) , grind only (integers, it))
+product_61 (negsuc n) m low high small =
+    let it : suc n * m ≤ 2147483648 * 2147418112 = mul-le-mul {n₂ = 2147483648} (grind only (integers, low)) small in
+    (grind only (integers, it) , grind only (integers, it))
+
+-- ---- One input of an addition, with one rounding
+
+pub places_most : (left_shift : ℤ) → left_shift ≤ℤ pos 29 → positive_part left_shift ≤ 29
+places_most left_shift most = grind only (integers, most)
+
+grows : (a b : ℤ) (n : ℕ) → a ≤ℤ b → a *ℤ pos n ≤ℤ b *ℤ pos n
+grows a b n order =
+    let more : ℕ = positive_part (b -ℤ a) in
+    let b_is : b ≡ a +ℤ pos more = grind only (integers, order) in
+    grind only (integers, ap (λ it. it *ℤ pos n) b_is ∙ +ℤ-*ℤ a (pos more) (pos n))
+
+pub between : (a b c : ℤ) (n : ℕ) → a ≤ℤ b → b ≤ℤ c → negsuc 2147483647 ≤ℤ a *ℤ pos n → c *ℤ pos n ≤ℤ pos 2147483647
+    → (negsuc 2147483647 ≤ℤ b *ℤ pos n) × (b *ℤ pos n ≤ℤ pos 2147483647)
+between a b c n least most low high =
+    (grind only (integers, grows a b n least, low) , grind only (integers, grows b c n most, high))
+
+pub scaled_difference : (d : ℤ) (n : ℕ) → negsuc 65535 ≤ℤ d → d ≤ℤ pos 65535 → n ≤ 2 ^ 30
+    → (negsuc (2 ^ 63 - 1) ≤ℤ d *ℤ pos n) × (d *ℤ pos n ≤ℤ pos (2 ^ 63 - 1))
+scaled_difference (pos d) n low high small =
+    let it : d * n ≤ 65535 * 2 ^ 30 = mul-le-mul {n₂ = 65535} (grind only (integers, high)) small in
+    (grind only (integers, it) , grind only (integers, it))
+scaled_difference (negsuc d) n low high small =
+    let it : suc d * n ≤ 65536 * 2 ^ 30 = mul-le-mul {n₂ = 65536} (grind only (integers, low)) small in
+    (grind only (integers, it) , grind only (integers, it))
+
+-- The code's sign bit, which counts only if there is a shift.
+pub sign_of : (y shift : ℤ) → negsuc 2147483647 ≤ℤ y → y ≤ℤ pos 2147483647
+    → bit_and (modulo y (2 ^ 32) / 2 ^ 31) (cond (ltb_ℤ (pos 0) shift) 1 0) ≡ cond (ltb_ℤ (pos 0) shift) (cond (ltb_ℤ y (pos 0)) 1 0) 0
+sign_of y shift low high =
+    let one = bit_and-two-pow-sub-one 1 (modulo y (2 ^ 32) / 2 ^ 31) in
+    let none = bit_and-two-pow-sub-one 0 (modulo y (2 ^ 32) / 2 ^ 31) in
+    let which : (pos 0 <ℤ shift) ⊎ (shift ≤ℤ pos 0) = grind integers in
+    elim which [
+        inl some ↦ grind only (integers, some, one, low, high)
+      | inr nothing ↦ grind only (integers, nothing, none)
+    ]
+
+pub add_word : (y multiplier : ℤ) (word : ℕ) → Fits i32 y → Fits i32 multiplier → pos 0 ≤ℤ multiplier → word ≤ 2 ^ 30
+    → wrap i32 (pos ((word * 2 ^ 32 + 2 ^ 31 + modulo (y *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32))
+        ≡ floor_div (y *ℤ multiplier +ℤ pos (2 ^ 31) +ℤ pos word *ℤ pos (2 ^ 32)) (2 ^ 32)
+add_word y multiplier word y_fits m_fits some small =
+    let product : ℤ = y *ℤ multiplier in
+    let sum : ℤ = product +ℤ pos (2 ^ 31) +ℤ pos word *ℤ pos (2 ^ 32) in
+    let range = positive_range y multiplier y_fits m_fits some in
+    let same : (word * 2 ^ 32 + 2 ^ 31 + modulo product (2 ^ 64)) % 2 ^ 64 ≡ modulo sum (2 ^ 64) = grind only (integers) in
+    ap (λ it. wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) same
+        ∙ upper_word sum (grind only (integers, range)) (grind only (integers, range, small))
+
+rounded_once : (x multiplier shift : ℤ) (w : ℕ) → Fits i32 x → Fits i32 multiplier → pos 0 ≤ℤ multiplier → pos 0 ≤ℤ shift → shift ≤ℤ pos 31
+    → w ≡ cond (ltb_ℤ (pos 0) shift) (2 ^ (positive_part shift - 1) - cond (ltb_ℤ x (pos 0)) 1 0) 0
+    → floor_div (x *ℤ multiplier +ℤ pos (2 ^ 30) +ℤ pos w *ℤ pos (2 ^ 31)) (2 ^ 31 * 2 ^ positive_part shift) ≡ rescaled multiplier shift x
+rounded_once x multiplier (negsuc s) w x_fits m_fits some s_some s_most w_is = absurd (grind only (integers, s_some))
+rounded_once x multiplier (pos zero) w x_fits m_fits some s_some s_most w_is =
+    ap (λ it. floor_div it (2 ^ 31)) (grind only (integers, w_is)) ∙ in_one_step x multiplier x_fits m_fits some
+rounded_once x multiplier (pos (suc s)) w x_fits m_fits some s_some s_most w_is =
+    let one : 0 < 2 ^ (suc s - 1) = two-pow-pos (suc s - 1) in
+    let w_is : w ≡ 2 ^ (suc s - 1) - cond (ltb_ℤ x (pos 0)) 1 0 =
+            let there : ltb_ℤ (pos 0) (pos (suc s)) ≡ true = grind integers in
+            w_is ∙ ap (λ it. cond it (2 ^ (suc s - 1) - cond (ltb_ℤ x (pos 0)) 1 0) 0) there in
+    let same : x *ℤ multiplier +ℤ pos (2 ^ 30) +ℤ pos w *ℤ pos (2 ^ 31)
+                ≡ x *ℤ multiplier +ℤ pos (2 ^ 30) +ℤ pos (2 ^ (suc s - 1)) *ℤ pos (2 ^ 31) -ℤ cond (ltb_ℤ x (pos 0)) (pos (2 ^ 31)) (pos 0) =
+            grind only (integers, w_is, one) in
+    ap (λ it. floor_div it (2 ^ 31 * 2 ^ suc s)) same ∙ fused (suc s) x multiplier omega some
+        ∙ in_two_steps (suc s) (pos (suc s)) x multiplier omega (grind only (integers, s_most)) refl x_fits m_fits some
+
+-- The shifted word is what the two roundings of the reference give.
+pub one_input : (d multiplier shift : ℤ) (l : ℕ)
+    → negsuc 2147483647 ≤ℤ d *ℤ pos (2 ^ (l + 1)) → d *ℤ pos (2 ^ (l + 1)) ≤ℤ pos 2147483647
+    → pos 0 ≤ℤ multiplier → multiplier ≤ℤ pos 2147483647 → pos 0 ≤ℤ shift → shift ≤ℤ pos 31
+    → floor_div (floor_div (d *ℤ pos (2 ^ (l + 1)) *ℤ multiplier +ℤ pos (2 ^ 31)
+                +ℤ pos (cond (ltb_ℤ (pos 0) shift) (2 ^ (positive_part shift - 1) - cond (ltb_ℤ (d *ℤ pos (2 ^ (l + 1))) (pos 0)) 1 0) 0) *ℤ pos (2 ^ 32)) (2 ^ 32))
+            (2 ^ positive_part shift)
+        ≡ rescaled multiplier shift (saturated 32 (d *ℤ pos (2 ^ l)))
+one_input d multiplier shift l y_low y_high some most s_some s_most =
+    let x : ℤ = d *ℤ pos (2 ^ l) in
+    let y : ℤ = d *ℤ pos (2 ^ (l + 1)) in
+    let e : ℕ = positive_part shift in
+    let w : ℕ = cond (ltb_ℤ (pos 0) shift) (2 ^ (e - 1) - cond (ltb_ℤ y (pos 0)) 1 0) 0 in
+    let y_is : y ≡ x *ℤ pos 2 = ap (λ it. d *ℤ pos it) (pow-add 2 l 1) ∙ sym (*ℤ_assoc d (pos (2 ^ l)) (pos 2)) in
+    let x_fits : Fits i32 x = grind only (integers, y_is, y_low, y_high) in
+    let m_fits : Fits i32 multiplier = grind only (integers, some, most) in
+    let turned : y *ℤ multiplier ≡ x *ℤ multiplier *ℤ pos 2 =
+            ap (λ it. it *ℤ multiplier) y_is ∙ *ℤ_assoc x (pos 2) multiplier
+                ∙ ap (λ it. x *ℤ it) (grind integers) ∙ sym (*ℤ_assoc x multiplier (pos 2)) in
+    let sum : ℤ = x *ℤ multiplier +ℤ pos (2 ^ 30) +ℤ pos w *ℤ pos (2 ^ 31) in
+    let same : y *ℤ multiplier +ℤ pos (2 ^ 31) +ℤ pos w *ℤ pos (2 ^ 32) ≡ sum *ℤ pos 2 = grind only (integers, turned) in
+    let whole : 2 ^ 32 * 2 ^ e ≡ 2 * (2 ^ 31 * 2 ^ e) = omega in
+    let kept : saturated 32 x ≡ x = grind only (integers, x_fits) in
+    floor_twice (y *ℤ multiplier +ℤ pos (2 ^ 31) +ℤ pos w *ℤ pos (2 ^ 32)) (2 ^ 32) (2 ^ e)
+        ∙ ap (λ it. floor_div it (2 ^ 32 * 2 ^ e)) same ∙ ap (floor_div (sum *ℤ pos 2)) whole
+        ∙ floor_scaled sum 2 (2 ^ 31 * 2 ^ e) omega
+        ∙ rounded_once x multiplier shift w x_fits m_fits some s_some s_most
+            (grind only (integers, y_is))
+        ∙ ap (rescaled multiplier shift) (sym kept)
+

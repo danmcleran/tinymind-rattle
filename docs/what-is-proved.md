@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -265,6 +265,34 @@ The layers prepare a requantizer once, as a `FastRequantizer`, with the zero poi
 tinymind-rs's Kani proofs already show that these forms agree with each other, and that none panics. The contracts add what the number is, in terms of rounding and clamping, and the lemmas in `proofs/Rescaling.antt` say why.
 
 In all, nine breaks were refused. Among them were ties that round the wrong way, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
+
+## The int16 rescaling
+
+The layers with 16-bit values add up in 64 bits, and `int16x8::Requantizer::apply` turns such a sum into an output. The definition is TFLite's: cut the multiplier to 15 fractional bits, multiply, and shift with one rounding, ties up.
+
+```
+scaled_16 multiplier shift sum =
+    saturated 32 (rounded true (drop_16 shift) (clipped (negsuc 140737488355327) (pos 140737488355327) sum *ℤ reduced multiplier))
+```
+
+`drop_16` is 15 more than the shift, which is first kept from -14 to 47, and a sum is first kept within 47 bits and its sign, as the documentation says.
+
+The code has four ways to compute it, and picks one by the size of the sum and the processor. All four are proved to give this result:
+
+| Form | When | How |
+|---|---|---|
+| `scale` | Any sum | 64-bit product and shift |
+| `scale` for a small sum | A sum that fits 32 bits | One 32×32→64 multiply |
+| `FastRequantizer` | The same, with a shift from 1 to 17 | One multiply, and the result is the product's high word |
+| `scale_split` | The same, on a processor with no 64-bit multiply | Two 16-bit halves, all in 32 bits |
+
+So `apply` gives the same output whichever way it goes, for all 2⁶⁴ sums and every setting. For `scale_split`, a comment in tinymind-rs's Kani proofs says that "a symbolic equality proof ran past 25 minutes", and leaves it to a unit test and to tests on a device. The proof here takes the two halves apart by hand: to round down after dividing by 2¹⁶ and then by 2ᵏ is to round down once after dividing by 2¹⁶⁺ᵏ.
+
+On x86-64 `apply` never takes `scale_split`, so that one is proved on its own, and the choice of a Cortex-M0+ isn't part of the proof of `apply`.
+
+The int16 `QAdd` has a shortcut too. `FastAddInput` rescales one input with one rounding, where the reference has two, and it is proved to give the same for every input and setting that it accepts, including the case where it is only a shift. The loop that adds the two inputs has no contract yet.
+
+Twelve breaks were refused, among them a half that is twice too large or in the wrong place, a multiplier that is cut and not rounded, a tie that goes down, a lost carry between the halves, the wrong word of the product, and an exact shift that is one place off.
 
 ## The int8 dense layer
 

@@ -336,3 +336,52 @@ NearestRoot n root = (0 < root → (2 * root - 1) * (2 * root - 1) ≤ n) × (n 
 abbrev pub NearestRootUpTo : (most n root : ℕ) → Type 0
 NearestRootUpTo most n root =
     (root ≤ most) × (0 < root → (2 * root - 1) * (2 * root - 1) ≤ n) × (root < most → n < (2 * root + 1) * (2 * root + 1))
+
+-- ---- Rescaling to 16 bits, as TFLite does it
+
+-- A multiplier cut from 31 fractional bits to 15, to nearest.
+abbrev pub reduced : (multiplier : ℤ) → ℤ
+reduced multiplier = cond (ltb_ℤ multiplier (pos 2147418112)) (floor_div (multiplier +ℤ pos 32768) 65536) (pos 32767)
+
+-- The bits that a product with it is shifted by.
+abbrev pub drop_16 : (shift : ℤ) → ℕ
+drop_16 shift = positive_part (pos 15 +ℤ clipped (negsuc 13) (pos 47) shift)
+
+-- `sum` times `multiplier / 2^31 / 2^shift`, with one rounding, ties up.
+abbrev pub scaled_16 : (multiplier shift sum : ℤ) → ℤ
+scaled_16 multiplier shift sum =
+    saturated 32 (rounded true (drop_16 shift) (clipped (negsuc 140737488355327) (pos 140737488355327) sum *ℤ reduced multiplier))
+
+abbrev pub requantized_16 : (multiplier shift zero_point low high sum : ℤ) → ℤ
+requantized_16 multiplier shift zero_point low high sum = clipped low high (scaled_16 multiplier shift sum +ℤ zero_point)
+
+-- What the form for 32-bit sums holds.
+abbrev pub Prepared16 : (multiplier shift zero_point low high : ℤ) (held_multiplier : ℤ) (nudge : ℕ) (qmin qmax : ℤ) → Type 0
+Prepared16 multiplier shift zero_point low high held_multiplier nudge qmin qmax =
+    (pos 0 ≤ℤ multiplier) × (pos 1 ≤ℤ shift) × (shift ≤ℤ pos 17)
+        × (negsuc 32767 ≤ℤ zero_point) × (zero_point ≤ℤ pos 32767)
+        × (held_multiplier ≡ reduced multiplier *ℤ pos (2 ^ (17 - positive_part shift)))
+        × (nudge ≡ modulo zero_point (2 ^ 32) * 2 ^ 32 + 2 ^ 31)
+        × (qmin ≡ low) × (qmax ≡ high)
+
+-- What an int16 addition makes of one input: its difference from the zero point, scaled up and
+-- then rescaled as gemmlowp does.
+abbrev pub add_input : (zero_point left_shift multiplier shift q : ℤ) → ℤ
+add_input zero_point left_shift multiplier shift q =
+    rescaled multiplier shift (saturated 32 ((q -ℤ zero_point) *ℤ pos (2 ^ positive_part left_shift)))
+
+-- What the form with one rounding holds.
+abbrev pub PreparedAdd :
+    (zero_point left_shift multiplier shift : ℤ) (held_zero_point : ℤ) (left_shift2 : ℕ) (held_multiplier : ℤ)
+        (nudge_high negative_step held_shift : ℕ) (half : Option ℕ) → Type 0
+PreparedAdd zero_point left_shift multiplier shift held_zero_point left_shift2 held_multiplier nudge_high negative_step held_shift half =
+    let scale : ℕ = 2 ^ (positive_part left_shift + 1) in
+    (pos 0 ≤ℤ multiplier) × (multiplier ≤ℤ pos 2147483647) × (pos 0 ≤ℤ shift) × (shift ≤ℤ pos 31)
+        × (pos 0 ≤ℤ left_shift) × (left_shift ≤ℤ pos 29)
+        × (negsuc 2147483647 ≤ℤ (negsuc 32767 -ℤ zero_point) *ℤ pos scale)
+        × ((pos 32767 -ℤ zero_point) *ℤ pos scale ≤ℤ pos 2147483647)
+        × (held_zero_point ≡ zero_point) × (left_shift2 ≡ positive_part left_shift + 1) × (held_multiplier ≡ multiplier)
+        × (nudge_high ≡ cond (ltb_ℤ (pos 0) shift) (2 ^ (positive_part shift - 1)) 0)
+        × (negative_step ≡ cond (ltb_ℤ (pos 0) shift) 1 0) × (held_shift ≡ positive_part shift)
+        × ((places : ℕ) → half ≡ some places
+            → (zero_point ≡ pos 0) × (multiplier ≡ pos 1073741824) × (shift ≡ pos 0) × (positive_part left_shift ≡ suc places))

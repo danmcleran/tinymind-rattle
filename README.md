@@ -157,6 +157,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
   roundings, the zero point and the clamp give, for every sum and every
   requantizer. So does the faster form that the layers prepare.
+- **The int16 rescaling is proved.** The step that turns a 64-bit sum into a 16-bit
+  output has four forms in the code, for different sums and processors. All four
+  give the exact result that TFLite defines.
 - **Whole int8 dense layers are proved.** `QDense::forward` and
   `QDensePerChannel::forward`, for layers of any size, never panic and return for
   every output the dot product plus its bias, rescaled as above.
