@@ -195,6 +195,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
   that it accepts, gives the exact mix of the four pixels around each place,
   rounded.
+- **The int16 pools are proved.** Maximum, average and global average over 16-bit
+  values, for any size, with and without padding. The averages hold for up to
+  65,535 pixels. Past that, the proof turned up a bug in tinymind-rs: the sum
+  overflows silently. [`upstream/`](upstream/README.md) proposes a fix.
 - **The int16 addition is proved.** `int16x8::QAdd` has four loops, three of them
   shortcuts for some settings. All give what TFLite defines, for tensors of any
   size, in place or not. The interpolated table `apply_lut` is proved too.

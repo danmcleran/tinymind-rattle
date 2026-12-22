@@ -1,0 +1,225 @@
+-- Sums and means of 16-bit maps, for int16x8.rt. As in Pooling.antt and Clipping.antt, with wider values and fewer of them.
+from Prim.Native.Nat use suc, zero, min
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists, items
+from Rattle.core.specs.Sequences.Array use Steps as ArraySteps
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.core.specs.Traits.Iterator use Flattening, Flattens, Lifted, YieldsFirstRef
+from Rattle.tinymind.crate.proofs.Flatten use flat
+from RattleOwnership.References use RefValue
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Clipping use Divides, SumInRow, SumLeft, sum_leaves, sum_pass, sum_starts, wrapping_sum, Mean, each_at, every_from, items_dropped, items_mapped, items_taken
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Pooling use Items, fitting
+from Rattle.tinymind.specs use Each, Every, HasRoom, clipped, cut, larger, map_sum, pool_first, pool_last, row_sum, symmetric
+from RattleLanguage.Syntax use i16
+from RattleLanguage.Options use pair_up
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take, replicate, take
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Values : (pixels : List (List ℤ)) (channel : ℕ) → Type 0
+Values [] channel = ⊤
+Values (pixel ∷ pixels) channel =
+    (negsuc 32767 ≤ℤ get_or pixel channel (pos 0)) × (get_or pixel channel (pos 0) ≤ℤ pos 32767) × Values pixels channel
+
+abbrev pub Map : (rows : List (List (List ℤ))) (width channel : ℕ) → Type 0
+Map [] width channel = ⊤
+Map (row ∷ rows) width channel = (length row ≡ width) × Values row channel × Map rows width channel
+
+pub row_small : (channel : ℕ) (pixels : List (List ℤ)) → Values pixels channel
+    → (pos 0 -ℤ pos 32768 *ℤ pos (length pixels) ≤ℤ row_sum channel pixels) × (row_sum channel pixels ≤ℤ pos 32768 *ℤ pos (length pixels))
+row_small channel [] _ = (grind integers , grind integers)
+row_small channel (pixel ∷ pixels) (low , high , rest) =
+    let (more_low , more_high) = row_small channel pixels rest in
+    (grind only (integers, low, more_low) , grind only (integers, high, more_high))
+
+pub map_small : (channel width : ℕ) (rows : List (List (List ℤ))) → Map rows width channel
+    → (pos 0 -ℤ pos 32768 *ℤ pos (length rows * width) ≤ℤ map_sum channel rows) × (map_sum channel rows ≤ℤ pos 32768 *ℤ pos (length rows * width))
+map_small channel width [] _ = (grind integers , grind integers)
+map_small channel width (row ∷ rows) (wide , values , rest) =
+    let (low , high) = row_small channel row values in
+    let (more_low , more_high) = map_small channel width rows rest in
+    let more : suc (length rows) * width ≡ width + length rows * width = omega in
+    (grind only (integers, wide, low, more_low, more) , grind only (integers, wide, high, more_high, more))
+
+pub value_at : (pixel : List ℤ) (channel : ℕ) → Items (Fits i16) pixel
+    → (negsuc 32767 ≤ℤ get_or pixel channel (pos 0)) × (get_or pixel channel (pos 0) ≤ℤ pos 32767)
+value_at [] channel fit = (grind integers , grind integers)
+value_at (x ∷ pixel) zero fit = let it = fit 0 x refl in (grind (integers, it) , grind (integers, it))
+value_at (x ∷ pixel) (suc channel) fit = value_at pixel channel (λ i item at. fit (suc i) item at)
+
+pub values : (pixels : List (List ℤ)) (channel : ℕ) → Items (Items (Fits i16)) pixels → Values pixels channel
+values [] channel fit = tt
+values (pixel ∷ pixels) channel fit =
+    let (low , high) = value_at pixel channel (fit 0 pixel refl) in
+    (low , high , values pixels channel (λ i item at. fit (suc i) item at))
+
+pub a_map : (rows : List (List (List ℤ))) (width channel : ℕ) → Items (λ row. length row ≡ width) rows
+    → Items (Items (Items (Fits i16))) rows → Map rows width channel
+a_map [] width channel wide fit = tt
+a_map (row ∷ rows) width channel wide fit =
+    (wide 0 row refl , values row channel (fit 0 row refl)
+        , a_map rows width channel (λ i item at. wide (suc i) item at) (λ i item at. fit (suc i) item at))
+
+pub room : (count : ℕ) (total : ℤ) → count ≤ 65535
+    → pos 0 -ℤ pos 32768 *ℤ pos count ≤ℤ total → total ≤ℤ pos 32768 *ℤ pos count → HasRoom (pos count) total
+room count total few low high = (grind only (integers, few, low, high) , grind only (integers, few, low, high))
+
+pub mean : (count : ℕ) (total sum area divided : ℤ) → count ≤ 65535 → area ≡ pos count
+    → negsuc 2147483647 ≤ℤ sum → sum ≤ℤ pos 2147483647 → wrapped 32 sum ≡ wrapped 32 total
+    → pos 0 -ℤ pos 32768 *ℤ pos count ≤ℤ total → total ≤ℤ pos 32768 *ℤ pos count
+    → (pos 0 <ℤ area → HasRoom area sum → divided ≡ symmetric (positive_part area / 2) (positive_part area) sum)
+    → (area ≡ pos 0 → divided ≡ pos 0) → divided ≡ symmetric (count / 2) count total
+mean count total sum area divided few area_is sum_low sum_high same low high value by_zero =
+    let exact : sum ≡ total = fitting sum total sum_low sum_high (grind only (integers, few, low)) (grind only (integers, few, high)) same in
+    let ways : (count ≡ 0) ⊎ (0 < count) = omega in
+    elim ways [
+        inl none_there ↦
+            let nothing : total ≡ pos 0 = grind only (integers, none_there, low, high) in
+            by_zero (grind only (area_is, none_there)) ∙ sym (rw nothing (rw none_there refl))
+      | inr some_there ↦
+            let positive : pos 0 <ℤ area = grind only (integers, area_is, some_there) in
+            let has : HasRoom area sum = subst (λ it. HasRoom it sum) (sym area_is) (subst (HasRoom (pos count)) (sym exact) (room count total few low high)) in
+            let scaled : symmetric (positive_part area / 2) (positive_part area) sum ≡ symmetric (count / 2) count total =
+                    subst (λ it. symmetric (positive_part it / 2) (positive_part it) sum ≡ symmetric (count / 2) count total) (sym area_is)
+                        (ap (symmetric (count / 2) count) exact) in
+            value positive has ∙ scaled
+    ]
+
+pub window_map : (top bottom left right width channel : ℕ) (rows : List (List (List ℤ))) → right ≤ width
+    → Items (λ row. length row ≡ width) rows → Items (Items (Items (Fits i16))) rows → Map (cut top bottom left right rows) (right - left) channel
+window_map top bottom left right width channel rows inside wide fit =
+    a_map (cut top bottom left right rows) (right - left) channel
+        (items_mapped (λ row. length row ≡ width) (λ row. length row ≡ right - left) (λ row. drop left (take right row))
+            (λ row long. length-drop left (take right row) ∙ ap (λ n. n - left) (length-take right row ∙ ap (λ n. min right n) long ∙ omega inside))
+            (drop top (take bottom rows)) (items_dropped _ top (take bottom rows) (items_taken _ bottom rows wide)))
+        (items_mapped (Items (Items (Fits i16))) (Items (Items (Fits i16))) (λ row. drop left (take right row))
+            (λ row each. items_dropped _ left (take right row) (items_taken _ right row each))
+            (drop top (take bottom rows)) (items_dropped _ top (take bottom rows) (items_taken _ bottom rows fit)))
+
+pub means_done : (low high area : ℤ) (count taps width : ℕ) (sums news : List ℤ) (rows whole : List (List (List ℤ)))
+    → rows ≡ [] → length news ≡ count → taps ≤ 65535 → area ≡ pos taps → length whole * width ≡ taps → ((c : ℕ) → Map whole width c) → low ≤ℤ high
+    → ((c : ℕ) → (negsuc 2147483647 ≤ℤ get_or sums c (pos 0)) × (get_or sums c (pos 0) ≤ℤ pos 2147483647))
+    → SumLeft count sums rows whole → Each {0} (Mean low high area) 0 sums news
+    → Every {0} (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 news
+means_done low high area count taps width sums news rows whole none_left long few area_is taps_is maps ordered fits (_ , so_far) each =
+    every_from (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 (pos 0) news (λ c inside.
+        let (divided , divides , made) = each_at (λ sum made. Mean low high area 0 sum made) 0 sums news (mean_as 0 sums news each) c inside in
+        let (small , big) = map_small c width whole (maps c) in
+        let same : wrapped 32 (get_or sums c (pos 0)) ≡ wrapped 32 (map_sum c whole) =
+                ap (wrapped 32) (and_none (get_or sums c (pos 0))) ∙ ap (λ r. wrapped 32 (get_or sums c (pos 0) +ℤ map_sum c r)) (sym none_left) ∙ so_far c (subst (λ n. c < n) long inside) in
+        subst (λ n. get_or news c (pos 0) ≡ clipped low high (symmetric (taps / 2) taps (map_sum n whole))) omega
+            (made ordered ∙ ap (clipped low high) (mean taps (map_sum c whole) (get_or sums c (pos 0)) area divided few area_is (fits c).0 (fits c).1 same
+                (subst (λ n. pos 0 -ℤ pos 32768 *ℤ pos n ≤ℤ map_sum c whole) taps_is small) (subst (λ n. map_sum c whole ≤ℤ pos 32768 *ℤ pos n) taps_is big) divides.0 divides.1)))
+  where
+    and_none : (x : ℤ) → x ≡ x +ℤ pos 0
+    and_none x = grind integers
+    mean_as : (first : ℕ) (xs ys : List ℤ) → Each {0} (Mean low high area) first xs ys → Each {0} (λ _ sum made. Mean low high area 0 sum made) first xs ys
+    mean_as first [] [] each = record { lower = tt }
+    mean_as first [] (y ∷ ys) each = absurd each.lower
+    mean_as first (x ∷ xs) [] each = absurd each.lower
+    mean_as first (x ∷ xs) (y ∷ ys) (is , each) = (is , mean_as (suc first) xs ys each)
+
+-- Without padding, a window that fits lies in the input as it is.
+pub whole_window : (at stride before after extent count : ℕ) → before ≡ 0 → after ≡ 0 → at * stride + extent ≤ count + before + after
+    → pool_last at stride before extent count - pool_first at stride before ≡ extent
+whole_window at stride before after extent count none_before none_after fits = omega
+
+-- A loop starts on the pixels of the first row that is left.
+pub row_entered : (count : ℕ) (sums : List ℤ) (f : List (List ℤ) → List (List ℤ)) (pixels row : List (List ℤ)) (rows later whole : List (List (List ℤ)))
+    → rows ≡ row ∷ later → pixels ≡ f row → SumLeft count sums (map f rows) whole → SumInRow count sums pixels (map f later) whole
+row_entered count sums f pixels row rows later whole split is (long , so_far) =
+    (long , λ c inside. ap (λ p. wrapped 32 (get_or sums c (pos 0) +ℤ (row_sum c p +ℤ map_sum c (map f later)))) is
+        ∙ ap (λ r. wrapped 32 (get_or sums c (pos 0) +ℤ map_sum c (map f r))) (sym split) ∙ so_far c inside)
+
+-- ---- The whole map
+
+abbrev pub Settled : (low high area : ℤ) (index : ℕ) (sum made : ℤ) → Type 0
+Settled low high area index sum made = (divided : ℤ) × Divides sum area divided × (made ≡ clipped low high divided)
+
+pub settled_done : (low high area : ℤ) (count taps width : ℕ) (sums news : List ℤ) (rows whole : List (List (List ℤ)))
+    → rows ≡ [] → length news ≡ count → taps ≤ 65535 → area ≡ pos taps → length whole * width ≡ taps → ((c : ℕ) → Map whole width c)
+    → ((c : ℕ) → (negsuc 2147483647 ≤ℤ get_or sums c (pos 0)) × (get_or sums c (pos 0) ≤ℤ pos 2147483647))
+    → SumLeft count sums rows whole → Each {0} (Settled low high area) 0 sums news
+    → Every {0} (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 news
+settled_done low high area count taps width sums news rows whole none_left long few area_is taps_is maps fits (_ , so_far) each =
+    every_from (λ c made. made ≡ clipped low high (symmetric (taps / 2) taps (map_sum c whole))) 0 (pos 0) news (λ c inside.
+        let (divided , divides , made) = each_at (λ sum made. Settled low high area 0 sum made) 0 sums news (mean_as 0 sums news each) c inside in
+        let (small , big) = map_small c width whole (maps c) in
+        let same : wrapped 32 (get_or sums c (pos 0)) ≡ wrapped 32 (map_sum c whole) =
+                ap (wrapped 32) (and_none (get_or sums c (pos 0))) ∙ ap (λ r. wrapped 32 (get_or sums c (pos 0) +ℤ map_sum c r)) (sym none_left) ∙ so_far c (subst (λ n. c < n) long inside) in
+        subst (λ n. get_or news c (pos 0) ≡ clipped low high (symmetric (taps / 2) taps (map_sum n whole))) omega
+            (made ∙ ap (clipped low high) (mean taps (map_sum c whole) (get_or sums c (pos 0)) area divided few area_is (fits c).0 (fits c).1 same
+                (subst (λ n. pos 0 -ℤ pos 32768 *ℤ pos n ≤ℤ map_sum c whole) taps_is small) (subst (λ n. map_sum c whole ≤ℤ pos 32768 *ℤ pos n) taps_is big) divides.0 divides.1)))
+  where
+    and_none : (x : ℤ) → x ≡ x +ℤ pos 0
+    and_none x = grind integers
+    mean_as : (first : ℕ) (xs ys : List ℤ) → Each {0} (Settled low high area) first xs ys → Each {0} (λ _ sum made. Settled low high area 0 sum made) first xs ys
+    mean_as first [] [] each = record { lower = tt }
+    mean_as first [] (y ∷ ys) each = absurd each.lower
+    mean_as first (x ∷ xs) [] each = absurd each.lower
+    mean_as first (x ∷ xs) (y ∷ ys) (is , each) = (is , mean_as (suc first) xs ys each)
+
+-- `map` over the sums, with what is known of the function's state.
+pub settled_all {ℓ} : {State : Type 0} (gives : State → ℤ → ℤ → State → Type ℓ) (Ok : State → Type 0) (low high area : ℤ)
+    → ((s : State) (sum made : ℤ) (next : State) → Ok s → gives s sum made next → Settled low high area 0 sum made × Ok next)
+    → (s : State) (first : ℕ) (sums news : List ℤ) → Ok s → ArraySteps gives s sums news → Each {0} (Settled low high area) first sums news
+settled_all gives Ok low high area each s first [] [] ok steps = record { lower = tt }
+settled_all gives Ok low high area each s first [] (y ∷ ys) ok steps = absurd steps.lower
+settled_all gives Ok low high area each s first (x ∷ xs) [] ok steps = absurd steps.lower
+settled_all gives Ok low high area each s first (x ∷ xs) (y ∷ ys) ok (next , step , steps) =
+    let (is , ok_) = each s x y next ok step in
+    (is , settled_all gives Ok low high area each next (suc first) xs ys ok_ steps)
+
+-- The pixels of all rows, one after another.
+abbrev pub AllPixels : (rows : List (List (List ℤ))) → Flattening (List (List (List ℤ))) (List (List ℤ))
+AllPixels rows = record { source = some rows; front = none; back = none }
+
+abbrev pub pixels_of {ℓ} : (rows : List (List (List ℤ)))
+    → Lists (Flattens (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List (List ℤ))) (made : List (List ℤ)). made ≡ c.now) (Lifted {ℓ} YieldsFirstRef)) (λ x. x.now) (AllPixels rows) (flattened rows)
+pixels_of rows = flat (items refl) refl
+
+pub flat_sum : (channel : ℕ) (rows : List (List (List ℤ))) → row_sum channel (flattened rows) ≡ map_sum channel rows
+flat_sum channel [] = refl
+flat_sum channel (row ∷ rows) = joined channel row (flattened rows) ∙ ap (λ s. row_sum channel row +ℤ s) (flat_sum channel rows)
+  where
+    joined : (channel : ℕ) (one two : List (List ℤ)) → row_sum channel (one ++ two) ≡ row_sum channel one +ℤ row_sum channel two
+    joined channel [] two = grind integers
+    joined channel (pixel ∷ one) two = ap (λ s. get_or pixel channel (pos 0) +ℤ s) (joined channel one two) ∙ grouped (get_or pixel channel (pos 0)) (row_sum channel one) (row_sum channel two)
+      where
+        grouped : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ (a +ℤ b) +ℤ c
+        grouped a b c = grind integers
+
+-- What the loop over all pixels keeps.
+abbrev pub PixelsLeft {ℓ} : (count : ℕ) (sums : List ℤ) (left : Flattening (List (List (List ℤ))) (List (List ℤ))) (whole : List (List (List ℤ))) → Type 0
+PixelsLeft count sums left whole = (near : List (List ℤ)) × (pixels_of {ℓ} whole).Has left near × SumInRow count sums near [] whole
+
+pub pixels_start {ℓ} : (count : ℕ) (sums : List ℤ) (left : Flattening (List (List (List ℤ))) (List (List ℤ))) (whole : List (List (List ℤ)))
+    → left ≡ AllPixels whole → sums ≡ replicate count (pos 0) → PixelsLeft {ℓ} count sums left whole
+pixels_start count sums left whole is zeros =
+    let (long , so_far) = sum_starts count sums whole zeros in
+    (flattened whole , subst (λ it. (pixels_of {ℓ} whole).Has it (flattened whole)) (sym is) (pixels_of {ℓ} whole).starts
+        , (long , λ c inside. ap (λ s. wrapped 32 (get_or sums c (pos 0) +ℤ s)) (and_none (row_sum c (flattened whole)) ∙ flat_sum c whole) ∙ so_far c inside))
+  where
+    and_none : (x : ℤ) → x +ℤ pos 0 ≡ x
+    and_none x = grind integers
+
+pub pixel_next {ℓ} : (count : ℕ) (sums after : List ℤ) (left next : Flattening (List (List (List ℤ))) (List (List ℤ))) (whole : List (List (List ℤ))) (given : RefValue (List ℤ))
+    → Flattens (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List (List ℤ))) (made : List (List ℤ)). made ≡ c.now) (Lifted {ℓ} YieldsFirstRef) left (some given) next
+    → length given.now ≡ count → after ≡ pair_up wrapping_sum sums given.now → PixelsLeft {ℓ} count sums left whole → PixelsLeft {ℓ} count after next whole
+pixel_next count sums after left next whole given step wide is (near , has , summed) =
+    let (later , has_ , split) = (pixels_of {ℓ} whole).gives left near given next has step in
+    (later , has_ , sum_pass count sums after given.now near later [] whole split wide is summed)
+
+pub pixels_end {ℓ} : (count : ℕ) (sums : List ℤ) (left next : Flattening (List (List (List ℤ))) (List (List ℤ))) (whole : List (List (List ℤ)))
+    → Flattens (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List (List ℤ))) (made : List (List ℤ)). made ≡ c.now) (Lifted {ℓ} YieldsFirstRef) left none next
+    → PixelsLeft {ℓ} count sums left whole → SumLeft count sums [] whole
+pixels_end count sums left next whole step (near , has , summed) =
+    sum_leaves count sums near [] whole ((pixels_of {ℓ} whole).ends left near next has step) summed
+
+pub larger_step : (a b x now after : ℤ) → now ≡ larger a b → after ≡ larger now x → after ≡ larger a (larger b x)
+larger_step a b x now after now_is after_is = grind integers

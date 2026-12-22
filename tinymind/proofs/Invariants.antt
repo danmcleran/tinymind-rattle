@@ -28,6 +28,10 @@ from Rattle.tinymind.crate.given use int8-palette-impl-QDensePalettized-IN-OUT-B
 from Rattle.tinymind.crate.proofs.Decoding use DenseIs, DenseReach
 from Rattle.tinymind.specs use Reads, palette_row, table_start
 from Rattle.tinymind.crate.given use int16x8-impl-QAdd-add_elements-given, int16x8-impl-QAdd-add_elements_reference-given
+from Rattle.tinymind.crate.given use int16x8-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given, int16x8-impl-QGlobalAvgPool2D-forward-given
+from Rattle.tinymind.crate.proofs.WidePooling use PixelsLeft
+from Rattle.tinymind.crate.given use int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given
+from Rattle.tinymind.specs use most_over, padded_input
 from Rattle.tinymind.crate.given use
     int8-conv-impl-DepthwiseChannel-KH-KW-run-given,
     int8-conv-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given,
@@ -1220,4 +1224,56 @@ int16x8-impl-QAdd-add_elements_reference g = record {
       let it = now.self.now in
       let does = (combined (λ x y. wrapped 32 (x +ℤ y)) (add_input it.input_a_zero_point it.left_shift it.input_a_multiplier it.input_a_shift) (add_input it.input_b_zero_point it.left_shift it.input_b_multiplier it.input_b_shift) it.output_requantizer.multiplier it.output_requantizer.shift it.output_requantizer.zero_point it.output_requantizer.qmin it.output_requantizer.qmax) in
       Fills g.impl-Iterator-Iterator.next_gives does now.o-iterator → Fills g.impl-Iterator-Iterator.next_gives does now.args.elements;
+}
+
+
+abbrev pub int16x8-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int16x8-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int16x8-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward g =
+    let Cell = λ (low high : ℤ) (input : List (List (List ℤ))) (oh ow channel : ℕ) (made : ℤ).
+            let taps = (pool_last oh g.SH g.PT g.PH g.H - pool_first oh g.SH g.PT) * (pool_last ow g.SW g.PL g.PW g.W - pool_first ow g.SW g.PL) in
+            g.PH * g.PW ≤ 65535 → low ≤ℤ high → made ≡ clipped low high (symmetric (taps / 2) taps (map_sum channel
+                (cut (pool_first oh g.SH g.PT) (pool_last oh g.SH g.PT g.PH g.H) (pool_first ow g.SW g.PL) (pool_last ow g.SW g.PL g.PW g.W) input))) in
+    let Columns = λ (ow : ℕ) (rows : List (List (List ℤ))). map (λ row. drop (pool_first ow g.SW g.PL) (take (pool_last ow g.SW g.PL g.PW g.W) row)) rows in
+    record {
+  loop-oh = λ now.
+      Filling (λ oh. Every (λ ow. Every {0} (Cell now.self.now.qmin now.self.now.qmax now.input.now oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      Filling (λ ow. Every {0} (Cell now.self.now.qmin now.self.now.qmax now.input.now now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-row = λ now.
+      SumLeft g.C now.sums (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-pixel = λ now.
+      SumInRow g.C now.sums now.pixel-iterator (Columns now.ow now.row-iterator) (Columns now.ow now.rows.now);
+  loop-sum = λ now.
+      Passed wrapping_sum now.sum-iterator-initial.left.rest.old now.sum-iterator-initial.right now.sum-iterator-initial.left.rest.new
+          now.sum-iterator.left.rest.old now.sum-iterator.right now.sum-iterator.left.rest.new;
+  loop-out = λ now.
+      Averaged now.self.now.qmin now.self.now.qmax now.count now.out-iterator-initial.right now.out-iterator-initial.left.rest.new
+          now.out-iterator.left.rest.old now.out-iterator.right now.out-iterator.left.rest.new;
+}
+
+abbrev pub int16x8-impl-QGlobalAvgPool2D-forward {𝓁} : (g : _) → int16x8-impl-QGlobalAvgPool2D-forward-given {𝓁, _} g
+int16x8-impl-QGlobalAvgPool2D-forward g = record {
+  loop-pixel = λ now.
+      PixelsLeft {𝓁} g.C now.sums now.pixel-iterator now.input.now;
+  loop-sum = λ now.
+      Passed wrapping_sum now.sum-iterator-initial.left.rest.old now.sum-iterator-initial.right now.sum-iterator-initial.left.rest.new
+          now.sum-iterator.left.rest.old now.sum-iterator.right now.sum-iterator.left.rest.new;
+}
+
+abbrev pub int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward g =
+    let Tap = λ (input : List (List (List ℤ))) (oh ow channel kh kw : ℕ). padded_input (negsuc 32767) input g.PT g.PL (oh * g.SH + kh) (ow * g.SW + kw) channel in
+    let Cell = λ (input : List (List (List ℤ))) (oh ow channel : ℕ) (made : ℤ). made ≡ most_over (negsuc 32767) g.PH (λ kh. most_over (negsuc 32767) g.PW (Tap input oh ow channel kh)) in
+    record {
+  loop-oh = λ now.
+      Filling (λ oh. Every (λ ow. Every (Cell now.input.now oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      Filling (λ ow. Every (Cell now.input.now now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-c = λ now.
+      Filling (Cell now.input.now now.oh now.ow) g.C now.c-iterator now.c-iterator-initial.source.rest.new;
+  loop-kh = λ now.
+      now.best ≡ most_over (negsuc 32767) now.kh (λ kh. most_over (negsuc 32767) g.PW (Tap now.input.now now.oh now.ow now.c kh));
+  loop-kw = λ now.
+      now.best ≡ larger (most_over (negsuc 32767) now.kh (λ kh. most_over (negsuc 32767) g.PW (Tap now.input.now now.oh now.ow now.c kh)))
+          (most_over (negsuc 32767) now.kw (Tap now.input.now now.oh now.ow now.c now.kh));
 }

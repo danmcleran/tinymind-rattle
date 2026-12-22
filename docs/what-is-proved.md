@@ -623,6 +623,29 @@ The average has the sum over the same part of the input, divided by the number o
 
 That every window has at least one pixel, which the size check is there for, is not proved. For a window without any, the contracts would give -128, and 0 clamped to the range.
 
+### The same with 16-bit values
+
+The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D`, are proved in the same way, for any size, with and without padding. The code is as in tinymind-rs, but for its [`const` blocks](what-rattle-needed.md#const---blocks-become-plain-blocks). Here one function has both cases:
+
+- **The average** has one contract, the one with `cut` above. Without padding the code divides by the window's area, and with padding by the number of pixels it found. The proof shows that without padding the two are equal, which follows from the size check.
+- **The maximum** is over all places of the window, where a place in the padding counts as -32768, the least value there is.
+- **The bound** on the averages is 65,535 pixels in a window, or in the whole map for the global one: 16-bit values fill a 32-bit sum sooner. A window of 255 by 257 is just within it. For the global average that is a real limit, since a map of 256 by 256 is one pixel over it.
+
+The bound turned out to be a mistake in tinymind-rs, the first that a proof has found there. Nothing checks it, and past it the sum wraps silently. The real crate gives these averages:
+
+| Map | Every value | `QGlobalAvgPool2D` gives |
+|---|---|---|
+| 255 × 257 | -32768 | -32768 |
+| 256 × 256 | -32768 | **32767** |
+| 300 × 300 | 32767 | **-14955** |
+| 512 × 512 | 10000 | **-6384** |
+
+`QAvgPool2D` does the same for a window that large. By the same arithmetic the int8 pools have the gap past 16,711,935 pixels, which wasn't run. A [proposed fix](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md) makes tinymind-rs refuse such sizes at compile time, as it does for sizes that don't match. It hasn't been applied there.
+
+As above, the windowed average asks for a range that isn't empty.
+
+Ten breaks were refused: padding on the right forgotten, an area of height by height or width by width, the padding of the bottom used for the top, one column too few in the count, a low bound used for the high one, the bounds swapped, a maximum that starts from 0, a minimum in its place, and the strides swapped.
+
 Eleven breaks of the padded forms were refused: a maximum that starts at 0, a minimum in its place, strides, extents or paddings taken for each other, the bounds of the rows used for the columns, a window one row too long, a padding left out, a sum that starts at 1, a wrong count of pixels, and the two limits swapped.
 
 ### Breaks
