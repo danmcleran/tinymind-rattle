@@ -182,6 +182,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Depthwise convolution is proved.** `QDepthwiseConv2D` does the same for each channel
   with its own filter, on all three of its paths, and the arm that the code calls
   unreachable is.
+- **Pointwise convolution is proved.** `QPointwiseConv2D` and its per-channel form give
+  every pixel what the int8 dense layer gives, whether the code takes filters and pixels
+  one, two or four at a time.
 - **Layer norm is proved.** `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives
   the rounded mean and variance, the inverse square root, and each item scaled, shifted
   and clamped by them.

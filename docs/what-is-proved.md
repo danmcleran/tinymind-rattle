@@ -489,7 +489,7 @@ Layers with a single input channel take the other path. It copies each window in
 
 The filter's weights reach their sum through three calls of `flatten`. Rattle's library specifies `flatten` but has no lemmas about it, so `proofs/Flatten.antt` proves the one that is needed: it yields the items of the rows in order, and then ends.
 
-The pointwise convolutions have no contracts yet.
+The [depthwise](#depthwise-convolution) and [pointwise](#pointwise-convolution) layers follow.
 
 Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all. On the path for one channel, twelve more were refused, among them padding with 0 in place of the zero point, a tap's row and column swapped, a filter that takes the other's sum, bias or requantizer, and a zero point that is folded in with the wrong sign.
 
@@ -508,6 +508,22 @@ All three are proved to give the same sum. A fourth arm of the `match` is for a 
 The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here](what-rattle-needed.md#const---blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
 
 Thirteen breaks were refused, among them a zero point that is added, a path that starts from the wrong form of the bias, strides or paddings taken for each other, a tap's row and column swapped, a bias that is one channel off, an output written to the wrong channel, a forgotten right padding, and a size check that accepts one output too many.
+
+### Pointwise convolution
+
+`QPointwiseConv2D::forward` and `QPointwiseConv2DPerChannel::forward` are proved for every size that they accept. Such a layer puts each pixel through the same dense layer, and that is what the contract says: every pixel of the output is what [the int8 dense layer](#the-int8-dense-layer) gives for the same pixel of the input. The definition is the same one, so there is no second formula that could differ.
+
+The code has several ways to get there, and the proof covers them all:
+
+- For an image of one pixel, it takes the zero point off the inputs once and runs four filters at a time, then the rest one by one. With fewer than 32 channels it goes filter by filter.
+- For more pixels and fewer than 32 channels, it takes one filter at a time over the whole image, from a bias that has the zero point folded in, and two pixels at a time.
+- From 32 channels on, it takes two filters and two pixels at a time, with an odd last pixel and an odd last filter on their own. A pair needs both requantizers in their prepared form. If one has none, the two filters run one after the other.
+
+Each filter writes one channel of every pixel and leaves the others as they were. That is part of the proof, since the filters that come later rely on it.
+
+This layer needed more changes to its loops than the others. They are listed [here](what-rattle-needed.md#hand-patches). The size check is [a plain block](what-rattle-needed.md#const---blocks-become-plain-blocks) too.
+
+Fourteen breaks were refused, among them the sum of one pixel used for the other, the weights, biases or requantizers of a pair of filters taken for each other, a pair written to swapped channels, a zero point that is added or isn't folded in, a bias left out for an odd last pixel, and filters that are miscounted after a pass over four.
 
 ## Layer norm
 
@@ -732,5 +748,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as pointwise convolution and padded pooling.
+- **More contracts.** The other int8 layers, such as padded pooling and the transpose.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

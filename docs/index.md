@@ -48,6 +48,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The int16 dense layers are proved** | `int16x8::QDense` and `QDensePerChannel`, of any size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32 bits never overflows. |
 | **Convolution is proved** | `QConv2D` and `QConv2DPerChannel`, for any size, channels, kernel, stride and padding, give the bias plus each window's products, rescaled. |
 | **Depthwise convolution is proved** | `QDepthwiseConv2D` does the same for each channel with its own filter, on all three of its paths, and the arm that the code calls unreachable is. |
+| **Pointwise convolution is proved** | `QPointwiseConv2D` and its per-channel form give every pixel what the int8 dense layer gives, whether the code takes filters and pixels one, two or four at a time. |
 | **Layer norm is proved** | `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives the rounded mean and variance, the inverse square root, and each item scaled, shifted and clamped by them. |
 | **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |

@@ -9,6 +9,9 @@ from Rattle.core.specs.Sequences.Slice.Nested use flattened
 from Rattle.tinymind.crate.proofs.Depthwise use DepthMade, cells_sum, rows_sum
 from Rattle.tinymind.specs use AllFitIn, depth_row, depth_sum, depth_total, sum_of
 from RattleIntegers.Integer use ◌*ℤ◌
+from Rattle.tinymind.crate.proofs.Pointwise use Halves, Written, WrittenBoth
+from Rattle.tinymind.crate.given use int8-conv-pointwise-given, int8-conv-pointwise_pixel-given, int8-conv-pointwise_filter-given, int8-conv-pointwise_filter_pair-given
+from Rattle.tinymind.specs use bias_at
 from Rattle.tinymind.crate.given use
     int8-conv-impl-DepthwiseChannel-KH-KW-run-given,
     int8-conv-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given,
@@ -954,3 +957,97 @@ int8-conv-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward g = record {
           × DepthMade g.C here.count (λ oh ow c made. (rq : _) → At it.requantizers.now c rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
               (depth_total it.input_zero_point now.args.input.now g.PT g.PL c it.biases (oh * g.SH) (ow * g.SW) (get_or it.weights.now c []))) 0 now.output.old × (now.output.new ≡ now.output-initial.new));
 }
+
+abbrev pub int8-conv-pointwise_filter {𝓁} : (g : _) → int8-conv-pointwise_filter-given {𝓁, _} g
+int8-conv-pointwise_filter g =
+    let Is = λ (args : _). Written (g.impl-Fn-Fn.post args.requantize) (flattened args.input.now) args.f args.bias args.w.now in
+    let Whole = λ (args : _) (outputs : List (List ℤ)). Each (Is args) 0 (flattened args.output.old) outputs in
+    record {
+  loop-out_pair = λ now.
+      now.args.f < g.F → (at : ℕ) × Lift {0, 𝓁} (Halves (flattened now.args.input.now) at now.outs now.ins)
+          × (Each (Is now.args) at (now.outs.chunks.rest.old ++ now.outs.remainder.old) (now.outs.chunks.rest.new ++ now.outs.remainder.new) → Whole now.args now.outputs.old);
+  loop-out_pixel = λ now.
+      let outs = now.out_pixel-iterator.left.rest in
+      let ins = now.out_pixel-iterator.right in
+      now.args.f < g.F → (at : ℕ) × Lift {0, 𝓁} ((length outs.old ≡ length ins) × (drop at (flattened now.args.input.now) ≡ ins))
+          × (Each (Is now.args) at outs.old outs.new → Whole now.args now.outputs.old);
+}
+
+abbrev pub int8-conv-pointwise_filter_pair {𝓁} : (g : _) → int8-conv-pointwise_filter_pair-given {𝓁, _} g
+int8-conv-pointwise_filter_pair g =
+    let Is = λ (args : _). WrittenBoth (g.impl-Fn-Fn.post args.requantize0) (g.impl-Fn-2-Fn.post args.requantize1) (flattened args.input.now) args.fs.0 args.fs.1 args.biases.0 args.biases.1 args.ws.0.now args.ws.1.now in
+    let Whole = λ (args : _) (outputs : List (List ℤ)). Each (Is args) 0 (flattened args.output.old) outputs in
+    record {
+  loop-out_pair = λ now.
+      now.args.fs.0 < g.F → now.args.fs.1 < g.F → (at : ℕ) × Lift {0, 𝓁} (Halves (flattened now.args.input.now) at now.outs now.ins)
+          × (Each (Is now.args) at (now.outs.chunks.rest.old ++ now.outs.remainder.old) (now.outs.chunks.rest.new ++ now.outs.remainder.new) → Whole now.args now.outputs.old);
+  loop-out_pixel = λ now.
+      let outs = now.out_pixel-iterator.left.rest in
+      let ins = now.out_pixel-iterator.right in
+      now.args.fs.0 < g.F → now.args.fs.1 < g.F → (at : ℕ) × Lift {0, 𝓁} ((length outs.old ≡ length ins) × (drop at (flattened now.args.input.now) ≡ ins))
+          × (Each (Is now.args) at outs.old outs.new → Whole now.args now.outputs.old);
+}
+
+abbrev pub int8-conv-pointwise {𝓁} : (g : _) → int8-conv-pointwise-given {𝓁, _} g
+int8-conv-pointwise g =
+    let Hands = λ (args : _) (state_at : ℕ → g.I.Value) (item_at : ℕ → RefValue int8-Requantizer-Value).
+            HandsOut g.I-Iterator.next_gives (λ _ _. ⊥) g.F args.rqs state_at item_at in
+    let Value = λ (args : _) (item_at : ℕ → RefValue int8-Requantizer-Value) (i f : ℕ).
+            let rq = (item_at f).now in
+            requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (total args.zero_point (get_or (flattened args.input.now) i []) args.biases f (get_or args.weights.now f [])) in
+    record {
+  loop-f = λ now.
+      let at = now.f-iterator.count in
+      let here = now.f-iterator.source in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (at + length here.left ≡ g.F) × (here.left ≡ drop at now.args.weights.now) × (here.right ≡ state_at at)
+              × SomeMade g.F at (Value now.args item_at) 0 (flattened now.output.old) × (now.output.new ≡ now.output-initial.new);
+  loop-filters = λ now.
+      let at = now.filters.count in
+      let here = now.filters.source in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (at + length here.left ≡ g.F) × (here.left ≡ drop at now.args.weights.now) × (here.right ≡ state_at at)
+              × SomeMade g.F at (Value now.args item_at) 0 (flattened now.output.old) × (now.output.new ≡ now.output-initial.new);
+}
+
+abbrev pub int8-conv-pointwise_pixel {𝓁} : (g : _) → int8-conv-pointwise_pixel-given {𝓁, _} g
+int8-conv-pointwise_pixel g =
+    let Hands = λ (args : _) (state_at : ℕ → g.I.Value) (item_at : ℕ → RefValue int8-Requantizer-Value).
+            HandsOut g.I-Iterator.next_gives (λ _ _. ⊥) g.F args.rqs state_at item_at in
+    let Rescale = λ (item_at : ℕ → RefValue int8-Requantizer-Value) (f : ℕ) (sum : ℤ).
+            let rq = (item_at f).now in requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax sum in
+    let Is = λ (args : _) (item_at : ℕ → RefValue int8-Requantizer-Value) (f : ℕ) (row : List ℤ) (made : ℤ).
+            made ≡ Rescale item_at f (total args.zero_point args.in_pixel.now args.biases f row) in
+    let Whole = λ (args : _) (item_at : ℕ → RefValue int8-Requantizer-Value). Each {0} (Is args item_at) 0 args.weights.now args.out_pixel.new in
+    record {
+  loop-f = λ now.
+      let here = now.f-iterator in
+      let outs = here.source.left.left.rest in
+      let rows = here.source.left.right in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (length outs.old ≡ length rows) × (here.count + length rows ≡ g.F) × (here.source.right ≡ state_at here.count)
+              × (Each {0} (Is now.args item_at) here.count rows outs.new → Whole now.args item_at);
+  loop-out4 = λ now.
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → Blocks g.F now.f now.outs now.rows × (now.rqs ≡ state_at now.f)
+              × Suffices {0} (Is now.args item_at) (Whole now.args item_at) now.f now.outs now.rows;
+  loop-c = λ now.
+      let here = now.c-iterator in
+      let Run = λ (k : ℕ) (row : List ℤ). wrapped_32 (get_or now.acc k (pos 0) +ℤ dot_ (pos 0) here.source (drop here.count row)) ≡ wrapped_32 (dot_ (pos 0) now.x row) in
+      Lift {0, 𝓁} ((here.count + length here.source ≡ length now.x) × (length now.acc ≡ 4) × Run 0 now.r0.now × Run 1 now.r1.now × Run 2 now.r2.now × Run 3 now.r3.now);
+  loop-out = λ now.
+      let cells = now.out-iterator.left.rest in
+      let sums = now.out-iterator.right in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (length cells.old ≡ length sums) × Blocks g.F (now.f + length sums) now.outs now.rows × (now.rqs ≡ state_at now.f)
+              × (Each {0} (λ f sum made. made ≡ Rescale item_at f (wrapped_32 (bias_at now.args.biases f +ℤ sum))) now.f sums cells.new
+                  → Suffices {0} (Is now.args item_at) (Whole now.args item_at) (now.f + length sums) now.outs now.rows);
+  loop-out-2 = λ now.
+      let outs = now.out-iterator.left.left.rest in
+      let rows = now.out-iterator.left.right in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (length outs.old ≡ length rows) × (now.f + length rows ≡ g.F) × (now.out-iterator.right ≡ state_at now.f)
+              × (Each {0} (Is now.args item_at) now.f rows outs.new → Whole now.args item_at);
+}
+

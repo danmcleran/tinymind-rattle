@@ -1,0 +1,487 @@
+-- Pointwise convolution, for int8/conv.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Options use pair_up
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, Steps, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists
+from Rattle.core.specs.Sequences.Slice.Chunks use CuttingExactly, CuttingExactlyMut
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from RattleLanguage.Syntax use i32
+from Rattle.tinymind.specs use Each, Every, At, HandsOut, bias_at, dot, sum_of, total, wrapped_32
+from Rattle.tinymind.crate.proofs.Convolution use SomeMade, all_made
+from Rattle.tinymind.crate.proofs.Gather use Deep, Wide, flat_wide, folded_in, length-++
+from Rattle.tinymind.crate.proofs.Dense use bias_added
+from native.List use drop, get_elem?, get_or, length, length-drop, replicate, set, take, take-append-drop
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
+from RattleOwnership.References use MutValue, RefValue
+from std.Option use Option, none, some
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Sums of products
+
+-- One product more, as the code writes it.
+pub one_more : (kept x w rest : ℤ) → wrapped_32 (wrapped_32 (kept +ℤ w *ℤ x) +ℤ rest) ≡ wrapped_32 (kept +ℤ (w *ℤ (x -ℤ pos 0) +ℤ rest))
+one_more kept x w rest = again (kept +ℤ w *ℤ x) rest ∙ ap wrapped_32 (moved kept (w *ℤ x) rest) ∙ ap (λ it. wrapped_32 (kept +ℤ (w *ℤ it +ℤ rest))) (less_none x)
+  where
+    again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+    again a b = grind integers
+    moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    moved a b c = grind integers
+    less_none : (x : ℤ) → x ≡ x -ℤ pos 0
+    less_none x = grind integers
+
+abbrev pub Single : ℤ → ℤ × ℤ → ℤ
+Single kept it = wrapped_32 (kept +ℤ it.1 *ℤ it.0)
+
+pub single_folded : (kept : ℤ) (xs ws : List ℤ) → wrapped_32 kept ≡ kept
+    → foldl Single kept (pair_up (λ x y. (x , y)) xs ws) ≡ wrapped_32 (kept +ℤ dot (pos 0) xs ws)
+single_folded kept [] ws fits = grind (integers, fits)
+single_folded kept (x ∷ xs) [] fits = grind (integers, fits)
+single_folded kept (x ∷ xs) (w ∷ ws) fits = single_folded (wrapped_32 (kept +ℤ w *ℤ x)) xs ws (grind integers) ∙ one_more kept x w (dot (pos 0) xs ws)
+
+-- Two inputs against one filter.
+abbrev pub Shared : ℤ × ℤ → (ℤ × ℤ) × ℤ → ℤ × ℤ
+Shared kept it = (wrapped_32 (kept.0 +ℤ it.1 *ℤ it.0.0) , wrapped_32 (kept.1 +ℤ it.1 *ℤ it.0.1))
+
+pub shared_folded : (a b : ℤ) (xs ys ws : List ℤ) → length xs ≡ length ys → wrapped_32 a ≡ a → wrapped_32 b ≡ b
+    → foldl Shared (a , b) (pair_up (λ x y. (x , y)) (pair_up (λ x y. (x , y)) xs ys) ws)
+        ≡ (wrapped_32 (a +ℤ dot (pos 0) xs ws) , wrapped_32 (b +ℤ dot (pos 0) ys ws))
+shared_folded a b [] [] ws long fits_a fits_b = grind (integers, fits_a, fits_b)
+shared_folded a b [] (y ∷ ys) ws long fits_a fits_b = absurd (grind only (long))
+shared_folded a b (x ∷ xs) [] ws long fits_a fits_b = absurd (grind only (long))
+shared_folded a b (x ∷ xs) (y ∷ ys) [] long fits_a fits_b = grind (integers, fits_a, fits_b)
+shared_folded a b (x ∷ xs) (y ∷ ys) (w ∷ ws) long fits_a fits_b =
+    shared_folded (wrapped_32 (a +ℤ w *ℤ x)) (wrapped_32 (b +ℤ w *ℤ y)) xs ys ws (grind only (long)) (grind integers) (grind integers)
+        ∙ ap (λ it. (it , wrapped_32 (wrapped_32 (b +ℤ w *ℤ y) +ℤ dot (pos 0) ys ws))) (one_more a x w (dot (pos 0) xs ws))
+        ∙ ap (λ it. (wrapped_32 (a +ℤ dot (pos 0) (x ∷ xs) (w ∷ ws)) , it)) (one_more b y w (dot (pos 0) ys ws))
+
+-- Two inputs against two filters.
+abbrev pub Four : List ℤ → (ℤ × ℤ) × (ℤ × ℤ) → List ℤ
+Four (a ∷ b ∷ c ∷ d ∷ more) it = wrapped_32 (a +ℤ it.1.0 *ℤ it.0.0) ∷ wrapped_32 (b +ℤ it.1.0 *ℤ it.0.1)
+    ∷ wrapped_32 (c +ℤ it.1.1 *ℤ it.0.0) ∷ wrapped_32 (d +ℤ it.1.1 *ℤ it.0.1) ∷ []
+Four kept it = kept
+
+pub four_folded : (a b c d : ℤ) (xs ys ws vs : List ℤ) → length xs ≡ length ys → length ws ≡ length vs
+    → wrapped_32 a ≡ a → wrapped_32 b ≡ b → wrapped_32 c ≡ c → wrapped_32 d ≡ d
+    → foldl Four (a ∷ b ∷ c ∷ d ∷ []) (pair_up (λ x y. (x , y)) (pair_up (λ x y. (x , y)) xs ys) (pair_up (λ x y. (x , y)) ws vs))
+        ≡ wrapped_32 (a +ℤ dot (pos 0) xs ws) ∷ wrapped_32 (b +ℤ dot (pos 0) ys ws) ∷ wrapped_32 (c +ℤ dot (pos 0) xs vs) ∷ wrapped_32 (d +ℤ dot (pos 0) ys vs) ∷ []
+four_folded a b c d [] [] ws vs xy wv fa fb fc fd = four_same (none a fa) (none b fb) (none c fc) (none d fd)
+  where
+    none : (a : ℤ) → wrapped_32 a ≡ a → a ≡ wrapped_32 (a +ℤ pos 0)
+    none a fits = grind (integers, fits)
+    four_same : {a b c d a' b' c' d' : ℤ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → a ∷ b ∷ c ∷ d ∷ [] ≡ a' ∷ b' ∷ c' ∷ d' ∷ []
+    four_same a b c d = grind only (a, b, c, d)
+four_folded a b c d [] (y ∷ ys) ws vs xy wv fa fb fc fd = absurd (grind only (xy))
+four_folded a b c d (x ∷ xs) [] ws vs xy wv fa fb fc fd = absurd (grind only (xy))
+four_folded a b c d (x ∷ xs) (y ∷ ys) [] [] xy wv fa fb fc fd = four_same (none a fa) (none b fb) (none c fc) (none d fd)
+  where
+    none : (a : ℤ) → wrapped_32 a ≡ a → a ≡ wrapped_32 (a +ℤ pos 0)
+    none a fits = grind (integers, fits)
+    four_same : {a b c d a' b' c' d' : ℤ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → a ∷ b ∷ c ∷ d ∷ [] ≡ a' ∷ b' ∷ c' ∷ d' ∷ []
+    four_same a b c d = grind only (a, b, c, d)
+four_folded a b c d (x ∷ xs) (y ∷ ys) [] (v ∷ vs) xy wv fa fb fc fd = absurd (grind only (wv))
+four_folded a b c d (x ∷ xs) (y ∷ ys) (w ∷ ws) [] xy wv fa fb fc fd = absurd (grind only (wv))
+four_folded a b c d (x ∷ xs) (y ∷ ys) (w ∷ ws) (v ∷ vs) xy wv fa fb fc fd =
+    four_folded (wrapped_32 (a +ℤ w *ℤ x)) (wrapped_32 (b +ℤ w *ℤ y)) (wrapped_32 (c +ℤ v *ℤ x)) (wrapped_32 (d +ℤ v *ℤ y)) xs ys ws vs (grind only (xy)) (grind only (wv))
+            (grind integers) (grind integers) (grind integers) (grind integers)
+        ∙ four_same (one_more a x w (dot (pos 0) xs ws)) (one_more b y w (dot (pos 0) ys ws)) (one_more c x v (dot (pos 0) xs vs)) (one_more d y v (dot (pos 0) ys vs))
+  where
+    four_same : {a b c d a' b' c' d' : ℤ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → a ∷ b ∷ c ∷ d ∷ [] ≡ a' ∷ b' ∷ c' ∷ d' ∷ []
+    four_same a b c d = grind only (a, b, c, d)
+
+-- ---- The pixels that are left
+
+-- Those from `at` on, in blocks of two and a rest.
+abbrev pub Halves : (inputs : List (List ℤ)) (at : ℕ) (outs : CuttingExactlyMut (List ℤ)) (ins : CuttingExactly (List ℤ)) → Type 0
+Halves inputs at outs ins =
+    (outs.chunks.size ≡ 2) × (ins.chunks.size ≡ 2)
+        × (length outs.chunks.rest.old ≡ length ins.chunks.rest) × (length ins.chunks.rest % 2 ≡ 0)
+        × (length outs.remainder.old ≡ length ins.remainder)
+        × (drop at inputs ≡ ins.chunks.rest ++ ins.remainder)
+
+-- What one filter does to a pixel.
+abbrev pub Written {ℓ} : (Post : ℤ → ℤ → Type ℓ) (inputs : List (List ℤ)) (f : ℕ) (bias : ℤ) (w : List ℤ) (i : ℕ) (old new : List ℤ) → Type ℓ
+Written Post inputs f bias w i old new = (made : ℤ) × Post (wrapped_32 (bias +ℤ dot (pos 0) (get_or inputs i []) w)) made × (new ≡ set old f made)
+
+-- What two do.
+abbrev pub WrittenBoth {ℓ} : (Post Post' : ℤ → ℤ → Type ℓ) (inputs : List (List ℤ)) (f f' : ℕ) (bias bias' : ℤ) (w w' : List ℤ) (i : ℕ) (old new : List ℤ) → Type ℓ
+WrittenBoth Post Post' inputs f f' bias bias' w w' i old new =
+    (first : ℤ) × (second : ℤ) × Post (wrapped_32 (bias +ℤ dot (pos 0) (get_or inputs i []) w)) first
+        × Post' (wrapped_32 (bias' +ℤ dot (pos 0) (get_or inputs i []) w')) second × (new ≡ set (set old f first) f' second)
+
+pub flat_rows : {A : Type 0} (size count : ℕ) (items : List A) → length items ≡ count * size → flattened (rows size count items) ≡ items
+flat_rows size zero [] long = refl
+flat_rows size zero (x ∷ items) long = absurd (grind only (long))
+flat_rows size (suc count) items long = ap (λ it. take size items ++ it) (flat_rows size count (drop size items) (grind (length-drop, long))) ∙ take-append-drop size items
+
+-- ---- One step of the loops
+
+pub read_one : (inputs : List (List ℤ)) (at : ℕ) (x : List ℤ) (rest : List (List ℤ)) → drop at inputs ≡ x ∷ rest
+    → (get_or inputs at [] ≡ x) × (drop (suc at) inputs ≡ rest)
+read_one [] at x rest is = absurd (grind only (nothing at, is))
+  where
+    the_none : List (List ℤ)
+    the_none = []
+    nothing : (at : ℕ) → drop at the_none ≡ the_none
+    nothing zero = refl
+    nothing (suc at) = refl
+read_one (y ∷ inputs) zero x rest is = (grind only (is) , grind only (is))
+read_one (y ∷ inputs) (suc at) x rest is = read_one inputs at x rest is
+
+pub one_step {ℓ} : (Is : ℕ → List ℤ → List ℤ → Type ℓ) (at : ℕ) (a a' : List ℤ) (olds news all_old all_new : List (List ℤ))
+    → all_old ≡ a ∷ olds → all_new ≡ a' ∷ news → Is at a a' → Each Is (suc at) olds news → Each Is at all_old all_new
+one_step Is at a a' olds news all_old all_new old_is new_is is are =
+    subst (λ it. Each Is at it all_new) (sym old_is) (subst (Each Is at (a ∷ olds)) (sym new_is) (is , are))
+
+pub summed {ℓ} : (Post : ℤ → ℤ → Type ℓ) (inputs : List (List ℤ)) (bias : ℤ) (w : List ℤ) (at : ℕ) (x : List ℤ) (product sum : ℤ)
+    → get_or inputs at [] ≡ x → product ≡ wrapped_32 (dot (pos 0) x w) → sum ≡ wrapped_32 (bias +ℤ product)
+    → sum ≡ wrapped_32 (bias +ℤ dot (pos 0) (get_or inputs at []) w)
+summed Post inputs bias w at x product sum x_is product_is sum_is =
+    sum_is ∙ ap (λ it. wrapped_32 (bias +ℤ it)) product_is ∙ bias_added bias (dot (pos 0) x w) ∙ ap (λ it. wrapped_32 (bias +ℤ dot (pos 0) it w)) (sym x_is)
+
+pub one_written {ℓ} : (Post : ℤ → ℤ → Type ℓ) (inputs : List (List ℤ)) (f : ℕ) (bias : ℤ) (w : List ℤ) (at : ℕ) (x : List ℤ) (product sum made : ℤ) (old new : List ℤ)
+    → get_or inputs at [] ≡ x → product ≡ wrapped_32 (dot (pos 0) x w) → sum ≡ wrapped_32 (bias +ℤ product) → Post sum made → new ≡ set old f made
+    → Written Post inputs f bias w at old new
+one_written Post inputs f bias w at x product sum made old new x_is product_is sum_is post new_is =
+    (made , subst (λ it. Post it made) (summed Post inputs bias w at x product sum x_is product_is sum_is) post , new_is)
+
+pub both_written {ℓ} : (Post Post' : ℤ → ℤ → Type ℓ) (inputs : List (List ℤ)) (f f' : ℕ) (bias bias' : ℤ) (w w' : List ℤ) (at : ℕ) (x : List ℤ)
+    (product product' sum sum' made made' : ℤ) (old middle new : List ℤ)
+    → get_or inputs at [] ≡ x → product ≡ wrapped_32 (dot (pos 0) x w) → product' ≡ wrapped_32 (dot (pos 0) x w')
+    → sum ≡ wrapped_32 (bias +ℤ product) → sum' ≡ wrapped_32 (bias' +ℤ product') → Post sum made → Post' sum' made'
+    → middle ≡ set old f made → new ≡ set middle f' made'
+    → WrittenBoth Post Post' inputs f f' bias bias' w w' at old new
+both_written Post Post' inputs f f' bias bias' w w' at x product product' sum sum' made made' old middle new x_is product_is product_is' sum_is sum_is' post post' middle_is new_is =
+    (made , made' , subst (λ it. Post it made) (summed Post inputs bias w at x product sum x_is product_is sum_is) post
+        , subst (λ it. Post' it made') (summed Post' inputs bias' w' at x product' sum' x_is product_is' sum_is') post'
+        , new_is ∙ ap (λ it. set it f' made') middle_is)
+
+pub no_sums : replicate 4 (pos 0) ≡ pos 0 ∷ pos 0 ∷ pos 0 ∷ pos 0 ∷ []
+unfolding replicate
+no_sums = grind
+
+-- Items of an iterator that is said otherwise.
+pub relisted {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {read : A → B} {source source' : S} {items : List B} → source' ≡ source
+    → Lists steps read source items → Lists steps read source' items
+relisted {S} {A} {B} {steps} {read} {source} {source'} {items} is lists = subst (λ it. Lists steps read it items) (sym is) lists
+
+-- ---- From filters to pixels
+
+-- What holds of each pair still does when it is said otherwise, given that its place is within the list.
+pub each_within {ℓ ℓ′} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (So : ℕ → A → B → Type ℓ′) (count first : ℕ) (olds : List A) (news : List B)
+    → first + length olds ≡ count → ((i : ℕ) (old : A) (new : B) → i < count → Is i old new → So i old new) → Each Is first olds news → Each So first olds news
+each_within Is So count first [] [] placed so each = record { lower = tt }
+each_within Is So count first [] (new ∷ news) placed so each = absurd each.lower
+each_within Is So count first (old ∷ olds) [] placed so each = absurd each.lower
+each_within Is So count first (old ∷ olds) (new ∷ news) placed so (is , each) =
+    (so first old new (omega placed) is , each_within Is So count (suc first) olds news (omega placed) so each)
+
+pub each_long {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (first : ℕ) (olds : List A) (news : List B) → Each Is first olds news → length olds ≡ length news
+each_long Is first [] [] each = refl
+each_long Is first [] (new ∷ news) each = absurd each.lower
+each_long Is first (old ∷ olds) [] each = absurd each.lower
+each_long Is first (old ∷ olds) (new ∷ news) (_ , each) = omega (each_long Is (suc first) olds news each)
+
+-- A pixel's outputs, beside the filters.
+pub beside : (value_ : ℕ → List ℤ → ℤ) (all : List (List ℤ)) (first : ℕ) (filters : List (List ℤ)) (pixel : List ℤ) → length filters ≡ length pixel → drop first all ≡ filters
+    → Every {0} (λ f made. made ≡ value_ f (get_or all f [])) first pixel → Each {0} (λ f row made. made ≡ value_ f row) first filters pixel
+beside value_ all first [] [] long there made = record { lower = tt }
+beside value_ all first [] (y ∷ pixel) long there made = absurd (grind only (long))
+beside value_ all first (row ∷ filters) [] long there made = absurd (grind only (long))
+beside value_ all first (row ∷ filters) (y ∷ pixel) long there (is , made) =
+    let (row_is , next) = read_one all first row filters there in
+    (is ∙ ap (value_ first) row_is , beside value_ all (suc first) filters pixel (grind only (long)) next made)
+
+-- Every pixel's outputs, beside the pixels of the input.
+pub pixels_beside : (value_ : List ℤ → ℕ → List ℤ → ℤ) (weights : List (List ℤ)) (all : List (List ℤ)) (first : ℕ) (inputs outputs : List (List ℤ))
+    → length inputs ≡ length outputs → drop first all ≡ inputs → Wide (length weights) outputs
+    → Every {0} (λ i pixel. Every {0} (λ f made. made ≡ value_ (get_or all i []) f (get_or weights f [])) 0 pixel) first outputs
+    → Each {0} (λ _ in_pixel out_pixel. Each {0} (λ f row made. made ≡ value_ in_pixel f row) 0 weights out_pixel) first inputs outputs
+pixels_beside value_ weights all first [] [] long there wide made = record { lower = tt }
+pixels_beside value_ weights all first [] (y ∷ outputs) long there wide made = absurd (grind only (long))
+pixels_beside value_ weights all first (x ∷ inputs) [] long there wide made = absurd (grind only (long))
+pixels_beside value_ weights all first (x ∷ inputs) (y ∷ outputs) long there (y_long , wide) (is , made) =
+    let (x_is , next) = read_one all first x inputs there in
+    (beside (value_ x) weights 0 weights y (sym y_long) refl (subst (λ it. Every {0} (λ f made. made ≡ value_ it f (get_or weights f [])) 0 y) x_is is)
+        , pixels_beside value_ weights all (suc first) inputs outputs (grind only (long)) next wide made)
+
+-- The rows again.
+pub rows_beside {ℓ} : (Is : List ℤ → List ℤ → Type ℓ) (width first at : ℕ) (inputs outputs : List (List (List ℤ))) → Wide width inputs → Wide width outputs → length inputs ≡ length outputs
+    → Each (λ _ x y. Is x y) at (flattened inputs) (flattened outputs) → Each (λ _ in_row out_row. Each (λ _ x y. Is x y) 0 in_row out_row) first inputs outputs
+rows_beside Is width first at [] [] wide wide' long each = record { lower = tt }
+rows_beside Is width first at [] (y ∷ outputs) wide wide' long each = absurd (grind only (long))
+rows_beside Is width first at (x ∷ inputs) [] wide wide' long each = absurd (grind only (long))
+rows_beside Is width first at (x ∷ inputs) (y ∷ outputs) (x_long , wide) (y_long , wide') long each =
+    let (row , rest) = split_ at 0 x y (flattened inputs) (flattened outputs) (x_long ∙ sym y_long) each in
+    (row , rows_beside Is width (suc first) (at + length x) inputs outputs wide wide' (grind only (long)) rest)
+  where
+    split_ : (at from : ℕ) (x y xs ys : List (List ℤ)) → length x ≡ length y → Each (λ _ x y. Is x y) at (x ++ xs) (y ++ ys)
+        → Each (λ _ x y. Is x y) from x y × Each (λ _ x y. Is x y) (at + length x) xs ys
+    split_ at from [] [] xs ys long each = (record { lower = tt } , subst (λ n. Each (λ _ x y. Is x y) n xs ys) (omega) each)
+    split_ at from [] (b ∷ y) xs ys long each = absurd (grind only (long))
+    split_ at from (a ∷ x) [] xs ys long each = absurd (grind only (long))
+    split_ at from (a ∷ x) (b ∷ y) xs ys long (is , each) =
+        let (row , rest) = split_ (suc at) (suc from) x y xs ys (grind only (long)) each in
+        ((is , row) , subst (λ n. Each (λ _ x y. Is x y) n xs ys) (omega) rest)
+
+-- ---- One filter over every pixel
+
+-- With the zero point folded into the bias, a filter's sums are those of a dense layer.
+pub sums_as : (zero_point bias folded : ℤ) (channels : ℕ) (inputs weights : List (List ℤ)) (biases : Option (RefValue (List ℤ))) (f : ℕ) (w : List ℤ)
+    → Wide channels inputs → length w ≡ channels → get_or weights f [] ≡ w → bias ≡ bias_at biases f → folded ≡ wrapped_32 (bias -ℤ zero_point *ℤ sum_of w)
+    → (i : ℕ) → i < length inputs → wrapped_32 (folded +ℤ dot (pos 0) (get_or inputs i []) w) ≡ total zero_point (get_or inputs i []) biases f (get_or weights f [])
+sums_as zero_point bias folded channels inputs weights biases f w wide w_long w_is bias_is folded_is i inside =
+    sym (bias_added folded (dot (pos 0) (get_or inputs i []) w))
+        ∙ folded_in bias zero_point (get_or inputs i []) w folded (wrapped_32 (dot (pos 0) (get_or inputs i []) w)) (grind only (wide_at inputs wide i inside, w_long)) folded_is refl
+        ∙ ap (λ it. wrapped_32 (it +ℤ dot zero_point (get_or inputs i []) w)) bias_is
+        ∙ ap (λ it. wrapped_32 (bias_at biases f +ℤ dot zero_point (get_or inputs i []) it)) (sym w_is)
+  where
+    wide_at : (inputs : List (List ℤ)) → Wide channels inputs → (i : ℕ) → i < length inputs → length (get_or inputs i []) ≡ channels
+    wide_at [] wide i inside = absurd (omega inside)
+    wide_at (x ∷ inputs) (long , wide) zero inside = long
+    wide_at (x ∷ inputs) (long , wide) (suc i) inside = wide_at inputs wide i (omega inside)
+
+-- What two filters write at once is what they write one after the other.
+pub halves : (f f' : ℕ) (value_ value_' : ℕ → ℤ) (first : ℕ) (olds news : List (List ℤ))
+    → Each {0} (λ i old new. new ≡ set (set old f (value_ i)) f' (value_' i)) first olds news
+    → (middle : List (List ℤ)) × Each {0} (λ i old new. new ≡ set old f (value_ i)) first olds middle × Each {0} (λ i old new. new ≡ set old f' (value_' i)) first middle news
+halves f f' value_ value_' first [] [] each = ([] , record { lower = tt } , record { lower = tt })
+halves f f' value_ value_' first [] (new ∷ news) each = absurd each.lower
+halves f f' value_ value_' first (old ∷ olds) [] each = absurd each.lower
+halves f f' value_ value_' first (old ∷ olds) (new ∷ news) (is , each) =
+    let (middle , one , two) = halves f f' value_ value_' (suc first) olds news each in
+    (set old f (value_ first) ∷ middle , (refl , one) , (is , two))
+
+-- When there is no other filter, nothing has moved.
+pub no_pair {ℓ} : {S A B : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count at : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    (before after : Zipping (List B) S)
+    → HandsOut steps IsClone count first state_at item_at → at + length before.left ≡ count → before.right ≡ state_at at
+    → Zips (Lifted {ℓ} YieldsFirstRef) steps before none after → (before.left ≡ []) × (after.left ≡ []) × (after.right ≡ state_at at)
+no_pair steps IsClone count at first state_at item_at before after hands placed right_is (inl (left , right)) =
+    (left.lower.0 , left.lower.1 , right ∙ right_is)
+no_pair steps IsClone count at first state_at item_at before after hands placed right_is (inr (x , left , right)) =
+    let some_ : 0 < length before.left = grind (left.lower) in
+    let given_ = hands.2 at none after.right (omega (placed, some_)) (subst (λ s. steps s none after.right) right_is right) in
+    absurd (grind only (given_.0))
+
+pub wide_item : (size : ℕ) (rows : List (List ℤ)) → Wide size rows → (i : ℕ) (item : List ℤ) → get_elem? rows i ≡ some item → length item ≡ size
+wide_item size [] wide i item at = absurd (grind only (at))
+wide_item size (row ∷ rows) (long , wide) zero item at = ap length (sym (grind only (at))) ∙ long
+wide_item size (row ∷ rows) (long , wide) (suc i) item at = wide_item size rows wide i item at
+
+pub flat_as : (width depth depth' : ℕ) (xs ys : List (List (List ℤ))) → Deep width depth xs → Deep width depth' ys → length xs ≡ length ys → length (flattened xs) ≡ length (flattened ys)
+flat_as width depth depth' [] [] deep deep' long = refl
+flat_as width depth depth' [] (y ∷ ys) deep deep' long = absurd (grind only (long))
+flat_as width depth depth' (x ∷ xs) [] deep deep' long = absurd (grind only (long))
+flat_as width depth depth' (x ∷ xs) (y ∷ ys) (x_long , _ , deep) (y_long , _ , deep') long =
+    length-++ x (flattened xs) ∙ ap (λ n. n + length (flattened xs)) (x_long ∙ sym y_long)
+        ∙ ap (λ n. length y + n) (flat_as width depth depth' xs ys deep deep' (grind only (long))) ∙ sym (length-++ y (flattened ys))
+
+pub deep_wide : (width depth : ℕ) (rows : List (List (List ℤ))) → Deep width depth rows → Wide width rows
+deep_wide width depth [] deep = tt
+deep_wide width depth (row ∷ rows) (long , _ , deep) = (long , deep_wide width depth rows deep)
+
+-- Once every filter has run, each pixel of the output has what a dense layer gives for that pixel of the input.
+pub layer_done : (value_ : List ℤ → ℕ → List ℤ → ℤ) (weights : List (List ℤ)) (filters count width channels : ℕ) (inputs outputs : List (List (List ℤ)))
+    → Deep width channels inputs → Deep width filters outputs → length inputs ≡ length outputs → length weights ≡ filters → count ≡ filters
+    → SomeMade filters count (λ i f. value_ (get_or (flattened inputs) i []) f (get_or weights f [])) 0 (flattened outputs)
+    → Each {0} (λ _ in_row out_row. Each {0} (λ _ x y. Each {0} (λ f row made. made ≡ value_ x f row) 0 weights y) 0 in_row out_row) 0 inputs outputs
+layer_done value_ weights filters count width channels inputs outputs deep deep' long weights_long count_is made =
+    rows_beside (λ x y. Each {0} (λ f row made. made ≡ value_ x f row) 0 weights y) width 0 0 inputs outputs (deep_wide width channels inputs deep) (deep_wide width filters outputs deep') long
+        (pixels_beside value_ weights (flattened inputs) 0 (flattened inputs) (flattened outputs) (flat_as width channels filters inputs outputs deep deep' long) refl
+            (subst (λ n. Wide n (flattened outputs)) (sym weights_long) (flat_wide width filters outputs deep'))
+            (all_made filters (λ i f. value_ (get_or (flattened inputs) i []) f (get_or weights f [])) 0 (flattened outputs)
+                (subst (λ n. SomeMade filters n (λ i f. value_ (get_or (flattened inputs) i []) f (get_or weights f [])) 0 (flattened outputs)) count_is made)))
+
+abbrev pub zipped_with : {A B : Type 0} → Option A → Option B → Option (A × B)
+zipped_with left right = elim left [ some a ↦ elim right [ some b ↦ some (a , b) | none ↦ none ] | none ↦ none ]
+
+pub both_there : {A B : Type 0} (left : Option A) (right : Option B) (a : A) (b : B)
+    → zipped_with left right ≡ some (a , b) → (left ≡ some a) × (right ≡ some b)
+both_there (some x) (some y) a b is = (grind only (is) , grind only (is))
+both_there (some x) none a b is = absurd (grind only (is))
+both_there none right a b is = absurd (grind only (is))
+
+-- ---- A single pixel
+
+-- The same products, with the weight first.
+abbrev pub WeightFirst : ℤ → ℤ × ℤ → ℤ
+WeightFirst kept it = wrapped_32 (kept +ℤ it.0 *ℤ it.1)
+
+pub turned_folded : (kept : ℤ) (ws xs : List ℤ) → wrapped_32 kept ≡ kept
+    → foldl WeightFirst kept (pair_up (λ x y. (x , y)) ws xs) ≡ wrapped_32 (kept +ℤ dot (pos 0) xs ws)
+turned_folded kept [] [] fits = grind (integers, fits)
+turned_folded kept [] (x ∷ xs) fits = grind (integers, fits)
+turned_folded kept (w ∷ ws) [] fits = grind (integers, fits)
+turned_folded kept (w ∷ ws) (x ∷ xs) fits = turned_folded (wrapped_32 (kept +ℤ w *ℤ x)) ws xs (grind integers) ∙ one_more kept x w (dot (pos 0) xs ws)
+
+-- Inputs that have the zero point taken off already.
+pub moved_dot : (zero_point : ℤ) (made xs ws : List ℤ) → length made ≡ length xs
+    → ((at : ℕ) → at < length xs → get_or made at (pos 0) ≡ get_or xs at (pos 0) -ℤ zero_point) → dot (pos 0) made ws ≡ dot zero_point xs ws
+moved_dot zero_point [] [] ws long each = refl
+moved_dot zero_point [] (x ∷ xs) ws long each = absurd (grind only (long))
+moved_dot zero_point (m ∷ made) [] ws long each = absurd (grind only (long))
+moved_dot zero_point (m ∷ made) (x ∷ xs) [] long each = refl
+moved_dot zero_point (m ∷ made) (x ∷ xs) (w ∷ ws) long each =
+    ap (λ it. w *ℤ (it -ℤ pos 0) +ℤ dot (pos 0) made ws) (each 0 (omega)) ∙ ap (λ it. w *ℤ it +ℤ dot (pos 0) made ws) (less_none (x -ℤ zero_point))
+        ∙ ap (λ it. w *ℤ (x -ℤ zero_point) +ℤ it) (moved_dot zero_point made xs ws (grind only (long)) (λ at inside. each (suc at) (omega inside)))
+  where
+    less_none : (x : ℤ) → x -ℤ pos 0 ≡ x
+    less_none x = grind integers
+
+-- One more product of a row that is read by index.
+pub by_index : (x : ℤ) (rest row : List ℤ) (count : ℕ)
+    → dot (pos 0) (x ∷ rest) (drop count row) ≡ get_or row count (pos 0) *ℤ (x -ℤ pos 0) +ℤ dot (pos 0) rest (drop (suc count) row)
+by_index x rest [] zero = none x rest
+  where
+    none : (x : ℤ) (rest : List ℤ) → pos 0 ≡ pos 0 *ℤ (x -ℤ pos 0) +ℤ dot (pos 0) rest []
+    none x [] = grind integers
+    none x (y ∷ rest) = grind integers
+by_index x rest [] (suc count) = none x rest
+  where
+    none : (x : ℤ) (rest : List ℤ) → pos 0 ≡ pos 0 *ℤ (x -ℤ pos 0) +ℤ dot (pos 0) rest []
+    none x [] = grind integers
+    none x (y ∷ rest) = grind integers
+by_index x rest (w ∷ row) zero = refl
+by_index x rest (w ∷ row) (suc count) = by_index x rest row count
+
+after_one : (count : ℕ) → count + 1 ≡ suc count
+after_one count = omega
+
+pub run_on : (kept after x w total_ : ℤ) (source rest row : List ℤ) (count next : ℕ) → source ≡ x ∷ rest → next ≡ count + 1 → w ≡ get_or row count (pos 0) → after ≡ wrapped_32 (kept +ℤ w *ℤ x)
+    → wrapped_32 (kept +ℤ dot (pos 0) source (drop count row)) ≡ total_ → wrapped_32 (after +ℤ dot (pos 0) rest (drop next row)) ≡ total_
+run_on kept after x w total_ source rest row count next source_is next_is w_is after_is so_far =
+    ap (λ it. wrapped_32 (it +ℤ dot (pos 0) rest (drop next row))) after_is ∙ ap (λ n. wrapped_32 (wrapped_32 (kept +ℤ w *ℤ x) +ℤ dot (pos 0) rest (drop n row))) (next_is ∙ after_one count)
+        ∙ one_more kept x w (dot (pos 0) rest (drop (suc count) row)) ∙ ap (λ it. wrapped_32 (kept +ℤ (it *ℤ (x -ℤ pos 0) +ℤ dot (pos 0) rest (drop (suc count) row)))) w_is
+        ∙ ap (λ it. wrapped_32 (kept +ℤ it)) (sym (by_index x rest row count)) ∙ ap (λ it. wrapped_32 (kept +ℤ dot (pos 0) it (drop count row))) (sym source_is) ∙ so_far
+
+-- Four sums, each set in turn.
+pub set_four : (acc : List ℤ) (e0 e1 e2 e3 v0 v1 v2 v3 : ℤ) → length acc ≡ 4 → get_elem? acc 0 ≡ some e0 → get_elem? (set acc 0 v0) 1 ≡ some e1
+    → get_elem? (set (set acc 0 v0) 1 v1) 2 ≡ some e2 → get_elem? (set (set (set acc 0 v0) 1 v1) 2 v2) 3 ≡ some e3
+    → (acc ≡ e0 ∷ e1 ∷ e2 ∷ e3 ∷ []) × (set (set (set (set acc 0 v0) 1 v1) 2 v2) 3 v3 ≡ v0 ∷ v1 ∷ v2 ∷ v3 ∷ [])
+set_four (a ∷ b ∷ c ∷ d ∷ []) e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = (grind only (i0, i1, i2, i3) , refl)
+set_four [] e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = absurd (grind only (long))
+set_four (a ∷ []) e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = absurd (grind only (long))
+set_four (a ∷ b ∷ []) e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = absurd (grind only (long))
+set_four (a ∷ b ∷ c ∷ []) e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = absurd (grind only (long))
+set_four (a ∷ b ∷ c ∷ d ∷ e ∷ more) e0 e1 e2 e3 v0 v1 v2 v3 long i0 i1 i2 i3 = absurd (grind only (long))
+
+-- Four sums that have run over the whole input.
+pub four_summed : (acc x r0 r1 r2 r3 : List ℤ) → length acc ≡ 4 → ((i : ℕ) (item : ℤ) → get_elem? acc i ≡ some item → wrapped_32 item ≡ item)
+    → wrapped_32 (get_or acc 0 (pos 0) +ℤ pos 0) ≡ wrapped_32 (dot (pos 0) x r0) → wrapped_32 (get_or acc 1 (pos 0) +ℤ pos 0) ≡ wrapped_32 (dot (pos 0) x r1)
+    → wrapped_32 (get_or acc 2 (pos 0) +ℤ pos 0) ≡ wrapped_32 (dot (pos 0) x r2) → wrapped_32 (get_or acc 3 (pos 0) +ℤ pos 0) ≡ wrapped_32 (dot (pos 0) x r3)
+    → acc ≡ map (λ r. wrapped_32 (dot (pos 0) x r)) (r0 ∷ r1 ∷ r2 ∷ r3 ∷ [])
+four_summed (a ∷ b ∷ c ∷ d ∷ []) x r0 r1 r2 r3 long fits i0 i1 i2 i3 =
+    four_same (whole a (fits 0 a refl) ∙ i0) (whole b (fits 1 b refl) ∙ i1) (whole c (fits 2 c refl) ∙ i2) (whole d (fits 3 d refl) ∙ i3)
+  where
+    whole : (a : ℤ) → wrapped_32 a ≡ a → a ≡ wrapped_32 (a +ℤ pos 0)
+    whole a fits = grind (integers, fits)
+    four_same : {a b c d a' b' c' d' : ℤ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → a ∷ b ∷ c ∷ d ∷ [] ≡ a' ∷ b' ∷ c' ∷ d' ∷ []
+    four_same a b c d = grind only (a, b, c, d)
+four_summed [] x r0 r1 r2 r3 long fits i0 i1 i2 i3 = absurd (grind only (long))
+four_summed (a ∷ []) x r0 r1 r2 r3 long fits i0 i1 i2 i3 = absurd (grind only (long))
+four_summed (a ∷ b ∷ []) x r0 r1 r2 r3 long fits i0 i1 i2 i3 = absurd (grind only (long))
+four_summed (a ∷ b ∷ c ∷ []) x r0 r1 r2 r3 long fits i0 i1 i2 i3 = absurd (grind only (long))
+four_summed (a ∷ b ∷ c ∷ d ∷ e ∷ more) x r0 r1 r2 r3 long fits i0 i1 i2 i3 = absurd (grind only (long))
+
+-- Outputs that are right for the sums are right for the rows.
+pub from_rows : (rescale : ℕ → ℤ → ℤ) (zero_point : ℤ) (x xs : List ℤ) (biases : Option (RefValue (List ℤ))) → ((ws : List ℤ) → dot (pos 0) x ws ≡ dot zero_point xs ws)
+    → (at : ℕ) (rows : List (List ℤ)) (outputs : List ℤ)
+    → Each {0} (λ f sum made. made ≡ rescale f (wrapped_32 (bias_at biases f +ℤ sum))) at (map (λ r. wrapped_32 (dot (pos 0) x r)) rows) outputs
+    → Each {0} (λ f row made. made ≡ rescale f (total zero_point xs biases f row)) at rows outputs
+from_rows rescale zero_point x xs biases same at [] [] each = record { lower = tt }
+from_rows rescale zero_point x xs biases same at [] (y ∷ outputs) each = absurd each.lower
+from_rows rescale zero_point x xs biases same at (row ∷ rows) [] each = absurd each.lower
+from_rows rescale zero_point x xs biases same at (row ∷ rows) (y ∷ outputs) (is , each) =
+    (is ∙ ap (rescale at) (bias_added (bias_at biases at) (dot (pos 0) x row) ∙ ap (λ it. wrapped_32 (bias_at biases at +ℤ it)) (same row))
+        , from_rows rescale zero_point x xs biases same (suc at) rows outputs each)
+
+pub no_sum : (get_or (replicate 4 (pos 0)) 0 (pos 0) ≡ pos 0) × (get_or (replicate 4 (pos 0)) 1 (pos 0) ≡ pos 0)
+    × (get_or (replicate 4 (pos 0)) 2 (pos 0) ≡ pos 0) × (get_or (replicate 4 (pos 0)) 3 (pos 0) ≡ pos 0)
+no_sum = (ap (λ l. get_or l 0 (pos 0)) no_sums , ap (λ l. get_or l 1 (pos 0)) no_sums , ap (λ l. get_or l 2 (pos 0)) no_sums , ap (λ l. get_or l 3 (pos 0)) no_sums)
+
+pub fits_32 : (x : ℤ) → Fits i32 x → wrapped_32 x ≡ x
+fits_32 x inside = grind (integers, inside)
+
+pub none_first : (x : ℤ) → wrapped_32 (pos 0 +ℤ x) ≡ wrapped_32 x
+none_first x = grind integers
+
+pub none_beside : (Is : ℕ → List ℤ → ℤ → Type 0) (at : ℕ) (rows : List (List ℤ)) (outputs : List ℤ) → rows ≡ [] → outputs ≡ [] → Each {0} Is at rows outputs
+none_beside Is at rows outputs rows_is outputs_is =
+    subst (λ it. Each {0} Is at it outputs) (sym rows_is) (subst (λ it. Each {0} Is at [] it) (sym outputs_is) (record { lower = tt }))
+
+empty : (rows : List (List ℤ)) → length rows ≡ 0 → rows ≡ []
+empty [] none_ = refl
+empty (x ∷ rows) none_ = absurd (grind only (none_))
+
+-- When outputs, rows and requantizers side by side have no more to give, no row and no output is left.
+pub nothing_left {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count at : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    (before after : Zipping (Zipping (Lending ℤ) (List (List ℤ))) S)
+    → HandsOut steps IsClone count first state_at item_at → length before.left.left.rest.old ≡ length before.left.right → at + length before.left.right ≡ count → before.right ≡ state_at at
+    → Zips (Zips (Lifted {ℓ} YieldsFirstMut) (Lifted {ℓ} YieldsFirstRef)) steps before none after → (before.left.right ≡ []) × (before.left.left.rest.new ≡ [])
+nothing_left steps IsClone count at first state_at item_at before after hands long placed right_is (inl (inl (left , right) , _)) =
+    let gone : length before.left.left.rest.old ≡ 0 = grind (left.lower) in
+    (empty before.left.right (sym long ∙ gone) , left.lower.1.0)
+nothing_left steps IsClone count at first state_at item_at before after hands long placed right_is (inl (inr (x , left , right) , _)) =
+    let gone : length before.left.right ≡ 0 = grind (right.lower) in
+    let some_ : 0 < length before.left.left.rest.old = grind (left.lower) in
+    absurd (omega (long, gone, some_))
+nothing_left steps IsClone count at first state_at item_at before after hands long placed right_is (inr (x , left , right)) =
+    let some_ : 0 < length before.left.right = grind (left.1.lower) in
+    let given_ = hands.2 at none after.right (omega (placed, some_)) (subst (λ s. steps s none after.right) right_is right) in
+    absurd (grind only (given_.0))
+
+-- point_first
+
+-- ---- A layer with one pixel
+
+-- An image of one pixel.
+pub one_by_one : (height width depth : ℕ) (rows : List (List (List ℤ))) → height * width ≡ 1 → length rows ≡ height → Deep width depth rows → (pixel : List ℤ) × (rows ≡ (pixel ∷ []) ∷ []) × (width ≡ 1)
+one_by_one height width depth [] one long deep = absurd (none_high height width (sym long) one)
+  where
+    none_high : (height width : ℕ) → height ≡ 0 → height * width ≡ 1 → ⊥
+    none_high height width none_ one = grind only (none_, one)
+one_by_one height width depth (row ∷ []) one long (row_long , _ , _) =
+    let (pixel , is) = single row (row_long ∙ one_wide height width (sym long) one) in (pixel , ap (λ r. r ∷ []) is , one_wide height width (sym long) one)
+  where
+    one_wide : (height width : ℕ) → height ≡ 1 → height * width ≡ 1 → width ≡ 1
+    one_wide height width high one = grind only (high, one)
+    single : (row : List (List ℤ)) → length row ≡ 1 → (pixel : List ℤ) × (row ≡ pixel ∷ [])
+    single [] long = absurd (grind only (long))
+    single (pixel ∷ []) long = (pixel , refl)
+    single (pixel ∷ other ∷ row) long = absurd (grind only (long))
+one_by_one height width depth (row ∷ other ∷ rows) one long deep = absurd (two_high height width (length rows) (sym long) one)
+  where
+    two_high : (height width more : ℕ) → height ≡ suc (suc more) → height * width ≡ 1 → ⊥
+    two_high height zero more high one = grind only (one)
+    two_high height (suc width) more high one = grind only (high, one)
+
+-- The first pixel that a one-pixel image lends is all that is written of it.
+pub first_lent : (width : ℕ) (pixel : List ℤ) (whole : MutValue (List (List (List ℤ)))) (flat_ : MutValue (List (List ℤ))) (it : Option (MutValue (List ℤ)))
+    → whole.old ≡ (pixel ∷ []) ∷ [] → width ≡ 1 → flat_.old ≡ flattened whole.old → whole.new ≡ rows width (length whole.old) flat_.new
+    → GetsOr (0 < length flat_.old) (λ x. LendsAt flat_ 0 x) (flat_.new ≡ flat_.old) it
+    → (x : MutValue (List ℤ)) × (it ≡ some x) × (whole.new ≡ (x.new ∷ []) ∷ [])
+first_lent width pixel whole flat_ none one wide flat_is new_is (gone , _) = absurd (gone (grind only (ap length (flat_is ∙ ap flattened one)) ))
+first_lent width pixel whole flat_ (some x) one wide flat_is new_is (_ , (_ , set_)) =
+    (x , refl , new_is ∙ ap (λ w. rows w (length whole.old) flat_.new) wide ∙ ap (λ l. rows 1 (length l) flat_.new) one
+        ∙ ap (λ l. rows 1 1 l) (set_ ∙ ap (λ l. set l 0 x.new) (flat_is ∙ ap flattened one)))
+
+pub first_read : (pixel : List ℤ) (inputs flat_ : List (List ℤ)) (it : Option (RefValue (List ℤ))) → flat_ ≡ inputs → inputs ≡ pixel ∷ []
+    → Gets (0 < length flat_) (λ x. HasAt flat_ 0 x.now) it → (x : RefValue (List ℤ)) × (it ≡ some x) × (x.now ≡ pixel)
+first_read pixel inputs flat_ none flat_is one gone = absurd (gone (grind only (ap length (flat_is ∙ one))))
+first_read pixel inputs flat_ (some x) flat_is one (_ , there) = (x , refl , grind only (there, flat_is ∙ one))
+
+-- What holds for the one pixel holds for the image.
+pub whole_image : (Is : List ℤ → List ℤ → Type 0) (in_pixel out_pixel : List ℤ) (inputs outputs : List (List (List ℤ))) → inputs ≡ (in_pixel ∷ []) ∷ [] → outputs ≡ (out_pixel ∷ []) ∷ [] → Is in_pixel out_pixel
+    → Each {0} (λ _ in_row out_row. Each {0} (λ _ x y. Is x y) 0 in_row out_row) 0 inputs outputs
+whole_image Is in_pixel out_pixel inputs outputs inputs_is outputs_is is =
+    subst (λ it. Each {0} (λ _ in_row out_row. Each {0} (λ _ x y. Is x y) 0 in_row out_row) 0 it outputs) (sym inputs_is)
+        (subst (λ it. Each {0} (λ _ in_row out_row. Each {0} (λ _ x y. Is x y) 0 in_row out_row) 0 ((in_pixel ∷ []) ∷ []) it) (sym outputs_is) ((is , record { lower = tt }) , record { lower = tt }))
+
+pub zip_there : {A B : Type 0} (left : Option A) (right : Option B) (zipped : Option (A × B)) (a : A) (b : B) → zipped ≡ zipped_with left right → left ≡ some a → right ≡ some b → zipped ≡ some (a , b)
+zip_there left right zipped a b is left_is right_is = is ∙ ap (λ l. zipped_with l right) left_is ∙ ap (λ r. zipped_with (some a) r) right_is
+
