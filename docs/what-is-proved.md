@@ -505,7 +505,7 @@ The code picks one of three ways to add up a window:
 
 All three are proved to give the same sum. A fourth arm of the `match` is for a window that sticks out of the input of a layer without padding. A comment in tinymind-rs says that it is unreachable, and the proof confirms it: `forward` checks the output size first, and `window_fits` is proved to accept only sizes for which every window lies within the padded input.
 
-The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here](what-rattle-needed.md#const---blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
+The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
 
 Thirteen breaks were refused, among them a zero point that is added, a path that starts from the wrong form of the bias, strides or paddings taken for each other, a tap's row and column swapped, a bias that is one channel off, an output written to the wrong channel, a forgotten right padding, and a size check that accepts one output too many.
 
@@ -521,7 +521,7 @@ The code has several ways to get there, and the proof covers them all:
 
 Each filter writes one channel of every pixel and leaves the others as they were. That is part of the proof, since the filters that come later rely on it.
 
-This layer needed more changes to its loops than the others. They are listed [here](what-rattle-needed.md#hand-patches). The size check is [a plain block](what-rattle-needed.md#const---blocks-become-plain-blocks) too.
+This layer needed more changes to its loops than the others. They are listed [here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The size check is [a plain block]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks) too.
 
 Fourteen breaks were refused, among them the sum of one pixel used for the other, the weights, biases or requantizers of a pair of filters taken for each other, a pair written to swapped channels, a zero point that is added or isn't folded in, a bias left out for an odd last pixel, and filters that are miscounted after a pass over four.
 
@@ -625,7 +625,7 @@ That every window has at least one pixel, which the size check is there for, is 
 
 ### The same with 16-bit values
 
-The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D`, are proved in the same way, for any size, with and without padding. The code is as in tinymind-rs, but for its [`const` blocks](what-rattle-needed.md#const---blocks-become-plain-blocks). Here one function has both cases:
+The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D`, are proved in the same way, for any size, with and without padding. The code is as in tinymind-rs, but for its [`const` blocks]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). Here one function has both cases:
 
 - **The average** has one contract, the one with `cut` above. Without padding the code divides by the window's area, and with padding by the number of pixels it found. The proof shows that without padding the two are equal, which follows from the size check.
 - **The maximum** is over all places of the window, where a place in the padding counts as -32768, the least value there is.
