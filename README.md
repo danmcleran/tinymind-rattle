@@ -195,6 +195,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
   that it accepts, gives the exact mix of the four pixels around each place,
   rounded.
+- **The int16 convolutions are proved.** `int16x8::QConv2D` and
+  `QConv2DPerChannel`, for every size, stride and padding that they accept. The
+  path that runs two pixels and two filters at a time gives the same results as
+  the plain one.
 - **The int16 depthwise convolution is proved.** For every size, stride and
   padding that it accepts, on both of its paths. Where it sums in 32 bits, the
   sum is exact.

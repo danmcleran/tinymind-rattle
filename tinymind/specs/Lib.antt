@@ -1,4 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -821,3 +822,28 @@ softmax_16 exp reciprocal multiplier shift row =
 abbrev pub depth_total_64 : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ))) (row column : ℕ) (filter : List (List ℤ)) → ℤ
 depth_total_64 zero_point rows top left channel biases row column filter =
     wrapped 64 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)
+
+-- ---- Convolution for int16
+
+-- One output's sum, with a 64-bit bias.
+abbrev pub conv_total_64 : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ))) → ℤ
+conv_total_64 zero_point channels rows top left biases f row column filter =
+    wrapped 64 (bias_at biases f +ℤ window_sum zero_point channels rows top left row column filter)
+
+-- The pixels under one row of a window, and under all of its rows. `blank` is a pixel of the padding.
+abbrev pub pixel_row : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column width : ℕ) → List (List ℤ)
+pixel_row blank rows top left row column zero = []
+pixel_row blank rows top left row column (suc width) =
+    padded_pixel blank rows top left row column ∷ pixel_row blank rows top left row (suc column) width
+
+abbrev pub window_rows : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column height width : ℕ) → List (List (List ℤ))
+window_rows blank rows top left row column zero width = []
+window_rows blank rows top left row column (suc height) width =
+    pixel_row blank rows top left row column width ∷ window_rows blank rows top left (suc row) column height width
+
+-- Which requantizer filter `f` has: `QConv2D` has one for all, and `QConv2DPerChannel` one for each.
+abbrev pub SharedRq : int16x8-QConv2D → (f : ℕ) → int16x8-Requantizer → Type 0
+SharedRq layer f it = it ≡ layer.requantizer
+
+abbrev pub OwnRq : int16x8-QConv2DPerChannel → (f : ℕ) → int16x8-Requantizer → Type 0
+OwnRq layer f it = At layer.requantizers.now f it

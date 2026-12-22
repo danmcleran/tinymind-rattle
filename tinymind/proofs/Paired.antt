@@ -1,0 +1,496 @@
+-- Two pixels and two filters at a time, for int16x8.rt.
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌/◌
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Nat use div-add-mod, le_trans, mod-lt, mul-le-mul_right
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i16
+from Rattle.tinymind.crate.proofs.Dots use AllFit, AllFit16, Fits, Zero16, never_wraps_16
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.core.specs.Sequences.Slice.Chunks use CuttingExactlyMut
+from Rattle.tinymind.crate.proofs.Gather use Deep, Gathered, Taps, Wide, flat_flat, flat_wide, length-++, nothing_after, pixel_tapped, set_elsewhere, set_here, set_long, window_dot
+from Rattle.tinymind.crate.proofs.Clipping use length_of
+from Rattle.tinymind.crate.proofs.Copies use same_item
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.WideDepth use once_64
+from Rattle.tinymind.crate.proofs.Convolution use blank_nothing
+from Rattle.tinymind.specs use conv_total_64, row_products, bias_at
+from Rattle.tinymind.specs use At, Every, Tapped, dot, padded_pixel, pixel_row, window_rows, window_sum
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take, replicate, set, take
+from Rattle.core.specs.Sequences.Slice.Chunks use CutsMut, ExactlyMut
+from Rattle.core.specs.Traits.Clone use AreClones
+from Rattle.core.specs.Traits.Iterator use Lifted
+from RattleOwnership.References use MutValue, RefValue
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Bool use Bool, cond, false, true
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt
+from std.List use List, [], ◌++◌, ◌∷◌
+
+pub zero_point_0 : Zero16 (pos 0)
+zero_point_0 = grind integers
+
+-- A sum that starts at 0.
+pub no_start : (sum : ℤ) → wrapped 32 (pos 0 +ℤ sum) ≡ wrapped 32 sum
+no_start sum = grind integers
+
+pub product_plain : (a b x w : ℤ) → a ≡ x → b ≡ w → a *ℤ b ≡ w *ℤ (x -ℤ pos 0)
+product_plain a b x w a_is b_is = grind (integers, a_is, b_is)
+
+pub four_are : {a b c d a' b' c' d' : ℤ} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → a ∷ b ∷ c ∷ d ∷ [] ≡ a' ∷ b' ∷ c' ∷ d' ∷ []
+four_are a b c d = grind only (a, b, c, d)
+
+-- A small sum from 0 is the sum itself.
+pub plain_dot : (inputs weights : List ℤ) → AllFit16 inputs → AllFit weights → length inputs ≤ 255
+    → wrapped 32 (pos 0 +ℤ dot (pos 0) inputs weights) ≡ dot (pos 0) inputs weights
+plain_dot inputs weights fits_x fits_w few =
+    no_start (dot (pos 0) inputs weights) ∙ never_wraps_16 (pos 0) inputs weights zero_point_0 fits_x fits_w few
+
+-- ---- A window, copied pixel by pixel into an array
+
+pub row_grown_suc : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column width : ℕ)
+    → pixel_row blank map_ top left row column (suc width) ≡ pixel_row blank map_ top left row column width ++ (padded_pixel blank map_ top left row (column + width) ∷ [])
+row_grown_suc blank map_ top left row column zero = ap (λ n. padded_pixel blank map_ top left row n ∷ []) {x = column} {y = column + 0} omega
+row_grown_suc blank map_ top left row column (suc width) =
+    ap (λ it. padded_pixel blank map_ top left row column ∷ it)
+        (row_grown_suc blank map_ top left row (suc column) width
+            ∙ ap (λ n. pixel_row blank map_ top left row (suc column) width ++ (padded_pixel blank map_ top left row n ∷ [])) {x = suc column + width} {y = column + suc width} omega)
+
+pub window_grown_suc : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column height width : ℕ)
+    → window_rows blank map_ top left row column (suc height) width ≡ window_rows blank map_ top left row column height width ++ (pixel_row blank map_ top left (row + height) column width ∷ [])
+window_grown_suc blank map_ top left row column zero width = ap (λ n. pixel_row blank map_ top left n column width ∷ []) {x = row} {y = row + 0} omega
+window_grown_suc blank map_ top left row column (suc height) width =
+    ap (λ it. pixel_row blank map_ top left row column width ∷ it)
+        (window_grown_suc blank map_ top left (suc row) column height width
+            ∙ ap (λ n. window_rows blank map_ top left (suc row) column height width ++ (pixel_row blank map_ top left n column width ∷ [])) {x = suc row + height} {y = row + suc height} omega)
+
+pub row_grown : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column width : ℕ)
+    → pixel_row blank map_ top left row column (width + 1) ≡ pixel_row blank map_ top left row column width ++ (padded_pixel blank map_ top left row (column + width) ∷ [])
+row_grown blank map_ top left row column width =
+    ap (pixel_row blank map_ top left row column) {x = width + 1} {y = suc width} omega ∙ row_grown_suc blank map_ top left row column width
+
+pub window_grown : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column height width : ℕ)
+    → window_rows blank map_ top left row column (height + 1) width ≡ window_rows blank map_ top left row column height width ++ (pixel_row blank map_ top left (row + height) column width ∷ [])
+window_grown blank map_ top left row column height width =
+    ap (λ n. window_rows blank map_ top left row column n width) {x = height + 1} {y = suc height} omega ∙ window_grown_suc blank map_ top left row column height width
+
+pub regrouped : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+regrouped [] ys zs = refl
+regrouped (x ∷ xs) ys zs = ap (λ it. x ∷ it) (regrouped xs ys zs)
+
+-- One list more at the end of lists that are laid out in a row.
+pub laid_out : {A : Type 0} (parts : List (List A)) (one : List A) → flattened (parts ++ (one ∷ [])) ≡ flattened parts ++ one
+laid_out parts one = flat_flat parts (one ∷ []) ∙ ap (λ it. flattened parts ++ it) (nothing_after one)
+
+pub pixel_added : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column kw : ℕ) (whole part after one : List ℤ)
+    → whole ≡ flattened (pixel_row blank map_ top left row column kw) ++ part → part ≡ one ++ after → one ≡ padded_pixel blank map_ top left row (column + kw)
+    → whole ≡ flattened (pixel_row blank map_ top left row column (kw + 1)) ++ after
+pixel_added blank map_ top left row column kw whole part after one whole_is part_is one_is =
+    let before = pixel_row blank map_ top left row column kw in
+    whole_is ∙ ap (λ it. flattened before ++ it) (part_is ∙ ap (λ it. it ++ after) one_is)
+        ∙ sym (regrouped (flattened before) (padded_pixel blank map_ top left row (column + kw)) after)
+        ∙ ap (λ it. it ++ after) (sym (laid_out before (padded_pixel blank map_ top left row (column + kw))) ∙ ap flattened (sym (row_grown blank map_ top left row column kw)))
+
+pub pixels_long : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column kw size : ℕ) (one : List ℤ)
+    → length (flattened (pixel_row blank map_ top left row column kw)) ≡ kw * size → one ≡ padded_pixel blank map_ top left row (column + kw) → length one ≡ size
+    → length (flattened (pixel_row blank map_ top left row column (kw + 1))) ≡ (kw + 1) * size
+pixels_long blank map_ top left row column kw size one long one_is one_long =
+    let before = pixel_row blank map_ top left row column kw in
+    let last = padded_pixel blank map_ top left row (column + kw) in
+    ap (λ it. length (flattened it)) (row_grown blank map_ top left row column kw) ∙ ap length (laid_out before last) ∙ length-++ (flattened before) last
+        ∙ ap (λ n. n + length last) long ∙ ap (λ n. kw * size + n) (ap length (sym one_is) ∙ one_long) ∙ omega
+
+pub line_added : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column kh width : ℕ) (whole part after : List ℤ)
+    → whole ≡ flattened (flattened (window_rows blank map_ top left row column kh width)) ++ part → part ≡ flattened (pixel_row blank map_ top left (row + kh) column width) ++ after
+    → whole ≡ flattened (flattened (window_rows blank map_ top left row column (kh + 1) width)) ++ after
+line_added blank map_ top left row column kh width whole part after whole_is part_is =
+    let before = window_rows blank map_ top left row column kh width in
+    let last = pixel_row blank map_ top left (row + kh) column width in
+    whole_is ∙ ap (λ it. flattened (flattened before) ++ it) part_is ∙ sym (regrouped (flattened (flattened before)) (flattened last) after)
+        ∙ ap (λ it. it ++ after) (sym (flat_flat (flattened before) last) ∙ ap flattened (sym (laid_out before last)) ∙ ap (λ it. flattened (flattened it)) (sym (window_grown blank map_ top left row column kh width)))
+
+pub rows_long : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column kh width size : ℕ)
+    → length (flattened (flattened (window_rows blank map_ top left row column kh width))) ≡ (kh * width) * size
+    → length (flattened (pixel_row blank map_ top left (row + kh) column width)) ≡ width * size
+    → length (flattened (flattened (window_rows blank map_ top left row column (kh + 1) width))) ≡ ((kh + 1) * width) * size
+rows_long blank map_ top left row column kh width size long last_long =
+    let before = window_rows blank map_ top left row column kh width in
+    let last = pixel_row blank map_ top left (row + kh) column width in
+    ap (λ it. length (flattened (flattened it))) (window_grown blank map_ top left row column kh width) ∙ ap (λ it. length (flattened it)) (laid_out before last)
+        ∙ ap length (flat_flat (flattened before) last) ∙ length-++ (flattened (flattened before)) (flattened last)
+        ∙ ap (λ n. n + length (flattened last)) long ∙ ap (λ n. (kh * width) * size + n) last_long ∙ spread kh width size
+  where
+    spread : (kh width size : ℕ) → (kh * width) * size + width * size ≡ ((kh + 1) * width) * size
+    spread kh width size = grind
+
+-- The array has room for the next pixel.
+pub fits_one : (size kh kw height width len0 len : ℕ) → size ≢ 0 → (height * width) * size ≤ 255 → kh < height → kw < width
+    → len0 + (kh * width) * size ≡ 255 - 255 % size → len + kw * size ≡ len0 → size ≤ len
+fits_one size kh kw height width len0 len some_size fits kh_in kw_in start here =
+    let split : size * (255 / size) + 255 % size ≡ 255 = div-add-mod 255 size in
+    let short : 255 % size < size = mod-lt 255 (omega some_size) in
+    let place : suc (kh * width + kw) ≤ height * width = in_box kh kw height width kh_in kw_in in
+    let reach : suc (kh * width + kw) * size ≤ 255 = le_trans (mul-le-mul_right size place) fits in
+    let below : suc (kh * width + kw) ≤ 255 / size = whole (suc (kh * width + kw)) (255 / size) size (255 % size) reach split short in
+    let all : suc (kh * width + kw) * size ≤ (255 / size) * size = mul-le-mul_right size below in
+    left_over (kh * width) kw size (255 / size) (255 % size) len0 len all split start here
+  where
+    in_box : (kh kw height width : ℕ) → kh < height → kw < width → suc (kh * width + kw) ≤ height * width
+    in_box kh kw height width kh_in kw_in =
+        let rows : suc kh * width ≤ height * width = mul-le-mul_right width kh_in in
+        grind (rows, kw_in)
+    whole : (n q size r : ℕ) → n * size ≤ 255 → size * q + r ≡ 255 → r < size → n ≤ q
+    whole n q size r reach split short =
+        elim (either n q) [ inl fine ↦ fine | inr more ↦ absurd (over n q size r reach split short (mul-le-mul_right size more)) ]
+      where
+        either : (n q : ℕ) → (n ≤ q) ⊎ (suc q ≤ n)
+        either n q = grind
+        over : (n q size r : ℕ) → n * size ≤ 255 → size * q + r ≡ 255 → r < size → suc q * size ≤ n * size → ⊥
+        over n q size r reach split short more = grind (reach, split, short, more)
+    left_over : (rows kw size q r len0 len : ℕ) → suc (rows + kw) * size ≤ q * size → size * q + r ≡ 255 → len0 + rows * size ≡ 255 - r → len + kw * size ≡ len0 → size ≤ len
+    left_over rows kw size q r len0 len all split start here = grind (all, split, start, here)
+
+-- The first items of an array are the window.
+pub taken_first : (count : ℕ) (whole front rest more : List ℤ) → whole ≡ rest ++ more → (after : List ℤ) → rest ≡ front ++ after → length front ≡ count → take count whole ≡ front
+taken_first count whole front rest more whole_is after rest_is long =
+    ap (take count) (whole_is ∙ ap (λ it. it ++ more) rest_is ∙ regrouped front after more) ∙ first_ones count front (after ++ more) long
+  where
+    first_ones : (count : ℕ) (front after : List ℤ) → length front ≡ count → take count (front ++ after) ≡ front
+    first_ones zero [] after long = refl
+    first_ones zero (x ∷ front) after long = absurd (grind only (long))
+    first_ones (suc count) [] after long = absurd (grind only (long))
+    first_ones (suc count) (x ∷ front) after long = ap (λ it. x ∷ it) (first_ones count front after (grind only (long)))
+
+-- What is left of the array after `count` pixels, and what the whole will be: the pixels so far, then what is left.
+abbrev pub Rest : (size total count : ℕ) (done_ : List ℤ) (first now : CuttingExactlyMut ℤ) → Type 0
+Rest size total count done_ first now =
+    (now.chunks.size ≡ size) × (length now.chunks.rest.old + count * size ≡ total)
+        × (first.chunks.rest.new ≡ done_ ++ now.chunks.rest.new) × (length done_ ≡ count * size)
+
+-- One step over the chunks.
+pub next_chunk {ℓ} : (before after : CuttingExactlyMut ℤ) (it : Option (MutValue (List ℤ))) (slot : MutValue (List ℤ)) → Lifted {ℓ} (ExactlyMut CutsMut) before it after → it ≡ some slot
+    → (slot.old ≡ take before.chunks.size before.chunks.rest.old) × (after.chunks.rest.old ≡ drop before.chunks.size before.chunks.rest.old)
+        × (before.chunks.rest.new ≡ slot.new ++ after.chunks.rest.new) × (after.chunks.size ≡ before.chunks.size) × (0 < length before.chunks.rest.old)
+next_chunk before after (some it) slot made is =
+    let same : it ≡ slot = grind only (is) in
+    let ((some_left , (front , rest , all) , (size , _)) , _) = made.lower in
+    (ap (λ v. v.old) (sym same) ∙ front , rest , all ∙ ap (λ v. v.new ++ after.chunks.rest.new) same , size , some_left)
+next_chunk before after none slot made is = absurd (grind only (is))
+
+pub no_chunk {ℓ} : (before after : CuttingExactlyMut ℤ) (it : Option (MutValue (List ℤ))) → Lifted {ℓ} (ExactlyMut CutsMut) before it after → it ≡ none → length before.chunks.rest.old ≡ 0
+no_chunk before after (some it) made is = absurd (grind only (is))
+no_chunk before after none made is = made.lower.0.0
+
+-- Clones of numbers are the numbers.
+pub cloned_same : (originals clones : List ℤ) (R : ℤ → ℤ → Type 0) → ((x y : ℤ) → R x y → y ≡ x) → AreClones R originals clones → clones ≡ originals
+cloned_same [] [] R same made = refl
+cloned_same [] (y ∷ ys) R same made = absurd made
+cloned_same (x ∷ xs) [] R same made = absurd made
+cloned_same (x ∷ xs) (y ∷ ys) R same (first , rest) = ap (λ it. it ∷ ys) (same x y first) ∙ ap (λ it. x ∷ it) (cloned_same xs ys R same rest)
+
+-- What is left after one pixel more.
+pub less_left : (size kw total : ℕ) (old after : List ℤ) → after ≡ drop size old → size ≤ length old → length old + kw * size ≡ total → length after + (kw + 1) * size ≡ total
+less_left size kw total old after is enough before = after_one (length old) (length after) size kw total (ap length is ∙ length-drop size old) enough before
+  where
+    after_one : (n m size kw total : ℕ) → m ≡ n - size → size ≤ n → n + kw * size ≡ total → m + (kw + 1) * size ≡ total
+    after_one n m size kw total m_is enough before = grind (m_is, enough, before)
+
+pub nothing_fits : (size len : ℕ) → size ≢ 0 → size ≤ len → len ≡ 0 → ⊥
+nothing_fits size len some_size enough none_ = grind only (some_size, enough, none_)
+
+pub length_taken : (count : ℕ) (items : List ℤ) → count ≤ length items → length (take count items) ≡ count
+length_taken count items enough = length-take count items ∙ omega enough
+
+pub row_less : (size kh kw width len0 len total : ℕ) → kw ≡ width → len + kw * size ≡ len0 → len0 + (kh * width) * size ≡ total → len + ((kh + 1) * width) * size ≡ total
+row_less size kh kw width len0 len total same now before = grind (same, now, before)
+
+pub tap_there : (blank : List ℤ) (map_ : List (List (List ℤ))) (row column top left : ℕ) (it : Option (RefValue (List ℤ))) (taken : RefValue (List ℤ))
+    → Tapped map_ row column top left it → it ≡ some taken → taken.now ≡ padded_pixel blank map_ top left row column
+tap_there blank map_ row column top left it taken tapped is =
+    pixel_tapped blank map_ row column top left it taken tapped (sym (ap (λ r. elim r as (λ _. RefValue (List ℤ)) [ some value ↦ value | none ↦ record { now = blank } ]) is))
+
+pub tap_missing : (blank : List ℤ) (map_ : List (List (List ℤ))) (row column top left : ℕ) (it : Option (RefValue (List ℤ)))
+    → Tapped map_ row column top left it → it ≡ none → blank ≡ padded_pixel blank map_ top left row column
+tap_missing blank map_ row column top left it tapped is =
+    pixel_tapped blank map_ row column top left it (record { now = blank }) tapped (sym (ap (λ r. elim r as (λ _. RefValue (List ℤ)) [ some value ↦ value | none ↦ record { now = blank } ]) is))
+
+pub as_16 : (x : ℤ) → wrap i16 x ≡ wrapped 16 x
+as_16 x = grind integers
+
+-- The first `count` items are done.
+abbrev pub Past {ℓ} : (Is : ℕ → ℤ → Type ℓ) (count : ℕ) (items : List ℤ) → Type ℓ
+Past Is count items = (at : ℕ) → at < count → Is at (get_or items at (pos 0))
+
+-- ---- A window's products, from the copied pixels
+
+pub cell_wide : (size : ℕ) (cells : List (List ℤ)) (blank : List ℤ) (at : ℕ) → Wide size cells → length blank ≡ size → length (get_or cells at blank) ≡ size
+cell_wide size [] blank at wide blank_long = blank_long
+cell_wide size (cell ∷ cells) blank zero (long , wide) blank_long = long
+cell_wide size (cell ∷ cells) blank (suc at) (long , wide) blank_long = cell_wide size cells blank at wide blank_long
+
+pub row_wide_at : (width size : ℕ) (rows : List (List (List ℤ))) (at : ℕ) → Deep width size rows → Wide size (get_or rows at [])
+row_wide_at width size [] at deep = tt
+row_wide_at width size (row ∷ rows) zero (long , wide , deep) = wide
+row_wide_at width size (row ∷ rows) (suc at) (long , wide , deep) = row_wide_at width size rows at deep
+
+pub pixel_wide : (width size : ℕ) (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column : ℕ) → Deep width size map_ → length blank ≡ size
+    → length (padded_pixel blank map_ top left row column) ≡ size
+pixel_wide width size blank map_ top left row column deep blank_long =
+    either_way (ltb row top) (ltb column left) (cell_wide size (get_or map_ (row - top) []) blank (column - left) (row_wide_at width size map_ (row - top) deep) blank_long)
+  where
+    either_way : (a b : Bool) {it : List ℤ} → length it ≡ size → length (cond a blank (cond b blank it)) ≡ size
+    either_way true b long = blank_long
+    either_way false true long = blank_long
+    either_way false false long = long
+
+pub taps_are : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column first width : ℕ)
+    → Taps blank map_ top left row column first (pixel_row blank map_ top left row (column + first) width)
+taps_are blank map_ top left row column first zero = record { lower = tt }
+taps_are blank map_ top left row column first (suc width) =
+    (refl , subst (λ n. Taps blank map_ top left row column (suc first) (pixel_row blank map_ top left row n width)) {x = column + suc first} {y = suc (column + first)} omega
+        (taps_are blank map_ top left row column (suc first) width))
+
+pub window_is_gathered : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column first height width : ℕ)
+    → Gathered blank map_ top left row column first (window_rows blank map_ top left (row + first) column height width)
+window_is_gathered blank map_ top left row column first zero width = record { lower = tt }
+window_is_gathered blank map_ top left row column first (suc height) width =
+    (subst (λ n. Taps blank map_ top left (row + first) column 0 (pixel_row blank map_ top left (row + first) n width)) {x = column + 0} {y = column} omega
+        (taps_are blank map_ top left (row + first) column 0 width)
+    , subst (λ n. Gathered blank map_ top left row column (suc first) (window_rows blank map_ top left n column height width)) {x = row + suc first} {y = suc (row + first)} omega
+        (window_is_gathered blank map_ top left row column (suc first) height width))
+
+pub pixels_wide : (size : ℕ) (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column width : ℕ) → ((row column : ℕ) → length (padded_pixel blank map_ top left row column) ≡ size)
+    → (length (pixel_row blank map_ top left row column width) ≡ width) × Wide size (pixel_row blank map_ top left row column width)
+pixels_wide size blank map_ top left row column zero each = (refl , tt)
+pixels_wide size blank map_ top left row column (suc width) each =
+    let (long , wide) = pixels_wide size blank map_ top left row (suc column) width each in
+    (ap suc long , (each row column , wide))
+
+pub window_deep : (size : ℕ) (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column height width : ℕ) → ((row column : ℕ) → length (padded_pixel blank map_ top left row column) ≡ size)
+    → (length (window_rows blank map_ top left row column height width) ≡ height) × Deep width size (window_rows blank map_ top left row column height width)
+window_deep size blank map_ top left row column zero width each = (refl , tt)
+window_deep size blank map_ top left row column (suc height) width each =
+    let (long , deep) = window_deep size blank map_ top left (suc row) column height width each in
+    let (row_long , row_wide) = pixels_wide size blank map_ top left row column width each in
+    (ap suc long , (row_long , row_wide , deep))
+
+pub flat_count : (size : ℕ) (rows : List (List ℤ)) → Wide size rows → length (flattened rows) ≡ length rows * size
+flat_count size [] wide = grind
+flat_count size (row ∷ rows) (long , wide) =
+    length-++ row (flattened rows) ∙ ap (λ n. n + length (flattened rows)) long ∙ ap (λ n. size + n) (flat_count size rows wide) ∙ one_more (length rows) size
+  where
+    one_more : (n size : ℕ) → size + n * size ≡ suc n * size
+    one_more n size = grind
+
+pub deep_count : (width size : ℕ) (rows : List (List (List ℤ))) → Deep width size rows → length (flattened rows) ≡ length rows * width
+deep_count width size [] deep = grind
+deep_count width size (row ∷ rows) (long , wide , deep) =
+    length-++ row (flattened rows) ∙ ap (λ n. n + length (flattened rows)) long ∙ ap (λ n. width + n) (deep_count width size rows deep) ∙ one_more (length rows) width
+  where
+    one_more : (n size : ℕ) → size + n * size ≡ suc n * size
+    one_more n size = grind
+
+pub whole_count : (height width size : ℕ) (rows : List (List (List ℤ))) → length rows ≡ height → Deep width size rows → length (flattened (flattened rows)) ≡ height * width * size
+whole_count height width size rows long deep =
+    flat_count size (flattened rows) (flat_wide width size rows deep) ∙ ap (λ n. n * size) (deep_count width size rows deep ∙ ap (λ n. n * width) long)
+
+-- The copied window times the filter's weights is the window's sum, and both have `height * width * size` numbers.
+pub window_total : (zero_point : ℤ) (height width size map_width : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (filter : List (List (List ℤ))) (x w : List ℤ)
+    → Deep map_width size map_ → length filter ≡ height → Deep width size filter
+    → x ≡ flattened (flattened (window_rows (replicate size zero_point) map_ top left row column height width)) → w ≡ flattened (flattened filter)
+    → (length w ≡ length x) × (length x ≡ height * width * size) × (dot zero_point x w ≡ window_sum zero_point size map_ top left row column filter)
+window_total zero_point height width size map_width map_ top left row column filter x w deep_map long deep x_is w_is =
+    let blank = replicate size zero_point in
+    let win = window_rows blank map_ top left row column height width in
+    let (win_long , win_deep) = window_deep size blank map_ top left row column height width
+            (λ row column. pixel_wide map_width size blank map_ top left row column deep_map (length_of size zero_point)) in
+    let gathered = subst (λ n. Gathered blank map_ top left row column 0 (window_rows blank map_ top left n column height width)) {x = row + 0} {y = row} omega
+            (window_is_gathered blank map_ top left row column 0 height width) in
+    let x_long : length x ≡ height * width * size = ap length x_is ∙ whole_count height width size win win_long win_deep in
+    let w_long : length w ≡ height * width * size = ap length w_is ∙ whole_count height width size filter long deep in
+    (w_long ∙ sym x_long , x_long
+    , ap (λ x. dot zero_point x w) x_is ∙ ap (dot zero_point (flattened (flattened win))) w_is
+        ∙ window_dot zero_point width size map_ top left row column 0 win filter gathered (win_long ∙ sym long) win_deep deep
+        ∙ ap (λ n. window_sum zero_point size map_ top left n column filter) {x = row + 0} {y = row} omega)
+
+-- ---- Tap by tap
+
+pub next_tap : (zero_point : ℤ) (size : ℕ) (map_ : List (List (List ℤ))) (top left row start count next : ℕ) (old after : List (List ℤ)) (w : List ℤ) → old ≡ w ∷ after → next ≡ count + 1
+    → dot zero_point (padded_pixel (replicate size zero_point) map_ top left row (start + count)) w +ℤ row_products zero_point size map_ top left row (start + next) after
+        ≡ row_products zero_point size map_ top left row (start + count) old
+next_tap zero_point size map_ top left row start count next old after w old_is next_is =
+    ap (λ n. dot zero_point (padded_pixel (replicate size zero_point) map_ top left row (start + count)) w +ℤ row_products zero_point size map_ top left row n after)
+            {x = start + next} {y = suc (start + count)} (omega next_is)
+        ∙ ap (row_products zero_point size map_ top left row (start + count)) (sym old_is)
+
+pub one_line : (zero_point : ℤ) (size : ℕ) (map_ : List (List (List ℤ))) (top left start column count next : ℕ) (old after : List (List (List ℤ))) (taps : List (List ℤ)) → old ≡ taps ∷ after → next ≡ count + 1
+    → row_products zero_point size map_ top left (start + count) column taps +ℤ window_sum zero_point size map_ top left (start + next) column after
+        ≡ window_sum zero_point size map_ top left (start + count) column old
+one_line zero_point size map_ top left start column count next old after taps old_is next_is =
+    ap (λ n. row_products zero_point size map_ top left (start + count) column taps +ℤ window_sum zero_point size map_ top left n column after)
+            {x = start + next} {y = suc (start + count)} (omega next_is)
+        ∙ ap (window_sum zero_point size map_ top left (start + count) column) (sym old_is)
+
+-- A tap inside the input adds its products, and one in the padding nothing.
+pub products_added : (kept after made product later rest : ℤ) → after ≡ wrapped 64 (kept +ℤ made) → made ≡ wrapped 64 product
+    → wrapped 64 (after +ℤ (later +ℤ rest)) ≡ wrapped 64 (kept +ℤ ((product +ℤ later) +ℤ rest))
+products_added kept after made product later rest is made_is =
+    ap (λ a. wrapped 64 (a +ℤ (later +ℤ rest))) (is ∙ ap (λ m. wrapped 64 (kept +ℤ m)) made_is ∙ inner kept product) ∙ once_64 (kept +ℤ product) (later +ℤ rest) ∙ ap (wrapped 64) (moved kept product later rest)
+  where
+    inner : (a b : ℤ) → wrapped 64 (a +ℤ wrapped 64 b) ≡ wrapped 64 (a +ℤ b)
+    inner a b = grind integers
+    moved : (a b c d : ℤ) → (a +ℤ b) +ℤ (c +ℤ d) ≡ a +ℤ ((b +ℤ c) +ℤ d)
+    moved a b c d = grind integers
+
+pub products_skipped : (kept after product later rest : ℤ) → after ≡ kept → product ≡ pos 0 → wrapped 64 (after +ℤ (later +ℤ rest)) ≡ wrapped 64 (kept +ℤ ((product +ℤ later) +ℤ rest))
+products_skipped kept after product later rest is none_ =
+    ap (λ a. wrapped 64 (a +ℤ (later +ℤ rest))) is ∙ ap (λ l. wrapped 64 (kept +ℤ (l +ℤ rest))) (sym (nothing later) ∙ ap (λ p. p +ℤ later) (sym none_))
+  where
+    nothing : (x : ℤ) → pos 0 +ℤ x ≡ x
+    nothing x = grind integers
+
+pub kept_zero_point : (zero_point wide : ℤ) → Fits i16 zero_point → wide ≡ zero_point → wrapped 16 wide ≡ zero_point
+kept_zero_point zero_point wide fits is = grind (integers, fits, is)
+
+pub every_joined {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first next : ℕ) (xs ys : List B) → Every Is first xs → next ≡ first + length xs → Every Is next ys → Every Is first (xs ++ ys)
+every_joined Is first next [] ys front at back = subst (λ n. Every Is n ys) {x = next} {y = first} (omega at) back
+every_joined Is first next (x ∷ xs) ys (one , front) at back = (one , every_joined Is (suc first) next xs ys front (at ∙ step first (length xs)) back)
+  where
+    step : (a b : ℕ) → a + suc b ≡ suc a + b
+    step a b = omega
+
+-- One output's sum from the copied window.
+pub summed_up : (zero_point : ℤ) (height width size map_width : ℕ) (map_ : List (List (List ℤ))) (top left row column f : ℕ) (biases : Option (RefValue (List ℤ))) (filter picked_ : List (List (List ℤ)))
+    (x w : List ℤ) (narrow wide bias after : ℤ) → Deep map_width size map_ → length filter ≡ height → Deep width size filter
+    → x ≡ flattened (flattened (window_rows (replicate size zero_point) map_ top left row column height width)) → w ≡ flattened (flattened filter) → picked_ ≡ filter
+    → narrow ≡ dot zero_point x w → wide ≡ narrow → bias ≡ bias_at biases f → after ≡ wrapped 64 (bias +ℤ wide)
+    → after ≡ conv_total_64 zero_point size map_ top left biases f row column picked_
+summed_up zero_point height width size map_width map_ top left row column f biases filter picked_ x w narrow wide bias after deep_map long deep x_is w_is picked_is narrow_is wide_is bias_is is =
+    let (_ , _ , sum) = window_total zero_point height width size map_width map_ top left row column filter x w deep_map long deep x_is w_is in
+    is ∙ ap (λ b. wrapped 64 (b +ℤ wide)) bias_is ∙ ap (λ s. wrapped 64 (bias_at biases f +ℤ s)) (wide_is ∙ narrow_is ∙ sum)
+        ∙ ap (λ filter. conv_total_64 zero_point size map_ top left biases f row column filter) (sym picked_is)
+
+pub length_taken_any : {A : Type 0} (count : ℕ) (items : List A) → count ≤ length items → length (take count items) ≡ count
+length_taken_any count items enough = length-take count items ∙ omega enough
+
+pub first_taken : (count n : ℕ) (window : List ℤ) (got : Option (RefValue (List ℤ))) (x : RefValue (List ℤ)) → n ≡ count → count ≤ 255 → length window ≡ 255
+    → Gets (n ≤ length window) (λ part. part.now ≡ take n window) got → x ≡ elim got as (λ _. RefValue (List ℤ)) [ some part ↦ part | none ↦ record { now = [] } ] → x.now ≡ take count window
+first_taken count n window (some part) x n_is few long (_ , got) is = ap (λ v. v.now) is ∙ got ∙ ap (λ n. take n window) n_is
+first_taken count n window none x n_is few long gone is = absurd (omega (n_is, few, long, gone))
+
+-- An even number of items leaves nothing over when they are cut in twos.
+pub all_chunks : {A : Type 0} (pairs : ℕ) (olds news chunks over_new : List A) → length olds ≡ 2 * pairs → length news ≡ 2 * pairs → length chunks ≡ length (take (length olds - length olds % 2) olds)
+    → news ≡ chunks ++ over_new → news ≡ chunks
+all_chunks pairs olds news chunks over_new long new_long chunks_long all =
+    all ∙ ap (λ o. chunks ++ o) (no_items over_new (even (length olds) pairs (length news) (length chunks) (length over_new) long new_long
+        (chunks_long ∙ length_taken_any (length olds - length olds % 2) olds omega) (ap length all ∙ length-++ chunks over_new))) ∙ nothing_after chunks
+  where
+    no_items : {A : Type 0} (items : List A) → length items ≡ 0 → items ≡ []
+    no_items [] none_ = refl
+    no_items (x ∷ items) none_ = absurd (grind only (none_))
+    even : (n pairs m c o : ℕ) → n ≡ 2 * pairs → m ≡ 2 * pairs → c ≡ n - n % 2 → m ≡ c + o → o ≡ 0
+    even n pairs m c o is m_is c_is all = omega (is, m_is, c_is, all)
+
+-- ---- What a look-up gives
+
+pub took : {A : Type 0} (Fits_ : Type 0) (Picks : A → Type 0) (got : Option A) (it : A) → Gets Fits_ Picks got → got ≡ some it → Picks it
+took Fits_ Picks (some other) it (_ , there) is = subst Picks (grind only (is)) there
+took Fits_ Picks none it gone is = absurd (grind only (is))
+
+pub must_take : {A : Type 0} (Fits_ : Type 0) (Picks : A → Type 0) (got : Option A) → Gets Fits_ Picks got → Fits_ → got ≡ none → ⊥
+must_take Fits_ Picks (some other) gets fits is = grind only (is)
+must_take Fits_ Picks none gone fits is = gone fits
+
+pub took_or : {A : Type 0} (Fits_ : Type 0) (Picks : A → Type 0) (Kept : Type 0) (got : Option A) (it : A) → GetsOr Fits_ Picks Kept got → got ≡ some it → Picks it
+took_or Fits_ Picks Kept (some other) it (_ , there) is = subst Picks (grind only (is)) there
+took_or Fits_ Picks Kept none it gone is = absurd (grind only (is))
+
+pub must_take_or : {A : Type 0} (Fits_ : Type 0) (Picks : A → Type 0) (Kept : Type 0) (got : Option A) → GetsOr Fits_ Picks Kept got → Fits_ → got ≡ none → ⊥
+must_take_or Fits_ Picks Kept (some other) gets fits is = grind only (is)
+must_take_or Fits_ Picks Kept none (gone , _) fits is = gone fits
+
+-- ---- Two outputs at a time
+
+pub two_values : {A : Type 0} (all : List A) (a b : A) (rest rest_new : List A) → length rest + 1 ≡ 2 → rest_new ≡ set rest 0 b → all ≡ a ∷ rest_new → all ≡ a ∷ b ∷ []
+two_values all a b [] rest_new one set_is all_is = absurd (omega one)
+two_values all a b (x ∷ []) rest_new one set_is all_is = all_is ∙ ap (λ r. a ∷ r) set_is
+two_values all a b (x ∷ y ∷ rest) rest_new one set_is all_is = absurd (omega one)
+
+pub two_set : (at : ℕ) (old : List ℤ) (a b : ℤ) → suc (suc at) ≤ length old
+    → (take at (take (suc (suc at)) old) ++ (a ∷ b ∷ [])) ++ drop (suc (suc at)) old ≡ set (set old at a) (suc at) b
+two_set zero [] a b fits = absurd (omega fits)
+two_set zero (x ∷ []) a b fits = absurd (omega fits)
+two_set zero (x ∷ y ∷ rest) a b fits = refl
+two_set (suc at) [] a b fits = absurd (omega fits)
+two_set (suc at) (x ∷ old) a b fits = ap (λ it. x ∷ it) (two_set at old a b (omega fits))
+
+pub past_one {ℓ} : (Is : ℕ → ℤ → Type ℓ) (at next : ℕ) (old new : List ℤ) (made : ℤ) → Past Is at old → at < length old → new ≡ set old at made → Is at made → next ≡ suc at → Past Is next new
+past_one Is at next old new made done inside new_is made_is next_is k less =
+    elim (below_or_same k at (omega (less, next_is))) [
+        inl earlier ↦ subst (Is k) (sym (ap (λ it. get_or it k (pos 0)) new_is ∙ set_elsewhere old at k made earlier)) (done k earlier)
+      | inr same ↦ subst (Is k) (sym (ap (λ it. get_or it k (pos 0)) new_is ∙ ap (λ n. get_or (set old at made) n (pos 0)) same ∙ set_here old at made inside)) (subst (λ n. Is n made) (sym same) made_is)
+    ]
+  where
+    below_or_same : (k at : ℕ) → k < suc at → (k < at) ⊎ (k ≡ at)
+    below_or_same k at less = grind only (less)
+
+pub past_two {ℓ} : (Is : ℕ → ℤ → Type ℓ) (at next : ℕ) (old new part : List ℤ) (a b : ℤ) → Past Is at old → at + 2 ≤ length old
+    → new ≡ (take at (take (at + 2) old) ++ part) ++ drop (at + 2) old → part ≡ a ∷ b ∷ [] → Is at a → Is (at + 1) b → next ≡ at + 2 → Past Is next new
+past_two Is at next old new part a b done fits new_is part_is a_is b_is next_is =
+    past_one Is (suc at) next (set old at a) new b
+        (past_one Is at (suc at) old (set old at a) a done (omega fits) refl a_is refl)
+        (subst (λ n. suc at < n) (sym (set_long old at a)) (omega fits))
+        (new_is ∙ ap (λ p. (take at (take (at + 2) old) ++ p) ++ drop (at + 2) old) part_is
+            ∙ ap (λ n. (take at (take n old) ++ (a ∷ b ∷ [])) ++ drop n old) {x = at + 2} {y = suc (suc at)} omega ∙ two_set at old a b (omega fits))
+        (subst (λ n. Is n b) {x = at + 1} {y = suc at} omega b_is) (omega next_is)
+
+pub two_between : (at : ℕ) (old part : List ℤ) → at + 2 ≤ length old → part ≡ drop at (take (at + 2) old) → length part ≡ 2
+two_between at old part fits is = ap length is ∙ length-drop at (take (at + 2) old) ∙ ap (λ n. n - at) (length_taken (at + 2) old fits) ∙ omega
+
+pub past_all {ℓ} : (Is : ℕ → ℤ → Type ℓ) (count first : ℕ) (items : List ℤ) → ((at : ℕ) → at < count → Is (first + at) (get_or items at (pos 0))) → length items ≡ count → Every Is first items
+past_all Is count first [] done long = record { lower = tt }
+past_all Is count first (one ∷ items) done long =
+    (subst (λ n. Is n one) {x = first + 0} {y = first} omega (done 0 (omega long))
+    , past_all Is (length items) (suc first) items (λ at less. subst (λ n. Is n (get_or items at (pos 0))) {x = first + suc at} {y = suc first + at} omega (done (suc at) (omega (less, long)))) refl)
+
+-- A chunk of two more.
+pub pair_step {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (n next total : ℕ) (rest after chunk whole : MutValue (List B)) (a b : B)
+    → after.old ≡ drop 2 rest.old → 2 ≤ length rest.old → rest.new ≡ chunk.new ++ after.new → chunk.new ≡ a ∷ b ∷ [] → next ≡ n + 1 → Is (2 * n) a → Is (2 * n + 1) b
+    → (length rest.new ≡ length rest.old → length whole.new ≡ length whole.old) → n + n + length rest.old ≡ total → (Every Is (n + n) rest.new → Every Is 0 whole.new)
+    → (length after.new ≡ length after.old → length whole.new ≡ length whole.old) × (next + next + length after.old ≡ total) × (Every Is (next + next) after.new → Every Is 0 whole.new)
+pair_step Is n next total rest after chunk whole a b after_is enough all chunk_is next_is a_is b_is long sum so_far =
+    let new_is : rest.new ≡ a ∷ b ∷ after.new = all ∙ ap (λ c. c ++ after.new) chunk_is in
+    let left : length after.old ≡ length rest.old - 2 = ap length after_is ∙ length-drop 2 rest.old in
+    (λ same. long (ap length new_is ∙ longer (length after.new) (length after.old) (length rest.old) same left enough)
+    , omega (left, enough, sum, next_is)
+    , λ later. so_far (subst (Every Is (n + n)) (sym new_is)
+        (subst (λ m. Is m a) {x = 2 * n} {y = n + n} omega a_is , (subst (λ m. Is m b) {x = 2 * n + 1} {y = suc (n + n)} omega b_is
+            , subst (λ m. Every Is m after.new) {x = next + next} {y = suc (suc (n + n))} (omega next_is) later))))
+  where
+    longer : (a b c : ℕ) → a ≡ b → b ≡ c - 2 → 2 ≤ c → suc (suc a) ≡ c
+    longer a b c same left enough = omega (same, left, enough)
+
+-- One output, from the copied window to what is stored.
+pub output_is {ℓ} : (Post : ℕ × ℤ → ℤ → Type ℓ) (zero_point : ℤ) (height width size map_width : ℕ) (map_ : List (List (List ℤ))) (top left row column f : ℕ) (biases : Option (RefValue (List ℤ)))
+    (filter picked_ : List (List (List ℤ))) (x w : List ℤ) (narrow wide bias after made put : ℤ) → Deep map_width size map_ → length filter ≡ height → Deep width size filter
+    → x ≡ flattened (flattened (window_rows (replicate size zero_point) map_ top left row column height width)) → w ≡ flattened (flattened filter) → picked_ ≡ filter
+    → narrow ≡ dot zero_point x w → wide ≡ narrow → bias ≡ bias_at biases f → after ≡ wrapped 64 (bias +ℤ wide) → Post (f , after) made → put ≡ made
+    → Post (f , conv_total_64 zero_point size map_ top left biases f row column picked_) put
+output_is Post zero_point height width size map_width map_ top left row column f biases filter picked_ x w narrow wide bias after made put deep_map long deep x_is w_is picked_is narrow_is wide_is bias_is is post put_is =
+    subst (Post (f , conv_total_64 zero_point size map_ top left biases f row column picked_)) (sym put_is)
+        (subst (λ s. Post (f , s) made) (summed_up zero_point height width size map_width map_ top left row column f biases filter picked_ x w narrow wide bias after deep_map long deep x_is w_is picked_is narrow_is wide_is bias_is is) post)
+
+pub nth_value : (at : ℕ) (all known_ : List ℤ) (value_ made : ℤ) → all ≡ known_ → get_elem? all at ≡ some value_ → get_elem? known_ at ≡ some made → value_ ≡ made
+nth_value at all known_ value_ made all_is there here = the_same (sym there ∙ ap (λ l. get_elem? l at) all_is ∙ here)
+  where
+    the_same : {x y : ℤ} → some x ≡ some y → x ≡ y
+    the_same is = grind only (is)
+
+-- A look-up by index that a closure maps finds the item that is there.
+pub asked_for {ℓ} : {A : Type 0} (items : List A) (at : ℕ) (item : A) (got : Option (RefValue A)) (Mapped : RefValue A → Type ℓ) (Default : Type ℓ) (Goal : Type 0)
+    → Gets (at < length items) (λ v. HasAt items at v.now) got → At items at item → ((v : RefValue A) → v.now ≡ item → Mapped v → Goal) → elim got [ some v ↦ Mapped v | none ↦ Default ] → Goal
+asked_for items at item (some v) Mapped Default Goal (_ , there) here use_ mapped = use_ v (same_item (sym there ∙ here)) mapped
+asked_for items at item none Mapped Default Goal gone here use_ mapped = absurd (gone (found items at item here).0)

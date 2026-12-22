@@ -842,6 +842,24 @@ The layer's code is the same as in tinymind-rs, but that its size check is [a pl
 
 Six breaks were refused: a zero point that is added, a tap's row and column swapped, the strides taken for each other, every channel reading the first channel's input, the padding at the bottom taken for the one at the top, and the first channel's bias for all.
 
+## Convolution for int16
+
+`QConv2D::forward` and `QConv2DPerChannel::forward` in `int16x8.rs` are proved for every size, stride and padding that their size check accepts, and any number of channels and filters. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's weights, as [for int8](#convolution). The sum wraps at 64 bits, and [the int16 rescaling](#the-int16-rescaling) follows.
+
+The code has several ways to get there:
+
+- **At most 255 products in a window.** It copies the window into an array, with the zero point in the padding, and takes one 32-bit dot product per filter. The proof shows that the array holds the padded window, and that the 32-bit sum is exact.
+- **The same with a zero point of 0, and two filters or more.** It copies two neighboring windows, and runs two filters over both at a time. The proof shows that each of the four sums gets to the right output with the right bias and requantizer, that an odd last filter gets both of its outputs, and that an odd last pixel is done too.
+- **More products.** It goes tap by tap, skips the padding, and adds each tap's dot product to the 64-bit sum.
+
+All of them give what the one specification says.
+
+tinymind-rs turns the two-by-two path off for processors without 32-bit atomic instructions, such as ARMv6-M. [The copy here]({{ site.baseurl }}/what-rattle-needed#hand-patches) has it on, as it is on x86-64. With it off, the other paths do all the pixels.
+
+No loop or calculation of the layer was changed. Besides the contracts, the patch states the result type of a closure and gives the macro that writes the two layers one more argument, which names the part of the contract that differs. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks), as in the other layers.
+
+Twelve breaks were refused: strides swapped in the copied window and in the layer, a second pixel copied from the first's place, two of the four sums swapped, a second filter with the first's bias or the first's requantizer, an odd filter that gives the second pixel the first's sum, single pixels that start one late or leave out the zero point, paddings swapped in the tap-by-tap path, one window used twice in the two-by-two dot product, and the first filter's requantizer for all filters. Five more were refused only because a fact that the proof names had gone, so they don't count here.
+
 ## Weights from a palette
 
 A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.
