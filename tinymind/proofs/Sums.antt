@@ -1,0 +1,71 @@
+-- Two inputs that are combined element by element, for int8/add.rs.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use MutValue
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i8
+from Rattle.tinymind.specs use paired
+from native.List use drop, get_elem?, get_or, length, length-drop, take, take-append-drop
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from native.Nat use mul-le-mul
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Copies use point
+from Rattle.tinymind.specs use Every, add_input
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- If the lengths agree, the outputs are right.
+abbrev pub Made : {A B C : Type 0} (f : A → B → C) (left : MutValue (List C)) (xs : List A) (ys : List B) → Type 0
+Made f left xs ys = length left.old ≡ length xs → length ys ≡ length xs → left.new ≡ paired f xs ys
+
+pub made_one : {A B C : Type 0} (f : A → B → C) (left after : MutValue (List C)) (xs xs_after : List A) (ys ys_after : List B)
+    (old new : C) (x : A) (y : B) → xs ≡ x ∷ xs_after → ys ≡ y ∷ ys_after → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new
+    → new ≡ f x y → Made f after xs_after ys_after → Made f left xs ys
+made_one f left after xs xs_after ys ys_after old new x y xs_is ys_is old_is new_is is rest long_out long_y =
+    let made : after.new ≡ paired f xs_after ys_after =
+            rest (grind only (xs_is, old_is, long_out)) (grind only (xs_is, ys_is, long_y)) in
+    new_is ∙ ap (◌∷ after.new) is ∙ ap (f x y ∷◌) made ∙ sym (ap (λ it. paired f it ys) xs_is ∙ ap (paired f (x ∷ xs_after)) ys_is)
+
+pub nothing : {A : Type 0} (items : List A) → length items ≡ 0 → items ≡ []
+nothing [] _ = refl
+nothing (it ∷ items) long = absurd (grind only (long))
+
+-- When one of the three has ended, all have.
+pub made_all : {A B C : Type 0} (f : A → B → C) (left : MutValue (List C)) (xs : List A) (ys : List B)
+    → length left.new ≡ length left.old → (length left.old ≡ 0) ⊎ ((length xs ≡ 0) ⊎ (length ys ≡ 0)) → Made f left xs ys
+made_all f left [] ys kept ended long_out long_y = nothing left.new (kept ∙ long_out)
+made_all f left (x ∷ xs) ys kept ended long_out long_y = absurd (grind only (ended, long_out, long_y))
+
+-- A number is the one that its byte stands for.
+pub back_again : (x : ℤ) → negsuc 127 ≤ℤ x → x ≤ℤ pos 127 → wrap i8 (pos (modulo x 256 % 256)) ≡ x
+back_again x low high = grind integers
+
+-- An entry of a table is the value for the number that its index stands for.
+pub looked_up : (table : List ℤ) (zero_point left_shift multiplier shift x : ℤ)
+    → Every (λ index made. made ≡ add_input zero_point left_shift multiplier shift (wrap i8 (pos (index % 256)))) 0 table
+    → length table ≡ 256 → negsuc 127 ≤ℤ x → x ≤ℤ pos 127
+    → get_or table (modulo x 256) (pos 0) ≡ add_input zero_point left_shift multiplier shift x
+looked_up table zero_point left_shift multiplier shift x all long low high =
+    let inside : modulo x 256 < length table = grind only (integers, long) in
+    let none_more : 0 + modulo x 256 ≡ modulo x 256 = omega in
+    let is : get_or table (modulo x 256) (pos 0) ≡ add_input zero_point left_shift multiplier shift (wrap i8 (pos (modulo x 256 % 256))) =
+            point (λ index made. made ≡ add_input zero_point left_shift multiplier shift (wrap i8 (pos (index % 256)))) 0 table (modulo x 256) (pos 0) all inside
+                ∙ ap (λ it. add_input zero_point left_shift multiplier shift (wrap i8 (pos (it % 256)))) none_more in
+    is ∙ ap (add_input zero_point left_shift multiplier shift) (back_again x low high)
+
+pub rows_joined : {A : Type 0} (size count : ℕ) (items : List A) → length items ≡ count * size → flattened (rows size count items) ≡ items
+rows_joined size zero items long = sym (nothing items (omega long))
+rows_joined size (suc count) items long =
+    let rest : length (drop size items) ≡ count * size = length-drop size items ∙ omega long in
+    ap (take size items ++◌) (rows_joined size count (drop size items) rest) ∙ take-append-drop size items
+
+-- Every number of a list fits an `i8`.
+abbrev pub Ranged : (items : List ℤ) → Type 0
+Ranged items = (index : ℕ) → index < length items → (negsuc 127 ≤ℤ get_or items index (pos 0)) × (get_or items index (pos 0) ≤ℤ pos 127)
+
+pub ranged_rest : (items rest : List ℤ) (item : ℤ) → items ≡ item ∷ rest → Ranged items → Ranged rest
+ranged_rest items rest item is all index inside =
+    subst (λ it. Ranged it) is all (suc index) (grind only (inside))
+

@@ -1,0 +1,110 @@
+--- a/int8/add.rt
++++ b/int8/add.rt
+@@ -3,6 +3,11 @@
+ //! `cpp/qadd.hpp`.
+ //! Re-exported from [`int8`](super).
+ 
++ghost { from native.List use get_or, length };
++ghost { from std.List use List };
++ghost { from RattleIntegers.Integer use modulo, ℤ };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
+ use super::{FastRequantizer, Requantizer, multiply_by_quantized_multiplier, saturating_shl};
+ 
+ // The sum of the two rescaled inputs wraps where the C++ sum would overflow
+@@ -98,7 +103,18 @@
+     /// 256 int8 values (2 KB of stack), so an element costs two table reads, an
+     /// add and the requantizer: about a ninth of the cycles on a Cortex-M4.
+     /// The table holds the same values the element-wise form computes.
+-    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
++        ensures {
++            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat out.new ≡ specs.paired
++                    (λ x y. specs.requantized self.now.output_requantizer.multiplier self.now.output_requantizer.shift
++                        self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax
++                        (wrapped 32
++                            (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift x
++                                +ℤ specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift y)))
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
++        }
++    {
+         let (a, b, out) = (a.as_flat(), b.as_flat(), out.as_flat_mut());
+         if out.len() < TABLE_MIN_ELEMENTS {
+             for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+@@ -115,7 +131,13 @@
+             *ta = self.scaled_a(x);
+             *tb = self.scaled_b(x);
+         }
+-        let sums = a.iter().zip(b).map(|(&x, &y)| {
++        let sums = a.iter().zip(b).map(|pair| -> i32
++            ensures {
++                result ≡ wrapped 32 (get_or table_a.now (modulo pair.0.now 256) (pos 0) +ℤ get_or table_b.now (modulo pair.1.now 256) (pos 0))
++            }
++        {
++            // Upstream has `|(&x, &y)|`. Beside a contract, a parameter is a name.
++            let (&x, &y) = pair;
+             table_a[usize::from(x as u8)].wrapping_add(table_b[usize::from(y as u8)])
+         });
+         match FastRequantizer::new(&self.output_requantizer) {
+@@ -230,7 +252,9 @@
+     /// The first input less its zero point, shifted left and rescaled to the
+     /// common scale.
+     #[inline]
+-    fn scaled_a(&self, a: i8) -> i32 {
++    fn scaled_a(&self, a: i8) -> i32
++        ensures { result ≡ specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift a }
++    {
+         let a_minus_zp = i32::from(a) - i32::from(self.input_a_zero_point);
+         multiply_by_quantized_multiplier(
+             saturating_shl(a_minus_zp, self.left_shift.max(0).unsigned_abs()),
+@@ -241,7 +265,9 @@
+ 
+     /// The same for the second input.
+     #[inline]
+-    fn scaled_b(&self, b: i8) -> i32 {
++    fn scaled_b(&self, b: i8) -> i32
++        ensures { result ≡ specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift b }
++    {
+         let b_minus_zp = i32::from(b) - i32::from(self.input_b_zero_point);
+         multiply_by_quantized_multiplier(
+             saturating_shl(b_minus_zp, self.left_shift.max(0).unsigned_abs()),
+@@ -626,14 +652,20 @@
+ pub trait Tensor: sealed::Sealed {
+     /// The number of elements.
+     fn flat_len() -> usize;
++    /// The elements in memory order, for contracts.
++    ghost flat: { Self → List ℤ };
+     /// The elements in memory order.
+-    fn as_flat(&self) -> &[i8];
++    fn as_flat(&self) -> &[i8]
++        ensures { result.now ≡ flat self.now };
+     /// The elements in memory order, mutable.
+-    fn as_flat_mut(&mut self) -> &mut [i8];
++    fn as_flat_mut(&mut self) -> &mut [i8]
++        ensures before { result.old ≡ flat self.old }
++        ensures after { flat self.new ≡ result.new };
+ }
+ 
+ impl<const N: usize> sealed::Sealed for [i8; N] {}
+ impl<const N: usize> Tensor for [i8; N] {
++    ghost flat = { λ it. it };
+     fn flat_len() -> usize {
+         N
+     }
+@@ -647,6 +679,7 @@
+ 
+ impl<const W: usize, const C: usize> sealed::Sealed for [[i8; C]; W] {}
+ impl<const W: usize, const C: usize> Tensor for [[i8; C]; W] {
++    ghost flat = { λ it. flattened it };
+     fn flat_len() -> usize {
+         W * C
+     }
+@@ -660,6 +693,7 @@
+ 
+ impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i8; C]; W]; H] {}
+ impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i8; C]; W]; H] {
++    ghost flat = { λ it. flattened (flattened it) };
+     fn flat_len() -> usize {
+         H * W * C
+     }

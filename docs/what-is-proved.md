@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [the int8 addition](#the-int8-addition), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -334,6 +334,24 @@ The outputs are written through mutable slices that are cut into blocks, and the
 Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch). They do the same work in the same order.
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
+
+## The int8 addition
+
+`QAdd` adds two int8 tensors that have different scales. Each input is rescaled to a common scale, the two are added, and the sum is rescaled to the output's scale. From 256 elements up, the code first computes what every possible `i8` becomes, in two tables, and then only looks numbers up. Below that it computes each element directly.
+
+The contract doesn't mention tables. Whichever path runs, element by element, the output is
+
+```
+requantized … (wrapped 32 (add_input … x + add_input … y))
+```
+
+for tensors of one, two or three dimensions, of any size, and for every setting of the layer. `add_input` is the difference from the zero point, scaled up with saturation and then rescaled. So a layer gives the same numbers when it grows past 256 elements, and also when the output's rescaling can't take the faster form that is prepared once.
+
+The proof follows the tables from where they are filled to where they are read. Entry `i` is the value for the `i8` whose byte is `i`, and an `i8` that is turned into a byte and back is the same `i8`.
+
+`QAdd::forward` checks nothing about lengths, so the contract asks for three tensors with equally many elements. The arrays' types ensure that for a caller.
+
+Six breaks were refused: a difference instead of a sum on the direct path, a second table filled from the first input's settings, tables filled with the wrong numbers, the two inputs swapped in the lookup, a scaling left out, and the other input's shift.
 
 ## Checksums and packed weights
 
