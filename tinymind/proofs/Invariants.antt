@@ -3,6 +3,11 @@ from RattleGenerated.Prelude use Lift, ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.tinymind.crate.given use
+    int8-conv-dot16-given,
+    int8-conv-impl-BandRows-W-C-KH-KW-edge-given,
+    int8-conv-impl-BandRows-W-C-KH-KW-run_general-given,
+    int8-conv-impl-BandRows-W-C-KH-KW-run-given,
+    int8-conv-conv2d_band-given,
     int8-layernorm-impl-QLayerNorm1D-ROWS-FEATURES-row-given,
     int8-layernorm-impl-QLayerNorm1D-ROWS-FEATURES-forward-given,
     int16x8-dot32-given,
@@ -43,7 +48,12 @@ from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.specs use add_input, combined, replaced, tally, Fills, larger_or_smaller, leaky, multiplied
 from Rattle.tinymind.crate.proofs.Dense use Blocks, Suffices
 from Rattle.tinymind.crate.proofs.Dots use Running, Summing
-from Rattle.tinymind.specs use LayerNormed, layer_normed, requantized_16, spread, sum_of, total_64
+from native.List use set
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.contracts use int8-Requantizer-Value
+from Rattle.tinymind.crate.proofs.Convolution use AllWidened, SomeMade
+from Rattle.tinymind.specs use HandsOut, conv_total
+from Rattle.tinymind.specs use band_sum, band_total, taps_sum, wrapped_32, dot as dot_, LayerNormed, layer_normed, requantized_16, spread, sum_of, total_64
 from Rattle.tinymind.crate.proofs.Pooling use Filling, greater, in_row, max_rows, sum_rows
 from Rattle.tinymind.crate.proofs.Products use product
 from Rattle.tinymind.crate.proofs.Random use Signed
@@ -739,4 +749,97 @@ int8-layernorm-impl-QLayerNorm1D-ROWS-FEATURES-forward g = record {
       0 < g.FEATURES → g.FEATURES ≤ 2147483647
           → (at : ℕ) × (at + length here.right ≡ g.ROWS) × (length here.left.rest.old ≡ length here.right)
               × (Each Is at here.right here.left.rest.new → Each Is 0 first.right first.left.rest.new);
+}
+
+abbrev pub int8-conv-dot16 {𝓁} : int8-conv-dot16-given {𝓁, _}
+int8-conv-dot16 = record {
+  loop-i = λ now.
+      wrapped_32 (now.acc +ℤ dot_ (pos 0) (drop now.i now.x.now) (drop now.i now.w.now)) ≡ wrapped_32 (now.args.acc +ℤ dot_ (pos 0) now.x.now now.w.now);
+}
+
+abbrev pub int8-conv-impl-BandRows-W-C-KH-KW-edge {𝓁} : (g : _) → int8-conv-impl-BandRows-W-C-KH-KW-edge-given {𝓁, _} g
+int8-conv-impl-BandRows-W-C-KH-KW-edge g = record {
+  loop-band_row = λ now.
+      let it = now.self.now in
+      let here = now.band_row-iterator in
+      wrapped_32 (now.acc +ℤ band_sum it.window.pad_left now.left here.left.right here.left.left here.right)
+          ≡ wrapped_32 (it.bias +ℤ band_sum it.window.pad_left now.left it.valid.now it.band.now it.wide.now);
+  loop-kw = λ now.
+      let pad = now.self.now.window.pad_left in
+      let here = now.kw-iterator in
+      (here.count + length here.source ≡ g.KW)
+          × (wrapped_32 (now.acc +ℤ taps_sum pad (now.left + here.count) now.band_row.now here.source)
+              ≡ wrapped_32 (now.acc-initial +ℤ taps_sum pad now.left now.band_row.now now.wide_row.now));
+}
+
+abbrev pub int8-conv-impl-BandRows-W-C-KH-KW-run_general {𝓁} : (g : _) → int8-conv-impl-BandRows-W-C-KH-KW-run_general-given {𝓁, _} g
+int8-conv-impl-BandRows-W-C-KH-KW-run_general g = record {
+  loop-ow = λ now.
+      let it = now.self.now in
+      let rq = now.rq.now in
+      let Is = λ (ow : ℕ) (old new : List ℤ). new ≡ set old now.f (requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+              (band_total it.bias it.window.pad_left it.window.stride_w ow it.valid.now it.band.now it.wide.now)) in
+      let outs = now.ow-iterator.source.rest in
+      let first = now.ow-iterator-initial.source.rest in
+      (now.ow-iterator.count + length outs.old ≡ g.OW) × (Each Is now.ow-iterator.count outs.old outs.new → Each Is 0 first.old first.new);
+}
+
+abbrev pub int8-conv-impl-BandRows-W-C-KH-KW-run {𝓁} : (g : _) → int8-conv-impl-BandRows-W-C-KH-KW-run-given {𝓁, _} g
+int8-conv-impl-BandRows-W-C-KH-KW-run g = record {
+  loop-ow = λ now.
+      let it = now.self.now in
+      let Is = λ (ow : ℕ) (old new : List ℤ). (made : ℤ) × g.impl-Fn-Fn.post now.args.requantize
+              (band_total it.bias it.window.pad_left it.window.stride_w ow it.valid.now it.band.now it.wide.now) made × (new ≡ set old now.f made) in
+      let outs = now.ow-iterator.source.rest in
+      let first = now.ow-iterator-initial.source.rest in
+      now.f < g.F → (now.ow-iterator.count + length outs.old ≡ g.OW) × (Each Is now.ow-iterator.count outs.old outs.new → Each Is 0 first.old first.new);
+  loop-band_row = λ now.
+      let it = now.self.now in
+      let here = now.band_row-iterator in
+      Lift {0, 𝓁} (wrapped_32 (now.acc +ℤ band_sum it.window.pad_left now.left here.left.right here.left.left here.right)
+          ≡ wrapped_32 (it.bias +ℤ band_sum it.window.pad_left now.left it.valid.now it.band.now it.wide.now));
+}
+
+abbrev pub int8-conv-conv2d_band {𝓁} : (g : _) → int8-conv-conv2d_band-given {𝓁, _} g
+int8-conv-conv2d_band g =
+    let Value = λ (args : _) (item_at : ℕ → RefValue int8-Requantizer-Value) (oh ow f : ℕ).
+            let rq = (item_at f).now in
+            requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (conv_total args.zero_point g.C args.input.now args.window.pad_top args.window.pad_left args.biases f (oh * args.window.stride_h) (ow * args.window.stride_w)
+                    (get_or args.weights.now f [])) in
+    let Hands = λ (args : _) (state_at : ℕ → g.I.Value) (item_at : ℕ → RefValue int8-Requantizer-Value).
+            HandsOut g.I-Iterator.next_gives g.I-Clone.is_clone g.F args.rqs state_at item_at in
+    record {
+  loop-oh = λ now.
+      let outs = now.oh-iterator.source.rest in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (now.oh-iterator.count + length outs.old ≡ g.OH)
+          × (Every (λ oh row. Every (λ ow pixel. Every (λ f made. made ≡ Value now.args item_at oh ow f) 0 pixel) 0 row) now.oh-iterator.count outs.new
+              → Every (λ oh row. Every (λ ow pixel. Every (λ f made. made ≡ Value now.args item_at oh ow f) 0 pixel) 0 row) 0 now.oh-iterator-initial.source.rest.new);
+  loop-kh = λ now.
+      let at = now.kh-iterator.count in
+      let here = now.kh-iterator.source in
+      let first = now.kh-iterator-initial.source in
+      let All = AllWidened now.zero_point now.input.now now.window.pad_top in
+      Lift {0, 𝓁} ((at + length here.left.rest.old ≡ g.KH) × (length here.right.rest.old ≡ length here.left.rest.old)
+          × (All (now.top + at) here.left.rest.new here.right.rest.new → All now.top first.left.rest.new first.right.rest.new));
+  loop-b = λ now.
+      let here = now.b-iterator in
+      let first = now.b-iterator-initial in
+      Lift {0, 𝓁} ((length here.left.rest.old ≡ length here.right)
+          × (here.left.rest.new ≡ map (λ x. x -ℤ now.zero_point) here.right → first.left.rest.new ≡ map (λ x. x -ℤ now.zero_point) first.right));
+  loop-f = λ now.
+      let at = now.f-iterator.count in
+      let here = now.f-iterator.source in
+      (state_at : ℕ → g.I.Value) (item_at : ℕ → _) → Hands now.args state_at item_at
+          → (at + length here.left ≡ g.F) × (here.left ≡ drop at now.args.weights.now) × (here.right ≡ state_at at)
+              × SomeMade g.F at (Value now.args item_at now.oh) 0 now.out_row.old × (now.out_row.new ≡ now.out_row-initial.new);
+  loop-wide_row = λ now.
+      let here = now.wide_row-iterator in
+      let first = now.wide_row-iterator-initial in
+      Lift {0, 𝓁} ((length here.left.rest.old ≡ length here.right) × (here.left.rest.new ≡ here.right → first.left.rest.new ≡ first.right));
+  loop-w16 = λ now.
+      let here = now.w16-iterator in
+      let first = now.w16-iterator-initial in
+      Lift {0, 𝓁} ((length here.left.rest.old ≡ length here.right) × (here.left.rest.new ≡ here.right → first.left.rest.new ≡ first.right));
 }

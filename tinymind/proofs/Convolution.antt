@@ -1,0 +1,442 @@
+-- Sums over a window, for int8/conv.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use SomeIf
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Traits.Iterator use Steps, Zips, Zipping, Lifted, YieldsFirstRef
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt, between
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.specs use At, Each, Every, band_sum, band_total, HandsOut, bias_at, conv_total, padded_pixel, row_products, window_sum, dot, taps_sum, wrapped_32
+from RattleOwnership.References use RefValue
+from native.List use drop, drop_of_length-le, length-map, length-set, replicate, set, set_of_length-le, take, get_elem?, get_or, get_or-eq_default, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub from_here : {A : Type 0} (items : List A) (at : ℕ) (item : A) → get_elem? items at ≡ some item → drop at items ≡ item ∷ drop (suc at) items
+from_here [] zero item is = absurd (grind only (is))
+from_here [] (suc at) item is = absurd (grind only (is))
+from_here (x ∷ items) zero item is = grind only (is)
+from_here (x ∷ items) (suc at) item is = from_here items at item is
+
+pub dot_none_left : (zero_point : ℤ) (inputs weights : List ℤ) → length inputs ≡ 0 → dot zero_point inputs weights ≡ pos 0
+dot_none_left zero_point [] weights _ = refl
+dot_none_left zero_point (x ∷ inputs) weights long = absurd (grind only (long))
+
+pub dot_none_right : (zero_point : ℤ) (inputs weights : List ℤ) → length weights ≡ 0 → dot zero_point inputs weights ≡ pos 0
+dot_none_right zero_point [] weights _ = refl
+dot_none_right zero_point (x ∷ inputs) [] _ = refl
+dot_none_right zero_point (x ∷ inputs) (w ∷ weights) long = absurd (grind only (long))
+
+pub wrapped_on : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+wrapped_on a b = grind integers
+
+-- Two products more.
+pub two_more : (acc middle after x0 x1 w0 w1 rest : ℤ) → middle ≡ wrapped_32 (acc +ℤ x0 *ℤ w0) → after ≡ wrapped_32 (middle +ℤ x1 *ℤ w1)
+    → wrapped_32 (after +ℤ rest) ≡ wrapped_32 (acc +ℤ (w0 *ℤ (x0 -ℤ pos 0) +ℤ (w1 *ℤ (x1 -ℤ pos 0) +ℤ rest)))
+two_more acc middle after x0 x1 w0 w1 rest middle_is after_is =
+    let first : x0 *ℤ w0 ≡ w0 *ℤ (x0 -ℤ pos 0) = grind integers in
+    let second : x1 *ℤ w1 ≡ w1 *ℤ (x1 -ℤ pos 0) = grind integers in
+    ap (λ it. wrapped_32 (it +ℤ rest)) after_is ∙ wrapped_on (middle +ℤ x1 *ℤ w1) rest
+        ∙ ap wrapped_32 (moved middle (x1 *ℤ w1) rest) ∙ ap (λ it. wrapped_32 (it +ℤ (x1 *ℤ w1 +ℤ rest))) middle_is
+        ∙ wrapped_on (acc +ℤ x0 *ℤ w0) (x1 *ℤ w1 +ℤ rest) ∙ ap wrapped_32 (moved acc (x0 *ℤ w0) (x1 *ℤ w1 +ℤ rest))
+        ∙ ap (λ it. wrapped_32 (acc +ℤ (it +ℤ (x1 *ℤ w1 +ℤ rest)))) first ∙ ap (λ it. wrapped_32 (acc +ℤ (w0 *ℤ (x0 -ℤ pos 0) +ℤ (it +ℤ rest)))) second
+  where
+    moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    moved a b c = grind integers
+
+-- The last product, if any is left.
+pub one_left : (acc after sum x w : ℤ) (xs ws : List ℤ) → length xs ≡ 0 ⊎ length ws ≡ 0 → after ≡ wrapped_32 (acc +ℤ x *ℤ w)
+    → wrapped_32 (acc +ℤ dot (pos 0) (x ∷ xs) (w ∷ ws)) ≡ sum → after ≡ sum
+one_left acc after sum x w xs ws short after_is is =
+    let rest : dot (pos 0) xs ws ≡ pos 0 = elim short [ inl it ↦ dot_none_left (pos 0) xs ws it | inr it ↦ dot_none_right (pos 0) xs ws it ] in
+    let same : x *ℤ w ≡ w *ℤ (x -ℤ pos 0) +ℤ pos 0 = grind integers in
+    after_is ∙ ap (λ it. wrapped_32 (acc +ℤ it)) same ∙ ap (λ it. wrapped_32 (acc +ℤ (w *ℤ (x -ℤ pos 0) +ℤ it))) (sym rest) ∙ is
+
+pub band_none_1 : (left column : ℕ) (band wide : List (List (List ℤ))) → band_sum left column [] band wide ≡ pos 0
+band_none_1 left column band wide = refl
+
+pub band_none_2 : (left column : ℕ) (valid : List Bool) (wide : List (List (List ℤ))) → band_sum left column valid [] wide ≡ pos 0
+band_none_2 left column [] wide = refl
+band_none_2 left column (ok ∷ valid) wide = refl
+
+pub band_none_3 : (left column : ℕ) (valid : List Bool) (band : List (List (List ℤ))) → band_sum left column valid band [] ≡ pos 0
+band_none_3 left column [] band = refl
+band_none_3 left column (ok ∷ valid) [] = refl
+band_none_3 left column (ok ∷ valid) (cells ∷ band) = refl
+
+abbrev pub held : Option (RefValue (List ℤ)) → List ℤ
+held (some it) = it.now
+held none = []
+
+is_below : (a b : ℕ) → a < b → ltb a b ≡ true
+is_below a b less = grind only (less)
+
+is_within : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+is_within a b more = grind only (more)
+
+-- What a row holds at a padded column.
+pub cell_found {ℓ} : (cells : List (List ℤ)) (left column : ℕ) (index : Option ℕ) (x : Option (RefValue (List ℤ))) (Mapped : ℕ → Type ℓ) (Default : Type ℓ)
+    → SomeIf index (left ≤ column) (column - left)
+    → ((at : ℕ) → Mapped at → Gets (at < length cells) (λ y. HasAt cells at y.now) x) → (Default → x ≡ none)
+    → elim index [ some at ↦ Mapped at | none ↦ Default ]
+    → cond (ltb column left) [] (get_or cells (column - left) []) ≡ held x
+cell_found cells left column (some at) (some it) Mapped Default there gets _ made =
+    let inside : (left ≤ column) × (at ≡ column - left) = grind only (there) in
+    let at_ : At cells (column - left) it.now = grind only (inside.1, gets at made) in
+    ap (λ it. cond it [] (get_or cells (column - left) [])) (is_within column left inside.0) ∙ (found cells (column - left) it.now at_).1 []
+cell_found cells left column (some at) none Mapped Default there gets _ made =
+    let inside : (left ≤ column) × (at ≡ column - left) = grind only (there) in
+    let past : length cells ≤ column - left = grind only (inside.1, gets at made) in
+    ap (λ it. cond it [] (get_or cells (column - left) [])) (is_within column left inside.0) ∙ get_or-eq_default cells [] past
+cell_found cells left column none x Mapped Default there _ gone made =
+    let outside : column < left = grind only (there) in
+    ap (λ it. cond it [] (get_or cells (column - left) [])) (is_below column left outside) ∙ ap held (sym (gone made))
+
+-- One more pixel of a row's window.
+pub one_tap : (left column count next : ℕ) (cells taps rest : List (List ℤ)) (x tap : List ℤ) (acc after : ℤ)
+    → taps ≡ tap ∷ rest → next ≡ count + 1 → cond (ltb (column + count) left) [] (get_or cells ((column + count) - left) []) ≡ x
+    → after ≡ wrapped_32 (acc +ℤ dot (pos 0) x tap)
+    → wrapped_32 (after +ℤ taps_sum left (column + next) cells rest) ≡ wrapped_32 (acc +ℤ taps_sum left (column + count) cells taps)
+one_tap left column count next cells taps rest x tap acc after taps_is next_is x_is after_is =
+    let step : taps_sum left (column + count) cells taps ≡ dot (pos 0) x tap +ℤ taps_sum left (suc (column + count)) cells rest =
+            ap (taps_sum left (column + count) cells) taps_is ∙ ap (λ it. dot (pos 0) it tap +ℤ taps_sum left (suc (column + count)) cells rest) x_is in
+    let same : taps_sum left (column + next) cells rest ≡ taps_sum left (suc (column + count)) cells rest = ap (λ it. taps_sum left it cells rest) (omega next_is) in
+    grind (integers, step, same, after_is)
+
+-- One more row of the window.
+pub one_row : (left column : ℕ) (valid valid_left : List Bool) (band band_left wide wide_left : List (List (List ℤ))) (ok : Bool)
+    (cells taps : List (List ℤ)) (acc after : ℤ) → valid ≡ ok ∷ valid_left → band ≡ cells ∷ band_left → wide ≡ taps ∷ wide_left
+    → after ≡ wrapped_32 (acc +ℤ cond ok (taps_sum left column cells taps) (pos 0))
+    → wrapped_32 (after +ℤ band_sum left column valid_left band_left wide_left) ≡ wrapped_32 (acc +ℤ band_sum left column valid band wide)
+one_row left column valid valid_left band band_left wide wide_left ok cells taps acc after valid_is band_is wide_is after_is =
+    let step : band_sum left column valid band wide ≡ cond ok (taps_sum left column cells taps) (pos 0) +ℤ band_sum left column valid_left band_left wide_left =
+            ap (λ it. band_sum left column it band wide) valid_is ∙ ap (λ it. band_sum left column (ok ∷ valid_left) it wide) band_is
+                ∙ ap (band_sum left column (ok ∷ valid_left) (cells ∷ band_left)) wide_is in
+    grind (integers, step, after_is)
+
+pub dot_joined : (xs xs' ws ws' : List ℤ) → length xs ≡ length ws → dot (pos 0) (xs ++ xs') (ws ++ ws') ≡ dot (pos 0) xs ws +ℤ dot (pos 0) xs' ws'
+dot_joined [] xs' [] ws' _ = grind integers
+dot_joined [] xs' (w ∷ ws) ws' long = absurd (grind only (long))
+dot_joined (x ∷ xs) xs' [] ws' long = absurd (grind only (long))
+dot_joined (x ∷ xs) xs' (w ∷ ws) ws' long =
+    let rest = dot_joined xs xs' ws ws' (grind only (long)) in grind (integers, rest)
+
+one_between : {A : Type 0} (items : List A) (start count : ℕ) (item : A) → get_elem? items start ≡ some item
+    → between items start (start + suc count) ≡ item ∷ between items (suc start) (suc start + count)
+one_between [] start count item is = absurd (grind only (is))
+one_between (x ∷ items) zero count item is = grind only (is)
+one_between (x ∷ items) (suc start) count item is = grind (one_between items start count item is)
+
+-- A window that lies within a row reads one run of its cells.
+pub taps_flat : (channels left start : ℕ) (cells taps : List (List ℤ))
+    → ((i : ℕ) (item : List ℤ) → get_elem? cells i ≡ some item → length item ≡ channels)
+    → ((i : ℕ) (item : List ℤ) → get_elem? taps i ≡ some item → length item ≡ channels)
+    → start + length taps ≤ length cells
+    → dot (pos 0) (flattened (between cells start (start + length taps))) (flattened taps) ≡ taps_sum left (left + start) cells taps
+taps_flat channels left start cells [] cells_long taps_long room = dot_none_right (pos 0) _ [] refl
+taps_flat channels left start cells (tap ∷ taps) cells_long taps_long room =
+    let inside : start < length cells = omega room in
+    let (cell , at) = is_there cells start inside in
+    let rest = taps_flat channels left (suc start) cells taps cells_long (λ i. taps_long (suc i)) (omega room) in
+    ap (λ it. dot (pos 0) (flattened it) (tap ++ flattened taps)) (one_between cells start (length taps) cell at)
+        ∙ dot_joined cell _ tap (flattened taps) (cells_long start cell at ∙ sym (taps_long 0 tap refl))
+        ∙ ap (λ it. dot (pos 0) it tap +ℤ dot (pos 0) (flattened (between cells (suc start) (suc start + length taps))) (flattened taps))
+            (sym (ap (λ it. cond it [] (get_or cells ((left + start) - left) [])) (is_within (left + start) left omega)
+                ∙ ap (λ it. get_or cells it []) (omega) ∙ (found cells start cell at).1 []))
+        ∙ ap (λ it. dot (pos 0) (cond (ltb (left + start) left) [] (get_or cells ((left + start) - left) [])) tap +ℤ it)
+            (rest ∙ ap (λ it. taps_sum left it cells taps) omega)
+  where
+    is_there : {A : Type 0} (items : List A) (i : ℕ) → i < length items → (item : A) × (get_elem? items i ≡ some item)
+    is_there [] i less = absurd (omega less)
+    is_there (x ∷ items) zero less = (x , refl)
+    is_there (x ∷ items) (suc i) less = is_there items i (omega less)
+
+-- Where a window that lies within its rows starts.
+pub inside_row {ℓ} : (left column width whole start : ℕ) (index : Option ℕ) (Mapped : ℕ → Type ℓ) (Default : Type ℓ)
+    → SomeIf index (left ≤ column) (column - left) → ((at : ℕ) → Mapped at → (start ≡ at) × (at + width ≤ whole)) → (Default → ⊥)
+    → elim index [ some at ↦ Mapped at | none ↦ Default ] → (column ≡ left + start) × (start + width ≤ whole)
+inside_row left column width whole start (some at) Mapped Default there within _ made =
+    let is : (left ≤ column) × (at ≡ column - left) = grind only (there) in
+    let (start_is , room) = within at made in
+    (omega (is.0, is.1, start_is) , subst (λ it. it + width ≤ whole) (sym start_is) room)
+inside_row left column width whole start none Mapped Default there _ gone made = absurd (gone made)
+
+-- What is written through a borrowed item is that item, set.
+pub set_there : (pixel : MutValue (List ℤ)) (index : ℕ) (value : ℤ) (out : MutValue ℤ)
+    → GetsOr (index < length pixel.old) (LendsAt pixel index) (pixel.new ≡ pixel.old) (some out) → out.new ≡ value → pixel.new ≡ set pixel.old index value
+set_there pixel index value out gets out_is = gets.1.1 ∙ ap (set pixel.old index) out_is
+
+pub not_there : (pixel : MutValue (List ℤ)) (index : ℕ) (value : ℤ)
+    → GetsOr (index < length pixel.old) (LendsAt pixel index) (pixel.new ≡ pixel.old) none → pixel.new ≡ set pixel.old index value
+not_there pixel index value gets = gets.1 ∙ sym (set_of_length-le pixel.old index value (grind only (gets.0)))
+
+-- What `conv2d_band` keeps of one input row: its inputs less the zero point, or a note that it lies in the padding.
+abbrev pub Widened : (zero_point : ℤ) (rows : List (List (List ℤ))) (top row : ℕ) (cells : List (List ℤ)) (ok : Bool) → Type 0
+Widened zero_point rows top row cells ok =
+    ((ok ≡ true) × (top ≤ row) × ((from : List (List ℤ)) × At rows (row - top) from × (cells ≡ map (map (λ x. x -ℤ zero_point)) from)))
+        ⊎ ((ok ≡ false) × ((row < top) ⊎ (length rows ≤ row - top)))
+
+abbrev pub AllWidened : (zero_point : ℤ) (rows : List (List (List ℤ))) (top row : ℕ) (band : List (List (List ℤ))) (valid : List Bool) → Type 0
+AllWidened zero_point rows top row [] valid = ⊤
+AllWidened zero_point rows top row (cells ∷ band) [] = ⊥
+AllWidened zero_point rows top row (cells ∷ band) (ok ∷ valid) =
+    Widened zero_point rows top row cells ok × AllWidened zero_point rows top (suc row) band valid
+
+-- An output row once `count` filters have run.
+abbrev pub SomeMade : (filters count : ℕ) (value : ℕ → ℕ → ℤ) (first : ℕ) (pixels : List (List ℤ)) → Type 0
+SomeMade filters count value first pixels =
+    Every (λ ow pixel. (length pixel ≡ filters) × ((f : ℕ) → f < count → At pixel f (value ow f))) first pixels
+
+-- ---- The whole layer
+
+pub taken : {A : Type 0} (xs ys : List A) (size : ℕ) → length xs ≡ size → (take size (xs ++ ys) ≡ xs) × (drop size (xs ++ ys) ≡ ys)
+taken [] ys size long = subst (λ n. (take n ys ≡ []) × (drop n ys ≡ ys)) long (refl , refl)
+taken (x ∷ xs) ys zero long = absurd (grind only (long))
+taken (x ∷ xs) ys (suc size) long =
+    let rest = taken xs ys size (grind only (long)) in (ap (λ it. x ∷ it) rest.0 , rest.1)
+
+pub rows_made : {A B : Type 0} (f : A → B) (size : ℕ) (from : List (List A))
+    → ((i : ℕ) (item : List A) → get_elem? from i ≡ some item → length item ≡ size) → rows size (length from) (map f (flattened from)) ≡ map (map f) from
+rows_made f size [] long = refl
+rows_made f size (row ∷ from) long =
+    let here = taken (map f row) (map f (flattened from)) size (length-map row f ∙ long 0 row refl) in
+    let split_ : map f (row ++ flattened from) ≡ map f row ++ map f (flattened from) = map_joined row (flattened from) in
+    ap (λ it. take size it ∷ rows size (length from) (drop size it)) split_
+        ∙ ap (λ it. it ∷ rows size (length from) (drop size (map f row ++ map f (flattened from)))) here.0
+        ∙ ap (λ it. map f row ∷ rows size (length from) it) here.1
+        ∙ ap (λ it. map f row ∷ it) (rows_made f size from (λ i. long (suc i)))
+  where
+    map_joined : (xs ys : List _) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+    map_joined [] ys = refl
+    map_joined (x ∷ xs) ys = ap (λ it. f x ∷ it) (map_joined xs ys)
+
+pub rows_same : {A : Type 0} (size : ℕ) (from : List (List A)) → ((i : ℕ) (item : List A) → get_elem? from i ≡ some item → length item ≡ size)
+    → rows size (length from) (flattened from) ≡ from
+rows_same size [] long = refl
+rows_same size (row ∷ from) long =
+    let here = taken row (flattened from) size (long 0 row refl) in
+    ap (λ it. it ∷ rows size (length from) (drop size (row ++ flattened from))) here.0
+        ∙ ap (λ it. row ∷ rows size (length from) it) here.1 ∙ ap (λ it. row ∷ it) (rows_same size from (λ i. long (suc i)))
+
+-- Padding that holds the zero point adds nothing.
+pub blank_nothing : (zero_point : ℤ) (channels : ℕ) (tap : List ℤ) → dot zero_point (replicate channels zero_point) tap ≡ pos 0
+unfolding replicate
+blank_nothing zero_point zero tap = refl
+blank_nothing zero_point (suc channels) [] = refl
+blank_nothing zero_point (suc channels) (w ∷ tap) =
+    let rest = blank_nothing zero_point channels tap in
+    let same : zero_point -ℤ zero_point ≡ pos 0 = grind integers in
+    ap (λ it. w *ℤ it +ℤ dot zero_point (replicate channels zero_point) tap) same ∙ ap (λ it. w *ℤ pos 0 +ℤ it) rest ∙ grind integers
+
+shifted : (zero_point : ℤ) (xs ws : List ℤ) → dot (pos 0) (map (λ x. x -ℤ zero_point) xs) ws ≡ dot zero_point xs ws
+shifted zero_point [] ws = refl
+shifted zero_point (x ∷ xs) [] = refl
+shifted zero_point (x ∷ xs) (w ∷ ws) =
+    let same : (x -ℤ zero_point) -ℤ pos 0 ≡ x -ℤ zero_point = grind integers in
+    ap (λ it. w *ℤ it +ℤ dot (pos 0) (map (λ x. x -ℤ zero_point) xs) ws) same ∙ ap (λ it. w *ℤ (x -ℤ zero_point) +ℤ it) (shifted zero_point xs ws)
+
+one_cell : (zero_point : ℤ) (channels : ℕ) (cells : List (List ℤ)) (at : ℕ) (tap : List ℤ)
+    → dot (pos 0) (get_or (map (map (λ x. x -ℤ zero_point)) cells) at []) tap ≡ dot zero_point (get_or cells at (replicate channels zero_point)) tap
+one_cell zero_point channels [] at tap = sym (blank_nothing zero_point channels tap)
+one_cell zero_point channels (cell ∷ cells) zero tap = shifted zero_point cell tap
+one_cell zero_point channels (cell ∷ cells) (suc at) tap = one_cell zero_point channels cells at tap
+
+-- A row of the input: what was kept of it gives the same sum.
+row_there : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (from taps : List (List ℤ))
+    → top ≤ row → At map_ (row - top) from
+    → taps_sum left column (map (map (λ x. x -ℤ zero_point)) from) taps ≡ row_products zero_point channels map_ top left row column taps
+row_there zero_point channels map_ top left row column from [] below at = refl
+row_there zero_point channels map_ top left row column from (tap ∷ taps) below at =
+    let blank = replicate channels zero_point in
+    let pixel : padded_pixel blank map_ top left row column ≡ cond (ltb column left) blank (get_or from (column - left) blank) =
+            ap (λ it. cond it blank (cond (ltb column left) blank (get_or (get_or map_ (row - top) []) (column - left) blank))) (is_within row top below)
+                ∙ ap (λ it. cond (ltb column left) blank (get_or it (column - left) blank)) ((found map_ (row - top) from at).1 []) in
+    let one : dot (pos 0) (cond (ltb column left) [] (get_or (map (map (λ x. x -ℤ zero_point)) from) (column - left) [])) tap
+            ≡ dot zero_point (cond (ltb column left) blank (get_or from (column - left) blank)) tap =
+            by_side (ltb column left) in
+    ap (λ it. it +ℤ taps_sum left (suc column) (map (map (λ x. x -ℤ zero_point)) from) taps) (one ∙ ap (λ it. dot zero_point it tap) (sym pixel))
+        ∙ ap (λ it. dot zero_point (padded_pixel blank map_ top left row column) tap +ℤ it) (row_there zero_point channels map_ top left row (suc column) from taps below at)
+  where
+    by_side : (side : Bool) → dot (pos 0) (cond side [] (get_or (map (map (λ x. x -ℤ zero_point)) from) (column - left) [])) tap
+        ≡ dot zero_point (cond side (replicate channels zero_point) (get_or from (column - left) (replicate channels zero_point))) tap
+    by_side true = sym (blank_nothing zero_point channels tap)
+    by_side false = one_cell zero_point channels from (column - left) tap
+
+-- A row in the padding.
+row_gone : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (taps : List (List ℤ))
+    → (row < top) ⊎ (length map_ ≤ row - top) → row_products zero_point channels map_ top left row column taps ≡ pos 0
+row_gone zero_point channels map_ top left row column [] out = refl
+row_gone zero_point channels map_ top left row column (tap ∷ taps) out =
+    let blank = replicate channels zero_point in
+    let pixel : padded_pixel blank map_ top left row column ≡ blank = by_out out in
+    ap (λ it. dot zero_point it tap +ℤ row_products zero_point channels map_ top left row (suc column) taps) pixel
+        ∙ ap (λ it. it +ℤ row_products zero_point channels map_ top left row (suc column) taps) (blank_nothing zero_point channels tap)
+        ∙ ap (λ it. pos 0 +ℤ it) (row_gone zero_point channels map_ top left row (suc column) taps out)
+  where
+    same : (side : Bool) (blank : List ℤ) → cond side blank blank ≡ blank
+    same true blank = refl
+    same false blank = refl
+    by_out : (row < top) ⊎ (length map_ ≤ row - top) → padded_pixel (replicate channels zero_point) map_ top left row column ≡ replicate channels zero_point
+    by_out (inl above) = ap (λ it. cond it (replicate channels zero_point) (cond (ltb column left) (replicate channels zero_point)
+            (get_or (get_or map_ (row - top) []) (column - left) (replicate channels zero_point)))) (is_below row top above)
+    by_out (inr past) =
+        ap (λ it. cond (ltb row top) (replicate channels zero_point) (cond (ltb column left) (replicate channels zero_point) (get_or it (column - left) (replicate channels zero_point))))
+            (get_or-eq_default map_ [] past)
+        ∙ ap (cond (ltb row top) (replicate channels zero_point)) (same (ltb column left) (replicate channels zero_point)) ∙ same (ltb row top) (replicate channels zero_point)
+
+-- The sum over the rows that were kept is the window's.
+pub band_is_window : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (valid : List Bool)
+    (band filter : List (List (List ℤ))) → length band ≡ length filter → AllWidened zero_point map_ top row band valid
+    → band_sum left column valid band filter ≡ window_sum zero_point channels map_ top left row column filter
+band_is_window zero_point channels map_ top left row column valid [] [] long all = band_none_2 left column valid []
+band_is_window zero_point channels map_ top left row column valid [] (taps ∷ filter) long all = absurd (grind only (long))
+band_is_window zero_point channels map_ top left row column valid (cells ∷ band) [] long all = absurd (grind only (long))
+band_is_window zero_point channels map_ top left row column [] (cells ∷ band) (taps ∷ filter) long all = absurd all
+band_is_window zero_point channels map_ top left row column (ok ∷ valid) (cells ∷ band) (taps ∷ filter) long (here , all) =
+    ap (λ it. it +ℤ band_sum left column valid band filter) (by_kind here)
+        ∙ ap (λ it. row_products zero_point channels map_ top left row column taps +ℤ it)
+            (band_is_window zero_point channels map_ top left (suc row) column valid band filter (grind only (long)) all)
+  where
+    by_kind : Widened zero_point map_ top row cells ok → cond ok (taps_sum left column cells taps) (pos 0) ≡ row_products zero_point channels map_ top left row column taps
+    by_kind (inl (on , below , (from , at , is))) =
+        ap (λ it. cond it (taps_sum left column cells taps) (pos 0)) on ∙ ap (λ it. taps_sum left column it taps) is
+            ∙ row_there zero_point channels map_ top left row column from taps below at
+    by_kind (inr (off , out)) =
+        ap (λ it. cond it (taps_sum left column cells taps) (pos 0)) off ∙ sym (row_gone zero_point channels map_ top left row column taps out)
+
+-- Before any filter has run.
+pub none_made : (filters : ℕ) (value_ : ℕ → ℕ → ℤ) (first : ℕ) (pixels : List (List ℤ))
+    → ((i : ℕ) (item : List ℤ) → get_elem? pixels i ≡ some item → length item ≡ filters) → SomeMade filters 0 value_ first pixels
+none_made filters value_ first [] long = record { lower = tt }
+none_made filters value_ first (pixel ∷ pixels) long = ((long 0 pixel refl , λ f less. absurd (omega less)) , none_made filters value_ (suc first) pixels (λ i. long (suc i)))
+
+-- One more filter.
+pub filter_made : (filters count next : ℕ) (value_ : ℕ → ℕ → ℤ) (first : ℕ) (old new : List (List ℤ)) → count < filters → next ≡ count + 1
+    → SomeMade filters count value_ first old → Each (λ ow before after. after ≡ set before count (value_ ow count)) first old new → SomeMade filters next value_ first new
+filter_made filters count next value_ first [] [] less next_is made each = record { lower = tt }
+filter_made filters count next value_ first [] (pixel ∷ new) less next_is made each = absurd each.lower
+filter_made filters count next value_ first (pixel ∷ old) [] less next_is made each = absurd each.lower
+filter_made filters count next value_ first (before ∷ old) (after ∷ new) less next_is ((long , at) , made) (is , each) =
+    ((ap length is ∙ length-set before count (value_ first count) ∙ long
+        , λ f below. subst (λ it. At it f (value_ first f)) (sym is) (by_place f (omega (below, next_is))))
+        , filter_made filters count next value_ (suc first) old new less next_is made each)
+  where
+    which : (f count : ℕ) → f ≤ count → (f ≡ count) ⊎ (f < count)
+    which f count within = omega within
+    set_here : (items : List ℤ) (i : ℕ) (x : ℤ) → i < length items → At (set items i x) i x
+    set_here [] i x inside = absurd (omega inside)
+    set_here (y ∷ items) zero x inside = refl
+    set_here (y ∷ items) (suc i) x inside = set_here items i x (omega inside)
+    set_other : (items : List ℤ) (i j : ℕ) (x y : ℤ) → At items j y → j < i → At (set items i x) j y
+    set_other [] i j x y at less = absurd (grind only (at))
+    set_other (z ∷ items) zero j x y at less = absurd (omega less)
+    set_other (z ∷ items) (suc i) zero x y at less = at
+    set_other (z ∷ items) (suc i) (suc j) x y at less = set_other items i j x y at (omega less)
+    by_place : (f : ℕ) → f ≤ count → At (set before count (value_ first count)) f (value_ first f)
+    by_place f within = elim (which f count within) [
+            inl same ↦ subst (λ it. At (set before count (value_ first count)) it (value_ first it)) (sym same) (set_here before count (value_ first count) (subst (λ n. count < n) (sym long) less))
+          | inr below ↦ set_other before count f (value_ first count) (value_ first f) (at f below) below ]
+
+-- Once every filter has run, every output is made.
+pub all_made : (filters : ℕ) (value_ : ℕ → ℕ → ℤ) (first : ℕ) (pixels : List (List ℤ)) → SomeMade filters filters value_ first pixels
+    → Every (λ ow pixel. Every (λ f made. made ≡ value_ ow f) 0 pixel) first pixels
+all_made filters value_ first [] made = record { lower = tt }
+all_made filters value_ first (pixel ∷ pixels) ((long , at) , made) =
+    (each (value_ first) 0 pixel (λ f inside. subst (λ it. At pixel f (value_ first it)) omega (at f (subst (λ n. f < n) long inside))) , all_made filters value_ (suc first) pixels made)
+  where
+    each : (value_ : ℕ → ℤ) (from : ℕ) (items : List ℤ) → ((f : ℕ) → f < length items → At items f (value_ (from + f))) → Every (λ f made. made ≡ value_ f) from items
+    each value_ from [] at = record { lower = tt }
+    each value_ from (x ∷ items) at =
+        (grind (at 0 omega) , each value_ (suc from) items (λ f inside. subst (λ it. At items f (value_ it)) omega (at (suc f) (omega inside))))
+
+abbrev pub FoundRow : (rows_ : List (List (List ℤ))) (top row : ℕ) → Option (RefValue (List (List ℤ))) → Type 0
+FoundRow rows_ top row (some it) = (top ≤ row) × At rows_ (row - top) it.now
+FoundRow rows_ top row none = (row < top) ⊎ (length rows_ ≤ row - top)
+
+-- What an index into the padded rows finds.
+pub row_found {ℓ} : (rows_ : List (List (List ℤ))) (top row : ℕ) (index : Option ℕ) (x : Option (RefValue (List (List ℤ)))) (Mapped : ℕ → Type ℓ) (Default : Type ℓ)
+    → SomeIf index (top ≤ row) (row - top)
+    → ((at : ℕ) → Mapped at → Gets (at < length rows_) (λ y. HasAt rows_ at y.now) x) → (Default → x ≡ none)
+    → elim index [ some at ↦ Mapped at | none ↦ Default ]
+    → FoundRow rows_ top row x
+row_found rows_ top row (some at) (some it) Mapped Default there gets _ made =
+    let inside : (top ≤ row) × (at ≡ row - top) = grind only (there) in (inside.0 , grind only (inside.1, gets at made))
+row_found rows_ top row (some at) none Mapped Default there gets _ made =
+    let inside : (top ≤ row) × (at ≡ row - top) = grind only (there) in inr (grind only (inside.1, gets at made))
+row_found rows_ top row none (some it) Mapped Default there _ gone made = absurd (grind only (gone made))
+row_found rows_ top row none none Mapped Default there _ gone made = inl (grind only (there))
+
+pub all_widened : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top row next : ℕ) (cells : List (List ℤ)) (ok : Bool)
+    (band band_left : List (List (List ℤ))) (valid valid_left : List Bool) → band ≡ cells ∷ band_left → valid ≡ ok ∷ valid_left → next ≡ suc row
+    → Widened zero_point map_ top row cells ok → AllWidened zero_point map_ top next band_left valid_left → AllWidened zero_point map_ top row band valid
+all_widened zero_point map_ top row next cells ok band band_left valid valid_left band_is valid_is next_is is are =
+    subst (λ it. AllWidened zero_point map_ top row it valid) (sym band_is) (subst (λ it. AllWidened zero_point map_ top row (cells ∷ band_left) it) (sym valid_is)
+        (is , subst (λ it. AllWidened zero_point map_ top it band_left valid_left) next_is are))
+
+-- Another loop copies rows: `copied` rows and the ones they are from.
+pub row_copied : (size : ℕ) (from made : List (List ℤ)) (tall : ℕ) (flat : List ℤ) → tall ≡ length from
+    → ((i : ℕ) (item : List ℤ) → get_elem? from i ≡ some item → length item ≡ size) → flat ≡ flattened from → made ≡ rows size tall flat → made ≡ from
+row_copied size from made tall flat tall_is long flat_is made_is =
+    made_is ∙ ap (λ n. rows size n flat) tall_is ∙ ap (rows size (length from)) flat_is ∙ rows_same size from long
+
+pub total_is : (bias : ℤ) (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left column_stride row column : ℕ) (biases : Option (RefValue (List ℤ))) (f : ℕ)
+    (valid : List Bool) (band wide filter : List (List (List ℤ))) → bias ≡ bias_at biases f → wide ≡ filter → length band ≡ length filter
+    → AllWidened zero_point map_ top row band valid
+    → band_total bias left column_stride column valid band wide ≡ conv_total zero_point channels map_ top left biases f row (column * column_stride) filter
+total_is bias zero_point channels map_ top left column_stride row column biases f valid band wide filter bias_is wide_is long all =
+    ap (λ it. wrapped_32 (it +ℤ band_sum left (column * column_stride) valid band wide)) bias_is
+        ∙ ap (λ it. wrapped_32 (bias_at biases f +ℤ band_sum left (column * column_stride) valid band it)) wide_is
+        ∙ ap (λ it. wrapped_32 (bias_at biases f +ℤ it)) (band_is_window zero_point channels map_ top left row (column * column_stride) valid band filter long all)
+
+pub each_as {ℓ ℓ′} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (So : ℕ → A → B → Type ℓ′)
+    → ((index : ℕ) (item : A) (made : B) → Is index item made → So index item made) → (first : ℕ) (items : List A) (outputs : List B)
+    → Each Is first items outputs → Each So first items outputs
+each_as Is So so first [] [] _ = record { lower = tt }
+each_as Is So so first [] (output ∷ outputs) is = absurd is.lower
+each_as Is So so first (item ∷ items) [] is = absurd is.lower
+each_as Is So so first (item ∷ items) (output ∷ outputs) (is , are) = (so first item output is , each_as Is So so (suc first) items outputs are)
+
+pub bias_mapped {ℓ} : (biases : Option (RefValue (List ℤ))) (output : ℕ) (result : ℤ) (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → ((it : RefValue (List ℤ)) → Mapped it → result ≡ get_or it.now output (pos 0)) → (Default → result ≡ pos 0)
+    → elim biases [ some it ↦ Mapped it | none ↦ Default ] → result ≡ bias_at biases output
+bias_mapped none output result Mapped Default gets gone made = gone made
+bias_mapped (some biases) output result Mapped Default gets gone made = gets biases made
+
+-- The next filter and the requantizer that goes with it.
+pub next_pair {ℓ} : {S A B : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count at : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    (before after : Zipping (List B) S) (filter : RefValue B) (item : A)
+    → HandsOut steps IsClone count first state_at item_at → at < count → before.right ≡ state_at at
+    → Zips (Lifted {ℓ} YieldsFirstRef) steps before (some (filter , item)) after
+    → (item ≡ item_at at) × (after.right ≡ state_at (suc at)) × (before.left ≡ filter.now ∷ after.left)
+next_pair steps IsClone count at first state_at item_at before after filter item hands less right_is (left , right) =
+    let given_ = hands.2 at (some item) after.right less (subst (λ s. steps s (some item) after.right) right_is right) in
+    (grind only (given_.0) , given_.1 , grind (left.lower))
+
+-- The pairs end only once the filters do.
+pub pairs_end {ℓ} : {S A B : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count at : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    (before after : Zipping (List B) S)
+    → HandsOut steps IsClone count first state_at item_at → at + length before.left ≡ count → before.right ≡ state_at at
+    → Zips (Lifted {ℓ} YieldsFirstRef) steps before none after → at ≡ count
+pairs_end steps IsClone count at first state_at item_at before after hands placed right_is (inl (left , _)) =
+    let empty : length before.left ≡ 0 = grind (left.lower) in omega (placed, empty)
+pairs_end steps IsClone count at first state_at item_at before after hands placed right_is (inr (x , left , right)) =
+    let some_ : 0 < length before.left = grind (left.lower) in
+    let given_ = hands.2 at none after.right (omega (placed, some_)) (subst (λ s. steps s none after.right) right_is right) in
+    absurd (grind only (given_.0))
+
+pub got_or : (items : List ℤ) (at : ℕ) (got : Option (RefValue ℤ)) → Gets (at < length items) (λ y. HasAt items at y.now) got
+    → get_or items at (pos 0) ≡ elim got [ some it ↦ it.now | none ↦ pos 0 ]
+got_or items at (some it) gets = (found items at it.now gets.1).1 (pos 0)
+got_or items at none gets = get_or-eq_default items (pos 0) (grind only (gets))
+
+-- A slice's iterator hands out its items in order.
+pub handed : {A : Type 0} (items : List A) (n : ℕ) (default : A) (item : Option (RefValue A)) (next : List A) → n < length items
+    → YieldsFirstRef (drop n items) item next → (item ≡ some (record { now = get_or items n default })) × (next ≡ drop (suc n) items)
+handed [] n default item next less step = absurd (omega less)
+handed (x ∷ items) zero default item next less step = grind (step)
+handed (x ∷ items) (suc n) default item next less step = handed items n default item next (omega less) step

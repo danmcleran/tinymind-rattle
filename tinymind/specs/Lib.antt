@@ -550,3 +550,57 @@ LayerNormed gammas betas epsilon multiplier shift zero_point low high items made
     (inverse : ℕ) × InverseRoot (positive_part (pos (variance items) +ℤ epsilon)) inverse
         × Each (λ at x out. (gamma beta : ℤ) → At gammas at gamma → At betas at beta
             → out ≡ layer_normed (mean_of items) (pos inverse) gamma beta multiplier shift zero_point low high x) 0 items made
+
+-- ---- Convolution
+
+abbrev pub wrapped_32 : ℤ → ℤ
+wrapped_32 = wrapped 32
+
+-- The pixel at a padded position: `blank` in the padding.
+abbrev pub padded_pixel : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column : ℕ) → List ℤ
+padded_pixel blank rows top left row column =
+    cond (ltb row top) blank (cond (ltb column left) blank (get_or (get_or rows (row - top) []) (column - left) blank))
+
+-- One row of a window: each weight times its input less the zero point. The
+-- padding holds the zero point, so it adds nothing.
+abbrev pub row_products : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column : ℕ) (taps : List (List ℤ)) → ℤ
+row_products zero_point channels rows top left row column [] = pos 0
+row_products zero_point channels rows top left row column (tap ∷ taps) =
+    dot zero_point (padded_pixel (replicate channels zero_point) rows top left row column) tap
+        +ℤ row_products zero_point channels rows top left row (suc column) taps
+
+-- All the rows of a window that starts at the padded position (`row`, `column`).
+abbrev pub window_sum : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column : ℕ)
+    (filter : List (List (List ℤ))) → ℤ
+window_sum zero_point channels rows top left row column [] = pos 0
+window_sum zero_point channels rows top left row column (taps ∷ filter) =
+    row_products zero_point channels rows top left row column taps +ℤ window_sum zero_point channels rows top left (suc row) column filter
+
+-- One filter's output at a window, before it is rescaled.
+abbrev pub conv_total : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ)
+    (biases : Option (RefValue (List ℤ))) (output row column : ℕ) (filter : List (List (List ℤ))) → ℤ
+conv_total zero_point channels rows top left biases output row column filter =
+    wrapped_32 (bias_at biases output +ℤ window_sum zero_point channels rows top left row column filter)
+
+-- An iterator that starts at `first` goes through these states, and its `n`-th item is `item_at n`, for the first `count`.
+abbrev pub HandsOut {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count : ℕ) (first : S)
+    (state_at : ℕ → S) (item_at : ℕ → A) → Type ℓ
+HandsOut steps IsClone count first state_at item_at =
+    (first ≡ state_at 0) × ((copy : _) → IsClone first copy → copy ≡ first)
+        × ((n : ℕ) (item : Option _) (next : _) → n < count → steps (state_at n) item next → (item ≡ some (item_at n)) × (next ≡ state_at (suc n)))
+
+-- The same sum over rows that hold their inputs less the zero point already.
+-- A window's row starts at the padded column `column`.
+abbrev pub taps_sum : (left column : ℕ) (cells taps : List (List ℤ)) → ℤ
+taps_sum left column cells [] = pos 0
+taps_sum left column cells (tap ∷ taps) =
+    dot (pos 0) (cond (ltb column left) [] (get_or cells (column - left) [])) tap +ℤ taps_sum left (suc column) cells taps
+
+abbrev pub band_sum : (left column : ℕ) (valid : List Bool) (band wide : List (List (List ℤ))) → ℤ
+band_sum left column (ok ∷ valid) (cells ∷ band) (taps ∷ wide) =
+    cond ok (taps_sum left column cells taps) (pos 0) +ℤ band_sum left column valid band wide
+band_sum left column _ _ _ = pos 0
+
+-- One filter's sum at an output column, from rows that are widened already.
+abbrev pub band_total : (bias : ℤ) (left stride column : ℕ) (valid : List Bool) (band wide : List (List (List ℤ))) → ℤ
+band_total bias left stride column valid band wide = wrapped_32 (bias +ℤ band_sum left (column * stride) valid band wide)

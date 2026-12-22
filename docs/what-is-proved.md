@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -465,6 +465,30 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 
 [Layer norm](#layer-norm) rests on it.
 
+## Convolution
+
+`QConv2D::forward` and `QConv2DPerChannel::forward` are proved for inputs with two or more channels, whatever the size of the input and the kernel, the number of filters, the strides and the padding. Every output is the filter's bias plus the products of the window's inputs, less the zero point, with its weights, wrapped to 32 bits and [rescaled](#the-int8-rescaling). The specification says it in a few lines:
+
+```
+row_products zero_point channels rows top left row column (tap ∷ taps) =
+    dot zero_point (padded_pixel (replicate channels zero_point) rows top left row column) tap
+        +ℤ row_products zero_point channels rows top left row (suc column) taps
+
+window_sum zero_point channels rows top left row column (taps ∷ filter) =
+    row_products zero_point channels rows top left row column taps
+        +ℤ window_sum zero_point channels rows top left (suc row) column filter
+```
+
+`padded_pixel` is the input's pixel at a padded position, or a pixel of zero points in the padding.
+
+The code doesn't work that way. For each output row it widens the input rows that the kernel covers to 16 bits, with the zero point taken off, and notes which of them exist. It widens each filter's weights too. A window that lies within the input's columns then takes one dot product of a whole run of values per row, two products at a time, and one that reaches into the padding there goes pixel by pixel. The proof shows that all of this gives the same sums, that each filter writes only its own outputs, and that all of them are written.
+
+The requantizers come from an iterator of any type. The contract of the inner function, `conv2d_band`, asks of it only that a clone is the same as the original, and that it hands out a known item at each step. The two layers show that for `repeat` and for a slice's iterator.
+
+Layers with a single input channel take another path, `conv2d_gather`, which has no contract yet. Neither have the depthwise and pointwise convolutions.
+
+Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all.
+
 ## Layer norm
 
 `QLayerNorm1D::forward` normalizes each row of its input. For every number of rows, and rows of 1 to 2³¹ − 1 items, each row of the output is proved to be what these steps give:
@@ -688,5 +712,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution and padded pooling.
+- **More contracts.** The other int8 layers, such as depthwise convolution, convolution with one input channel, and padded pooling.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.
