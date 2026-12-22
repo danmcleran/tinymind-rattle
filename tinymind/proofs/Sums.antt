@@ -6,16 +6,16 @@ from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌-ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleLanguage.Operators use wrap
 from RattleLanguage.Syntax use i8
-from Rattle.tinymind.specs use Filled, Fills, broadcast, leaky, paired
+from Rattle.tinymind.specs use Filled, Fills, broadcast, leaky, paired, replaced
 from Rattle.core.specs.Traits.Iterator use Cycling, Drains, Steps
 from std.Option use Option, none, some
-from native.List use drop, get_elem?, get_or, length, length-drop, set, take, take-append-drop
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take_of_le, set, take, take-append-drop, take-take
 from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
 from native.Nat use mod-add-mod, mod-eq_of_lt, mod_self
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.crate.proofs.Copies use point
 from Rattle.tinymind.specs use Every, add_input
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Path use ap, subst, sym, ◌∙◌
 
 -- If the lengths agree, the outputs are right.
@@ -226,3 +226,56 @@ pub leaked : (zero_point slope_zero_point : ℤ) (above below : ℤ → ℤ) (x 
     → (x <ℤ zero_point → made ≡ below ((x -ℤ zero_point) *ℤ (slope -ℤ slope_zero_point)))
     → made ≡ leaky zero_point slope_zero_point above below x slope
 leaked zero_point slope_zero_point above below x slope made if_above if_below = grind (integers)
+
+-- ---- Rows that are filled from one list or two
+
+-- Rows that are made anew from an item each and from what they were.
+abbrev pub ReMade : {A B : Type 0} (f : A → B → B) (left : MutValue (List B)) (items : List A) → Type 0
+ReMade f left items = Made f left items left.old
+
+-- Slots that are as many as the items end as `f` of them.
+abbrev pub Turned : {A B : Type 0} (f : A → B) (left : MutValue (List B)) (items : List A) → Type 0
+Turned f left items = length left.old ≡ length items → left.new ≡ map f items
+
+pub turned_one : {A B : Type 0} (f : A → B) (left after : MutValue (List B)) (items items_after : List A) (item : A) (old new : B)
+    → items ≡ item ∷ items_after → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → new ≡ f item
+    → Turned f after items_after → Turned f left items
+turned_one f left after items items_after item old new items_is old_is new_is is rest long =
+    let made : after.new ≡ map f items_after = rest (grind only (items_is, old_is, long)) in
+    new_is ∙ ap (◌∷ after.new) is ∙ ap (f item ∷◌) made ∙ sym (ap (map f) items_is)
+
+pub turned_all : {A B : Type 0} (f : A → B) (left : MutValue (List B)) (items : List A)
+    → length left.new ≡ length left.old → (length left.old ≡ 0) ⊎ (length items ≡ 0) → Turned f left items
+turned_all f left [] kept ended long = nothing left.new (kept ∙ long)
+turned_all f left (item ∷ items) kept ended long = absurd (grind only (ended, long))
+
+-- Two halves of a row that are filled from a list each.
+pub two_halves : {A B C : Type 0} (f : A → C) (g : B → C) (row front rest : MutValue (List C)) (middle : ℕ) (xa : List A) (xb : List B)
+    → front.old ≡ take middle row.old → rest.old ≡ drop middle row.old → row.new ≡ front.new ++ rest.new
+    → middle ≡ length xa → length row.old ≡ length xa + length xb → Turned f front xa → Turned g rest xb
+    → row.new ≡ map f xa ++ map g xb
+two_halves f g row front rest middle xa xb front_is rest_is made at_ long front_made rest_made =
+    let long_front : length front.old ≡ length xa =
+            ap length front_is ∙ length-take_of_le middle row.old (omega (at_, long)) ∙ at_ in
+    let long_rest : length rest.old ≡ length xb =
+            ap length rest_is ∙ length-drop middle row.old ∙ omega (at_, long) in
+    made ∙ ap (◌++ rest.new) (front_made long_front) ∙ ap (map f xa ++◌) (rest_made long_rest)
+
+-- A row whose part from an offset on is filled from a list.
+pub put_from : (f : ℤ → ℤ) (offset : ℕ) (row part : MutValue (List ℤ)) (items : List ℤ)
+    → part.old ≡ drop offset (take (offset + length items) row.old)
+    → row.new ≡ (take offset (take (offset + length items) row.old) ++ part.new) ++ drop (offset + length items) row.old → offset + length items ≤ length row.old
+    → Turned f part items → row.new ≡ replaced offset f items row.old
+put_from f offset row part items part_is made fits filled =
+    let end_ = offset + length items in
+    let long : length part.old ≡ length items =
+            ap length part_is ∙ length-drop offset (take end_ row.old) ∙ omega (length-take_of_le end_ row.old fits) in
+    made ∙ ap (λ it. (take offset (take end_ row.old) ++ it) ++ drop end_ row.old) (filled long)
+        ∙ ap (λ it. (it ++ map f items) ++ drop end_ row.old) (taken_twice offset (length items) row.old)
+        ∙ joined_after (take offset row.old) (map f items) (drop end_ row.old)
+  where
+    taken_twice : {A : Type 0} (first more : ℕ) (all : List A) → take first (take (first + more) all) ≡ take first all
+    taken_twice first more all = take-take first (first + more) all ∙ ap (λ it. take it all) omega
+    joined_after : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+    joined_after [] ys zs = refl
+    joined_after (x ∷ xs) ys zs = ap (x ∷◌) (joined_after xs ys zs)

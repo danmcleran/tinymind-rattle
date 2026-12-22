@@ -4,13 +4,15 @@ from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from RattleOwnership.References use MutValue, RefValue
 from Rattle.tinymind.crate.proofs.Dense use first_and_rest, none_left
-from Rattle.tinymind.specs use At, Each, Every, max_over
+from Rattle.tinymind.specs use At, Each, Every, ahead, max_over, padded
+from Rattle.core.specs.Numbers.Int use SomeIf
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 from RattleIntegers.Integer use ℤ
 from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Skips, Yields, YieldsFirstRef
 from Rattle.core.specs.Sequences.Slice use Gets, HasAt
 from Rattle.tinymind.crate.proofs.Dense use picked
 from Rattle.tinymind.crate.proofs.Pooling use first_of, greater, none_of
-from native.List use drop, drop-drop, get_elem?, get_or, get_or-drop, length, length-drop
+from native.List use drop, drop-drop, get_elem?, get_or, get_or-drop, get_or-eq_default, length, length-drop
 from std.Option use Option, none, some
 from std.Path use ap, subst, sym, ◌∙◌
 from std.List use List, [], ◌∷◌
@@ -131,3 +133,40 @@ one_greater block row done column least old new row_is old_is new_is =
     let more : suc done ≡ done + 1 = omega in
     subst (λ it. new ≡ max_over it (λ row. get_or (get_or block row []) column least)) more (new_is ∙ ap (λ it. greater it (get_or row column least)) old_is
         ∙ ap (λ it. greater (max_over done (λ row. get_or (get_or block row []) column least)) (get_or it column least)) (sym row_is))
+
+-- ---- Lookups some places back
+
+-- What a lookup gives, when `there` is what there is or else `nothing`.
+abbrev pub Finds : {A : Type 0} (nothing there : A) (result : Option (RefValue A)) → Type 0
+Finds {A} nothing there result =
+    ((result ≡ none) × (there ≡ nothing)) ⊎ ((it : RefValue A) × (result ≡ some it) × (there ≡ it.now))
+
+pub found_there : {A : Type 0} (items : List A) (at : ℕ) (item default : A) → get_elem? items at ≡ some item → get_or items at default ≡ item
+found_there [] at item default is = absurd (grind only (is))
+found_there (x ∷ items) zero item default is = grind only (is)
+found_there (x ∷ items) (suc at) item default is = found_there items at item default is
+
+pub looked_back {ℓ} : {A : Type 0} (nothing : A) (items : List A) (before place : ℕ) (back : Option ℕ) (result : Option (RefValue A))
+    (Mapped : ℕ → Type ℓ) (Default : Type ℓ) → SomeIf back (before ≤ place) (place - before)
+    → ((i : ℕ) → Mapped i → Gets (i < length items) (λ y. HasAt items i y.now) result) → (Default → result ≡ none)
+    → elim back [ some i ↦ Mapped i | none ↦ Default ] → Finds nothing (ahead nothing items before place) result
+looked_back {A = A} nothing items before place none result Mapped Default outside gets gone made =
+    inl (gone made , grind (outside))
+looked_back {A = A} nothing items before place (some i) result Mapped Default (inside , is) gets gone made = by_result result (gets i made)
+  where
+    here : ahead nothing items before place ≡ get_or items i nothing
+    here = grind (inside, is)
+    by_result : (it : Option (RefValue A)) → Gets (i < length items) (λ y. HasAt items i y.now) it → Finds nothing (ahead nothing items before place) it
+    by_result none missing = inl (refl , here ∙ grind (missing, get_or-eq_default))
+    by_result (some it) (_ , at) = inr (it , refl , here ∙ found_there items i it.now nothing at)
+
+pub looked_twice {ℓ} : (nothing : List ℤ) (rows : List (List (List ℤ))) (top left row column : ℕ)
+    (found : Option (RefValue (List (List ℤ)))) (result : Option (RefValue (List ℤ))) (Mapped : RefValue (List (List ℤ)) → Type ℓ) (Default : Type ℓ)
+    → Finds [] (ahead [] rows top row) found → ((it : RefValue (List (List ℤ))) → Mapped it → Finds nothing (ahead nothing it.now left column) result)
+    → (Default → result ≡ none) → elim found [ some it ↦ Mapped it | none ↦ Default ] → Finds nothing (padded nothing rows top left row column) result
+looked_twice nothing rows top left row column found result Mapped Default (inl (none_ , empty)) finds gone made =
+    inl (gone (subst (λ it. elim it [ some x ↦ Mapped x | none ↦ Default ]) none_ made)
+        , ap (λ it. ahead nothing it left column) empty ∙ grind)
+looked_twice nothing rows top left row column found result Mapped Default (inr (it , some_ , is)) finds gone made =
+    subst (λ those. Finds nothing (ahead nothing those left column) result) (sym is)
+        (finds it (subst (λ it. elim it [ some x ↦ Mapped x | none ↦ Default ]) some_ made))

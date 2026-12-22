@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -386,6 +386,28 @@ Both scores hold for `i8` and `i16` values and for any number of classes. The nu
 `QMinMaxBroadcast` and `QPRelu` repeat their second input as the broadcasting addition does. Each element is proved to be the greater or the smaller of the two, or the input rescaled on its own side of the zero point, with its channel's slope below it. `QSoftmaxKvCache::append` is proved to put the new key and the new value after the ones that were there and to leave those as they are, and to change nothing when the cache is full.
 
 Twelve breaks were refused in these functions, among them a tie that goes to the last class, a second-greatest logit that is forgotten, a score past the last bin, a threshold rounded down, one score too few, a key stored in place of a value, and a cache that doesn't count its new row. One of them was first refused only because a step of the proof no longer fit the code. With a step that fits both, it is refused at the index that is wrong.
+
+## Concatenation and padding
+
+`int8/compose.rs` joins feature maps by their channels and pads them. The proofs hold for maps of any size.
+
+| Function | What it is proved to do |
+|---|---|
+| `QConcat::forward` | Every pixel of the output is the first input's pixel, rescaled by the first rescaler, followed by the second input's, rescaled by the second |
+| `QConcatSlice::forward` | The channels from `OFFSET` on become the input's, and every other channel stays as it was |
+| `QConcatSliceRequantized::forward` | The same, with the input rescaled |
+| `QPad2D::forward` | The pixel at row `r` and column `c` is the input's at `r - PT` and `c - PL`, or all pad values where the input has none |
+| `QPad2D::forward_channels` | The same, with the channels shifted by `PCF` and pad values around them |
+
+## The abstention gate and two training helpers
+
+`QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. If the rate and its shift are in the range that `init` checks, the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
+
+`ScheduledSampling::select_input` gives the prediction once the schedule has ended. Before that, it draws a number once, and gives the true value exactly if the draw modulo 1000 is below the share of steps that are left, in thousandths. This assumes that 1000 times the number of steps fits in a `usize`. `step` never goes past the end.
+
+`EarlyStopping::should_stop` either records a new best error, resets its counter and goes on, or keeps the best error, counts one more check without going past `u32::MAX`, and says to stop exactly if the counter has reached the patience. The first check never stops. The contract doesn't say which of the two happens, because it holds for every number type, and Rust doesn't promise what a type's `<` does. A version that compares the wrong way around would pass.
+
+Twelve breaks were refused in the functions of this section and the last, among them the two inputs swapped, a slice put one place off, the top padding taken for the left, zeros in place of the pad value, a rate that is rounded down, and a training stop that comes one check late. The padding that was mixed up was first refused only because the proof names the left padding. With a proof that follows the change, it is refused at the pixel that is wrong.
 
 ## Checksums and packed weights
 

@@ -162,6 +162,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   smaller second input that repeats.
 - **Uncertainty scores are proved.** The two scores are what their definitions say, and the
   conformal threshold is the first bin that holds enough scores.
+- **Concatenation and padding are proved.** `QConcat`, `QConcatSlice` and `QPad2D`, of any
+  size, put every channel and pixel in the right place.
 - **Checksums and packed weights are proved.** The CRC-32 matches its definition for
   data of any length, and weights packed as 4-bit numbers come back as they were.
 - **The int16 rescaling is proved.** The step that turns a 64-bit sum into a 16-bit

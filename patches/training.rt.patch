@@ -1,0 +1,60 @@
+--- a/training.rt
++++ b/training.rt
+@@ -74,6 +74,8 @@
+ // see `crate::optimizer`.
+ #![allow(private_interfaces)]
+ 
++ghost { from RattleGenerated.Prelude use leb, ltb, usize_bits, ◌⊎◌ };
++ghost { from std.Bool use cond };
+ use crate::neuralnet::Connection;
+ use crate::optimizer::sealed::OptimizerImpl;
+ use crate::qformat::Scalar;
+@@ -287,7 +289,14 @@
+     /// Report `error` (training or validation) and return whether training
+     /// should stop: `true` when `patience` checks in a row, this one included,
+     /// have not improved on the best error.
+-    pub fn should_stop(&mut self, error: V) -> bool {
++    pub fn should_stop(&mut self, error: V) -> bool
++        ensures {
++            ((self.new.best ≡ Some error) × (self.new.counter ≡ 0) × (result ≡ false))
++                ⊎ ((self.new.best ≡ self.old.best) × (self.new.counter ≡ cond (ltb self.old.counter 4294967295) (self.old.counter + 1) 4294967295)
++                    × (result ≡ leb self.old.patience self.new.counter))
++        }
++        ensures first { self.old.best ≡ None → result ≡ false }
++    {
+         match self.best {
+             None => {
+                 self.best = Some(error);
+@@ -369,7 +378,16 @@
+     /// Return `ground_truth` or `prediction` for the next input, as described
+     /// on the type. `draw` is called once inside the decay window and never
+     /// after it.
+-    pub fn select_input<V>(&self, ground_truth: V, prediction: V, draw: impl FnOnce() -> u32) -> V {
++    pub fn select_input<V, D: FnOnce() -> u32>(&self, ground_truth: V, prediction: V, draw: D) -> V
++        ensures ended { self.now.total_decay_steps ≤ self.now.current_step → result ≡ prediction }
++        ensures drawn {
++            self.now.current_step < self.now.total_decay_steps → self.now.total_decay_steps * 1000 < 2 ^ usize_bits
++                → (drew : ℕ) × D-FnOnce.post draw tt drew
++                    × (result ≡ cond
++                        (ltb (drew % 1000) ((self.now.total_decay_steps - self.now.current_step) * 1000 / self.now.total_decay_steps))
++                        ground_truth prediction)
++        }
++    {
+         let remaining = match self.total_decay_steps.checked_sub(self.current_step) {
+             Some(r) if r > 0 => r,
+             _ => return prediction,
+@@ -387,7 +405,13 @@
+     }
+ 
+     /// Advance one training step (no further than `total_decay_steps`).
+-    pub fn step(&mut self) {
++    pub fn step(&mut self)
++        ensures {
++            (self.new.total_decay_steps ≡ self.old.total_decay_steps)
++                × (self.old.current_step ≤ self.old.total_decay_steps → self.new.current_step ≤ self.new.total_decay_steps)
++                × (self.old.current_step < self.old.total_decay_steps → self.new.current_step ≡ self.old.current_step + 1)
++        }
++    {
+         if self.current_step < self.total_decay_steps {
+             self.current_step += 1;
+         }

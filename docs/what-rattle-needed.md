@@ -95,6 +95,8 @@ The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `i
 
 The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_row.into_iter()` for `out_row.iter_mut()`, which hands the borrow over in place of borrowing once more. `QGlobalAvgPool2D` sums with two `for` loops, in place of `flatten`, `filter_map` and `fold`, since Rattle's library has no lemmas for `flatten`. The patch of `int8/matmul.rs` writes `into_iter()` too, and those of `int8/embedding.rs`, `int8/layout.rs`, `int8/resize.rs` and `int8/minmax.rs` put the output first in a `core::iter::zip`.
 
+The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
+
 In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If a closure that holds a `&mut` is never called, the proof isn't told that what it borrows stays as it was.
 
 The packed tree reads its tag from a function, `leaf_tag()`, that returns the same number as the constant `LEAF_TAG`, since a trait's constant can't have a contract.

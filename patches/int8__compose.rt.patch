@@ -1,16 +1,21 @@
 --- a/int8/compose.rt
 +++ b/int8/compose.rt
-@@ -4,6 +4,9 @@
+@@ -4,6 +4,14 @@
  //! broadcast), explicit padding and channel concatenation (of two inputs, or
  //! of any number one slice at a time). Re-exported from [`int8`](super).
  
++ghost { from std.List use [] };
++ghost { from native.List use replicate };
 +ghost { from native.List use length };
 +ghost { from RattleIntegers.Integer use ℤ };
 +ghost { from std.List use List };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from std.List use map, ◌++◌ };
++ghost { from RattleIntegers.Integer use ◌-ℤ◌ };
  use super::add::broadcasts;
  use super::{FastRequantizer, Requantizer, Tensor};
  
-@@ -43,7 +46,15 @@
+@@ -43,7 +51,15 @@
  impl QMul {
      /// `out = a * b` element by element. The three tensors have the same type,
      /// so the same shape (see [`Tensor`]).
@@ -27,7 +32,7 @@
          let triples = out
              .as_flat_mut()
              .iter_mut()
-@@ -67,7 +78,15 @@
+@@ -67,7 +83,15 @@
      /// mul.forward_in_place(&mut a, &b);
      /// assert_eq!(a, product);
      /// ```
@@ -44,7 +49,7 @@
          let pairs = a.as_flat_mut().iter_mut().zip(b.as_flat());
          self.mul_elements(pairs.map(|(o, &y)| {
              let x = *o;
-@@ -78,7 +97,15 @@
+@@ -78,7 +102,15 @@
      /// `b = a * b` element by element: [`forward`](Self::forward) with its
      /// result written over the second input (see
      /// [`forward_in_place`](Self::forward_in_place)).
@@ -61,7 +66,7 @@
          let pairs = b.as_flat_mut().iter_mut().zip(a.as_flat());
          self.mul_elements(pairs.map(|(o, &x)| {
              let y = *o;
-@@ -89,7 +116,14 @@
+@@ -89,7 +121,14 @@
      /// The loop over (output slot, a, b) triples shared by every form: the
      /// requantizer prepared once.
      #[inline(always)]
@@ -77,7 +82,7 @@
          let (za, zb) = (
              i32::from(self.input_a_zero_point),
              i32::from(self.input_b_zero_point),
-@@ -146,7 +180,13 @@
+@@ -146,7 +185,13 @@
  
  impl QMulBroadcast {
      /// The same parameters as a [`QMul`], whose arithmetic this layer runs.
@@ -92,7 +97,7 @@
          QMul {
              input_a_zero_point: self.input_a_zero_point,
              input_b_zero_point: self.input_b_zero_point,
-@@ -156,7 +196,15 @@
+@@ -156,7 +201,15 @@
  
      /// `out[i] = a[i] * b[i % NB]`. `out` has `a`'s type; `b`'s size must
      /// divide `a`'s (a compile error otherwise).
@@ -109,7 +114,7 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -174,7 +222,15 @@
+@@ -174,7 +227,15 @@
  
      /// `a[i] = a[i] * b[i % NB]`: [`forward`](Self::forward) with its result
      /// written over `a` (see [`QMul::forward_in_place`]).
@@ -126,3 +131,133 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
+@@ -190,7 +251,9 @@
+ }
+ 
+ /// `a + b + c == d`, without overflowing.
+-const fn sums_to(a: usize, b: usize, c: usize, d: usize) -> bool {
++const fn sums_to(a: usize, b: usize, c: usize, d: usize) -> bool
++    ensures { result ≡ true → a + b + c ≡ d }
++{
+     match a.checked_add(b) {
+         Some(ab) => match ab.checked_add(c) {
+             Some(abc) => abc == d,
+@@ -274,7 +337,13 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ row made. specs.Every
++                (λ column pixel. pixel ≡ specs.padded (replicate C self.now.pad_value) input.now PT PL row column) 0 made)
++                0 output.new
++        }
++    {
+         {
+             assert!(
+                 sums_to(H, PT, PB, OH) && sums_to(W, PL, PR, OW),
+@@ -310,7 +379,14 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; OC]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ row made. specs.Every
++                (λ column pixel. pixel ≡
++                    specs.replaced PCF (λ x. x) (specs.padded [] input.now PT PL row column) (replicate OC self.now.pad_value))
++                0 made) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 sums_to(H, PT, PB, OH) && sums_to(W, PL, PR, OW) && sums_to(C, PCF, PCB, OC),
+@@ -322,8 +398,10 @@
+             for (ow, pixel) in out_row.iter_mut().enumerate() {
+                 *pixel = [self.pad_value; OC];
+                 if let Some(x) = row.and_then(|r| ow.checked_sub(PL).and_then(|c| r.get(c))) {
+-                    for (o, &v) in pixel.iter_mut().skip(PCF).zip(x) {
+-                        *o = v;
++                    if let Some(inner) = pixel.get_mut(PCF..PCF + C) {
++                        for (o, &v) in inner.iter_mut().zip(x) {
++                            *o = v;
++                        }
+                     }
+                 }
+             }
+@@ -387,7 +465,14 @@
+         a: &[[[i8; CA]; W]; H],
+         b: &[[[i8; CB]; W]; H],
+         out: &mut [[[i8; C]; W]; H],
+-    ) {
++    )
++        ensures {
++            flattened out.new ≡ specs.paired
++                (λ xa xb. map (λ x. specs.requantized self.now.requantizer_a.multiplier self.now.requantizer_a.shift self.now.requantizer_a.zero_point self.now.requantizer_a.qmin self.now.requantizer_a.qmax (x -ℤ self.now.input_a_zero_point)) xa
++                    ++ map (λ x. specs.requantized self.now.requantizer_b.multiplier self.now.requantizer_b.shift self.now.requantizer_b.zero_point self.now.requantizer_b.qmin self.now.requantizer_b.qmax (x -ℤ self.now.input_b_zero_point)) xb)
++                (flattened a.now) (flattened b.now)
++        }
++    {
+         {
+             assert!(
+                 CA > 0 && CB > 0 && sums_to(CA, CB, 0, C),
+@@ -446,7 +531,9 @@
+ 
+ /// Whether a slice of `ci` channels at `offset` fits a `c`-channel output,
+ /// with at least one channel.
+-const fn slice_fits(ci: usize, offset: usize, c: usize) -> bool {
++const fn slice_fits(ci: usize, offset: usize, c: usize) -> bool
++    ensures { result ≡ true → offset + ci ≤ c }
++{
+     match offset.checked_add(ci) {
+         Some(end) => ci > 0 && end <= c,
+         None => false,
+@@ -459,7 +546,11 @@
+         &self,
+         input: &[[[i8; CI]; W]; H],
+         output: &mut [[[i8; C]; W]; H],
+-    ) {
++    )
++        ensures {
++            flattened output.new ≡ specs.paired (specs.replaced OFFSET (λ x. x)) (flattened input.now) (flattened output.old)
++        }
++    {
+         {
+             assert!(
+                 slice_fits(CI, OFFSET, C),
+@@ -471,8 +562,10 @@
+             .iter_mut()
+             .zip(input.as_flattened());
+         for (y, x) in pixels {
+-            if let Some(y) = y.get_mut(OFFSET..).and_then(|y| y.first_chunk_mut::<CI>()) {
+-                *y = *x;
++            if let Some(y) = y.get_mut(OFFSET..OFFSET + CI) {
++                for (o, &v) in y.iter_mut().zip(x) {
++                    *o = v;
++                }
+             }
+         }
+     }
+@@ -512,7 +605,11 @@
+         &self,
+         input: &[[[i8; CI]; W]; H],
+         output: &mut [[[i8; C]; W]; H],
+-    ) {
++    )
++        ensures {
++            flattened output.new ≡ specs.paired (specs.replaced OFFSET (λ x. specs.requantized self.now.requantizer.multiplier self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax (x -ℤ self.now.input_zero_point))) (flattened input.now) (flattened output.old)
++        }
++    {
+         {
+             assert!(
+                 slice_fits(CI, OFFSET, C),
+@@ -526,7 +623,7 @@
+             .iter_mut()
+             .zip(input.as_flattened());
+         for (y, x) in pixels {
+-            if let Some(y) = y.get_mut(OFFSET..) {
++            if let Some(y) = y.get_mut(OFFSET..OFFSET + CI) {
+                 for (o, &q) in y.iter_mut().zip(x) {
+                     *o = rq.apply(i32::from(q) - zp);
+                 }

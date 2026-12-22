@@ -1,9 +1,10 @@
 --- a/int8/uncertainty.rt
 +++ b/int8/uncertainty.rt
-@@ -54,6 +54,11 @@
+@@ -54,6 +54,12 @@
  //! assert_eq!(predicted, 0);
  //! assert!(gate.abstain(score.into())); // a near tie: abstain
  //! ```
++ghost { from RattleGenerated.Prelude use ltb, ◌⊎◌ };
 +ghost { from Prim.Native.Nat use suc };
 +ghost { from native.List use get_or, length, set, take };
 +ghost { from std.List use List, map };
@@ -12,7 +13,7 @@
  
  /// The values a score is taken from: `i8` (scores `u8`) or `i16` (scores
  /// `u16`). Sealed.
-@@ -61,15 +66,26 @@
+@@ -61,15 +67,26 @@
      /// The score type: `u8` for `i8` values, `u16` for `i16`.
      type Score: Copy + Into<u32>;
      /// The largest value, 127 or 32767.
@@ -43,7 +44,7 @@
  }
  
  mod sealed {
-@@ -80,8 +96,15 @@
+@@ -80,8 +97,15 @@
  
  impl UncertaintyValue for i8 {
      type Score = u8;
@@ -61,7 +62,7 @@
      fn zero() -> Self {
          0
      }
-@@ -95,8 +118,15 @@
+@@ -95,8 +119,15 @@
  
  impl UncertaintyValue for i16 {
      type Score = u16;
@@ -79,7 +80,7 @@
      fn zero() -> Self {
          0
      }
-@@ -114,12 +144,21 @@
+@@ -114,12 +145,21 @@
  /// on a tie. The logits must share one grid, as a layer's outputs do. The
  /// class is the index of the first largest. With fewer than two logits
  /// there is no runner-up: the score is 0.
@@ -103,7 +104,7 @@
      let mut best_index = 0;
      for (i, &v) in rest.iter().enumerate() {
          let v = v.widen();
-@@ -134,7 +173,7 @@
+@@ -134,7 +174,7 @@
      if rest.is_empty() {
          return (T::score(0), 0);
      }
@@ -112,7 +113,7 @@
  }
  
  /// The probability score and the predicted class (C++
-@@ -144,8 +183,15 @@
+@@ -144,8 +184,15 @@
  /// `255 - 256 p_max`; on its int16 grid (scale 1/32768, zero point 0)
  /// `32767 - 32768 p_max`, so the int16 score uses only `0..=32767`. The
  /// class is the index of the first largest. Empty input: `(0, 0)`.
@@ -130,7 +131,7 @@
      let mut best_index = 0;
      for (i, &v) in probabilities.iter().enumerate() {
          let v = v.widen();
-@@ -157,17 +203,26 @@
+@@ -157,17 +204,26 @@
      if probabilities.is_empty() {
          return (T::score(0), 0);
      }
@@ -161,7 +162,7 @@
  }
  
  mod count_sealed {
-@@ -178,19 +233,24 @@
+@@ -178,19 +234,24 @@
  }
  
  macro_rules! score_count {
@@ -189,7 +190,7 @@
  
  /// A histogram of scores in `0..BINS` (a larger score is counted in the
  /// last bin), for choosing a threshold on clean data (C++
-@@ -213,7 +273,9 @@
+@@ -213,7 +274,9 @@
  
  impl<const BINS: usize, C: ScoreCount> QScoreHistogram<BINS, C> {
      /// An empty histogram.
@@ -200,7 +201,7 @@
          {
              assert!(
                  BINS >= 2 && BINS <= 65536,
-@@ -227,15 +289,27 @@
+@@ -227,15 +290,27 @@
      }
  
      /// Forget every score.
@@ -231,7 +232,7 @@
              if (*count).into() != full && self.total != u32::MAX {
                  *count = count.increment();
                  self.total += 1;
-@@ -259,7 +333,17 @@
+@@ -259,7 +334,17 @@
      /// it. With exchangeable frames the chance that a clean test frame
      /// scores above it is at most alpha. With too few scores for that alpha
      /// (k > n) the threshold is `BINS`, above every score: never abstain.
@@ -250,7 +251,42 @@
          let keep: u64 = if alpha_q16 >= 65536 {
              0
          } else {
-@@ -676,7 +760,7 @@
+@@ -389,7 +474,13 @@
+ 
+     /// Set the threshold, the rate shift (`0..=16`) and the starting rate
+     /// (`0..=65536`); false, leaving the gate unchanged, outside those.
+-    pub fn init(&mut self, threshold: u32, rate_shift: u32, initial_rate_q16: u32) -> bool {
++    pub fn init(&mut self, threshold: u32, rate_shift: u32, initial_rate_q16: u32) -> bool
++        ensures {
++            result ≡ true
++                → (self.new.threshold ≡ threshold) × (self.new.rate_shift ≤ 16) × (self.new.rate_q16 ≤ 65536)
++        }
++        ensures refused { result ≡ false → self.new ≡ self.old }
++    {
+         if rate_shift > 16 || initial_rate_q16 > 65536 {
+             return false;
+         }
+@@ -402,7 +493,18 @@
+     /// True to abstain. Updates the moving average: each step moves it by
+     /// the distance to its target divided by `2^rate_shift`, rounded up, so
+     /// a run of equal frames takes it all the way to 0 or to 65536.
+-    pub fn abstain(&mut self, score: u32) -> bool {
++    pub fn abstain(&mut self, score: u32) -> bool
++        ensures decision { result ≡ ltb self.old.threshold score }
++        ensures settings { (self.new.threshold ≡ self.old.threshold) × (self.new.rate_shift ≡ self.old.rate_shift) }
++        ensures bounded { self.old.rate_shift ≤ 16 → self.old.rate_q16 ≤ 65536 → self.new.rate_q16 ≤ 65536 }
++        ensures up {
++            self.old.threshold < score → self.old.rate_shift ≤ 16 → self.old.rate_q16 < 65536 → self.old.rate_q16 < self.new.rate_q16
++        }
++        ensures down {
++            score ≤ self.old.threshold → self.old.rate_shift ≤ 16 → 0 < self.old.rate_q16 → self.new.rate_q16 < self.old.rate_q16
++        }
++        panics_only_if { (16 < self.old.rate_shift) ⊎ (65536 < self.old.rate_q16) }
++    {
+         let out = score > self.threshold;
+         let round = (1u32 << self.rate_shift) - 1;
+         if out {
+@@ -676,7 +778,7 @@
  
      /// An empty tracker for probabilities and features on these zero
      /// points, with the default combiner (weights 2, bias -4).
