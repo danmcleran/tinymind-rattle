@@ -467,7 +467,7 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 
 ## Convolution
 
-`QConv2D::forward` and `QConv2DPerChannel::forward` are proved for inputs with two or more channels, whatever the size of the input and the kernel, the number of filters, the strides and the padding. Every output is the filter's bias plus the products of the window's inputs, less the zero point, with its weights, wrapped to 32 bits and [rescaled](#the-int8-rescaling). The specification says it in a few lines:
+`QConv2D::forward` and `QConv2DPerChannel::forward` are proved, whatever the size of the input and the kernel, the number of channels and filters, the strides and the padding. Every output is the filter's bias plus the products of the window's inputs, less the zero point, with its weights, wrapped to 32 bits and [rescaled](#the-int8-rescaling). The specification says it in a few lines:
 
 ```
 row_products zero_point channels rows top left row column (tap ∷ taps) =
@@ -481,13 +481,17 @@ window_sum zero_point channels rows top left row column (taps ∷ filter) =
 
 `padded_pixel` is the input's pixel at a padded position, or a pixel of zero points in the padding.
 
-The code doesn't work that way. For each output row it widens the input rows that the kernel covers to 16 bits, with the zero point taken off, and notes which of them exist. It widens each filter's weights too. A window that lies within the input's columns then takes one dot product of a whole run of values per row, two products at a time, and one that reaches into the padding there goes pixel by pixel. The proof shows that all of this gives the same sums, that each filter writes only its own outputs, and that all of them are written.
+The code doesn't work that way, and it has two paths. With two or more input channels, for each output row it widens the input rows that the kernel covers to 16 bits, with the zero point taken off, and notes which of them exist. It widens each filter's weights too. A window that lies within the input's columns then takes one dot product of a whole run of values per row, two products at a time, and one that reaches into the padding there goes pixel by pixel. The proof shows that all of this gives the same sums, that each filter writes only its own outputs, and that all of them are written.
 
-The requantizers come from an iterator of any type. The contract of the inner function, `conv2d_band`, asks of it only that a clone is the same as the original, and that it hands out a known item at each step. The two layers show that for `repeat` and for a slice's iterator.
+The requantizers come from an iterator of any type. The contracts of the two inner functions, `conv2d_band` and `conv2d_gather`, ask of it only that a clone is the same as the original, and that it hands out a known item at each step. The two layers show that for `repeat` and for a slice's iterator.
 
-Layers with a single input channel take another path, `conv2d_gather`, which has no contract yet. Neither have the depthwise and pointwise convolutions.
+Layers with a single input channel take the other path. It copies each window into an array, with the zero point in the padding, and runs the filters over it in pairs. The zero point comes off the bias beforehand, times the sum of the filter's weights, so the products are of the inputs as they are. The proof shows that this folding is exact in 32-bit arithmetic that wraps, that both filters of a pair get their own sum, bias and requantizer, and that an odd last filter gets its output too.
 
-Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all.
+The filter's weights reach their sum through three calls of `flatten`. Rattle's library specifies `flatten` but has no lemmas about it, so `proofs/Flatten.antt` proves the one that is needed: it yields the items of the rows in order, and then ends.
+
+The depthwise and pointwise convolutions have no contracts yet.
+
+Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all. On the path for one channel, twelve more were refused, among them padding with 0 in place of the zero point, a tap's row and column swapped, a filter that takes the other's sum, bias or requantizer, and a zero point that is folded in with the wrong sign.
 
 ## Layer norm
 
@@ -712,5 +716,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as depthwise convolution, convolution with one input channel, and padded pooling.
+- **More contracts.** The other int8 layers, such as depthwise convolution and padded pooling.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

@@ -177,9 +177,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The int16 dense layers are proved.** `int16x8::QDense` and `QDensePerChannel`, of any
   size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32
   bits never overflows.
-- **Convolution is proved.** `QConv2D` and `QConv2DPerChannel`, for two or more input
-  channels and any size, kernel, stride and padding, give the bias plus each window's
-  products, rescaled.
+- **Convolution is proved.** `QConv2D` and `QConv2DPerChannel`, for any size, channels,
+  kernel, stride and padding, give the bias plus each window's products, rescaled.
 - **Layer norm is proved.** `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives
   the rounded mean and variance, the inverse square root, and each item scaled, shifted
   and clamped by them.

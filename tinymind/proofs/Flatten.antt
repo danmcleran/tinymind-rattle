@@ -1,0 +1,114 @@
+-- What `flatten` gives, for a source of rows. Rattle's library has lemmas like these for other adapters.
+from RattleGenerated.Prelude use inl, inr, refl, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.core.specs.Traits.Iterator use Drains, Flattening, Flattens, Fuses, Lifted, Refills, Runs, Steps, YieldsFirstRef
+from RattleOwnership.References use RefValue
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The same items, seen through one more function.
+pub viewed {ℓ} : {S A B C : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} (further : B → C)
+    → Lists steps view source list → Lists steps (λ x. further (view x)) source (map further list)
+viewed {B = B} {list = list} further lists = record {
+  Has = λ it left. (before : List B) × lists.Has it before × (left ≡ map further before);
+  starts = (list , lists.starts , refl);
+  gives = λ before left x after has step.
+      let (rest , later , is) = lists.gives before has.0 x after has.1 step in
+      (map further rest , (rest , later , refl) , has.2 ∙ ap (map further) is);
+  ends = λ before left after has step. has.2 ∙ ap (map further) (lists.ends before has.0 after has.1 step);
+}
+
+-- What an iterator gives until it ends is its list.
+pub drained {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B}
+    → Lists steps view source list → (xs : List A) → Drains steps source xs → map view xs ≡ list
+drained {S} {A} {B} {steps} {view} {source} {list} lists xs drains = from_here source list xs lists.starts drains
+  where
+    from_here : (it : S) (left : List B) (xs : List A) → lists.Has it left → Drains steps it xs → map view xs ≡ left
+    from_here it left [] has (after , step) = sym (lists.ends it left after has step)
+    from_here it left (x ∷ xs) has (next , step , later) =
+        let (rest , has_ , is) = lists.gives it left x next has step in
+        ap (λ it. view x ∷ it) (from_here next rest xs has_ later) ∙ sym is
+
+-- The same, for an iterator that is that one.
+pub drained_as {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source it : S} {list : List B}
+    → Lists steps view source list → it ≡ source → (xs : List A) → Drains steps it xs → map view xs ≡ list
+drained_as {steps = steps} lists is xs drains = drained lists xs (subst (λ s. Drains steps s xs) is drains)
+
+mod _ {ℓ} {S X : Type 0} {outer : Steps {ℓ} S (RefValue (List X))} {source : S} {rows : List (List X)}
+    (lists : Lists outer (λ c. c.now) source rows) where
+  abbrev Front : Option (List X) → List X → Type 0
+  Front none near = near ≡ []
+  Front (some it) near = it ≡ near
+
+  abbrev Source : Option S → List (List X) → Type 0
+  Source none rest = rest ≡ []
+  Source (some it) rest = lists.Has it rest
+
+  abbrev Good : List X → Option S → Option (List X) → Type 0
+  Good left it front = (near : List X) × (rest : List (List X)) × Front front near × Source it rest × (left ≡ near ++ flattened rest)
+
+  -- A row that has ended has nothing left.
+  spent : (front ended : Option (List X)) (near : List X) → Front front near → Fuses (Lifted {ℓ} YieldsFirstRef) front none ended → near ≡ []
+  spent none ended near is _ = is
+  spent (some it) ended near is (next , step , _) = sym is ∙ step.lower.0
+
+  source_gives : (it after : Option S) (rest : List (List X)) (x : RefValue (List X)) → Source it rest → Fuses outer it (some x) after
+      → (later : List (List X)) × Source after later × (rest ≡ x.now ∷ later)
+  source_gives none after rest x has step = absurd (grind only (step.lower.0))
+  source_gives (some it) after rest x has (next , step , after_is) =
+      let (later , has_ , is) = lists.gives it rest x next has step in
+      (later , subst (λ s. Source s later) (sym after_is) has_ , is)
+
+  source_ends : (it after : Option S) (rest : List (List X)) → Source it rest → Fuses outer it none after → rest ≡ []
+  source_ends none after rest has _ = has
+  source_ends (some it) after rest has (next , step , _) = lists.ends it rest next has step
+
+  front_gives : (front after : Option (List X)) (near : List X) (x : RefValue X) → Front front near → Fuses (Lifted {ℓ} YieldsFirstRef) front (some x) after
+      → (later : List X) × Front after later × (near ≡ x.now ∷ later)
+  front_gives none after near x is step = absurd (grind only (step.lower.0))
+  front_gives (some it) after near x is (next , step , after_is) = (next , subst (λ s. Front s next) (sym after_is) refl , sym is ∙ step.lower)
+
+  none_there : (after : Option (List X)) (x : RefValue X) (far : Option (List X)) → far ≡ none → Fuses (Lifted {ℓ} YieldsFirstRef) far (some x) after → ⊥
+  none_there after x none _ step = grind only (step.lower.0)
+  none_there after x (some it) is step = grind only (is)
+
+  pub flat : {it : Flattening S (List X)} → it ≡ record { source = some source; front = none; back = none }
+      → Lists (Flattens (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List X)) (made : List X). made ≡ c.now) outer) (λ x. x.now) it (flattened rows)
+  flat {it} is = record {
+    Has = λ at left. (at.back ≡ none) × Good left at.source at.front;
+    starts = subst (λ at. (at.back ≡ none) × Good (flattened rows) at.source at.front) (sym is) (refl , ([] , rows , refl , lists.starts , refl));
+    gives = λ before left x after has step.
+        let (rest , kept , runs , ways) = step in
+        let (near , later , near_is , later_is , left_is) = run left before.source before.front has.1 rest kept runs in
+        elim ways [
+            inl (_ , step_ , source_is , far_is) ↦
+                let (near_ , front_ , near_split) = front_gives kept after.front near x near_is step_ in
+                (near_ ++ flattened later
+                    , (far_is ∙ has.0 , (near_ , later , front_ , subst (λ s. Source s later) (sym source_is) later_is , refl))
+                    , left_is ∙ ap (λ n. n ++ flattened later) near_split)
+          | inr (_ , _ , step_) ↦ absurd (none_there after.back x before.back has.0 step_)
+        ];
+    ends = λ before left after has step.
+        let (rest , kept , runs , ways) = step in
+        let (near , later , near_is , later_is , left_is) = run left before.source before.front has.1 rest kept runs in
+        elim ways [
+            inl (some_ , _ , _ , _) ↦ absurd (some_ refl)
+          | inr (near_ends , outer_ends , _) ↦
+                left_is ∙ ap (λ n. n ++ flattened later) (spent kept after.front near near_is near_ends) ∙ ap flattened (source_ends rest after.source later later_is outer_ends)
+        ];
+  }
+    where
+      run : (left : List X) (from : Option S) (front : Option (List X)) → Good left from front → (rest : Option S) (kept : Option (List X))
+          → Runs (Fuses outer) (Refills (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List X)) (made : List X). made ≡ c.now)) from tt front rest tt kept
+          → Good left rest kept
+      run left from front good rest kept runs =
+          runs_keep (Fuses outer) (Refills (Lifted {ℓ} YieldsFirstRef) (λ (c : RefValue (List X)) (made : List X). made ≡ c.now)) from tt front
+              (λ it _ kept. Good left it kept) good
+              (λ rest f kept x after g next (near , later , near_is , later_is , left_is) step ((ended , near_ends) , made , made_is , next_is).
+                  let (later_ , source_ , split_) = source_gives rest after later x later_is step in
+                  (x.now , later_ , subst (λ s. Front s x.now) (sym next_is) made_is , source_
+                      , left_is ∙ ap (λ n. n ++ flattened later) (spent kept ended near near_is near_ends) ∙ ap flattened split_))
+              runs

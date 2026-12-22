@@ -1,0 +1,401 @@
+-- The convolution that gathers each window first, for int8/conv.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleIntegers.Integer use modulo
+from Rattle.core.specs.Numbers.Int use signed
+from RattleLanguage.Options use pair_up
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ-+ℤ, *ℤ-sub, *ℤ-zero, *ℤ_comm
+from Rattle.core.specs.Lemmas.Traits.Listing use Combined
+from Rattle.core.specs.Sequences.Array use Steps as ArraySteps, indices
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
+from Rattle.core.specs.Traits.Iterator use Drains, Folds, Runs, SkipsThenYields, Steps, Turn, Yields, begins, turns
+from Rattle.tinymind.specs use Every, HandsOut, Tapped, bias_at, conv_total, dot, padded_pixel, row_products, sum_of, window_sum, wrapped_32
+from native.List use get_elem?, get_or, get_or-eq_default, length, replicate, set
+from Rattle.tinymind.crate.proofs.Dense use found
+from RattleOwnership.References use MutValue, RefValue
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub map_same : {A : Type 0} (xs : List A) → map (λ x. x) xs ≡ xs
+map_same [] = refl
+map_same (x ∷ xs) = ap (λ it. x ∷ it) (map_same xs)
+
+pub nothing_after : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+nothing_after [] = refl
+nothing_after (x ∷ xs) = ap (λ it. x ∷ it) (nothing_after xs)
+
+pub length-++ : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length-++ [] ys = omega
+length-++ (x ∷ xs) ys = omega (length-++ xs ys)
+
+-- ---- Folds
+
+-- A fold went through a list of items.
+pub went_through {ℓ} : {S A F K : Type 0} {steps : Steps {ℓ} S A} {turn : Turn {ℓ} F K A} {source : S} {function : F} {start result : K} (h : K → A → K)
+    → Folds steps turn source function start result → Combined turn function h
+    → (xs : List A) × Drains steps source xs × (result ≡ foldl h start xs)
+went_through {S} {A} {F} {K} {steps} {turn} {source} {function} {start} {result} h (rest , f , runs , after , ended) computes =
+    (back rest f result runs [] (after , ended)).1
+  where
+    back : (rest : S) (f : F) (kept : K) → Runs steps turn source function start rest f kept → (later : List A) → Drains steps rest later
+        → (f ≡ function) × ((xs : List A) × Drains steps source xs × (foldl h kept later ≡ foldl h start xs))
+    back _ _ _ begins later drains = (refl , (later , drains , refl))
+    back _ _ _ (turns rest f kept x after g next runs step turned) later drains =
+        let (same , through) = back rest f kept runs (x ∷ later) (after , step , drains) in
+        let (still , gave) = computes kept x next g (subst (λ f. turn f kept x next g) same turned) in
+        (still , (through.0 , through.1 , ap (λ it. foldl h it later) gave ∙ through.2))
+
+pub sum_folded : (kept : ℤ) (xs : List ℤ) → wrapped_32 kept ≡ kept → foldl (λ s w. wrapped_32 (s +ℤ w)) kept xs ≡ wrapped_32 (kept +ℤ sum_of xs)
+sum_folded kept [] fits = grind (integers, fits)
+sum_folded kept (x ∷ xs) fits =
+    sum_folded (wrapped_32 (kept +ℤ x)) xs (grind integers) ∙ again (kept +ℤ x) (sum_of xs) ∙ ap wrapped_32 (moved kept x (sum_of xs))
+  where
+    again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+    again a b = grind integers
+    moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    moved a b c = grind integers
+
+-- One product more in each of two sums.
+abbrev pub Both : ℤ × ℤ → (ℤ × ℤ) × ℤ → ℤ × ℤ
+Both kept it = (wrapped_32 (kept.0 +ℤ it.0.0 *ℤ it.0.1) , wrapped_32 (kept.1 +ℤ it.0.0 *ℤ it.1))
+
+pub both_folded : (a b : ℤ) (xs ws vs : List ℤ) → length ws ≡ length vs → wrapped_32 a ≡ a → wrapped_32 b ≡ b
+    → foldl Both (a , b) (pair_up (λ x y. (x , y)) (pair_up (λ x y. (x , y)) xs ws) vs)
+        ≡ (wrapped_32 (a +ℤ dot (pos 0) xs ws) , wrapped_32 (b +ℤ dot (pos 0) xs vs))
+both_folded a b [] ws vs long fits_a fits_b = grind (integers, fits_a, fits_b)
+both_folded a b (x ∷ xs) [] [] long fits_a fits_b = grind (integers, fits_a, fits_b)
+both_folded a b (x ∷ xs) [] (v ∷ vs) long fits_a fits_b = absurd (grind only (long))
+both_folded a b (x ∷ xs) (w ∷ ws) [] long fits_a fits_b = absurd (grind only (long))
+both_folded a b (x ∷ xs) (w ∷ ws) (v ∷ vs) long fits_a fits_b =
+    both_folded (wrapped_32 (a +ℤ x *ℤ w)) (wrapped_32 (b +ℤ x *ℤ v)) xs ws vs (grind only (long)) (grind integers) (grind integers)
+        ∙ ap (λ it. (it , wrapped_32 (wrapped_32 (b +ℤ x *ℤ v) +ℤ dot (pos 0) xs vs))) (one a x w (dot (pos 0) xs ws))
+        ∙ ap (λ it. (wrapped_32 (a +ℤ dot (pos 0) (x ∷ xs) (w ∷ ws)) , it)) (one b x v (dot (pos 0) xs vs))
+  where
+    one : (a x w rest : ℤ) → wrapped_32 (wrapped_32 (a +ℤ x *ℤ w) +ℤ rest) ≡ wrapped_32 (a +ℤ (w *ℤ (x -ℤ pos 0) +ℤ rest))
+    one a x w rest = again (a +ℤ x *ℤ w) rest ∙ ap wrapped_32 (moved a (x *ℤ w) rest) ∙ ap (λ it. wrapped_32 (a +ℤ (it +ℤ rest))) (turned x w)
+      where
+        again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+        again a b = grind integers
+        moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+        moved a b c = grind integers
+        turned : (x w : ℤ) → x *ℤ w ≡ w *ℤ (x -ℤ pos 0)
+        turned x w = grind integers
+
+-- ---- The zero point, folded into the bias
+
+pub product_in : (z s : ℤ) → wrapped_32 (z *ℤ wrapped_32 s) ≡ wrapped_32 (z *ℤ s)
+product_in z s = ap (signed 32) (modulo-mul 4294967296 (omega) z (wrapped_32 s) ∙ ap (λ n. modulo z 4294967296 * n % 4294967296) same ∙ sym (modulo-mul 4294967296 (omega) z s))
+  where
+    same : modulo (wrapped_32 s) 4294967296 ≡ modulo s 4294967296
+    same = grind integers
+
+pub less_folded : (bias z s : ℤ) → wrapped_32 (bias -ℤ wrapped_32 (z *ℤ wrapped_32 s)) ≡ wrapped_32 (bias -ℤ z *ℤ s)
+less_folded bias z s = ap (λ it. wrapped_32 (bias -ℤ it)) (product_in z s) ∙ inside bias (z *ℤ s)
+  where
+    inside : (a b : ℤ) → wrapped_32 (a -ℤ wrapped_32 b) ≡ wrapped_32 (a -ℤ b)
+    inside a b = grind integers
+
+pub point_folded : (zero_point : ℤ) (xs ws : List ℤ) → length ws ≤ length xs
+    → dot (pos 0) xs ws -ℤ zero_point *ℤ sum_of ws ≡ dot zero_point xs ws
+point_folded zero_point [] [] fits = grind integers
+point_folded zero_point [] (w ∷ ws) fits = absurd (grind only (fits))
+point_folded zero_point (x ∷ xs) [] fits = grind integers
+point_folded zero_point (x ∷ xs) (w ∷ ws) fits =
+    moved zero_point x w (dot (pos 0) xs ws) (sum_of ws) ∙ ap (λ it. w *ℤ (x -ℤ zero_point) +ℤ it) (point_folded zero_point xs ws (omega fits))
+  where
+    moved : (zp x w d s : ℤ) → (w *ℤ (x -ℤ pos 0) +ℤ d) -ℤ zp *ℤ (w +ℤ s) ≡ w *ℤ (x -ℤ zp) +ℤ (d -ℤ zp *ℤ s)
+    moved zp x w d s =
+        ap (λ it. (it +ℤ d) -ℤ zp *ℤ (w +ℤ s)) (*ℤ-sub w x (pos 0) ∙ ap (λ it. w *ℤ x -ℤ it) (*ℤ-zero w))
+            ∙ ap (λ it. ((w *ℤ x -ℤ pos 0) +ℤ d) -ℤ it) (*ℤ-+ℤ zp w s ∙ ap (λ it. it +ℤ zp *ℤ s) (*ℤ_comm zp w))
+            ∙ line (w *ℤ x) (w *ℤ zp) (zp *ℤ s) d ∙ ap (λ it. it +ℤ (d -ℤ zp *ℤ s)) (sym (*ℤ-sub w x zp))
+      where
+        line : (a b c d : ℤ) → ((a -ℤ pos 0) +ℤ d) -ℤ (b +ℤ c) ≡ (a -ℤ b) +ℤ (d -ℤ c)
+        line a b c d = grind integers
+
+pub folded_in : (bias zero_point : ℤ) (xs ws : List ℤ) (b a : ℤ) → length ws ≤ length xs
+    → b ≡ wrapped_32 (bias -ℤ zero_point *ℤ sum_of ws) → a ≡ wrapped_32 (dot (pos 0) xs ws)
+    → wrapped_32 (b +ℤ a) ≡ wrapped_32 (bias +ℤ dot zero_point xs ws)
+folded_in bias zero_point xs ws b a fits b_is a_is =
+    ap (λ it. wrapped_32 (it +ℤ a)) b_is ∙ ap (λ it. wrapped_32 (wrapped_32 (bias -ℤ zero_point *ℤ sum_of ws) +ℤ it)) a_is
+        ∙ together bias (zero_point *ℤ sum_of ws) (dot (pos 0) xs ws) ∙ ap (λ it. wrapped_32 (bias +ℤ it)) (point_folded zero_point xs ws fits)
+  where
+    together : (b z d : ℤ) → wrapped_32 (wrapped_32 (b -ℤ z) +ℤ wrapped_32 d) ≡ wrapped_32 (b +ℤ (d -ℤ z))
+    together b z d =
+        again (b -ℤ z) (wrapped_32 d) ∙ ap wrapped_32 (turned (b -ℤ z) (wrapped_32 d)) ∙ again d (b -ℤ z) ∙ ap wrapped_32 (moved b z d)
+      where
+        again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+        again a b = grind integers
+        turned : (a b : ℤ) → a +ℤ b ≡ b +ℤ a
+        turned a b = grind integers
+        moved : (b z d : ℤ) → d +ℤ (b -ℤ z) ≡ b +ℤ (d -ℤ z)
+        moved b z d = grind integers
+
+-- ---- The window
+
+pub joined : (zero_point : ℤ) (xs xs' ws ws' : List ℤ) → length xs ≡ length ws
+    → dot zero_point (xs ++ xs') (ws ++ ws') ≡ dot zero_point xs ws +ℤ dot zero_point xs' ws'
+joined zero_point [] xs' [] ws' long = grind integers
+joined zero_point [] xs' (w ∷ ws) ws' long = absurd (grind only (long))
+joined zero_point (x ∷ xs) xs' [] ws' long = absurd (grind only (long))
+joined zero_point (x ∷ xs) xs' (w ∷ ws) ws' long =
+    ap (λ it. w *ℤ (x -ℤ zero_point) +ℤ it) (joined zero_point xs xs' ws ws' (grind only (long)))
+        ∙ moved (w *ℤ (x -ℤ zero_point)) (dot zero_point xs ws) (dot zero_point xs' ws')
+  where
+    moved : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ (a +ℤ b) +ℤ c
+    moved a b c = grind integers
+
+-- Each row's and each pixel's length.
+abbrev pub Wide : {A : Type 0} (size : ℕ) (rows : List (List A)) → Type 0
+Wide size [] = ⊤
+Wide size (row ∷ rows) = (length row ≡ size) × Wide size rows
+
+abbrev pub Deep : (width depth : ℕ) (rows : List (List (List ℤ))) → Type 0
+Deep width depth [] = ⊤
+Deep width depth (row ∷ rows) = (length row ≡ width) × Wide depth row × Deep width depth rows
+
+pub flat_long : {A : Type 0} (size : ℕ) (xs ys : List (List A)) → length xs ≡ length ys → Wide size xs → Wide size ys → length (flattened xs) ≡ length (flattened ys)
+flat_long size [] [] long wide_x wide_y = refl
+flat_long size [] (y ∷ ys) long wide_x wide_y = absurd (grind only (long))
+flat_long size (x ∷ xs) [] long wide_x wide_y = absurd (grind only (long))
+flat_long size (x ∷ xs) (y ∷ ys) long (x_is , wide_x) (y_is , wide_y) =
+    length-++ x (flattened xs) ∙ ap (λ n. n + length (flattened xs)) (x_is ∙ sym y_is)
+        ∙ ap (λ n. length y + n) (flat_long size xs ys (grind only (long)) wide_x wide_y) ∙ sym (length-++ y (flattened ys))
+
+pub flat_wide : (width depth : ℕ) (rows : List (List (List ℤ))) → Deep width depth rows → Wide depth (flattened rows)
+flat_wide width depth [] deep = tt
+flat_wide width depth (row ∷ rows) (_ , wide , deep) = onto row (flattened rows) wide (flat_wide width depth rows deep)
+  where
+    onto : (xs ys : List (List ℤ)) → Wide depth xs → Wide depth ys → Wide depth (xs ++ ys)
+    onto [] ys wide_x wide_y = wide_y
+    onto (x ∷ xs) ys (x_is , wide_x) wide_y = (x_is , onto xs ys wide_x wide_y)
+
+pub flat_flat : {A : Type 0} (xs ys : List (List A)) → flattened (xs ++ ys) ≡ flattened xs ++ flattened ys
+flat_flat [] ys = refl
+flat_flat (x ∷ xs) ys = ap (λ it. x ++ it) (flat_flat xs ys) ∙ assoc x (flattened xs) (flattened ys)
+  where
+    assoc : {A : Type 0} (a b c : List A) → a ++ (b ++ c) ≡ (a ++ b) ++ c
+    assoc [] b c = refl
+    assoc (x ∷ a) b c = ap (λ it. x ∷ it) (assoc a b c)
+
+-- Every pixel is the input's at its padded position, counting from `first`.
+abbrev pub Taps : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column first : ℕ) (cells : List (List ℤ)) → Type 0
+Taps blank map_ top left row column first cells = Every {0} (λ kw pixel. pixel ≡ padded_pixel blank map_ top left row (column + kw)) first cells
+
+abbrev pub Gathered : (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column first : ℕ) (win : List (List (List ℤ))) → Type 0
+Gathered blank map_ top left row column first win = Every {0} (λ kh cells. Taps blank map_ top left (row + kh) column 0 cells) first win
+
+pub row_dot : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column first : ℕ) (cells taps : List (List ℤ))
+    → Taps (replicate channels zero_point) map_ top left row column first cells → length cells ≡ length taps → Wide channels cells → Wide channels taps
+    → dot zero_point (flattened cells) (flattened taps) ≡ row_products zero_point channels map_ top left row (column + first) taps
+row_dot zero_point channels map_ top left row column first [] [] is long wide_c wide_t = refl
+row_dot zero_point channels map_ top left row column first [] (tap_ ∷ taps) is long wide_c wide_t = absurd (grind only (long))
+row_dot zero_point channels map_ top left row column first (x ∷ cells) [] is long wide_c wide_t = absurd (grind only (long))
+row_dot zero_point channels map_ top left row column first (x ∷ cells) (tap_ ∷ taps) (x_is , is) long (x_long , wide_c) (tap_long , wide_t) =
+    let next : column + suc first ≡ suc (column + first) = omega in
+    joined zero_point x (flattened cells) tap_ (flattened taps) (x_long ∙ sym tap_long)
+        ∙ ap (λ it. dot zero_point it tap_ +ℤ dot zero_point (flattened cells) (flattened taps)) x_is
+        ∙ ap (λ it. dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row (column + first)) tap_ +ℤ it)
+            (row_dot zero_point channels map_ top left row column (suc first) cells taps is (grind only (long)) wide_c wide_t
+                ∙ ap (λ n. row_products zero_point channels map_ top left row n taps) next)
+
+pub window_dot : (zero_point : ℤ) (width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column first : ℕ) (win filter : List (List (List ℤ)))
+    → Gathered (replicate channels zero_point) map_ top left row column first win → length win ≡ length filter → Deep width channels win → Deep width channels filter
+    → dot zero_point (flattened (flattened win)) (flattened (flattened filter)) ≡ window_sum zero_point channels map_ top left (row + first) column filter
+window_dot zero_point width channels map_ top left row column first [] [] is long deep_w deep_f = refl
+window_dot zero_point width channels map_ top left row column first [] (taps ∷ filter) is long deep_w deep_f = absurd (grind only (long))
+window_dot zero_point width channels map_ top left row column first (cells ∷ win) [] is long deep_w deep_f = absurd (grind only (long))
+window_dot zero_point width channels map_ top left row column first (cells ∷ win) (taps ∷ filter) (cells_is , is) long (c_long , c_wide , deep_w) (t_long , t_wide , deep_f) =
+    let next : row + suc first ≡ suc (row + first) = omega in
+    let here : column + 0 ≡ column = omega in
+    ap (λ it. dot zero_point it (flattened (taps ++ flattened filter))) (flat_flat cells (flattened win))
+        ∙ ap (dot zero_point (flattened cells ++ flattened (flattened win))) (flat_flat taps (flattened filter))
+        ∙ joined zero_point (flattened cells) (flattened (flattened win)) (flattened taps) (flattened (flattened filter))
+            (flat_long channels cells taps (c_long ∙ sym t_long) c_wide t_wide)
+        ∙ ap (λ it. it +ℤ dot zero_point (flattened (flattened win)) (flattened (flattened filter)))
+            (row_dot zero_point channels map_ top left (row + first) column 0 cells taps cells_is (c_long ∙ sym t_long) c_wide t_wide
+                ∙ ap (λ n. row_products zero_point channels map_ top left (row + first) n taps) here)
+        ∙ ap (λ it. row_products zero_point channels map_ top left (row + first) column taps +ℤ it)
+            (window_dot zero_point width channels map_ top left row column (suc first) win filter is (grind only (long)) deep_w deep_f
+                ∙ ap (λ n. window_sum zero_point channels map_ top left n column filter) next)
+
+-- ---- The requantizers
+
+pub reached {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    → HandsOut steps IsClone count first state_at item_at → (at : ℕ) (xs : List A) (next : S) → at + length xs ≤ count
+    → Yields steps (state_at at) xs next → next ≡ state_at (at + length xs)
+reached steps IsClone count first state_at item_at hands at [] next within same = sym same.lower ∙ ap state_at (omega)
+reached steps IsClone count first state_at item_at hands at (x ∷ xs) next within (second , step , others) =
+    let on : second ≡ state_at (suc at) = (hands.2 at (some x) second (omega within) step).1 in
+    let to : suc at + length xs ≡ at + suc (length xs) = omega in
+    reached steps IsClone count first state_at item_at hands (suc at) xs next (omega within) (subst (λ s. Yields steps s xs next) on others) ∙ ap state_at to
+
+pub picked {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count : ℕ) (first : S) (state_at : ℕ → S) (item_at : ℕ → A)
+    → HandsOut steps IsClone count first state_at item_at → (copy : S) → IsClone first copy → (at : ℕ) → at < count
+    → (item : Option A) (after : S) → SkipsThenYields steps copy at item after → item ≡ some (item_at at)
+picked steps IsClone count first state_at item_at hands copy cloned at less (some x) after (xs , (next , yields , step) , as_many) =
+    let from : copy ≡ state_at 0 = hands.1 copy cloned ∙ hands.0 in
+    let there : next ≡ state_at (length xs) = reached steps IsClone count first state_at item_at hands 0 xs next (omega (less, as_many)) (subst (λ s. Yields steps s xs next) from yields) ∙ ap state_at (omega) in
+    (hands.2 at (some x) after less (subst (λ s. steps s (some x) after) (there ∙ ap state_at as_many) step)).0
+picked steps IsClone count first state_at item_at hands copy cloned at less none after (xs , (next , yields , step) , as_many) =
+    let from : copy ≡ state_at 0 = hands.1 copy cloned ∙ hands.0 in
+    let there : next ≡ state_at (length xs) = reached steps IsClone count first state_at item_at hands 0 xs next (omega (less, as_many)) (subst (λ s. Yields steps s xs next) from yields) ∙ ap state_at (omega) in
+    let is = (hands.2 (length xs) none after (omega (less, as_many)) (subst (λ s. steps s none after) there step)).0 in
+    absurd (grind only (is))
+
+-- ---- An array made by a function of the index
+
+pub made_by {ℓ} : {S : Type 0} (gives : S → ℕ → ℤ → S → Type ℓ) (state : S) (value_ : ℕ → ℤ) (count start : ℕ) (made : List ℤ)
+    → ((at : ℕ) (one : ℤ) (next : S) → at < start + count → gives state at one next → (one ≡ value_ at) × (next ≡ state))
+    → ArraySteps gives state (indices start count) made → (at : ℕ) → at < count → get_or made at (pos 0) ≡ value_ (start + at)
+made_by gives state value_ zero start made each steps at less = absurd (omega less)
+made_by gives state value_ (suc count) start [] each steps at less = absurd (steps.lower)
+made_by gives state value_ (suc count) start (one ∷ made) each (next , step , steps) zero less =
+    (each start one next (omega) step).0 ∙ ap value_ (omega)
+made_by gives state value_ (suc count) start (one ∷ made) each (next , step , steps) (suc at) less =
+    let same = (each start one next (omega) step).1 in
+    made_by gives state value_ count (suc start) made (λ at one next below. each at one next (omega below))
+            (subst (λ s. ArraySteps gives s (indices (suc start) count) made) same steps) at (omega less)
+        ∙ ap value_ (omega)
+
+-- ---- One pixel's outputs, up to a filter
+
+abbrev pub Done : (value_ : ℕ → ℤ) (count : ℕ) (pixel : List ℤ) → Type 0
+Done value_ count pixel = (at : ℕ) → at < count → get_or pixel at (pos 0) ≡ value_ at
+
+pub all_done : (value_ : ℕ → ℤ) (first : ℕ) (pixel : List ℤ) → ((at : ℕ) → at < length pixel → get_or pixel at (pos 0) ≡ value_ (first + at))
+    → Every {0} (λ f made. made ≡ value_ f) first pixel
+all_done value_ first [] done = record { lower = tt }
+all_done value_ first (one ∷ pixel) done =
+    (done 0 (omega) ∙ ap value_ (omega)
+        , all_done value_ (suc first) pixel (λ at less. done (suc at) (omega less) ∙ ap value_ (omega)))
+
+-- What is set in a list, and what isn't.
+pub set_here : (xs : List ℤ) (at : ℕ) (made : ℤ) → at < length xs → get_or (set xs at made) at (pos 0) ≡ made
+set_here [] at made inside = absurd (grind only (inside))
+set_here (x ∷ xs) zero made inside = refl
+set_here (x ∷ xs) (suc at) made inside = set_here xs at made (omega inside)
+
+pub set_elsewhere : (xs : List ℤ) (at k : ℕ) (made : ℤ) → k < at → get_or (set xs at made) k (pos 0) ≡ get_or xs k (pos 0)
+set_elsewhere [] at k made before = refl
+set_elsewhere (x ∷ xs) zero k made before = absurd (omega before)
+set_elsewhere (x ∷ xs) (suc at) zero made before = refl
+set_elsewhere (x ∷ xs) (suc at) (suc k) made before = set_elsewhere xs at k made (omega before)
+
+-- Lengths that the types give, item by item.
+pub all_wide : (size : ℕ) (rows : List (List ℤ)) → ((i : ℕ) (item : List ℤ) → get_elem? rows i ≡ some item → length item ≡ size) → Wide size rows
+all_wide size [] each = tt
+all_wide size (row ∷ rows) each = (each 0 row refl , all_wide size rows (λ i item is. each (suc i) item is))
+
+pub all_deep : (width depth : ℕ) (rows : List (List (List ℤ))) → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → length item ≡ width)
+    → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → (j : ℕ) (cell : List ℤ) → get_elem? item j ≡ some cell → length cell ≡ depth) → Deep width depth rows
+all_deep width depth [] each each_in = tt
+all_deep width depth (row ∷ rows) each each_in =
+    (each 0 row refl , all_wide depth row (each_in 0 row refl) , all_deep width depth rows (λ i item is. each (suc i) item is) (λ i item is. each_in (suc i) item is))
+
+-- What the window takes at a padded position.
+pub pixel_tapped : (blank : List ℤ) (map_ : List (List (List ℤ))) (row column top left : ℕ) (it : Option (RefValue (List ℤ))) (taken : RefValue (List ℤ))
+    → Tapped map_ row column top left it → taken ≡ elim it [ some value ↦ value | none ↦ record { now = blank } ]
+    → taken.now ≡ padded_pixel blank map_ top left row column
+pixel_tapped blank map_ row column top left (some it) taken (below , right , (cells , there , here)) is =
+    let rows_is = (found map_ (row - top) cells there).1 [] in
+    let cell_is = (found cells (column - left) it.now here).1 blank in
+    let not_above : ltb row top ≡ false = grind only (below) in
+    let not_before : ltb column left ≡ false = grind only (right) in
+    ap (λ v. v.now) is ∙ sym (rw not_above (rw not_before (ap (λ c. get_or c (column - left) blank) rows_is ∙ cell_is)))
+pixel_tapped blank map_ row column top left none taken (inl above) is =
+    let out : ltb row top ≡ true = grind only (above) in ap (λ v. v.now) is ∙ sym (rw out refl)
+pixel_tapped blank map_ row column top left none taken (inr (inl before)) is =
+    let out : ltb column left ≡ true = grind only (before) in ap (λ v. v.now) is ∙ sym (rw out (either (ltb row top)))
+  where
+    either : (b : Bool) → cond b blank blank ≡ blank
+    either true = refl
+    either false = refl
+pixel_tapped blank map_ row column top left none taken (inr (inr (inl past))) is =
+    ap (λ v. v.now) is ∙ sym (nothing_there (ltb row top) (ltb column left)
+        (ap (λ c. get_or c (column - left) blank) (get_or-eq_default map_ [] past) ∙ get_or-eq_default [] blank {n = column - left} (omega)))
+  where
+    nothing_there : (a b : Bool) {it : List ℤ} → it ≡ blank → cond a blank (cond b blank it) ≡ blank
+    nothing_there true b is = refl
+    nothing_there false true is = refl
+    nothing_there false false is = is
+pixel_tapped blank map_ row column top left none taken (inr (inr (inr (cells , there , past)))) is =
+    ap (λ v. v.now) is ∙ sym (nothing_there (ltb row top) (ltb column left)
+        (ap (λ c. get_or c (column - left) blank) ((found map_ (row - top) cells there).1 []) ∙ get_or-eq_default cells blank past))
+  where
+    nothing_there : (a b : Bool) {it : List ℤ} → it ≡ blank → cond a blank (cond b blank it) ≡ blank
+    nothing_there true b is = refl
+    nothing_there false true is = refl
+    nothing_there false false is = is
+
+-- One filter's sum, from its folded bias and one dot product.
+pub total_folded : (zero_point : ℤ) (width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (biases : Option (RefValue (List ℤ))) (f : ℕ)
+    (win filter : List (List (List ℤ))) (x w : List ℤ) (b a after : ℤ)
+    → Gathered (replicate channels zero_point) map_ top left row column 0 win → length win ≡ length filter → Deep width channels win → Deep width channels filter
+    → x ≡ flattened (flattened win) → w ≡ flattened (flattened filter)
+    → b ≡ wrapped_32 (bias_at biases f -ℤ zero_point *ℤ sum_of (flattened (flattened filter))) → a ≡ wrapped_32 (dot (pos 0) x w) → after ≡ wrapped_32 (b +ℤ a)
+    → after ≡ conv_total zero_point channels map_ top left biases f row column filter
+total_folded zero_point width channels map_ top left row column biases f win filter x w b a after gathered long deep_w deep_f x_is w_is b_is a_is is =
+    let xs = flattened (flattened win) in
+    let ws = flattened (flattened filter) in
+    let tall : length (flattened win) ≡ length (flattened filter) = flat_tall win filter long deep_w deep_f in
+    let same : length xs ≡ length ws = flat_long channels (flattened win) (flattened filter) tall (flat_wide width channels win deep_w) (flat_wide width channels filter deep_f) in
+    is ∙ folded_in (bias_at biases f) zero_point xs ws b a (omega same) b_is (a_is ∙ ap (λ x. wrapped_32 (dot (pos 0) x w)) x_is ∙ ap (λ w. wrapped_32 (dot (pos 0) xs w)) w_is)
+        ∙ ap (λ it. wrapped_32 (bias_at biases f +ℤ it))
+            (window_dot zero_point width channels map_ top left row column 0 win filter gathered long deep_w deep_f
+                ∙ ap (λ n. window_sum zero_point channels map_ top left n column filter) (omega))
+  where
+    flat_tall : (xs ys : List (List (List ℤ))) → length xs ≡ length ys → Deep width channels xs → Deep width channels ys → length (flattened xs) ≡ length (flattened ys)
+    flat_tall [] [] long deep_x deep_y = refl
+    flat_tall [] (y ∷ ys) long deep_x deep_y = absurd (grind only (long))
+    flat_tall (x ∷ xs) [] long deep_x deep_y = absurd (grind only (long))
+    flat_tall (x ∷ xs) (y ∷ ys) long (x_is , _ , deep_x) (y_is , _ , deep_y) =
+        length-++ x (flattened xs) ∙ ap (λ n. n + length (flattened xs)) (x_is ∙ sym y_is)
+            ∙ ap (λ n. length y + n) (flat_tall xs ys (grind only (long)) deep_x deep_y) ∙ sym (length-++ y (flattened ys))
+
+-- One filter more is done, and the earlier ones stay.
+pub one_done : (value_ : ℕ → ℤ) (at next : ℕ) (old new : List ℤ) (made : ℤ) → Done value_ at old → at < length old → new ≡ set old at made → made ≡ value_ at → next ≡ suc at
+    → Done value_ next new
+one_done value_ at next old new made done inside new_is made_is next_is k less =
+    elim (below_or_same k at (omega (less, next_is))) [
+        inl earlier ↦ ap (λ it. get_or it k (pos 0)) new_is ∙ set_elsewhere old at k made earlier ∙ done k earlier
+      | inr same ↦ ap (λ it. get_or it k (pos 0)) new_is ∙ ap (λ n. get_or (set old at made) n (pos 0)) same ∙ set_here old at made inside ∙ made_is ∙ ap value_ (sym same)
+    ]
+  where
+    below_or_same : (k at : ℕ) → k < suc at → (k < at) ⊎ (k ≡ at)
+    below_or_same k at less = grind only (less)
+
+-- What the closure makes of the requantizer that it finds.
+pub mapped_to {ℓ} : {A : Type 0} (got : Option A) (it : A) (Good : A → Type 0) (Mapped : A → Type ℓ) (Default : Type ℓ)
+    → got ≡ some it → ((value : A) → Mapped value → Good value) → elim got [ some value ↦ Mapped value | none ↦ Default ] → Good it
+mapped_to got it Good Mapped Default is each made =
+    each it (subst (λ got. elim got [ some value ↦ Mapped value | none ↦ Default ]) is made)
+
+-- An item that a list gives, or a default.
+pub got_there : (items : List ℤ) (at : ℕ) (got : Option (RefValue ℤ)) (copied_ : Option ℤ) (result : ℤ) → at < length items
+    → Gets (at < length items) (λ y. HasAt items at y.now) got → copied_ ≡ elim got [ some value ↦ some value.now | none ↦ none ]
+    → result ≡ elim copied_ [ some value ↦ value | none ↦ pos 0 ] → result ≡ get_or items at (pos 0)
+got_there items at (some it) copied_ result inside (_ , there) copied_is is =
+    is ∙ ap (λ c. elim c [ some value ↦ value | none ↦ pos 0 ]) copied_is ∙ sym ((found items at it.now there).1 (pos 0))
+got_there items at none copied_ result inside gone copied_is is = absurd (gone inside)
+
+pub filter_got : {A : Type 0} (weights : List A) (at : ℕ) (got : Option (RefValue A)) (default : A) → at < length weights
+    → Gets (at < length weights) (λ y. HasAt weights at y.now) got → got ≡ some (record { now = get_or weights at default })
+filter_got weights at (some it) default inside (_ , there) = ap (λ v. some (record { now = v })) (sym ((found weights at it.now there).1 default))
+filter_got weights at none default inside gone = absurd (gone inside)
+
+-- Nothing is written through an item that isn't there.
+pub kept_out : (pixel : MutValue (List ℤ)) (at : ℕ) (got : Option (MutValue ℤ)) → length pixel.old ≤ at
+    → GetsOr (at < length pixel.old) (LendsAt pixel at) (pixel.new ≡ pixel.old) got → pixel.new ≡ pixel.old
+kept_out pixel at (some it) out gets = absurd (omega (gets.0, out))
+kept_out pixel at none out gets = gets.1
+
+pub set_long : (xs : List ℤ) (at : ℕ) (made : ℤ) → length (set xs at made) ≡ length xs
+set_long [] at made = refl
+set_long (x ∷ xs) zero made = refl
+set_long (x ∷ xs) (suc at) made = omega (set_long xs at made)

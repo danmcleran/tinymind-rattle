@@ -9,6 +9,8 @@ pub mod InverseRoots
 pub mod Dots
 pub mod Newton
 pub mod Pooling
+pub mod Flatten
+pub mod Gather
 pub mod Convolution
 pub mod LayerNorm
 pub mod Products
@@ -247,6 +249,13 @@ from Rattle.tinymind.crate.needs use
     int8-conv-conv2d_band-loop-oh-preserved-goal,
     int8-conv-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal,
     int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal
+from Rattle.tinymind.crate.proofs.Flatten use flat, viewed, drained_as
+from Rattle.tinymind.crate.proofs.Gather use map_same
+from Rattle.core.specs.Traits.Iterator use listed
+from Rattle.core.specs.Lemmas.Traits.Listing use copied
+from Rattle.tinymind.crate.proofs.Gather use Both, Deep, Done, Gathered, Taps, all_done, all_deep, filter_got, got_there, kept_out, set_long, mapped_to, one_done, total_folded, both_folded, folded_in, less_folded, made_by, nothing_after, pixel_tapped, picked as nth_is, sum_folded, went_through, window_dot
+from Rattle.tinymind.specs use padded_pixel, sum_of
+from Rattle.tinymind.crate.needs use int8-conv-conv2d_gather-loop-kw-preserved-goal, int8-conv-conv2d_gather-loop-f-preserved-goal, int8-conv-conv2d_gather-loop-ow-preserved-goal, int8-conv-folded_bias-returns-goal, int8-conv-dot2-returns-goal
 from Rattle.tinymind.crate.proofs.Dots use Summing, all_summed, product_turned, never_wraps_16, summed, turned, ended, wrapped_after
 from Rattle.tinymind.crate.proofs.Dense use bias_found
 from Rattle.tinymind.crate.proofs.Copies use at_drop, next_dropped, same_item
@@ -3818,16 +3827,255 @@ int8-conv-conv2d_band-loop-oh-preserved g known state_at item_at hands =
     (grind , λ rest. so_far (first_of Is before.count after.count known.in-Some.field-0.1.new before.source.rest.new after.source.rest.new grind grind
         (subst (λ at. Is at known.in-Some.field-0.1.new) at_is (subst (Is known.in-Some.field-0.0) (sym known.end-out_row) row)) rest))
 
+-- ---- The convolution that gathers each window
+
+pub int8-conv-folded_bias-returns {𝓁} : int8-conv-folded_bias-returns-goal {𝓁}
+int8-conv-folded_bias-returns g known =
+    let (items_ , drains , is) = went_through (λ s w. wrapped_32 (s +ℤ w)) known.fold-sum.ensures.value (λ kept x next after gives. grind) in
+    let sum_is : known.fold-sum.result ≡ wrapped_32 (sum_of items_) = is ∙ sum_folded (pos 0) items_ refl ∙ grind integers in
+    (known.into_iter.result , known.into_iter.ensures.value , items_ , drains , known.wrapping_sub.ensures.value
+        ∙ ap (λ it. wrapped_32 (known.args.bias -ℤ it)) (known.wrapping_mul.ensures.value ∙ ap (λ it. wrapped_32 (it *ℤ known.fold-sum.result)) known.from.ensures.value ∙ ap (λ it. wrapped_32 (known.args.zero_point *ℤ it)) sum_is)
+        ∙ less_folded known.args.bias known.args.zero_point (sum_of items_))
+
+pub int8-conv-dot2-returns {𝓁} : int8-conv-dot2-returns-goal {𝓁}
+int8-conv-dot2-returns known long =
+    let pairs = zipped known.zip-2.ensures.left (zipped known.zip.ensures.left (items known.iter.ensures.value) (items known.zip.ensures.right)) (items known.zip-2.ensures.right) in
+    let is = folds {h = Both} known.fold.ensures.value pairs (λ kept pair next after gives. grind)
+            ∙ both_folded (pos 0) (pos 0) known.args.x.now known.args.w0.now known.args.w1.now long refl refl in
+    (ap (λ it. it.0) is ∙ grind integers , ap (λ it. it.1) is ∙ grind integers)
+
+pub int8-conv-conv2d_gather-loop-kw-preserved {𝓁} : int8-conv-conv2d_gather-loop-kw-preserved-goal {𝓁}
+int8-conv-conv2d_gather-loop-kw-preserved g known =
+    let args = known.args in
+    let (placed , so_far) = known.loop-kw.invariant.lower in
+    let before = known.loop-kw.kw-iterator in
+    let after = known.borrow-next-4.new in
+    let row = known.top.result + known.in-Some-next-2.field-0.0 in
+    let left = known.left.result in
+    let taps = known.in-Some-next-3.field-0.1 in
+    let blank = replicate g.C args.zero_point in
+    let Is = λ (kw : ℕ) (pixel : List ℤ). pixel ≡ padded_pixel blank args.input.now args.window.pad_top args.window.pad_left row (left + kw) in
+    let is : Is known.in-Some-next-3.field-0.0 taps.new =
+            known.end-taps ∙ pixel_tapped blank args.input.now row (left + known.in-Some-next-3.field-0.0) args.window.pad_top args.window.pad_left known.tap.result known.unwrap_or-taps.result
+                known.tap.ensures.value known.unwrap_or-taps.ensures.chooses in
+    let at_is : known.in-Some-next-3.field-0.0 ≡ before.count = grind in
+    record { lower = (grind , λ rest. so_far (first_of Is before.count after.count taps.new before.source.rest.new after.source.rest.new grind grind
+        (subst (λ at. Is at taps.new) at_is is) rest)) }
+
+-- What each filter's bias is once the zero point is folded in.
+pub int8-conv-conv2d_gather-loop-f-preserved {𝓁} : int8-conv-conv2d_gather-loop-f-preserved-goal {𝓁}
+int8-conv-conv2d_gather-loop-f-preserved g known state_at item_at hands =
+    let args = known.args in
+    let (within , done , same) = known.loop-f.invariant state_at item_at hands in
+    let f = known.loop-f.f in
+    let top = known.top.result in
+    let left = known.left.result in
+    let zp = args.zero_point in
+    let map_ = args.input.now in
+    let weights = args.weights.now in
+    let win = known.borrow-iter_mut-3.new in
+    let pixel = known.in-Some-next.field-0.1 in
+    let less : f + 1 < g.F = known.loop-f-test.is in
+    let less_ : f < g.F = omega less in
+    let Sum = λ (f : ℕ). conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases f top left (get_or weights f []) in
+    let Rescaled = λ (f : ℕ) (acc : ℤ). let rq = (item_at f).now in requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax acc in
+    let Value = λ (f : ℕ). Rescaled f (conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases f
+            (known.in-Some.field-0.0 * args.window.stride_h) (known.in-Some-next.field-0.0 * args.window.stride_w) (get_or weights f [])) in
+    let value_is : (f : ℕ) → Rescaled f (Sum f) ≡ Value f = λ f. grind only (known.top.is, known.left.is) in
+    let last = known.loop-kh.kh-iterator in
+    let Is = Gathered (replicate g.C zp) map_ args.window.pad_top args.window.pad_left top left in
+    let ended : last.source.rest.new ≡ [] = grind (known.next-3.ensures.value, known.in-None-next.is) in
+    let win_is : known.enumerate-3.result.source.rest.new ≡ win = grind only (known.enumerate-3.ensures.value, known.iter_mut-3.ensures.value) in
+    let gathered : Is 0 win = subst (Is 0) win_is (known.loop-kh.invariant.lower.1 (subst (Is last.count) (sym ended) (record { lower = tt }))) in
+    let win_deep = all_deep g.KW g.C win known.ranges-returned-win.win-items-length known.ranges-returned-win.win-items-items-length in
+    let x_is : known.as_flattened-x.result.now ≡ flattened (flattened win) = known.as_flattened-x.ensures.items ∙ ap flattened known.as_flattened.ensures.items in
+    let Bias = λ (f : ℕ). wrapped_32 (bias_at args.biases f -ℤ zp *ℤ sum_of (flattened (flattened (get_or weights f [])))) in
+    let biases_are : (at : ℕ) → at < g.F → get_or known.from_fn-folded.result at (pos 0) ≡ Bias at = λ at inside_.
+            made_by _ _ Bias g.F 0 known.from_fn-folded.result (λ at one next below step.
+                    let c = step.lower in
+                    let w = get_or weights at [] in
+                    let got = filter_got weights at c.get.result [] (omega (below, known.ranges.weights-length)) c.get.ensures in
+                    let source_ = items {view = λ x. x} (c.into_iter.ensures ∙ ap listed got) in
+                    let one_ = flat (viewed (λ c. c.now) source_) c.flatten.ensures in
+                    let two_ = flat one_ c.flatten-2.ensures in
+                    let three_ = flat two_ c.flatten-3.ensures in
+                    let (made , made_is , items_ , drains , is) = c.folded_bias.ensures in
+                    let listed_ = drained_as (copied c.copied-taps.ensures three_) made_is items_ drains in
+                    let items_are : items_ ≡ flattened (flattened w) = sym (map_same items_) ∙ listed_ ∙ ap (λ l. flattened (flattened l)) (nothing_after w) in
+                    (grind only (c.self-returns, c.bias_of.ensures, items_are, is) , grind only (c.end-value))) known.from_fn-folded.ensures.value at inside_ ∙ ap Bias (omega) in
+    let total : (at : ℕ) (w : List (List (List ℤ))) (flat_ : List ℤ) (b a after : ℤ) → get_or weights at [] ≡ w → length w ≡ g.KH → Deep g.KW g.C w → flat_ ≡ flattened (flattened w)
+                → b ≡ Bias at → a ≡ wrapped_32 (dot (pos 0) known.as_flattened-x.result.now flat_) → after ≡ wrapped_32 (b +ℤ a) → after ≡ Sum at =
+            λ at w flat_ b a after w_is long deep flat_is b_is a_is is.
+                total_folded zp g.KW g.C map_ args.window.pad_top args.window.pad_left top left args.biases at win w known.as_flattened-x.result.now flat_ b a after
+                        gathered (known.ranges-returned-win.win-length ∙ sym long) win_deep deep x_is flat_is
+                        (b_is ∙ ap (λ w. wrapped_32 (bias_at args.biases at -ℤ zp *ℤ sum_of (flattened (flattened w)))) w_is) a_is is
+                    ∙ ap (conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases at top left) (sym w_is) in
+    let long_ : length known.loop-f.out_pixel ≡ g.F = known.ranges-loop-f.out_pixel-length in
+    elim known.after-match.branch [
+        inl one ↦
+            let w0 = one.in-Some-2.field-0.now in
+            let w1 = one.in-Some-3.field-0.now in
+            let got0 = filter_got weights f known.get.result [] (omega (less_, known.ranges.weights-length)) known.get.ensures.value in
+            let got1 = filter_got weights (f + 1) known.get-2.result [] (omega (less, known.ranges.weights-length)) known.get-2.ensures.value in
+            let w0_is : get_or weights f [] ≡ w0 = grind only (one.in-Some-2.is, got0) in
+            let w1_is : get_or weights (f + 1) [] ≡ w1 = grind only (one.in-Some-3.is, got1) in
+            let flat0 = one.as_flattened-in-Some-2.ensures.items ∙ ap flattened one.as_flattened-in-Some.ensures.items in
+            let flat1 = one.as_flattened-in-Some-4.ensures.items ∙ ap flattened one.as_flattened-in-Some-3.ensures.items in
+            let deep0 = all_deep g.KW g.C w0 one.ranges-w0.w0-items-length one.ranges-w0.w0-items-items-length in
+            let deep1 = all_deep g.KW g.C w1 one.ranges-w1.w1-items-length one.ranges-w1.w1-items-items-length in
+            let dots = one.dot2-a0.ensures.value (grind only (one.as_flattened-in-Some-2.ensures.len, one.as_flattened-in-Some.ensures.len, one.as_flattened-in-Some-4.ensures.len,
+                        one.as_flattened-in-Some-3.ensures.len, one.ranges-w0.w0-length, one.ranges-w1.w1-length)) in
+            let folded_ = known.from_fn-folded.result in
+            let b0 = got_there folded_ f one.get-in-Some.result one.copied.result one.unwrap_or-b0.result (omega (less_, known.from_fn-folded.range-length))
+                        one.get-in-Some.ensures.value one.copied.ensures.value one.unwrap_or-b0.ensures.chooses ∙ biases_are f less_ in
+            let b1 = got_there folded_ (f + 1) one.get-in-Some-2.result one.copied-in-Some.result one.unwrap_or-b1.result (omega (less, known.from_fn-folded.range-length))
+                        one.get-in-Some-2.ensures.value one.copied-in-Some.ensures.value one.unwrap_or-b1.ensures.chooses ∙ biases_are (f + 1) less in
+            let middle = one.borrow-get_mut.new in
+            let first : Done Value (f + 1) middle =
+                    elim one.after-match-get_mut.branch [
+                        inl two ↦
+                            let c = two.requantize-out.ensures.value.lower in
+                            let picked_ = nth_is g.I-Iterator.next_gives g.I-Clone.is_clone g.F args.rqs state_at item_at hands c.clone.result c.clone.ensures f less_ c.nth.result _ c.nth.ensures in
+                            let made_is : two.requantize-out.result ≡ Value f =
+                                    c.self-returns
+                                        ∙ mapped_to c.nth.result (item_at f) (λ v. c.map_or.result ≡ requantized v.now.multiplier v.now.shift v.now.zero_point v.now.qmin v.now.qmax two.wrapping_add.result) _ _ picked_
+                                            (λ v m. m.0.lower.self-returns ∙ m.0.lower.apply.ensures) c.map_or.ensures
+                                        ∙ ap (Rescaled f) (total f w0 _ _ _ _ w0_is one.ranges-w0.w0-length deep0 flat0 b0 dots.0 two.wrapping_add.ensures.value) ∙ value_is f in
+                            let borrowed : MutValue (List ℤ) = record { old = known.loop-f.out_pixel; new = middle } in
+                            one_done Value f (f + 1) known.loop-f.out_pixel middle two.requantize-out.result done (omega (less_, long_))
+                                (set_there borrowed f two.requantize-out.result two.in-Some-get_mut.field-0
+                                    (subst (λ it. GetsOr (f < length borrowed.old) (LendsAt borrowed f) (borrowed.new ≡ borrowed.old) it) two.in-Some-get_mut.is one.get_mut.ensures.value) two.end-out)
+                                made_is (omega)
+                      | inr gone ↦ absurd (grind only (gone.in-None-get_mut.is, one.get_mut.ensures.value, less_, long_))
+                    ] in
+            let longer : length middle ≡ g.F = one.ranges-out_pixel-2.value-length in
+            let second : Done Value known.f.result one.borrow-get_mut-in-Some.new =
+                    elim one.after-match-get_mut-in-Some.branch [
+                        inl two ↦
+                            let c = two.requantize-out-in-Some.ensures.value.lower in
+                            let picked_ = nth_is g.I-Iterator.next_gives g.I-Clone.is_clone g.F args.rqs state_at item_at hands c.clone.result c.clone.ensures (f + 1) less c.nth.result _ c.nth.ensures in
+                            let made_is : two.requantize-out-in-Some.result ≡ Value (f + 1) =
+                                    c.self-returns
+                                        ∙ mapped_to c.nth.result (item_at (f + 1)) (λ v. c.map_or.result ≡ requantized v.now.multiplier v.now.shift v.now.zero_point v.now.qmin v.now.qmax two.wrapping_add-in-Some.result) _ _ picked_
+                                            (λ v m. m.0.lower.self-returns ∙ m.0.lower.apply.ensures) c.map_or.ensures
+                                        ∙ ap (Rescaled (f + 1)) (total (f + 1) w1 _ _ _ _ w1_is one.ranges-w1.w1-length deep1 flat1 b1 dots.1 two.wrapping_add-in-Some.ensures.value) ∙ value_is (f + 1) in
+                            let borrowed : MutValue (List ℤ) = record { old = middle; new = one.borrow-get_mut-in-Some.new } in
+                            one_done Value (f + 1) known.f.result middle one.borrow-get_mut-in-Some.new two.requantize-out-in-Some.result first (omega (less, longer))
+                                (set_there borrowed (f + 1) two.requantize-out-in-Some.result two.in-Some-get_mut-2.field-0
+                                    (subst (λ it. GetsOr (f + 1 < length borrowed.old) (LendsAt borrowed (f + 1)) (borrowed.new ≡ borrowed.old) it) two.in-Some-get_mut-2.is one.get_mut-in-Some.ensures.value) two.end-out)
+                                made_is (omega (known.f.is))
+                      | inr gone ↦ absurd (grind only (gone.in-None-get_mut-2.is, one.get_mut-in-Some.ensures.value, less, longer))
+                    ] in
+            (omega (known.f.is, less) , subst (Done Value known.f.result) (sym one.out_pixel-is) second , same)
+      | inr out ↦ absurd (elim out.not-in-Some.branch [
+            inl none_ ↦ grind only (none_.in-None-2.is, known.get.ensures.value, less_, known.ranges.weights-length)
+          | inr none_ ↦ grind only (none_.in-None-3.is, known.get-2.ensures.value, less, known.ranges.weights-length)
+        ])
+    ]
+
+pub int8-conv-conv2d_gather-loop-ow-preserved {𝓁} : int8-conv-conv2d_gather-loop-ow-preserved-goal {𝓁}
+int8-conv-conv2d_gather-loop-ow-preserved g known state_at item_at hands =
+    let args = known.args in
+    let (within , done , same) = known.loop-f.invariant state_at item_at hands in
+    let f = known.loop-f.f in
+    let top = known.top.result in
+    let left = known.left.result in
+    let zp = args.zero_point in
+    let map_ = args.input.now in
+    let weights = args.weights.now in
+    let win = known.borrow-iter_mut-3.new in
+    let pixel = known.in-Some-next.field-0.1 in
+    let Sum = λ (f : ℕ). conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases f top left (get_or weights f []) in
+    let Rescaled = λ (f : ℕ) (acc : ℤ). let rq = (item_at f).now in requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax acc in
+    let Value = λ (f : ℕ). Rescaled f (conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases f
+            (known.in-Some.field-0.0 * args.window.stride_h) (known.in-Some-next.field-0.0 * args.window.stride_w) (get_or weights f [])) in
+    let value_is : (f : ℕ) → Rescaled f (Sum f) ≡ Value f = λ f. grind only (known.top.is, known.left.is) in
+    let last = known.loop-kh.kh-iterator in
+    let Is = Gathered (replicate g.C zp) map_ args.window.pad_top args.window.pad_left top left in
+    let ended : last.source.rest.new ≡ [] = grind (known.next-3.ensures.value, known.in-None-next.is) in
+    let win_is : known.enumerate-3.result.source.rest.new ≡ win = grind only (known.enumerate-3.ensures.value, known.iter_mut-3.ensures.value) in
+    let gathered : Is 0 win = subst (Is 0) win_is (known.loop-kh.invariant.lower.1 (subst (Is last.count) (sym ended) (record { lower = tt }))) in
+    let win_deep = all_deep g.KW g.C win known.ranges-returned-win.win-items-length known.ranges-returned-win.win-items-items-length in
+    let x_is : known.as_flattened-x.result.now ≡ flattened (flattened win) = known.as_flattened-x.ensures.items ∙ ap flattened known.as_flattened.ensures.items in
+    let Bias = λ (f : ℕ). wrapped_32 (bias_at args.biases f -ℤ zp *ℤ sum_of (flattened (flattened (get_or weights f [])))) in
+    let biases_are : (at : ℕ) → at < g.F → get_or known.from_fn-folded.result at (pos 0) ≡ Bias at = λ at inside_.
+            made_by _ _ Bias g.F 0 known.from_fn-folded.result (λ at one next below step.
+                    let c = step.lower in
+                    let w = get_or weights at [] in
+                    let got = filter_got weights at c.get.result [] (omega (below, known.ranges.weights-length)) c.get.ensures in
+                    let source_ = items {view = λ x. x} (c.into_iter.ensures ∙ ap listed got) in
+                    let one_ = flat (viewed (λ c. c.now) source_) c.flatten.ensures in
+                    let two_ = flat one_ c.flatten-2.ensures in
+                    let three_ = flat two_ c.flatten-3.ensures in
+                    let (made , made_is , items_ , drains , is) = c.folded_bias.ensures in
+                    let listed_ = drained_as (copied c.copied-taps.ensures three_) made_is items_ drains in
+                    let items_are : items_ ≡ flattened (flattened w) = sym (map_same items_) ∙ listed_ ∙ ap (λ l. flattened (flattened l)) (nothing_after w) in
+                    (grind only (c.self-returns, c.bias_of.ensures, items_are, is) , grind only (c.end-value))) known.from_fn-folded.ensures.value at inside_ ∙ ap Bias (omega) in
+    let total : (at : ℕ) (w : List (List (List ℤ))) (flat_ : List ℤ) (b a after : ℤ) → get_or weights at [] ≡ w → length w ≡ g.KH → Deep g.KW g.C w → flat_ ≡ flattened (flattened w)
+                → b ≡ Bias at → a ≡ wrapped_32 (dot (pos 0) known.as_flattened-x.result.now flat_) → after ≡ wrapped_32 (b +ℤ a) → after ≡ Sum at =
+            λ at w flat_ b a after w_is long deep flat_is b_is a_is is.
+                total_folded zp g.KW g.C map_ args.window.pad_top args.window.pad_left top left args.biases at win w known.as_flattened-x.result.now flat_ b a after
+                        gathered (known.ranges-returned-win.win-length ∙ sym long) win_deep deep x_is flat_is
+                        (b_is ∙ ap (λ w. wrapped_32 (bias_at args.biases at -ℤ zp *ℤ sum_of (flattened (flattened w)))) w_is) a_is is
+                    ∙ ap (conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases at top left) (sym w_is) in
+    let long_ : length known.loop-f.out_pixel ≡ g.F = known.ranges-loop-f.out_pixel-length in
+    let last_ : g.F ≤ f + 1 = known.loop-f-test.is in
+    let borrowed : MutValue (List ℤ) = record { old = known.loop-f.out_pixel; new = pixel.new } in
+    let done_ : (length pixel.new ≡ g.F) × Done Value g.F pixel.new =
+            elim known.after-match-2.branch [
+                inl two ↦
+                    let less_ : f < g.F = grind only (two.in-Some-4.is, known.get-3.ensures.value, known.ranges.weights-length) in
+                    let w = two.in-Some-4.field-0.now in
+                    let got = filter_got weights f known.get-3.result [] (omega (less_, known.ranges.weights-length)) known.get-3.ensures.value in
+                    let w_is : get_or weights f [] ≡ w = grind only (two.in-Some-4.is, got) in
+                    let flat_ = two.as_flattened-wf.ensures.items ∙ ap flattened two.as_flattened-in-Some-5.ensures.items in
+                    let deep = all_deep g.KW g.C w two.ranges-wf.wf-items-length two.ranges-wf.wf-items-items-length in
+                    let bias_got = filter_got known.from_fn-folded.result f known.get-4.result (pos 0) (omega (less_, known.from_fn-folded.range-length)) known.get-4.ensures.value in
+                    let b_is : two.in-Some-6.field-0.now ≡ Bias f = grind only (two.in-Some-6.is, bias_got) ∙ biases_are f less_ in
+                    let c = two.requantize-out-in-Some-2.ensures.value.lower in
+                    let picked_ = nth_is g.I-Iterator.next_gives g.I-Clone.is_clone g.F args.rqs state_at item_at hands c.clone.result c.clone.ensures f less_ c.nth.result _ c.nth.ensures in
+                    let made_is : two.requantize-out-in-Some-2.result ≡ Value f =
+                            c.self-returns
+                                ∙ mapped_to c.nth.result (item_at f) (λ v. c.map_or.result ≡ requantized v.now.multiplier v.now.shift v.now.zero_point v.now.qmin v.now.qmax two.wrapping_add-in-Some-2.result) _ _ picked_
+                                    (λ v m. m.0.lower.self-returns ∙ m.0.lower.apply.ensures) c.map_or.ensures
+                                ∙ ap (Rescaled f) (total f w _ _ _ _ w_is two.ranges-wf.wf-length deep flat_ b_is (two.dot2-a.ensures.value refl).0 two.wrapping_add-in-Some-2.ensures.value) ∙ value_is f in
+                    let new_is = set_there borrowed f two.requantize-out-in-Some-2.result two.in-Some-5.field-0
+                            (subst (λ it. GetsOr (f < length borrowed.old) (LendsAt borrowed f) (borrowed.new ≡ borrowed.old) it) two.in-Some-5.is known.get_mut-2.ensures.value) two.end-out in
+                    (ap length new_is ∙ set_long known.loop-f.out_pixel f two.requantize-out-in-Some-2.result ∙ long_
+                        , one_done Value f g.F known.loop-f.out_pixel pixel.new two.requantize-out-in-Some-2.result done (omega (less_, long_)) new_is made_is (omega (less_, last_)))
+              | inr out ↦
+                    let past : g.F ≤ f = elim out.not-in-Some-2.branch [
+                            inl none_ ↦ grind only (none_.in-None-4.is, known.get-3.ensures.value, known.ranges.weights-length)
+                          | inr (inl none_) ↦ grind only (none_.in-None-5.is, known.get_mut-2.ensures.value, long_)
+                          | inr (inr none_) ↦ grind only (none_.in-None-6.is, known.get-4.ensures.value, known.from_fn-folded.range-length)
+                        ] in
+                    let new_is = kept_out borrowed f known.get_mut-2.result (omega (past, long_)) known.get_mut-2.ensures.value in
+                    (ap length new_is ∙ long_ , subst (Done Value g.F) (sym new_is) (λ at less. done at (omega (less, past))))
+            ] in
+    let (placed , so_far) = known.loop-ow.invariant state_at item_at hands in
+    let before = known.loop-ow.ow-iterator in
+    let after = known.borrow-next-2.new in
+    let Out = λ (ow : ℕ) (pixel : List ℤ). Every (λ f made. made ≡ Rescaled f (conv_total zp g.C map_ args.window.pad_top args.window.pad_left args.biases f
+            (known.in-Some.field-0.0 * args.window.stride_h) (ow * args.window.stride_w) (get_or weights f []))) 0 pixel in
+    let row = all_done Value 0 pixel.new (λ at less. done_.1 at (omega (less, done_.0)) ∙ ap Value (omega)) in
+    let at_is : known.in-Some-next.field-0.0 ≡ before.count = grind only (known.next-2.ensures.value, known.in-Some-next.is) in
+    (grind , λ rest. so_far (first_of Out before.count after.count pixel.new before.source.rest.new after.source.rest.new
+        (grind only (known.next-2.ensures.value, known.in-Some-next.is)) grind
+        (subst (λ at. Out at pixel.new) at_is row) rest))
+
+-- ---- The two layers
+
 pub int8-conv-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns {𝓁} : int8-conv-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal {𝓁}
-int8-conv-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known several =
+int8-conv-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known =
     elim known.if-ge2.branch [
         inl way ↦ way.conv2d_band.ensures.value (λ _. known.repeat-rqs.result) (λ _. record { now = known.args.self.now.requantizer })
             (refl , (λ copy is. grind (is)) , (λ n item next less step. grind (step, known.repeat-rqs.ensures.value)))
-      | inr way ↦ absurd (grind only (way.if-ge2.is, several))
+      | inr way ↦ way.conv2d_gather.ensures.value (λ _. known.repeat-rqs.result) (λ _. record { now = known.args.self.now.requantizer })
+            (refl , (λ copy is. grind (is)) , (λ n item next less step. grind (step, known.repeat-rqs.ensures.value)))
     ]
 
 pub int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns {𝓁} : int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal {𝓁}
-int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known several =
+int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known =
     let it_ = known.args.self.now in
     let all_ = it_.requantizers.now in
     elim known.if-ge2.branch [
@@ -3839,5 +4087,12 @@ int8-conv-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g k
                 made_is ∙ ap (λ it. requantized it.multiplier it.shift it.zero_point it.qmin it.qmax
                     (conv_total it_.input_zero_point g.C known.args.input.now g.PT g.PL it_.biases f (oh * g.SH) (ow * g.SW) (get_or it_.weights.now f [])))
                     ((found all_ f rq at).1 (record { multiplier = pos 0; shift = pos 0; zero_point = pos 0; qmin = pos 0; qmax = pos 0 }))) 0 pixel) 0 row) 0 known.args.output.new made
-      | inr way ↦ absurd (grind only (way.if-ge2.is, several))
+      | inr way ↦
+            let made = way.conv2d_gather.ensures.value (λ n. drop n all_)
+                    (λ n. record { now = get_or all_ n (record { multiplier = pos 0; shift = pos 0; zero_point = pos 0; qmin = pos 0; qmax = pos 0 }) })
+                    (known.iter-rqs.ensures.value , (λ copy is. grind (is)) , (λ n item next less step. handed all_ n _ item next (grind only (less, known.ranges.self-requantizers-length)) step.lower)) in
+            every _ _ (λ oh row. every _ _ (λ ow pixel. every _ _ (λ f made made_is rq at.
+                made_is ∙ ap (λ it. requantized it.multiplier it.shift it.zero_point it.qmin it.qmax
+                    (conv_total it_.input_zero_point g.C known.args.input.now g.PT g.PL it_.biases f (oh * g.SH) (ow * g.SW) (get_or it_.weights.now f [])))
+                    ((found all_ f rq at).1 (record { multiplier = pos 0; shift = pos 0; zero_point = pos 0; qmin = pos 0; qmax = pos 0 }))) 0 pixel) 0 row) 0 known.args.output.new made
     ]
