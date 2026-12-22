@@ -4,14 +4,15 @@ from RattleGenerated.Prelude use ThisTarget, refl, ⊤, ◌⊎◌, inl, inr, ℕ
 from RattleGenerated.Prelude use usize_bits
 from Rattle.core.specs.Traits.Iterator use Counting, Enumerates, Enumerating, Lifted, Skips, Yields, YieldsFirstRef
 from RattleIntegers.Proofs.Integer use integers
-from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌+ℤ◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌, ◌+ℤ◌
 from RattleOwnership.References use MutValue, RefValue
-from Rattle.core.specs.Sequences.Slice use GetsOr, LendsAt
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.crate.proofs.Dense use found
-from Rattle.tinymind.specs use At, Boosted, NodeAt, scored, Stops, Walk
+from Rattle.tinymind.specs use At, Boosted, FirstGreatest, NodeAt, PackedEnd, PackedWalk, scored, Stops, Walk
 from native.List use drop, drop-drop, get_or, get_or-drop, length, length-drop, length-set, set, set_of_length-le
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -161,3 +162,108 @@ pub one_tree : (Reaches : ℤ → ℤ → Type 0) (roots classes roots_left clas
     → Boosted Reaches roots_left classes_left new result → Boosted Reaches roots classes scores result
 one_tree Reaches roots classes roots_left classes_left root class leaf scores new result one_root one_class reaches added rest =
     rw one_root (rw one_class (leaf , reaches , subst (λ it. Boosted Reaches roots_left classes_left it result) added rest))
+
+-- ---- Packed trees
+
+mod _ {Node Leaf : Type 0} (tag : ℕ) (nodes : List Node) (leaves : List Leaf) (inputs : ℕ) (Feature : Node → ℕ → Type 0)
+    (Gives : Leaf → ℤ → Type 0) (Goes : Node → ℕ → ℕ → Type 0) where
+    abbrev Ends : (next ref : ℕ) (result : ℤ) → Type 0
+    Ends = PackedEnd tag nodes leaves inputs Feature Gives Goes
+
+    abbrev Walks : (most next ref : ℕ) (result : ℤ) → Type 0
+    Walks = PackedWalk tag nodes leaves inputs Feature Gives Goes
+
+    pub at_end : (most next ref : ℕ) (result : ℤ) → Ends next ref result → Walks most next ref result
+    at_end zero next ref result it = it
+    at_end (suc most) next ref result it = inl it
+
+    -- A walk that ends within some splits does so within more.
+    pub with_more : (most more next ref : ℕ) (result : ℤ) → most ≤ more → Walks most next ref result → Walks more next ref result
+    with_more zero more next ref result fewer it = at_end more next ref result it
+    with_more (suc most) zero next ref result fewer it = absurd (omega fewer)
+    with_more (suc most) (suc more) next ref result fewer (inl it) = inl it
+    with_more (suc most) (suc more) next ref result fewer (inr (inside , later , (node , feature , at , reads , inl past))) =
+        inr (inside , later , (node , feature , at , reads , inl past))
+    with_more (suc most) (suc more) next ref result fewer (inr (inside , later , (node , feature , at , reads , inr (child , goes , rest)))) =
+        inr (inside , later , (node , feature , at , reads
+            , inr (child , goes , with_more most more (suc ref) child result (omega fewer) rest)))
+
+    pub no_feature : (most next ref : ℕ) (node : Node) (feature : ℕ) → 0 < most → ref < tag → next ≤ ref → At nodes ref node → Feature node feature
+        → inputs ≤ feature → Walks most next ref (pos 0)
+    no_feature zero next ref node feature more inside later at reads past = absurd (omega more)
+    no_feature (suc most) next ref node feature more inside later at reads past =
+        inr (inside , later , (node , feature , at , reads , inl (past , refl)))
+
+    pub packed_split : (most less next ref child : ℕ) (result : ℤ) (node : Node) (feature : ℕ) → suc less ≤ most → ref < tag → next ≤ ref
+        → At nodes ref node → Feature node feature → Goes node feature child → Walks less (ref + 1) child result → Walks most next ref result
+    packed_split zero less next ref child result node feature enough inside later at reads goes rest = absurd (omega enough)
+    packed_split (suc most) less next ref child result node feature enough inside later at reads goes rest =
+        inr (inside , later , (node , feature , at , reads
+            , inr (child , goes , with_more less most (suc ref) child result (omega enough) (subst (λ it. Walks less it child result) omega rest))))
+
+    -- What the lookup of the leaf says, for whatever its two cases do.
+    pub leaf_end {ℓ} : (next ref : ℕ) (result : ℤ) (found : Option (RefValue Leaf)) (Mapped : RefValue Leaf → Type ℓ) (Default : Type ℓ) → tag ≤ ref
+        → ((it : RefValue Leaf) → Mapped it → Gives it.now result) → (Default → result ≡ pos 0)
+        → Gets (ref - tag < length leaves) (λ y. HasAt leaves (ref - tag) y.now) found
+        → elim found [ some it ↦ Mapped it | none ↦ Default ] → Ends next ref result
+    leaf_end next ref result (some it) Mapped Default is_leaf value is_zero (_ , at) made = inl (is_leaf , inl (it.now , at , value it made))
+    leaf_end next ref result none Mapped Default is_leaf value is_zero gone made = inl (is_leaf , inr (omega gone , is_zero made))
+
+-- ---- The first greatest of a column, for int8/minmax.rt
+
+-- A row's value takes the place of the best so far.
+abbrev pub wins : (row : ℕ) (value best : ℤ) → Bool
+wins zero value best = true
+wins (suc row) value best = ltb_ℤ best value
+
+-- After `done` values: nothing yet, or `best` at the place `out`.
+abbrev pub BestSo : (scores : List ℤ) (done : ℕ) (out best : ℤ) → Type 0
+BestSo scores zero out best = ⊤
+BestSo scores (suc done) out best = (index : ℕ) × (out ≡ pos index) × BestOf scores (suc done) (index , best)
+
+pub won : (row : ℕ) (value best : ℤ) → (row ≡ 0) ⊎ (best <ℤ value) → wins row value best ≡ true
+won zero value best _ = refl
+won (suc row) value best (inl first) = absurd (omega first)
+won (suc row) value best (inr above) = grind (integers, above)
+
+pub lost : (row : ℕ) (value best : ℤ) → ¬ (row ≡ 0) → value ≤ℤ best → wins row value best ≡ false
+lost zero value best later _ = absurd (later refl)
+lost (suc row) value best _ below = grind (integers, below)
+
+pub one_best : (scores : List ℤ) (done : ℕ) (out best value out_after best_after : ℤ) → done < length scores
+    → value ≡ get_or scores done (pos 0) → BestSo scores done out best
+    → out_after ≡ cond (wins done value best) (pos done) out → best_after ≡ cond (wins done value best) value best
+    → BestSo scores (suc done) out_after best_after
+one_best scores zero out best value out_after best_after inside value_is so out_is best_is =
+    (0 , out_is , (inside , omega , best_is ∙ value_is , λ index below.
+        let first : index ≡ 0 = omega below in
+        (grind (integers, best_is, value_is, first) , λ sooner. absurd (omega sooner))))
+one_best scores (suc done) out best value out_after best_after inside value_is (index , place , so) out_is best_is =
+    let which : (best <ℤ value) ⊎ (value ≤ℤ best) = grind (integers) in
+    let more : suc done + 1 ≡ suc (suc done) = omega in
+    elim which [
+        inl above ↦
+            let wins_is = won (suc done) value best (inr above) in
+            (suc done , grind only (out_is, wins_is) , subst (λ it. BestOf scores (suc (suc done)) (suc done , it)) (grind only (best_is, wins_is))
+                (subst (λ it. BestOf scores it (suc done , value)) more
+                    (better scores (suc done) (index , best) (suc done , value) value so inside value_is (inl (above , refl)))))
+      | inr below ↦
+            let wins_is = lost (suc done) value best (λ zero_is. absurd (omega zero_is)) below in
+            (index , grind only (out_is, wins_is, place) , subst (λ it. BestOf scores (suc (suc done)) (index , it)) (grind only (best_is, wins_is))
+                (subst (λ it. BestOf scores it (index , best)) more
+                    (better scores (suc done) (index , best) (index , best) value so inside value_is (inr (below , refl)))))
+    ]
+
+pub all_best : (scores : List ℤ) (done : ℕ) (out best : ℤ) → 0 < done → done ≡ length scores → BestSo scores done out best
+    → (index : ℕ) × (out ≡ pos index) × FirstGreatest scores index
+all_best scores zero out best some_done all so = absurd (omega some_done)
+all_best scores (suc done) out best some_done all (index , place , (within , _ , is , each)) =
+    (index , place , (within , λ other inside.
+        let (low , first) = each other (omega (inside, all)) in
+        (subst (λ it. get_or scores other (pos 0) ≤ℤ it) is low , λ sooner. subst (λ it. get_or scores other (pos 0) <ℤ it) is (first sooner))))
+
+pub a_mapped : {A : Type 0} (f : A → ℤ) (items : List A) (index : ℕ) (default : A) → index < length items
+    → get_or (map f items) index (pos 0) ≡ f (get_or items index default)
+a_mapped f [] index default inside = absurd (omega inside)
+a_mapped f (x ∷ items) zero default inside = refl
+a_mapped f (x ∷ items) (suc index) default inside = a_mapped f items index default (omega inside)

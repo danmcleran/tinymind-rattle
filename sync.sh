@@ -25,7 +25,7 @@ SLICE="qformat lut activation rand tree"
 # Files that get contracts. A `.rs` file can't have one, so each becomes a `.rt`
 # file in Rattle's Rust dialect, which keeps its meaning: `mod qformat;` finds
 # either. Its contracts are in its patch.
-CONTRACTS="qformat.rs int8.rs int8/tta.rs int8/pool.rs int8/layernorm.rs rand.rs tree.rs int8/batchnorm.rs int8/prelu.rs int8/conv.rs int8/matmul.rs"
+CONTRACTS="qformat.rs int8.rs int8/tta.rs int8/pool.rs int8/layernorm.rs rand.rs tree.rs int8/batchnorm.rs int8/prelu.rs int8/conv.rs int8/matmul.rs int8/embedding.rs int8/layout.rs int8/resize.rs int8/minmax.rs"
 
 patch_name() { echo "$here/patches/${1//\//__}.patch"; }
 rewrite() { python3 "$here/rewrite.py" "$@"; }

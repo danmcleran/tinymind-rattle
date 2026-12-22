@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees and their ensembles](#decision-trees), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -435,7 +435,39 @@ Boosted Reaches (root ∷ roots) (class ∷ classes) scores result =
 
 Four breaks were refused: a score that is dropped before the leaf is added, base scores that are ignored, a tie that goes to the last class, and a second class that is never tried.
 
-The packed form, `QCompactTree`, has no contract yet.
+### Packed trees
+
+`QCompactTree` saves memory by keeping leaves in a table of their own. A reference at or above `LEAF_TAG` stands for a leaf, any other for a node, and a child node always comes after its parent. The contract of `predict` is a relation again, `PackedWalk`, where `next` is the lowest node that the walk may go to:
+
+```
+PackedWalk (suc most) next ref result =
+    PackedEnd next ref result
+        ⊎ ((ref < tag) × (next ≤ ref) × ((node : Node) × (feature : ℕ) × At nodes ref node × Feature node feature
+            × (((inputs ≤ feature) × (result ≡ pos 0))
+                ⊎ ((child : ℕ) × Goes node feature child × PackedWalk most (suc ref) child result))))
+```
+
+`PackedEnd` holds for a leaf, whose value is the result, and for a leaf or a node that isn't there, or a node that comes too early, which all give 0. So a malformed tree can't send the walk in circles, and it ends within as many splits as there are nodes.
+
+The contract doesn't say that a packed tree gives what the tree it was made from gives.
+
+Four breaks were refused: a tie that goes right, the children swapped, a leaf that is one place off, and a node before its parent that is let through.
+
+## Layers that copy and pick
+
+Some int8 layers do no arithmetic, or none but a comparison. What can go wrong there is the place that a value is taken from.
+
+| Layer | What is proved, for every size |
+|---|---|
+| `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer |
+| `QSlice` | Row `i` of the output is row `OFFSET + i` of the input |
+| `QResizeNearest2D` | Each pixel is the one at the row and the column that the two index tables name, if the input has it |
+| `QReduceMax` | Each value is the greatest of its column |
+| `QArgMax` | Each value is the place of the greatest of its column, and the first one on a tie |
+
+`QEmbedding`'s contract asks for as many outputs as tokens. Neither its contract nor that of `QResizeNearest2D` says what happens for a token or an index that isn't there, where the documentation says that the output is left as it was. That the index tables of a resize are the right ones is up to whoever makes them.
+
+Eight breaks were refused: a requantizer that is skipped, a token's neighbouring row, half the offset, a neighbouring column, a maximum that starts at 0, one that forgets the old value, a tie that goes to the last place, and a place that is one off.
 
 ## glibc's rand
 
@@ -474,5 +506,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm. The packed form of a decision tree.
+- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

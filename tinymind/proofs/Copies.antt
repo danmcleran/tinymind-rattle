@@ -1,0 +1,133 @@
+-- Outputs that are written beside a list of items, for int8's embedding, layout,
+-- resize and minmax.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.tinymind.crate.proofs.Dense use first_and_rest, none_left
+from Rattle.tinymind.specs use At, Each, Every, max_over
+from RattleIntegers.Integer use ℤ
+from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Skips, Yields, YieldsFirstRef
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Dense use picked
+from Rattle.tinymind.crate.proofs.Pooling use first_of, greater, none_of
+from native.List use drop, drop-drop, get_elem?, get_or, get_or-drop, length, length-drop
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use List, [], ◌∷◌
+
+-- If the outputs that are left, which stand beside `items`, come out right, then all
+-- of `made` do, which stand beside `all`.
+abbrev pub Paired {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (left : MutValue (List B)) (items all : List A) (made : List B) → Type ℓ
+Paired Is left items all made =
+    (length items ≡ length left.old) × ((at : ℕ) × (Each Is at items left.new → Each Is 0 all made))
+
+pub paired_one {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (left after : MutValue (List B)) (items items_after all : List A) (made : List B)
+    (item : A) (old new : B) → Paired Is left items all made → items ≡ item ∷ items_after
+    → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → ((at : ℕ) → Is at item new) → Paired Is after items_after all made
+paired_one Is left after items items_after all made item old new (long , (at , so_far)) one_item one_old one_new is =
+    (grind only (long, one_item, one_old)
+        , (at + 1 , λ rest. so_far (first_and_rest Is at (at + 1) item new items items_after left.new after.new one_item one_new refl (is at) rest)))
+
+pub paired_all {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (left : MutValue (List B)) (items all : List A) (made : List B)
+    → Paired Is left items all made → length items ≡ 0 → length left.new ≡ 0 → Each Is 0 all made
+paired_all Is left items all made (long , (at , so_far)) no_items no_outputs = so_far (none_left Is at items left.new no_items no_outputs)
+
+-- The lookup of an index that comes from a conversion, for whatever the lookup's two cases do.
+pub row_there {ℓ} : {A : Type 0} (rows : List A) (index : ℕ) (row : A) (converted : Option ℕ) (result : Option (RefValue A))
+    (Mapped : ℕ → Type ℓ) (Default : Type ℓ) → converted ≡ some index → At rows index row
+    → (Mapped index → Gets (index < length rows) (λ y. HasAt rows index y.now) result)
+    → elim converted [ some it ↦ Mapped it | none ↦ Default ] → result ≡ some (record { now = row })
+row_there rows index row converted result Mapped Default is at gets made =
+    picked rows index row result at (gets (subst (λ it. elim it [ some it ↦ Mapped it | none ↦ Default ]) is made))
+
+-- ---- Rows that are updated in place
+
+pub at_drop : {A : Type 0} (all : List A) (at : ℕ) (item : A) (rest : List A) → drop at all ≡ item ∷ rest → At all at item
+at_drop [] zero item rest is = absurd (grind only (is))
+at_drop [] (suc at) item rest is = absurd (grind only (is))
+at_drop (x ∷ all) zero item rest is = grind only (is)
+at_drop (x ∷ all) (suc at) item rest is = at_drop all at item rest is
+
+pub one_dropped : {A : Type 0} (all items rest : List A) (at : ℕ) (item : A) → items ≡ drop at all → items ≡ item ∷ rest
+    → (rest ≡ drop (at + 1) all) × (at < length all) × ((default : A) → get_or all at default ≡ item)
+one_dropped all items rest at item dropped one =
+    let is : drop at all ≡ item ∷ rest = sym dropped ∙ one in
+    let long : length all - at ≡ suc (length rest) = sym (length-drop at all) ∙ ap length is in
+    (sym (ap (drop 1) is) ∙ drop-drop 1 at all ∙ ap (λ it. drop it all) omega , omega long
+        , λ default. sym (ap (λ it. get_or all it default) omega) ∙ sym (get_or-drop at all 0 default) ∙ ap (λ it. get_or it 0 default) is)
+
+-- The outputs that are left are those from `at` on. If their new values come out right, then all do.
+abbrev pub Updating {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at : ℕ) (left : MutValue (List B)) (olds whole : List B) → Type ℓ
+Updating Is at left olds whole = (left.old ≡ drop at olds) × (Every Is at left.new → Every Is 0 whole)
+
+pub updated_one {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at : ℕ) (left after : MutValue (List B)) (olds whole : List B) (old new : B)
+    → Updating Is at left olds whole → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new
+    → (((default : B) → get_or olds at default ≡ old) → Is at new) → Updating Is (at + 1) after olds whole
+updated_one Is at left after olds whole old new (dropped , so_far) one_old one_new is =
+    let (rest , _ , here) = one_dropped olds left.old after.old at old dropped one_old in
+    (rest , λ made. so_far (first_of Is at (at + 1) new left.new after.new one_new refl (is here) made))
+
+pub updated_all {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at : ℕ) (left : MutValue (List B)) (olds whole : List B)
+    → Updating Is at left olds whole → length left.new ≡ 0 → Every Is 0 whole
+updated_all Is at left olds whole (_ , so_far) none_left = so_far (none_of Is at left.new none_left)
+
+pub point {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B) (index : ℕ) (default : B)
+    → Every Is first outputs → index < length outputs → Is (first + index) (get_or outputs index default)
+point Is first [] index default are inside = absurd (omega inside)
+point Is first (output ∷ outputs) zero default (is , are) inside = subst (λ it. Is it output) omega is
+point Is first (output ∷ outputs) (suc index) default (is , are) inside =
+    subst (λ it. Is it (get_or outputs index default)) omega (point Is (suc first) outputs index default are (omega inside))
+
+pub from_points {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B) (default : B)
+    → ((index : ℕ) → index < length outputs → Is (first + index) (get_or outputs index default)) → Every Is first outputs
+from_points Is first [] default is = record { lower = tt }
+from_points Is first (output ∷ outputs) default is =
+    (subst (λ it. Is it output) omega (is 0 (omega))
+        , from_points Is (suc first) outputs default (λ index inside. subst (λ it. Is it (get_or outputs index default)) omega (is (suc index) (omega inside))))
+
+-- Two rows of one length run out together.
+pub both_out : {A B : Type 0} (olds : List A) (row : List B) (left : List A) (items : List B) (at : ℕ)
+    → left ≡ drop at olds → items ≡ drop at row → length olds ≡ length row → length left ≡ length items
+both_out olds row left items at left_is items_is long =
+    ap length left_is ∙ length-drop at olds ∙ ap (λ it. it - at) long ∙ sym (length-drop at row) ∙ ap length (sym items_is)
+
+pub all_dropped : {A : Type 0} (all items : List A) (at : ℕ) → items ≡ drop at all → items ≡ [] → at ≤ length all → at ≡ length all
+all_dropped all items at dropped none_left within =
+    let gone : length all - at ≡ 0 = sym (length-drop at all) ∙ ap length (sym dropped ∙ none_left) in omega (gone, within)
+
+-- ---- Rows behind a skip
+
+mod _ {ℓ} {A : Type 0} (rows : List A) where
+    abbrev Steps : List A → Option (RefValue A) → List A → Type ℓ
+    Steps = Lifted {ℓ} YieldsFirstRef
+
+    passed : (before next : List A) (xs : List (RefValue A)) (done : ℕ) → before ≡ drop done rows → Yields Steps before xs next
+        → next ≡ drop (done + length xs) rows
+    passed before next [] done is same = sym same.lower ∙ is ∙ ap (λ it. drop it rows) omega
+    passed before next (x ∷ xs) done is (second , step , others) =
+        let (rest , _ , _) = one_dropped rows before second done x.now is step.lower in
+        passed second next xs (done + 1) rest others ∙ ap (λ it. drop it rows) omega
+
+    pub skipped_one : (before after : Counting (List A)) (x : RefValue A) (done : ℕ) → before.source ≡ drop done rows
+        → Skips Steps before (some x) after
+        → (after.source ≡ drop (done + before.count + 1) rows) × (after.count ≡ 0) × At rows (done + before.count) x.now
+    skipped_one before after x done is ((xs , (next , yields , step) , many) , spent) =
+        let here : next ≡ drop (done + before.count) rows = passed before.source next xs done is yields ∙ ap (λ it. drop (done + it) rows) many in
+        let (rest , inside , _) = one_dropped rows next after.source (done + before.count) x.now here step.lower in
+        (rest , spent , at_drop rows (done + before.count) x.now after.source (sym here ∙ step.lower))
+
+    pub skipped_none : (before after : Counting (List A)) (done : ℕ) → before.source ≡ drop done rows
+        → Skips Steps before none after → length rows ≤ done + before.count
+    skipped_none before after done is ((xs , (next , yields , step) , many) , spent) =
+        let here : next ≡ drop (done + length xs) rows = passed before.source next xs done is yields in
+        let gone : length rows - (done + length xs) ≡ 0 = sym (length-drop (done + length xs) rows) ∙ ap length (sym here ∙ step.lower.0) in
+        omega (gone, many)
+
+-- A column's greatest after one more row.
+pub one_greater : (block : List (List ℤ)) (row : List ℤ) (done column : ℕ) (least old new : ℤ) → get_or block done [] ≡ row
+    → old ≡ max_over done (λ row. get_or (get_or block row []) column least) → new ≡ greater old (get_or row column least)
+    → new ≡ max_over (done + 1) (λ row. get_or (get_or block row []) column least)
+one_greater block row done column least old new row_is old_is new_is =
+    let more : suc done ≡ done + 1 = omega in
+    subst (λ it. new ≡ max_over it (λ row. get_or (get_or block row []) column least)) more (new_is ∙ ap (λ it. greater it (get_or row column least)) old_is
+        ∙ ap (λ it. greater (max_over done (λ row. get_or (get_or block row []) column least)) (get_or it column least)) (sym row_is))

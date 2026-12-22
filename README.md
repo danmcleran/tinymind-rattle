@@ -162,6 +162,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D` without padding, and
   `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.
+- **Packed trees are proved.** `QCompactTree::predict` ends at the leaf that the
+  splits lead to, and gives 0 for a malformed tree.
+- **Layers that copy and pick are proved.** `QEmbedding`, `QSlice`,
+  `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value
+  from the right place.
 - **The matrix product is proved.** `QBatchMatMul`, for matrices of any size,
   stored transposed or not, gives the exact sum of products at every place,
   rescaled.
@@ -193,12 +198,15 @@ What it took:
   into a path inside its crate, where `sync.sh` copies `examples/`.
   So checks that rustc runs at compile time, such as a valid Q format or a
   tree with nodes, run when the code does instead. tinymind-rs itself keeps them.
-- **One hand patch:** two `QScoreHistogram`/`QTemporalUncertainty` constructors
+- **Hand patches:** they add the contracts, and rewrite some loops and a few
+  other lines for the sake of their proofs, which is
+  [listed in full](https://danmcleran.github.io/tinymind-rattle/what-rattle-needed#hand-patches).
+  Two `QScoreHistogram`/`QTemporalUncertainty` constructors
   in `int8/uncertainty.rs` stop being `const fn`, since they now call a trait's
   `zero()`. The patch of `int8.rs`, besides its contracts, settles two `cfg`s,
   which a `.rt` file can't have, writes two range checks as comparisons, and
   writes the loops of the dense layer in another way, for its proof. Those of
-  `batchnorm.rs`, `pool.rs`, `matmul.rs` and `tree.rs` do the like.
+  the other layers and of `tree.rs` do the like.
 
 The rewritten sources still compile with rustc, and pass the same 131 tests.
 

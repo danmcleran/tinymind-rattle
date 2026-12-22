@@ -42,6 +42,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
+| **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. |
+| **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
 | **Steps of other int8 layers are proved** | Layer norm's inverse square root, for all 2³² inputs, ReLU, ReLU6, PReLU's step for one value, the lookup of a table's entry, and the windows of padded pooling. The layers that use them are not, yet. |
@@ -56,7 +58,7 @@ Rattle reads `.rs` files in its Rust dialect, in which overflow and a bad index 
 
 1. **Copy** tinymind-rs's `src/` into the Rattle crate.
 2. **Rewrite** it mechanically (`rewrite.py`), for the few things Rattle refuses: [constants that depend on a generic parameter]({{ site.baseurl }}/what-rattle-needed).
-3. **Patch** what the rewrite can't do. One hand patch is left.
+3. **Patch** by hand what the rewrite can't do, add the contracts, and write [some loops another way]({{ site.baseurl }}/what-rattle-needed#hand-patches) for the sake of their proofs.
 4. **Build** with Bazel, Rattle's build system, which proves the crate, runs its tests, and links a verified executable.
 
 A Cargo project builds the same smoke program against the real crate, and `compare.sh` diffs the two outputs.
