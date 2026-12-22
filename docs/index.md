@@ -39,9 +39,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
 | **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Batch normalization is proved** | `QBatchNorm1D` and `QBatchNorm2D`, of any size, rescale, offset and clamp every value with its own channel's parameters. |
+| **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
-| **Steps of other int8 layers are proved** | Layer norm's inverse square root, for all 2³² inputs, ReLU, ReLU6, PReLU's step for one value, the lookup of a table's entry, and the rounding, clamping and windows of pooling. The layers that use them are not, yet. |
+| **Steps of other int8 layers are proved** | Layer norm's inverse square root, for all 2³² inputs, ReLU, ReLU6, PReLU's step for one value, the lookup of a table's entry, and the windows of padded pooling. The layers that use them are not, yet. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 

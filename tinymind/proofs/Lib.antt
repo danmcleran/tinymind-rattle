@@ -6,6 +6,7 @@ pub mod Dense
 pub mod InverseRoots
 pub mod Dots
 pub mod Newton
+pub mod Pooling
 pub mod Random
 pub mod Rescaling
 pub mod Roots
@@ -19,7 +20,7 @@ from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negative_part, ℤ, 
 from RattleLanguage.Operators use bitwise, wrap
 from RattleLanguage.Syntax use i8, i32, i64
 from Rattle.tinymind.crate.proofs.Dots use Fits
-from Rattle.tinymind.specs use At, Each, Follows, Holds, NodeAt, normalized, requantized, OneRounding, word, bias_at, clipped, dot, dots, requantized, rescaled, total
+from Rattle.tinymind.specs use At, Each, Every, Follows, HasRoom, clipped, map_sum, row_sum, max_over, sum_over, symmetric, value, Holds, NodeAt, normalized, requantized, OneRounding, word, bias_at, clipped, dot, dots, requantized, rescaled, total
 from Rattle.tinymind.crate.proofs.Dense use each, found, mapped, picked, bias_added, first_and_rest, from_sums, item_or, lent, none_left, starts, two_stretches
 from std.List use List, [], append_assoc, ◌++◌
 from native.List use drop, get_or-set_same, length-drop, length-replicate, length-take, take, take-append-drop
@@ -48,7 +49,8 @@ from Rattle.tinymind.crate.needs use
     int8-impl-FastRequantizer-new-returns-goal,
     int8-impl-FastRequantizer-apply-returns-goal
 
-from native.List use get_or-eq_default
+from native.List use get_or, get_or-eq_default
+from native.Nat use mul-pos
 from Rattle.tinymind.crate.proofs.Random use advanced, drawn, each_step, filled, from_first, one_more, repeated, congruential, schrage
 from Rattle.tinymind.crate.needs use
     rand-impl-GlibcRand-new-loop-i-init-goal,
@@ -66,6 +68,15 @@ from Rattle.tinymind.crate.needs use
     int8-batchnorm-normalize_rows-loop-y-preserved-goal,
     int8-batchnorm-normalize_rows-loop-row_out-preserved-goal,
     int8-batchnorm-normalize_rows-returns-goal
+from Rattle.tinymind.crate.proofs.Pooling use a_map, every, filled_all, filled_one, first_of, fitting, map_small, none_of, greater, greater_step, in_row, max_rows, mean, on_condition, one_added, or_nothing, room, seen, sum_rows, sum_small, sum_step, window_small
+from Rattle.tinymind.crate.needs use
+    int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal,
+    int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal,
+    int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved-goal,
+    int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-returns-clause-unpadded-goal,
+    int8-pool-impl-QGlobalAvgPool2D-forward-loop-pixel-preserved-goal,
+    int8-pool-impl-QGlobalAvgPool2D-forward-loop-c-preserved-goal,
+    int8-pool-impl-QGlobalAvgPool2D-forward-returns-goal
 from Rattle.tinymind.crate.proofs.Trees use at_leaf, no_input, nowhere, one_split, out_of_splits, stops
 from Rattle.tinymind.crate.needs use
     tree-walk_tree-loop-nodes-preserved-goal,
@@ -135,10 +146,12 @@ from Rattle.tinymind.crate.needs use
     qformat-impl-Saturating-QValueRoundUp-i16-FRAC-mul_round_toward_zero-returns-goal,
     qformat-impl-Saturating-QValueRoundUp-i16-FRAC-mul_round_nearest-returns-goal
 from RattleGenerated.Prelude use pos, ◌∷◌, false, inl, inr, refl, true, ◌*◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
-from RattleIntegers.Integer use modulo, positive_part, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
+from RattleIntegers.Integer use modulo, negsuc, positive_part, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleLanguage.Operators use wrap
+from RattleLanguage.Target use address_space
 from RattleLanguage.Syntax use i32
+from Prim.Native.Nat use suc
 from std.Path use ap, sym, ◌∙◌
 from RattleGenerated.Prelude use ⊤
 
@@ -927,3 +940,128 @@ pub int8-batchnorm-impl-QBatchNorm2D-C-forward-returns {𝓁} : int8-batchnorm-i
 int8-batchnorm-impl-QBatchNorm2D-C-forward-returns g known =
     known.loop-rows_out.invariant.1.1 (none_left _ known.loop-rows_out.invariant.1.0
         known.loop-rows_out.rows_out-iterator.right known.loop-rows_out.rows_out-iterator.left.rest.new grind grind)
+
+-- ---- Global average pooling
+
+pub int8-pool-impl-QGlobalAvgPool2D-forward-loop-pixel-preserved {𝓁} : int8-pool-impl-QGlobalAvgPool2D-forward-loop-pixel-preserved-goal {𝓁}
+int8-pool-impl-QGlobalAvgPool2D-forward-loop-pixel-preserved g known =
+    let channel = known.in-Some.field-0.0 in
+    let pixel = known.in-Some-next-2.field-0.now in
+    let x : ℤ = get_or pixel channel (pos 0) in
+    let is : known.after-match-get.sum ≡ wrapped 32 (known.loop-pixel.sum +ℤ x) =
+            elim known.after-match-get.branch [
+                inl it ↦ it.sum-is ∙ it.wrapping_add-sum.ensures.value ∙ ap (λ added. wrapped 32 (known.loop-pixel.sum +ℤ added))
+                    (it.from.ensures.value ∙ sym ((found pixel channel it.in-Some-get.field-0.now (grind (it.in-Some-get.is, known.get.ensures.value))).1 (pos 0)))
+              | inr it ↦
+                    let gone : x ≡ pos 0 = get_or-eq_default pixel (pos 0) (grind (it.in-None.is, known.get.ensures.value)) in
+                    it.sum-is ∙ grind (integers, gone, known.ranges-loop-pixel.sum)
+            ] in
+    let split : row_sum channel known.loop-pixel.pixel-iterator ≡ x +ℤ row_sum channel known.borrow-next-3.new = grind in
+    one_added known.loop-pixel.sum x known.after-match-get.sum (row_sum channel known.borrow-next-3.new) (map_sum channel known.borrow-next-2.new)
+        (map_sum channel known.args.input.now) is (rw (sym split) known.loop-pixel.invariant)
+
+pub int8-pool-impl-QGlobalAvgPool2D-forward-loop-c-preserved {𝓁} : int8-pool-impl-QGlobalAvgPool2D-forward-loop-c-preserved-goal {𝓁}
+int8-pool-impl-QGlobalAvgPool2D-forward-loop-c-preserved g known =
+    let (long , so_far) = known.loop-c.invariant in
+    let channel = known.in-Some.field-0.0 in
+    let total : ℤ = map_sum channel known.args.input.now in
+    let summed : wrapped 32 known.loop-row.sum ≡ wrapped 32 total = grind (integers, known.loop-row.invariant) in
+    let next : known.borrow-next.new.count ≡ known.loop-c.c-iterator.count + 1 = grind in
+    let Is = λ (it : ℕ) (made : ℤ). g.H * g.W ≤ 16711935 → made ≡ clipped known.args.self.now.qmin known.args.self.now.qmax
+                (symmetric (g.H * g.W / 2) (g.H * g.W) (map_sum it known.args.input.now)) in
+    let at : channel ≡ known.loop-c.c-iterator.count = grind in
+    let is : Is channel known.in-Some.field-0.1.new = λ few.
+            let (low , high) = map_small channel g.W known.args.input.now
+                    (a_map known.args.input.now g.W channel known.ranges.input-items-length known.ranges.input-items-items-items) in
+            let count : ℕ = g.H * g.W in
+            let long : length known.args.input.now * g.W ≡ count = ap (λ it. it * g.W) known.ranges.input-length in
+            let low' : pos 0 -ℤ pos 128 *ℤ pos count ≤ℤ total = grind only (low, long) in
+            let high' : total ≤ℤ pos 128 *ℤ pos count = grind only (high, long) in
+            let sum : known.loop-row.sum ≡ total = fitting known.loop-row.sum total (grind only (integers, known.ranges-loop-row.sum)) (grind only (integers, known.ranges-loop-row.sum))
+                    (grind only (integers, few, low')) (grind only (integers, few, high')) summed in
+            let area : known.area.result ≡ pos count = grind (integers, few, known.area.is, known.wrapping_mul.ensures.value) in
+            let some : 0 < count = mul-pos known.assert!if-gt0.is known.assert!if-gt0-then-gt0.is in
+            let has : HasRoom known.area.result known.loop-row.sum = rw area (rw sum (room count total few low' high')) in
+            let divided : known.rounded_divide.result ≡ symmetric (positive_part known.area.result / 2) (positive_part known.area.result) known.loop-row.sum =
+                    known.rounded_divide.ensures.value (rw area (grind only (integers, some))) has in
+            let same : symmetric (positive_part known.area.result / 2) (positive_part known.area.result) known.loop-row.sum ≡ symmetric (count / 2) count total =
+                    rw area (rw sum refl) in
+            known.end-out ∙ known.saturate-out.ensures.value
+                ∙ ap (clipped known.args.self.now.qmin known.args.self.now.qmax) (divided ∙ same) in
+    (grind , λ made. so_far (first_of Is known.loop-c.c-iterator.count known.borrow-next.new.count known.in-Some.field-0.1.new
+        known.loop-c.c-iterator.source.rest.new known.borrow-next.new.source.rest.new grind next
+        (subst (λ it. Is it known.in-Some.field-0.1.new) at is) made))
+
+pub int8-pool-impl-QGlobalAvgPool2D-forward-returns {𝓁} : int8-pool-impl-QGlobalAvgPool2D-forward-returns-goal {𝓁}
+int8-pool-impl-QGlobalAvgPool2D-forward-returns g known few =
+    on_condition _ 0 known.borrow-iter_mut.new few
+        (subst (Every _ 0) grind (known.loop-c.invariant.1 (none_of _ known.loop-c.c-iterator.count known.loop-c.c-iterator.source.rest.new grind)))
+
+-- ---- Pooling windows
+
+pub int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved {𝓁} : int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal {𝓁}
+int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved g known =
+    let top : ℕ = known.in-Some.field-0.0 * g.SH in
+    let left : ℕ = known.in-Some-next.field-0.0 * g.SW in
+    let channel : ℕ = known.in-Some-next-2.field-0.0 in
+    let kh : ℕ = known.loop-kh.kh in
+    let kw : ℕ = known.loop-kw.kw in
+    let x : ℤ = value (negsuc 127) known.args.input.now (top + kh) (left + kw) channel in
+    let x_is : x ≡ or_nothing (negsuc 127) known.and_then.result =
+            seen (negsuc 127) known.args.input.now (top + kh) (left + kw) channel known.tap-x.result known.and_then.result _ _
+                (λ it made. rw made.lower.self-returns made.lower.get.ensures) (λ made. made.0) known.tap-x.ensures.value known.and_then.ensures.value in
+    let next : (kw + 1) % address_space known.target ≡ suc kw = grind in
+    let rows : ℤ = max_over kh (max_rows known.args.input.now g.PW top left channel) in
+    let row = in_row (negsuc 127) known.args.input.now (top + kh) left channel in
+    let after : known.after-match-and_then.max ≡ greater known.loop-kw.max x = grind (integers, x_is, known.after-match-and_then.branch, known.ranges-loop-kw.max) in
+    subst (λ it. known.after-match-and_then.max ≡ greater rows (max_over it row)) (sym next)
+        (greater_step rows (max_over kw row) x known.loop-kw.max known.after-match-and_then.max known.loop-kw.invariant after)
+
+pub int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved {𝓁} : int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal {𝓁}
+int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved g known =
+    let top : ℕ = known.in-Some.field-0.0 * g.SH in
+    let left : ℕ = known.in-Some-next.field-0.0 * g.SW in
+    let channel : ℕ = known.in-Some-next-2.field-0.0 in
+    let kh : ℕ = known.loop-kh.kh in
+    let kw : ℕ = known.loop-kw.kw in
+    let x : ℤ = value (pos 0) known.args.input.now (top + kh) (left + kw) channel in
+    let x_is : x ≡ or_nothing (pos 0) known.and_then.result =
+            seen (pos 0) known.args.input.now (top + kh) (left + kw) channel known.tap-x.result known.and_then.result _ _
+                (λ it made. rw made.lower.self-returns made.lower.get.ensures) (λ made. made.0) known.tap-x.ensures.value known.and_then.ensures.value in
+    let next : (kw + 1) % address_space known.target ≡ suc kw = grind in
+    let rows : ℤ = sum_over kh (sum_rows known.args.input.now g.PW top left channel) in
+    let row = in_row (pos 0) known.args.input.now (top + kh) left channel in
+    let after : known.after-match-and_then.sum ≡ wrapped 32 (known.loop-kw.sum +ℤ x) =
+            elim known.after-match-and_then.branch [
+                inl it ↦ grind only (it.sum-is, it.wrapping_add-sum.ensures.value, it.from.ensures.value, it.in-Some-and_then.is, x_is)
+              | inr it ↦ let gone : x ≡ pos 0 = grind only (it.in-None.is, x_is) in it.sum-is ∙ grind (integers, gone, known.ranges-loop-kw.sum)
+            ] in
+    subst (λ it. known.after-match-and_then.sum ≡ wrapped 32 (rows +ℤ sum_over it row)) (sym next)
+        (sum_step rows (sum_over kw row) x known.loop-kw.sum known.after-match-and_then.sum known.loop-kw.invariant after)
+
+pub int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved {𝓁} : int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved-goal {𝓁}
+int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved g known =
+    let top : ℕ = known.in-Some.field-0.0 * g.SH in
+    let left : ℕ = known.in-Some-next.field-0.0 * g.SW in
+    let channel : ℕ = known.in-Some-next-2.field-0.0 in
+    let Is = λ (channel : ℕ) (made : ℤ). g.PH * g.PW ≤ 16711935 → made ≡ clipped known.args.self.now.qmin known.args.self.now.qmax
+            (symmetric (g.PH * g.PW / 2) (g.PH * g.PW) (sum_over g.PH (sum_rows known.args.input.now g.PW top left channel))) in
+    let is : Is channel known.in-Some-next-2.field-0.1.new = λ few.
+            let term = sum_rows known.args.input.now g.PW top left channel in
+            let all : known.loop-kh.kh ≡ g.PH = grind in
+            let summed : wrapped 32 known.loop-kh.sum ≡ wrapped 32 (sum_over g.PH term) =
+                    grind (integers, subst (λ it. known.loop-kh.sum ≡ wrapped 32 (sum_over it term)) all known.loop-kh.invariant) in
+            let (low , high) = window_small known.args.input.now g.PH g.PW top left channel known.ranges.input-items-items-items in
+            let divided : known.rounded_divide.result ≡ symmetric (g.PH * g.PW / 2) (g.PH * g.PW) (sum_over g.PH term) =
+                    mean (g.PH * g.PW) (sum_over g.PH term) known.loop-kh.sum known.area.result known.rounded_divide.result few
+                        (grind (integers, few, known.area.is, known.wrapping_mul.ensures.value))
+                        (grind only (integers, known.ranges-loop-kh.sum)) (grind only (integers, known.ranges-loop-kh.sum)) summed low high
+                        known.rounded_divide.ensures.value known.rounded_divide.ensures.by_zero in
+            known.end-out ∙ known.saturate-out.ensures.value ∙ ap (clipped known.args.self.now.qmin known.args.self.now.qmax) divided in
+    filled_one Is g.C known.loop-c.c-iterator known.borrow-next-3.new _ channel known.in-Some-next-2.field-0.1.old known.in-Some-next-2.field-0.1.new
+        known.loop-c.invariant grind grind grind grind is
+
+pub int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-returns-clause-unpadded {𝓁} : int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-returns-clause-unpadded-goal {𝓁}
+int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-returns-clause-unpadded g known none_there few =
+    every _ _ (λ oh row rows. every _ _ (λ ow pixel cells. every _ _ (λ channel made it. it few) 0 pixel cells) 0 row rows) 0 _
+        (subst (Every _ 0) grind (filled_all _ g.OH known.loop-oh.oh-iterator _ known.loop-oh.invariant grind))

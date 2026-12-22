@@ -3,19 +3,23 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.tinymind.crate.given use
-    int8-batchnorm-normalize_rows-given, int8-batchnorm-impl-QBatchNorm2D-C-forward-given, tree-walk_tree-given, rand-impl-GlibcRand-new-given, int8-dense_outputs-given, int8-dot_rows4-given, int8-tta-sqrt_u64-given, qformat-impl-QValue-i32-FRAC-root-given,
+    int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given,
+    int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given,
+    int8-pool-impl-QGlobalAvgPool2D-forward-given, int8-batchnorm-normalize_rows-given, int8-batchnorm-impl-QBatchNorm2D-C-forward-given, tree-walk_tree-given, rand-impl-GlibcRand-new-given, int8-dense_outputs-given, int8-dot_rows4-given, int8-tta-sqrt_u64-given, qformat-impl-QValue-i32-FRAC-root-given,
     qformat-impl-QValue-i16-FRAC-root-given,
     qformat-impl-QValueRoundUp-i32-FRAC-root-given,
     qformat-impl-QValueRoundUp-i16-FRAC-root-given
 from Rattle.tinymind.crate.proofs.Dense use Blocks, Suffices
 from Rattle.tinymind.crate.proofs.Dots use Running
+from Rattle.tinymind.crate.proofs.Pooling use Filling, greater, in_row, max_rows, sum_rows
 from Rattle.tinymind.crate.proofs.Random use Signed
-from Rattle.tinymind.specs use At, Each, Follows, Holds, Walk, normalized, total
-from RattleGenerated.Prelude use ℕ, ◌+◌, ◌-◌, ◌≡◌
+from Rattle.tinymind.specs use At, Each, Every, Follows, Holds, Walk, clipped, map_sum, max_over, row_sum, sum_over, symmetric, normalized, total
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≡◌, ◌≤◌
 from native.List use length
 from Rattle.tinymind.crate.proofs.Newton use Newton
 from Rattle.tinymind.crate.proofs.Roots use Growing, Shrinking
-from RattleIntegers.Integer use positive_part, ℤ
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌+ℤ◌
+from Rattle.core.specs.Numbers.Int use wrapped
 
 abbrev pub int8-tta-sqrt_u64 {𝓁} : int8-tta-sqrt_u64-given {𝓁, _}
 int8-tta-sqrt_u64 = record {
@@ -131,4 +135,55 @@ int8-batchnorm-impl-QBatchNorm2D-C-forward g = record {
       let maps = now.rows_out-iterator in
       (length maps.right ≡ length maps.left.rest.old)
         × ((at : ℕ) × (Maps at maps.right maps.left.rest.new → Maps 0 now.args.input.now now.args.output.new));
+}
+
+abbrev pub int8-pool-impl-QGlobalAvgPool2D-forward {𝓁} : (g : _) → int8-pool-impl-QGlobalAvgPool2D-forward-given {𝓁, _} g
+int8-pool-impl-QGlobalAvgPool2D-forward g = record {
+  loop-c = λ now.
+      let Means = Every (λ channel made. g.H * g.W ≤ 16711935 → made ≡ clipped now.self.now.qmin now.self.now.qmax
+              (symmetric (g.H * g.W / 2) (g.H * g.W) (map_sum channel now.input.now))) in
+      let left = now.c-iterator in
+      (left.count + length left.source.rest.old ≡ g.C)
+        × (Means left.count left.source.rest.new → Means 0 now.c-iterator-initial.source.rest.new);
+  loop-row = λ now.
+      wrapped 32 (now.sum +ℤ map_sum now.c now.row-iterator) ≡ wrapped 32 (map_sum now.c now.input.now);
+  loop-pixel = λ now.
+      wrapped 32 (now.sum +ℤ (row_sum now.c now.pixel-iterator +ℤ map_sum now.c now.row-iterator)) ≡ wrapped 32 (map_sum now.c now.input.now);
+}
+
+abbrev pub int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int8-pool-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward g = record {
+  loop-oh = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). made ≡ max_over g.PH (max_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel) in
+      Filling (λ oh. Every (λ ow. Every (Cell oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). made ≡ max_over g.PH (max_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel) in
+      Filling (λ ow. Every (Cell now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-c = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). made ≡ max_over g.PH (max_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel) in
+      Filling (Cell now.oh now.ow) g.C now.c-iterator now.c-iterator-initial.source.rest.new;
+  loop-kh = λ now.
+      now.max ≡ max_over now.kh (max_rows now.input.now g.PW (now.oh * g.SH) (now.ow * g.SW) now.c);
+  loop-kw = λ now.
+      now.max ≡ greater (max_over now.kh (max_rows now.input.now g.PW (now.oh * g.SH) (now.ow * g.SW) now.c)) (max_over now.kw (in_row (negsuc 127) now.input.now (now.oh * g.SH + now.kh) (now.ow * g.SW) now.c));
+}
+
+abbrev pub int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int8-pool-impl-QAvgPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward g = record {
+  loop-oh = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). g.PH * g.PW ≤ 16711935 → made ≡ clipped now.self.now.qmin now.self.now.qmax (symmetric (g.PH * g.PW / 2) (g.PH * g.PW)
+              (sum_over g.PH (sum_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel))) in
+      Filling (λ oh. Every (λ ow. Every (Cell oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). g.PH * g.PW ≤ 16711935 → made ≡ clipped now.self.now.qmin now.self.now.qmax (symmetric (g.PH * g.PW / 2) (g.PH * g.PW)
+              (sum_over g.PH (sum_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel))) in
+      Filling (λ ow. Every (Cell now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-c = λ now.
+      let Cell = λ (oh ow channel : ℕ) (made : ℤ). g.PH * g.PW ≤ 16711935 → made ≡ clipped now.self.now.qmin now.self.now.qmax (symmetric (g.PH * g.PW / 2) (g.PH * g.PW)
+              (sum_over g.PH (sum_rows now.input.now g.PW (oh * g.SH) (ow * g.SW) channel))) in
+      Filling (Cell now.oh now.ow) g.C now.c-iterator now.c-iterator-initial.source.rest.new;
+  loop-kh = λ now.
+      now.sum ≡ wrapped 32 (sum_over now.kh (sum_rows now.input.now g.PW (now.oh * g.SH) (now.ow * g.SW) now.c));
+  loop-kw = λ now.
+      now.sum ≡ wrapped 32 (sum_over now.kh (sum_rows now.input.now g.PW (now.oh * g.SH) (now.ow * g.SW) now.c) +ℤ sum_over now.kw (in_row (pos 0) now.input.now (now.oh * g.SH + now.kh) (now.ow * g.SW) now.c));
 }

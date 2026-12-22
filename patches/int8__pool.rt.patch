@@ -61,3 +61,106 @@
      let start = o * s; // in padded coordinates
      let first = start.saturating_sub(p);
      let last = (start + k).saturating_sub(p).min(n);
+@@ -129,7 +149,18 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures unpadded {
++            PT + PB + PL + PR ≡ 0 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. made ≡ specs.max_over PH (λ kh. specs.max_over PW (λ kw.
++                            specs.value (negsuc 127) input.now (oh * SH + kh) (ow * SW + kw) channel)))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0
+@@ -144,8 +175,8 @@
+             return;
+         }
+         for (oh, out_row) in output.iter_mut().enumerate() {
+-            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
+-                for (c, out) in out_pixel.iter_mut().enumerate() {
++            for (ow, out_pixel) in out_row.into_iter().enumerate() {
++                for (c, out) in out_pixel.into_iter().enumerate() {
+                     let mut max = i8::MIN;
+                     for kh in 0..PH {
+                         for kw in 0..PW {
+@@ -244,7 +275,19 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures unpadded {
++            PT + PB + PL + PR ≡ 0 → PH * PW ≤ 16711935 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
++                            (specs.sum_over PH (λ kh. specs.sum_over PW (λ kw.
++                                specs.value (pos 0) input.now (oh * SH + kh) (ow * SW + kw) channel)))))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0
+@@ -261,8 +304,8 @@
+         // As the C++ casts the window area to int32_t.
+         let area = { PH.wrapping_mul(PW) as i32 };
+         for (oh, out_row) in output.iter_mut().enumerate() {
+-            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
+-                for (c, out) in out_pixel.iter_mut().enumerate() {
++            for (ow, out_pixel) in out_row.into_iter().enumerate() {
++                for (c, out) in out_pixel.into_iter().enumerate() {
+                     let mut sum = 0i32;
+                     for kh in 0..PH {
+                         for kw in 0..PW {
+@@ -330,7 +373,16 @@
+     pub fn forward<const H: usize, const W: usize, const C: usize>(
+         &self,
+         input: &[[[i8; C]; W]; H],
+-    ) -> [i8; C] {
++    ) -> [i8; C]
++        ensures {
++            H * W ≤ 16711935
++                → specs.Every
++                    (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax
++                        (specs.symmetric (H * W / 2) (H * W) (specs.map_sum channel input.now)))
++                    0 result
++        }
++        panics_only_if { ¬ ((0 < H) × (0 < W) × (0 < C)) }
++    {
+         {
+             assert!(
+                 H > 0 && W > 0 && C > 0,
+@@ -342,11 +394,16 @@
+         // kept on the stack.
+         let mut output = [0i8; C];
+         for (c, out) in output.iter_mut().enumerate() {
+-            let sum = input
+-                .iter()
+-                .flatten()
+-                .filter_map(|pixel| pixel.get(c))
+-                .fold(0i32, |sum, &x| sum.wrapping_add(i32::from(x)));
++            // Upstream has `input.iter().flatten().filter_map(..).fold(..)`, for which
++            // Rattle's library has no lemmas.
++            let mut sum = 0i32;
++            for row in input {
++                for pixel in row {
++                    if let Some(&x) = pixel.get(c) {
++                        sum = sum.wrapping_add(i32::from(x));
++                    }
++                }
++            }
+             *out = saturate(rounded_divide(sum, area), self.qmin, self.qmax);
+         }
+         output

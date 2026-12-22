@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [the walk of a decision tree](#decision-trees), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the walk of a decision tree](#decision-trees), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -311,7 +311,7 @@ These are short, and Rattle's default tactic proves them all without help:
 | `saturate`, `saturate_low_first`, for average pooling | The value, clamped to the layer's range; for the second, if that range isn't empty |
 | `pool_window`, for padded pooling | The rows, or columns, of the input that lie under an output |
 
-The pooling layers that call these have no contract yet. Five breaks were refused.
+Five breaks were refused. The [pooling layers](#pooling) use the last three.
 
 ## Batch normalization
 
@@ -338,6 +338,36 @@ As for the dense layer, the invariants say that if what is left comes out right,
 Four breaks were refused: a zero point that is added, an offset left out, the two limits swapped, and an upper limit that isn't checked.
 
 `QPRelu`, a ReLU with a learned slope below zero, has a contract on the step for one value: at or above the zero point it is rescaled by one ratio, and below it is multiplied by the slope first and rescaled by the other. The product always fits in 32 bits. Two breaks were refused. Its loop over the tensor goes through a trait, and has no contract yet.
+
+## Pooling
+
+The three int8 pooling layers are proved for maps, windows and strides of any size: `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`. This is the average:
+
+```rust
+ensures unpadded {
+    PT + PB + PL + PR ≡ 0 → PH * PW ≤ 16711935 → specs.Every
+        (λ oh row. specs.Every
+            (λ ow pixel. specs.Every
+                (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
+                    (specs.sum_over PH (λ kh. specs.sum_over PW (λ kw.
+                        specs.value (pos 0) input.now (oh * SH + kh) (ow * SW + kw) channel)))))
+                0 pixel)
+            0 row)
+        0 output.new
+}
+```
+
+So every output, at its row, column and channel, is the sum over its window, divided by the window's size, rounded to nearest with ties away from zero, and clamped. `sum_over` adds up the first so many terms, and `value` is what the map has at a row, a column and a channel. The contract of the maximum is the same with `max_over`, and needs no bound. The global average sums over the whole map.
+
+The bound, 16,711,935 pixels in a window, is where the sum of that many bytes, with half of the count for the rounding, still fits in 32 bits. A window of 4,088 by 4,088 is just within it.
+
+`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map.
+
+Each layer is five loops, one inside the other, or three. Once the invariants were right, Rattle's default tactic did nearly all of the steps. What is left, in `proofs/Pooling.antt`, is that the sum doesn't overflow, and that a missing place adds nothing.
+
+The padded forms run another function, which has no contract yet.
+
+Seven breaks were refused: strides swapped, a maximum that starts at 0, a window one column too far, a mean divided by the wrong size, the two limits swapped, one channel read for all, and a sum that starts at 1.
 
 ## Decision trees
 
@@ -401,5 +431,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution, pooling and layer norm, whose steps are partly proved. Ensembles of trees.
+- **More contracts.** The other int8 layers, such as convolution, padded pooling and layer norm. Ensembles of trees.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

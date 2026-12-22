@@ -93,6 +93,8 @@ The same patch rewrites the loops of the int8 dense layer, for the sake of [its 
 
 The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `input.iter().zip(output.iter_mut())` to `core::iter::zip(output, input)`. When a zip ends, the proof is told how the borrows on its left end, but not those on its right, so the output has to come first.
 
+The patch of `int8/pool.rs` changes loops too. The windowed layers write `out_row.into_iter()` for `out_row.iter_mut()`, which hands the borrow over in place of borrowing once more. `QGlobalAvgPool2D` sums with two `for` loops, in place of `flatten`, `filter_map` and `fold`, since Rattle's library has no lemmas for `flatten`.
+
 ## One build setting
 
 tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBDT.is_valid());`. A constant that runs the crate's own `const fn`s needs `const_eval = True` in the crate's rule.

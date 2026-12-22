@@ -1,0 +1,254 @@
+-- Sums over a map, for int8/pool.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Traits.Iterator use Enumerating, Lending
+from Rattle.tinymind.crate.proofs.Dense use bias_added, found
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from RattleLanguage.Syntax use i8
+from std.Option use Option, none, some
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.specs use At, Every, HasRoom, Tapped, symmetric, map_sum, max_over, row_sum, sum_over, value
+from native.List use get_elem?, get_or, get_or-eq_default, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What holds on a condition of each output, on it holds of all.
+pub on_condition {ℓ} : {B Given : Type 0} (Is : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B)
+    → Given → Every (λ index made. Given → Is index made) first outputs → Every Is first outputs
+on_condition Is first [] given it = record { lower = tt }
+on_condition Is first (output ∷ outputs) given (is , are) = (is given , on_condition Is (suc first) outputs given are)
+
+pub none_of {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B) → length outputs ≡ 0 → Every Is first outputs
+none_of Is first [] _ = record { lower = tt }
+none_of Is first (output ∷ outputs) long = absurd (grind only (long))
+
+pub first_of {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at next : ℕ) (output : B) (made outputs : List B)
+    → made ≡ output ∷ outputs → next ≡ at + 1 → Is at output → Every Is next outputs → Every Is at made
+first_of Is at next output made outputs made_is next_is is are =
+    subst (Every Is at) (sym made_is) (is , subst (λ it. Every Is it outputs) (next_is ∙ omega) are)
+
+-- ---- How large a sum is
+
+abbrev pub Bytes : (pixels : List (List ℤ)) (channel : ℕ) → Type 0
+Bytes [] channel = ⊤
+Bytes (pixel ∷ pixels) channel =
+    (negsuc 127 ≤ℤ get_or pixel channel (pos 0)) × (get_or pixel channel (pos 0) ≤ℤ pos 127) × Bytes pixels channel
+
+-- The rows are `width` pixels wide, each of bytes.
+abbrev pub Map : (rows : List (List (List ℤ))) (width channel : ℕ) → Type 0
+Map [] width channel = ⊤
+Map (row ∷ rows) width channel = (length row ≡ width) × Bytes row channel × Map rows width channel
+
+pub row_small : (channel : ℕ) (pixels : List (List ℤ)) → Bytes pixels channel
+    → (pos 0 -ℤ pos 128 *ℤ pos (length pixels) ≤ℤ row_sum channel pixels) × (row_sum channel pixels ≤ℤ pos 128 *ℤ pos (length pixels))
+row_small channel [] _ = (grind integers , grind integers)
+row_small channel (pixel ∷ pixels) (low , high , rest) =
+    let (more_low , more_high) = row_small channel pixels rest in
+    (grind only (integers, low, more_low) , grind only (integers, high, more_high))
+
+pub map_small : (channel width : ℕ) (rows : List (List (List ℤ))) → Map rows width channel
+    → (pos 0 -ℤ pos 128 *ℤ pos (length rows * width) ≤ℤ map_sum channel rows) × (map_sum channel rows ≤ℤ pos 128 *ℤ pos (length rows * width))
+map_small channel width [] _ = (grind integers , grind integers)
+map_small channel width (row ∷ rows) (wide , bytes , rest) =
+    let (low , high) = row_small channel row bytes in
+    let (more_low , more_high) = map_small channel width rows rest in
+    let more : suc (length rows) * width ≡ width + length rows * width = omega in
+    (grind only (integers, wide, low, more_low, more) , grind only (integers, wide, high, more_high, more))
+
+-- What is known of every item, as the ranges say it.
+abbrev pub Items {ℓ} : {A : Type 0} (P : A → Type ℓ) → List A → Type ℓ
+Items P items = (i : ℕ) (item : _) → get_elem? items i ≡ some item → P item
+
+pub byte_at : (pixel : List ℤ) (channel : ℕ) → Items (Fits i8) pixel
+    → (negsuc 127 ≤ℤ get_or pixel channel (pos 0)) × (get_or pixel channel (pos 0) ≤ℤ pos 127)
+byte_at [] channel fit = (grind integers , grind integers)
+byte_at (x ∷ pixel) zero fit = let it = fit 0 x refl in (grind (integers, it) , grind (integers, it))
+byte_at (x ∷ pixel) (suc channel) fit = byte_at pixel channel (λ i item at. fit (suc i) item at)
+
+pub bytes : (pixels : List (List ℤ)) (channel : ℕ) → Items (Items (Fits i8)) pixels → Bytes pixels channel
+bytes [] channel fit = tt
+bytes (pixel ∷ pixels) channel fit =
+    let (low , high) = byte_at pixel channel (fit 0 pixel refl) in
+    (low , high , bytes pixels channel (λ i item at. fit (suc i) item at))
+
+pub a_map : (rows : List (List (List ℤ))) (width channel : ℕ) → Items (λ row. length row ≡ width) rows
+    → Items (Items (Items (Fits i8))) rows → Map rows width channel
+a_map [] width channel wide fit = tt
+a_map (row ∷ rows) width channel wide fit =
+    (wide 0 row refl , bytes row channel (fit 0 row refl)
+        , a_map rows width channel (λ i item at. wide (suc i) item at) (λ i item at. fit (suc i) item at))
+
+-- ---- The loops
+
+-- One pixel is added.
+pub one_added : (sum x after pixels rows total : ℤ) → after ≡ wrapped 32 (sum +ℤ x)
+    → wrapped 32 (sum +ℤ ((x +ℤ pixels) +ℤ rows)) ≡ wrapped 32 total → wrapped 32 (after +ℤ (pixels +ℤ rows)) ≡ wrapped 32 total
+one_added sum x after pixels rows total is so_far =
+    let rest : ℤ = pixels +ℤ rows in
+    let turned : after +ℤ rest ≡ rest +ℤ wrapped 32 (sum +ℤ x) = grind only (integers, is) in
+    let same : rest +ℤ (sum +ℤ x) ≡ sum +ℤ ((x +ℤ pixels) +ℤ rows) = grind integers in
+    ap (wrapped 32) turned ∙ bias_added rest (sum +ℤ x) ∙ ap (wrapped 32) same ∙ so_far
+
+-- A sum that fits is what it is, wrapped.
+pub fitting : (sum total : ℤ) → negsuc 2147483647 ≤ℤ sum → sum ≤ℤ pos 2147483647
+    → negsuc 2147483647 ≤ℤ total → total ≤ℤ pos 2147483647 → wrapped 32 sum ≡ wrapped 32 total → sum ≡ total
+fitting sum total sum_low sum_high low high same =
+    let one : wrapped 32 sum ≡ sum = grind only (integers, sum_low, sum_high) in
+    let two : wrapped 32 total ≡ total = grind only (integers, low, high) in
+    sym one ∙ same ∙ two
+
+-- With at most 16,711,935 pixels, the sum has room for half of their count.
+pub room : (count : ℕ) (total : ℤ) → count ≤ 16711935
+    → pos 0 -ℤ pos 128 *ℤ pos count ≤ℤ total → total ≤ℤ pos 128 *ℤ pos count → HasRoom (pos count) total
+room count total few low high = (grind only (integers, few, low, high) , grind only (integers, few, low, high))
+
+-- ---- Outputs that are written in order
+
+-- `total` outputs in all, and if those that are left come out right, then all of
+-- `whole` do.
+abbrev pub Filling {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total : ℕ) (left : Enumerating (Lending B)) (whole : List B) → Type ℓ
+Filling Is total left whole =
+    (left.count + length left.source.rest.old ≡ total) × (Every Is left.count left.source.rest.new → Every Is 0 whole)
+
+pub filled_one {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total : ℕ) (left after : Enumerating (Lending B)) (whole : List B)
+    (index : ℕ) (old new : B) → Filling Is total left whole
+    → left.source.rest.old ≡ old ∷ after.source.rest.old → left.source.rest.new ≡ new ∷ after.source.rest.new
+    → after.count ≡ left.count + 1 → index ≡ left.count → Is index new → Filling Is total after whole
+filled_one Is total left after whole index old new (long , so_far) old_is new_is next at is =
+    (grind only (long, old_is, next)
+        , λ made. so_far (first_of Is left.count after.count new left.source.rest.new after.source.rest.new new_is next
+            (subst (λ it. Is it new) at is) made))
+
+pub filled_all {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total : ℕ) (left : Enumerating (Lending B)) (whole : List B)
+    → Filling Is total left whole → length left.source.rest.new ≡ 0 → Every Is 0 whole
+filled_all Is total left whole (long , so_far) none_left = so_far (none_of Is left.count left.source.rest.new none_left)
+
+-- ---- Windows
+
+abbrev pub greater : (a b : ℤ) → ℤ
+greater a b = cond (ltb_ℤ a b) b a
+
+-- The greatest and the sum of a window of `height` rows and `width` columns.
+abbrev pub in_row : (nothing : ℤ) (rows : List (List (List ℤ))) (row left channel : ℕ) → ℕ → ℤ
+in_row nothing rows row left channel kw = value nothing rows row (left + kw) channel
+
+abbrev pub max_rows : (rows : List (List (List ℤ))) (width top left channel : ℕ) → ℕ → ℤ
+max_rows rows width top left channel kh = max_over width (in_row (negsuc 127) rows (top + kh) left channel)
+
+abbrev pub sum_rows : (rows : List (List (List ℤ))) (width top left channel : ℕ) → ℕ → ℤ
+sum_rows rows width top left channel kh = sum_over width (in_row (pos 0) rows (top + kh) left channel)
+
+abbrev pub or_nothing : (nothing : ℤ) → Option (RefValue ℤ) → ℤ
+or_nothing nothing (some it) = it.now
+or_nothing nothing none = nothing
+
+in_pixel : (nothing : ℤ) (pixel : List ℤ) (channel : ℕ) (x : Option (RefValue ℤ))
+    → Gets (channel < length pixel) (λ y. HasAt pixel channel y.now) x → get_or pixel channel nothing ≡ or_nothing nothing x
+in_pixel nothing pixel channel (some y) (_ , at) = (found pixel channel y.now at).1 nothing
+in_pixel nothing pixel channel none gone = get_or-eq_default pixel nothing (grind only (gone))
+
+-- What the code reads through `tap` and `get` is what the map has there.
+pub seen {ℓ} : (nothing : ℤ) (rows : List (List (List ℤ))) (row column channel : ℕ) (tapped : Option (RefValue (List ℤ)))
+    (x : Option (RefValue ℤ)) (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → ((it : RefValue (List ℤ)) → Mapped it → Gets (channel < length it.now) (λ y. HasAt it.now channel y.now) x)
+    → (Default → x ≡ none) → Tapped rows row column 0 0 tapped
+    → elim tapped [ some it ↦ Mapped it | none ↦ Default ] → value nothing rows row column channel ≡ or_nothing nothing x
+seen nothing rows row column channel (some it) x Mapped Default gets _ (_ , _ , (cells , at_row , at_column)) made =
+    let at_row : At rows row cells = subst (λ it. At rows it cells) omega at_row in
+    let at_column : At cells column it.now = subst (λ i. At cells i it.now) omega at_column in
+    let one : get_or rows row [] ≡ cells = (found rows row cells at_row).1 [] in
+    let two : get_or cells column [] ≡ it.now = (found cells column it.now at_column).1 [] in
+    ap (λ cells. get_or (get_or cells column []) channel nothing) one ∙ ap (λ pixel. get_or pixel channel nothing) two
+        ∙ in_pixel nothing it.now channel x (gets it made)
+seen nothing rows row column channel none x Mapped Default _ gone (inl below) made = absurd (omega below)
+seen nothing rows row column channel none x Mapped Default _ gone (inr (inl below)) made = absurd (omega below)
+seen nothing rows row column channel none x Mapped Default _ gone (inr (inr (inl past))) made =
+    let past : length rows ≤ row = omega past in
+    ap (λ cells. get_or (get_or cells column []) channel nothing) (get_or-eq_default rows [] past) ∙ ap (or_nothing nothing) (sym (gone made))
+seen nothing rows row column channel none x Mapped Default _ gone (inr (inr (inr (cells , at_row , past)))) made =
+    let past : length cells ≤ column = omega past in
+    let same : row - 0 ≡ row = omega in
+    let at_row : At rows row cells = subst (λ it. At rows it cells) same at_row in
+    ap (λ cells. get_or (get_or cells column []) channel nothing) ((found rows row cells at_row).1 [])
+        ∙ ap (λ pixel. get_or pixel channel nothing) (get_or-eq_default cells [] past) ∙ ap (or_nothing nothing) (sym (gone made))
+
+pub greater_step : (a b x now after : ℤ) → now ≡ greater a b → after ≡ greater now x → after ≡ greater a (greater b x)
+greater_step a b x now after now_is after_is = grind integers
+
+pub sum_step : (a b x now after : ℤ) → now ≡ wrapped 32 (a +ℤ b) → after ≡ wrapped 32 (now +ℤ x) → after ≡ wrapped 32 (a +ℤ (b +ℤ x))
+sum_step a b x now after now_is after_is =
+    let turned : now +ℤ x ≡ x +ℤ wrapped 32 (a +ℤ b) = grind only (integers, now_is) in
+    let same : x +ℤ (a +ℤ b) ≡ a +ℤ (b +ℤ x) = grind integers in
+    after_is ∙ ap (wrapped 32) turned ∙ bias_added x (a +ℤ b) ∙ ap (wrapped 32) same
+
+-- ---- How large the sum of a window is
+
+pub sum_small : (count : ℕ) (size : ℕ) (term : ℕ → ℤ)
+    → ((index : ℕ) → (pos 0 -ℤ pos 128 *ℤ pos size ≤ℤ term index) × (term index ≤ℤ pos 128 *ℤ pos size))
+    → (pos 0 -ℤ pos 128 *ℤ pos (count * size) ≤ℤ sum_over count term) × (sum_over count term ≤ℤ pos 128 *ℤ pos (count * size))
+sum_small zero size term small = (grind integers , grind integers)
+sum_small (suc count) size term small =
+    let (low , high) = small count in
+    let (more_low , more_high) = sum_small count size term small in
+    let more : suc count * size ≡ size + count * size = omega in
+    (grind only (integers, low, more_low, more) , grind only (integers, high, more_high, more))
+
+-- What holds of each output still does when it is said otherwise.
+pub every {ℓ ℓ′} : {B : Type 0} (Is : ℕ → B → Type ℓ) (So : ℕ → B → Type ℓ′)
+    → ((index : ℕ) (made : B) → Is index made → So index made) → (first : ℕ) (outputs : List B)
+    → Every Is first outputs → Every So first outputs
+every Is So so first [] _ = record { lower = tt }
+every Is So so first (output ∷ outputs) (is , are) = (so first output is , every Is So so (suc first) outputs are)
+
+pixel_small : (cells : List (List ℤ)) (column channel : ℕ) → Items (Items (Fits i8)) cells
+    → (negsuc 127 ≤ℤ get_or (get_or cells column []) channel (pos 0)) × (get_or (get_or cells column []) channel (pos 0) ≤ℤ pos 127)
+pixel_small [] column channel fit = (grind integers , grind integers)
+pixel_small (pixel ∷ cells) zero channel fit = byte_at pixel channel (fit 0 pixel refl)
+pixel_small (pixel ∷ cells) (suc column) channel fit = pixel_small cells column channel (λ i item at. fit (suc i) item at)
+
+-- What a byte's map has anywhere is a byte.
+pub value_small : (rows : List (List (List ℤ))) (row column channel : ℕ) → Items (Items (Items (Fits i8))) rows
+    → (negsuc 127 ≤ℤ value (pos 0) rows row column channel) × (value (pos 0) rows row column channel ≤ℤ pos 127)
+value_small [] row column channel fit = (grind integers , grind integers)
+value_small (cells ∷ rows) zero column channel fit = pixel_small cells column channel (fit 0 cells refl)
+value_small (cells ∷ rows) (suc row) column channel fit = value_small rows row column channel (λ i item at. fit (suc i) item at)
+
+-- The sum that the code divides is the exact one, so the mean is too. With no
+-- terms both are 0.
+pub mean : (count : ℕ) (total sum area divided : ℤ) → count ≤ 16711935 → area ≡ pos count
+    → negsuc 2147483647 ≤ℤ sum → sum ≤ℤ pos 2147483647 → wrapped 32 sum ≡ wrapped 32 total
+    → pos 0 -ℤ pos 128 *ℤ pos count ≤ℤ total → total ≤ℤ pos 128 *ℤ pos count
+    → (pos 0 <ℤ area → HasRoom area sum → divided ≡ symmetric (positive_part area / 2) (positive_part area) sum)
+    → (area ≡ pos 0 → divided ≡ pos 0) → divided ≡ symmetric (count / 2) count total
+mean count total sum area divided few area_is sum_low sum_high same low high value by_zero =
+    let exact : sum ≡ total = fitting sum total sum_low sum_high (grind only (integers, few, low)) (grind only (integers, few, high)) same in
+    let ways : (count ≡ 0) ⊎ (0 < count) = omega in
+    elim ways [
+        inl none_there ↦
+            let nothing : total ≡ pos 0 = grind only (integers, none_there, low, high) in
+            by_zero (grind only (area_is, none_there)) ∙ sym (rw nothing (rw none_there refl))
+      | inr some_there ↦
+            let positive : pos 0 <ℤ area = grind only (integers, area_is, some_there) in
+            let has : HasRoom area sum = subst (λ it. HasRoom it sum) (sym area_is) (subst (HasRoom (pos count)) (sym exact) (room count total few low high)) in
+            let scaled : symmetric (positive_part area / 2) (positive_part area) sum ≡ symmetric (count / 2) count total =
+                    subst (λ it. symmetric (positive_part it / 2) (positive_part it) sum ≡ symmetric (count / 2) count total) (sym area_is)
+                        (ap (symmetric (count / 2) count) exact) in
+            value positive has ∙ scaled
+    ]
+
+pub window_small : (rows : List (List (List ℤ))) (height width top left channel : ℕ) → Items (Items (Items (Fits i8))) rows
+    → (pos 0 -ℤ pos 128 *ℤ pos (height * width) ≤ℤ sum_over height (sum_rows rows width top left channel))
+        × (sum_over height (sum_rows rows width top left channel) ≤ℤ pos 128 *ℤ pos (height * width))
+window_small rows height width top left channel fit =
+    sum_small height width (sum_rows rows width top left channel) λ kh.
+        let (low , high) = sum_small width 1 (in_row (pos 0) rows (top + kh) left channel) (λ kw.
+                let (low , high) = value_small rows (top + kh) (left + kw) channel fit in
+                (grind only (integers, low) , grind only (integers, high))) in
+        let same : width * 1 ≡ width = omega in
+        (subst (λ it. pos 0 -ℤ pos 128 *ℤ pos it ≤ℤ sum_rows rows width top left channel kh) same low
+            , subst (λ it. sum_rows rows width top left channel kh ≤ℤ pos 128 *ℤ pos it) same high)
