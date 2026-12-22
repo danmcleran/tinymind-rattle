@@ -219,6 +219,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   `QDepthwiseConv2DInt4`, `QConv2DPalettized` and `QDepthwiseConv2DPalettized`,
   for every size, stride and padding that they accept. Unpacking the weights
   first and reading them from the packed stream give the same results.
+- **A network's inference copy is proved to match it.** `InferencePerceptron`
+  gives the outputs of the `MultilayerPerceptron` that it was made from, bit for
+  bit, for any size. The activations are assumed to give the same result for the
+  same input.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,
   the packing of palette indices and the softmax table's index. The FFT's
   butterflies have no contract.

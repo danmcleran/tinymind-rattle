@@ -1,0 +1,240 @@
+-- Sums and layers of the networks, for neuralnet.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, pos, ℕ, ℤ, ◌%◌, ◌*◌, ◌*ℤ◌, ◌+◌, ◌<◌, ◌≡◌, ◌⊎◌
+from Rattle.core.specs.Numbers.Int use unsigned, wrapped
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use negative, negsuc
+from native.Nat use add-mul
+from RattleLanguage.Syntax use i16, i32
+from RattleLanguage.Operators use wrap
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.core.specs.Sequences.Array use Steps
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.types use neuralnet-Connection, neuralnet-Neuron, qformat-QValue, qformat-QValueRoundUp
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.specs use At, Every, LayerGives, NetworkGives, NeuronGives, SumsTo, layer_outputs, layer_weights, weights_from
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.WideDepth use point_at
+from native.List use get_or, length, length-map, set
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Whatever the inputs that are left add up to from here, all of them add up to from the start.
+abbrev pub SoFar : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start : A)
+    (left : List A) (rows : List (List A)) (now : A) → Type 0
+SoFar {A} Times Adds target inputs weights start left rows now =
+    (total : A) → SumsTo Times Adds target left rows now total → SumsTo Times Adds target inputs weights start total
+
+pub input_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start : A)
+    (left : List A) (rows : List (List A)) (now : A) (x : A) (row : List A) (xs : List A) (rest : List (List A)) (weight product next : A)
+    → SoFar Times Adds target inputs weights start left rows now → left ≡ x ∷ xs → rows ≡ row ∷ rest → At row target weight → Times x weight product → Adds now product next
+    → SoFar Times Adds target inputs weights start xs rest next
+input_added Times Adds target inputs weights start left rows now x row xs rest weight product next so_far one two at times adds total later =
+    so_far total (subst (λ l. SumsTo Times Adds target l rows now total) (sym one) (subst (λ r. SumsTo Times Adds target (x ∷ xs) r now total) (sym two)
+        (weight , product , next , at , times , adds , later)))
+
+pub inputs_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start : A)
+    (left : List A) (rows : List (List A)) (now : A)
+    → SoFar Times Adds target inputs weights start left rows now → (left ≡ []) ⊎ (rows ≡ []) → SumsTo Times Adds target inputs weights start now
+inputs_added Times Adds target inputs weights start [] rows now so_far _ = so_far now refl
+inputs_added Times Adds target inputs weights start (x ∷ xs) [] now so_far _ = so_far now refl
+inputs_added Times Adds target inputs weights start (x ∷ xs) (row ∷ rows) now so_far (inl none_) = absurd (grind only (none_))
+inputs_added Times Adds target inputs weights start (x ∷ xs) (row ∷ rows) now so_far (inr none_) = absurd (grind only (none_))
+
+pub layer_from : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0) (inputs : List A) (weights : List (List A)) (biases outs : List A)
+    → Every (λ target out. NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases out) 0 outs
+    → LayerGives Times Adds IsZero IsOne Activates inputs weights biases outs
+layer_from Times Adds IsZero IsOne Activates inputs weights biases outs all target out at =
+    let (inside , is) = found outs target out at in
+    subst (λ o. NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases o) (is out)
+        (point_at (λ target out. NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases out) outs target out all inside)
+
+pub steps_map {ℓ} : {State Item Result : Type 0} (gives : State → Item → Result → State → Type ℓ) (f : Item → Result)
+    → ((state : State) (item : Item) (result : Result) (next : State) → gives state item result next → result ≡ f item)
+    → (state : State) (items : List Item) (results : List Result) → Steps gives state items results → results ≡ map f items
+steps_map gives f is state [] [] _ = refl
+steps_map gives f is state [] (result ∷ results) made = absurd made.lower
+steps_map gives f is state (item ∷ items) [] made = absurd made.lower
+steps_map gives f is state (item ∷ items) (result ∷ results) (next , one , rest) =
+    ap (λ r. r ∷ results) (is state item result next one) ∙ ap (λ l. f item ∷ l) (steps_map gives f is next items results rest)
+
+at_mapped : {A B : Type 0} (f : A → B) (items : List A) (index : ℕ) (item : A) → At items index item → At (map f items) index (f item)
+at_mapped f [] index item at = absurd (grind only (at))
+at_mapped f (x ∷ items) zero item at = grind only (at)
+at_mapped f (x ∷ items) (suc index) item at = at_mapped f items index item at
+
+-- What the code's closure reads for a weight that is there.
+pub connection_read {ℓ} : {A : Type 0} (neuron : neuralnet-Neuron A) (target : ℕ) (got : Option (RefValue (neuralnet-Connection A))) (result : A)
+    (Mapped : RefValue (neuralnet-Connection A) → Type ℓ) (Default : Type ℓ) → target < length neuron.connections
+    → Gets (target < length neuron.connections) (λ y. HasAt neuron.connections target y.now) got → ((it : RefValue (neuralnet-Connection A)) → Mapped it → result ≡ it.now.weight)
+    → elim got [ some it ↦ Mapped it | none ↦ Default ] → At (weights_from neuron) target result
+connection_read neuron target (some it) result Mapped Default inside gets is made =
+    subst (At (weights_from neuron) target) (sym (is it made)) (at_mapped (λ connection. connection.weight) neuron.connections target it.now gets.1)
+connection_read neuron target none result Mapped Default inside gets is made = absurd (gets inside)
+
+pub neuron_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start : A)
+    (left rest : List (neuralnet-Neuron A)) (neuron : neuralnet-Neuron A) (now weight product next : A)
+    → SoFar Times Adds target inputs weights start (layer_outputs left) (layer_weights left) now → left ≡ neuron ∷ rest
+    → At (weights_from neuron) target weight → Times neuron.output weight product → Adds now product next
+    → SoFar Times Adds target inputs weights start (layer_outputs rest) (layer_weights rest) next
+neuron_added Times Adds target inputs weights start left rest neuron now weight product next so_far one at times adds =
+    input_added Times Adds target inputs weights start (layer_outputs left) (layer_weights left) now neuron.output (weights_from neuron) (layer_outputs rest) (layer_weights rest) weight product next
+        so_far (ap layer_outputs one) (ap layer_weights one) at times adds
+
+pub zip_ended : {A : Type 0} (left : List A) (right : List (neuralnet-Neuron A)) → (left ≡ []) ⊎ (right ≡ []) → (left ≡ []) ⊎ (layer_weights right ≡ [])
+zip_ended left right (inl none_) = inl none_
+zip_ended left right (inr none_) = inr (ap layer_weights none_)
+
+-- ---- The trainable network, which keeps its neurons' outputs
+
+-- The first `count` neurons have their outputs.
+abbrev pub OutputsUpTo : {A : Type 0} (Gives : ℕ → A → Type 0) (count : ℕ) (layer : List (neuralnet-Neuron A)) → Type 0
+OutputsUpTo {A} Gives count layer = (i : ℕ) (out : A) → i < count → At (layer_outputs layer) i out → Gives i out
+
+pub output_put : {A : Type 0} (Gives : ℕ → A → Type 0) (layer : List (neuralnet-Neuron A)) (at : ℕ) (neuron made : neuralnet-Neuron A)
+    → At layer at neuron → Gives at made.output → OutputsUpTo Gives at layer → OutputsUpTo Gives (at + 1) (set layer at made)
+output_put Gives [] at neuron made there gives before i out less is = absurd (grind only (there))
+output_put Gives (n ∷ layer) zero neuron made there gives before zero out less is = subst (Gives 0) (some_is is) gives
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+output_put Gives (n ∷ layer) zero neuron made there gives before (suc i) out less is = absurd (omega less)
+output_put Gives (n ∷ layer) (suc at) neuron made there gives before zero out less is = before zero out omega is
+output_put Gives (n ∷ layer) (suc at) neuron made there gives before (suc i) out less is =
+    output_put (λ i. Gives (suc i)) layer at neuron made there gives (λ i out less. before (suc i) out (omega less)) i out (omega less) is
+
+pub weights_stay : {A : Type 0} (layer : List (neuralnet-Neuron A)) (at : ℕ) (neuron made : neuralnet-Neuron A)
+    → At layer at neuron → made.connections ≡ neuron.connections → layer_weights (set layer at made) ≡ layer_weights layer
+weights_stay [] at neuron made there same = absurd (grind only (there))
+weights_stay (n ∷ layer) zero neuron made there same =
+    ap (λ c. map (λ connection. connection.weight) c ∷ layer_weights layer) (same ∙ ap (λ n. n.connections) (some_is (sym there)))
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+weights_stay (n ∷ layer) (suc at) neuron made there same = ap (λ l. weights_from n ∷ l) (weights_stay layer at neuron made there same)
+
+pub outputs_long : {A : Type 0} (layer : List (neuralnet-Neuron A)) → length (layer_outputs layer) ≡ length layer
+outputs_long layer = length-map layer (λ neuron. neuron.output)
+
+-- ---- Two networks with the same weights
+
+-- The same operands give the same result.
+abbrev pub IsFunction : {A : Type 0} → (A → A → A → Type 0) → Type 0
+IsFunction {A} Gives = (a b one other : A) → Gives a b one → Gives a b other → one ≡ other
+
+abbrev pub IsMap : {A : Type 0} → (A → A → Type 0) → Type 0
+IsMap {A} Gives = (a one other : A) → Gives a one → Gives a other → one ≡ other
+
+abbrev pub IsUnique : {A : Type 0} → (A → Type 0) → Type 0
+IsUnique {A} Is = (one other : A) → Is one → Is other → one ≡ other
+
+one_at : {A : Type 0} (items : List A) (index : ℕ) (one other : A) → At items index one → At items index other → one ≡ other
+one_at items index one other first second = grind only (first, second)
+
+sums_same : {A : Type 0} (Times Adds : A → A → A → Type 0) → IsFunction Times → IsFunction Adds → (target : ℕ) (inputs : List A) (weights : List (List A)) (start one other : A)
+    → SumsTo Times Adds target inputs weights start one → SumsTo Times Adds target inputs weights start other → one ≡ other
+sums_same Times Adds times adds target [] weights start one other first second = first ∙ sym second
+sums_same Times Adds times adds target (x ∷ inputs) [] start one other first second = first ∙ sym second
+sums_same Times Adds times adds target (x ∷ inputs) (row ∷ weights) start one other (w , p , n , at , product , sum , rest) (w' , p' , n' , at' , product' , sum' , rest') =
+    let w_is : w' ≡ w = one_at row target w' w at' at in
+    let p_is : p' ≡ p = times x w p' p (subst (λ v. Times x v p') w_is product') product in
+    let n_is : n' ≡ n = adds start p n' n (subst (λ v. Adds start v n') p_is sum') sum in
+    sums_same Times Adds times adds target inputs weights n one other rest (subst (λ v. SumsTo Times Adds target inputs weights v other) n_is rest')
+
+neuron_same : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsUnique IsZero → IsUnique IsOne → IsMap Activates
+    → (target : ℕ) (inputs : List A) (weights : List (List A)) (biases : List A) (out out' : A)
+    → NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases out → NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases out' → out ≡ out'
+neuron_same Times Adds IsZero IsOne Activates times adds zeros ones activates target inputs weights biases out out'
+    (o , s , o_is , (b , f , z , l , b_at , f_is , z_is , l_is , s_is) , out_is) (o' , s' , o_is' , (b' , f' , z' , l' , b_at' , f_is' , z_is' , l_is' , s_is') , out_is') =
+    let same_o : o' ≡ o = ones o' o o_is' o_is in
+    let same_b : b' ≡ b = one_at biases target b' b b_at' b_at in
+    let same_f : f' ≡ f = times o b f' f (subst (λ v. Times o v f') same_b (subst (λ v. Times v b' f') same_o f_is')) f_is in
+    let same_z : z' ≡ z = zeros z' z z_is' z_is in
+    let same_l : l' ≡ l = sums_same Times Adds times adds target inputs weights z l' l (subst (λ v. SumsTo Times Adds target inputs weights v l') same_z l_is') l_is in
+    let same_s : s' ≡ s = adds f l s' s (subst (λ v. Adds f v s') same_l (subst (λ v. Adds v l' s') same_f s_is')) s_is in
+    activates s out out' out_is (subst (λ v. Activates v out') same_s out_is')
+
+all_same : {A : Type 0} (one other : List A) → length one ≡ length other → ((i : ℕ) (a b : A) → At one i a → At other i b → a ≡ b) → one ≡ other
+all_same [] [] _ _ = refl
+all_same [] (b ∷ other) long _ = absurd (grind only (long))
+all_same (a ∷ one) [] long _ = absurd (grind only (long))
+all_same (a ∷ one) (b ∷ other) long same =
+    ap (λ x. x ∷ one) (same 0 a b refl refl) ∙ ap (λ l. b ∷ l) (all_same one other (omega long) (λ i a b first second. same (suc i) a b first second))
+
+-- Two networks with the same weights give the same outputs, for any number type and activations whose
+-- operations give the same results for the same operands.
+pub same_network : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Output : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsUnique IsZero → IsUnique IsOne → IsMap Hidden → IsMap Output
+    → (count : ℕ) (inputs : List A) (input_weights : List (List A)) (input_biases : List A) (hidden_weights : List (List A)) (hidden_biases one other : List A)
+    → length one ≡ length other
+    → NetworkGives Times Adds IsZero IsOne Hidden Output count inputs input_weights input_biases hidden_weights hidden_biases one
+    → NetworkGives Times Adds IsZero IsOne Hidden Output count inputs input_weights input_biases hidden_weights hidden_biases other → one ≡ other
+same_network Times Adds IsZero IsOne Hidden Output times adds zeros ones hiddens outputs count inputs iw ib hw hb one other long (h , h_long , h_is , one_is) (h' , h_long' , h_is' , other_is) =
+    let same_h : h' ≡ h = all_same h' h (h_long' ∙ sym h_long) (λ i a b at at'.
+            neuron_same Times Adds IsZero IsOne Hidden times adds zeros ones hiddens i inputs iw ib a b (h_is' i a at) (h_is i b at')) in
+    all_same one other long (λ i a b at at'.
+        neuron_same Times Adds IsZero IsOne Output times adds zeros ones outputs i h hw hb a b (one_is i a at) (subst (λ l. LayerGives Times Adds IsZero IsOne Output l hw hb other) same_h other_is i b at'))
+
+-- ---- A whole number as a fixed-point value
+
+pub cut_32 : (m : ℕ) → wrapped 32 (pos (m % 4294967296)) ≡ wrapped 32 (pos m)
+cut_32 m = grind integers
+
+pub cut_16 : (m : ℕ) → wrapped 16 (pos (m % 4294967296)) ≡ wrapped 16 (pos m)
+cut_16 m = grind integers
+
+-- Numbers a whole count of turns apart wrap to the same.
+pub turned_over : (a b p : ℕ) → a + b ≡ 4294967296 * p → wrapped 32 (pos a) ≡ wrapped 32 (negative b)
+turned_over a b p is = grind (integers, is)
+
+pub turned_over_16 : (a b p : ℕ) → a + b ≡ 4294967296 * p → wrapped 16 (pos a) ≡ wrapped 16 (negative b)
+turned_over_16 a b p is = grind (integers, is)
+
+pub together : (c m p : ℕ) → c + suc m ≡ 4294967296 → c * p + suc m * p ≡ 4294967296 * p
+together c m p is = sym (add-mul c (suc m) p) ∙ ap (λ n. n * p) is
+
+pub shifted_up_32 : (n : ℤ) (p : ℕ) → Fits i32 n → wrapped 32 (pos ((unsigned 32 n * p) % 4294967296)) ≡ wrapped 32 (n *ℤ pos p)
+shifted_up_32 (pos m) p fits =
+    let is : unsigned 32 (pos m) ≡ m = grind (integers, fits) in
+    cut_32 (unsigned 32 (pos m) * p) ∙ ap (λ c. wrapped 32 (pos (c * p))) is
+shifted_up_32 (negsuc m) p fits =
+    let is : unsigned 32 (negsuc m) + suc m ≡ 4294967296 = grind (integers, fits) in
+    cut_32 (unsigned 32 (negsuc m) * p) ∙ turned_over (unsigned 32 (negsuc m) * p) (suc m * p) p (together (unsigned 32 (negsuc m)) m p is)
+
+pub shifted_up_16 : (n : ℤ) (p : ℕ) → Fits i32 n → wrapped 16 (pos ((unsigned 32 n * p) % 4294967296)) ≡ wrapped 16 (n *ℤ pos p)
+shifted_up_16 (pos m) p fits =
+    let is : unsigned 32 (pos m) ≡ m = grind (integers, fits) in
+    cut_16 (unsigned 32 (pos m) * p) ∙ ap (λ c. wrapped 16 (pos (c * p))) is
+shifted_up_16 (negsuc m) p fits =
+    let is : unsigned 32 (negsuc m) + suc m ≡ 4294967296 = grind (integers, fits) in
+    cut_16 (unsigned 32 (negsuc m) * p) ∙ turned_over_16 (unsigned 32 (negsuc m) * p) (suc m * p) p (together (unsigned 32 (negsuc m)) m p is)
+
+-- What the code's `as` gives.
+pub code_wraps_32 : (x : ℤ) → wrap i32 x ≡ wrapped 32 x
+code_wraps_32 x = grind integers
+
+pub code_wraps_16 : (x : ℤ) → wrap i16 x ≡ wrapped 16 x
+code_wraps_16 x = grind integers
+
+pub cast_up_32 : (n : ℤ) (p : ℕ) → Fits i32 n → wrap i32 (pos ((unsigned 32 n * p) % 4294967296)) ≡ wrapped 32 (n *ℤ pos p)
+cast_up_32 n p fits = code_wraps_32 (pos ((unsigned 32 n * p) % 4294967296)) ∙ shifted_up_32 n p fits
+
+pub cast_up_16 : (n : ℤ) (p : ℕ) → Fits i32 n → wrap i16 (pos ((unsigned 32 n * p) % 4294967296)) ≡ wrapped 16 (n *ℤ pos p)
+cast_up_16 n p fits = code_wraps_16 (pos ((unsigned 32 n * p) % 4294967296)) ∙ shifted_up_16 n p fits
+
+-- ---- The fixed-point formats are such number types
+
+pub fixed_function : (f : ℤ → ℤ → ℤ) → IsFunction {A = qformat-QValue ℤ} (λ a b r. r.field-0 ≡ f a.field-0 b.field-0)
+fixed_function f a b one other is is' = ap (λ x. record { field-0 = x }) (is ∙ sym is')
+
+pub fixed_unique : (n : ℤ) → IsUnique {A = qformat-QValue ℤ} (λ it. it.field-0 ≡ n)
+fixed_unique n one other is is' = ap (λ x. record { field-0 = x }) (is ∙ sym is')
+
+pub fixed_function_up : (f : ℤ → ℤ → ℤ) → IsFunction {A = qformat-QValueRoundUp ℤ} (λ a b r. r.field-0 ≡ f a.field-0 b.field-0)
+fixed_function_up f a b one other is is' = ap (λ x. record { field-0 = x }) (is ∙ sym is')
+
+pub fixed_unique_up : (n : ℤ) → IsUnique {A = qformat-QValueRoundUp ℤ} (λ it. it.field-0 ≡ n)
+fixed_unique_up n one other is is' = ap (λ x. record { field-0 = x }) (is ∙ sym is')

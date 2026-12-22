@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
+from Rattle.tinymind.types use neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -873,3 +873,48 @@ reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
 -- What a table has for an action, if it has the state and the action.
 abbrev pub IsInTable : {A : Type 0} (rows : List (List A)) (state action : ℕ) (value : A) → Type 0
 IsInTable {A} rows state action value = (row : List A) → At rows state row → (kept : A) → At row action kept → value ≡ kept
+
+-- ---- Networks over any number type, by what its operations promise
+
+-- `start` plus each input times its weight for `target`, in order.
+abbrev pub SumsTo : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start total : A) → Type 0
+SumsTo {A} Times Adds target [] weights start total = total ≡ start
+SumsTo {A} Times Adds target (x ∷ inputs) [] start total = total ≡ start
+SumsTo {A} Times Adds target (x ∷ inputs) (row ∷ weights) start total =
+    (weight : A) × (product : A) × (next : A) × At row target weight × Times x weight product × Adds start product next
+        × SumsTo Times Adds target inputs weights next total
+
+-- A neuron's sum: the bias's 1 times its weight, plus the inputs' sum from zero.
+abbrev pub Weighted : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0)
+    (target : ℕ) (one : A) (inputs : List A) (weights : List (List A)) (biases : List A) (sum : A) → Type 0
+Weighted {A} Times Adds IsZero target one inputs weights biases sum =
+    (bias : A) × (first : A) × (none_ : A) × (layer : A) × At biases target bias × Times one bias first
+        × IsZero none_ × SumsTo Times Adds target inputs weights none_ layer × Adds first layer sum
+
+-- Its output: the activation of that sum.
+abbrev pub NeuronGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0)
+    (target : ℕ) (inputs : List A) (weights : List (List A)) (biases : List A) (out : A) → Type 0
+NeuronGives {A} Times Adds IsZero IsOne Activates target inputs weights biases out =
+    (one : A) × (sum : A) × IsOne one × Weighted Times Adds IsZero target one inputs weights biases sum × Activates sum out
+
+abbrev pub LayerGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0)
+    (inputs : List A) (weights : List (List A)) (biases outs : List A) → Type 0
+LayerGives {A} Times Adds IsZero IsOne Activates inputs weights biases outs =
+    (target : ℕ) (out : A) → At outs target out → NeuronGives Times Adds IsZero IsOne Activates target inputs weights biases out
+
+-- The weights of a neuron's connections, and of a layer's.
+abbrev pub weights_from : {A : Type 0} → neuralnet-Neuron A → List A
+weights_from neuron = map (λ connection. connection.weight) neuron.connections
+
+abbrev pub layer_weights : {A : Type 0} → List (neuralnet-Neuron A) → List (List A)
+layer_weights layer = map weights_from layer
+
+abbrev pub layer_outputs : {A : Type 0} → List (neuralnet-Neuron A) → List A
+layer_outputs layer = map (λ neuron. neuron.output) layer
+
+-- A network's outputs from its inputs and weights: those of the output layer, whose inputs are the hidden layer's outputs.
+abbrev pub NetworkGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Output : A → A → Type 0) (count : ℕ)
+    (inputs : List A) (input_weights : List (List A)) (input_biases : List A) (hidden_weights : List (List A)) (hidden_biases outs : List A) → Type 0
+NetworkGives {A} Times Adds IsZero IsOne Hidden Output count inputs input_weights input_biases hidden_weights hidden_biases outs =
+    (hidden : List A) × (length hidden ≡ count) × LayerGives Times Adds IsZero IsOne Hidden inputs input_weights input_biases hidden
+        × LayerGives Times Adds IsZero IsOne Output hidden hidden_weights hidden_biases outs

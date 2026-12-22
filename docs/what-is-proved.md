@@ -931,6 +931,24 @@ Seventeen breaks were refused, with those of `pack_palette_indices` among them: 
 
 `best_action`, `argmax` and `clip_gradient` have no contract. They compare values of any type that has Rust's `PartialOrd`, which may define `<` as it likes. So Rattle assumes nothing about it, and there is nothing useful to state.
 
+## The trainable network and its inference copy
+
+tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without the training state, as an `InferencePerceptron`, which `to_inference` makes. Both now have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
+
+Each forward pass is proved to give what one definition says, `NetworkGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). A neuron's output is the activation of its bias's weight times one, plus the sum of each input times its weight, which starts from zero and is added up in order. The output layer's inputs are the hidden layer's outputs. The definition fixes the order of the operations, because in fixed point a different order can give a different result.
+
+- `InferencePerceptron::feed_forward` gives those outputs for its weights.
+- `MultilayerPerceptron::feed_forward` stores them, and leaves every weight as it was. `learned_values` reads them. `evaluate`, which stores nothing, returns them too.
+- `to_inference` copies exactly the weights. `new` and `with_optimizer` set the bias neurons' outputs to one, which the trainable network's contracts ask for.
+
+**They agree.** The theorem `same_network`, in [`Networks.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Networks.antt), says that outputs that meet this definition for the same weights and inputs are equal. So the inference copy gives the trainable network's outputs, bit for bit. It asks one thing of the number type and of the activations: the same operands always give the same result.
+
+That holds for the Q formats' addition, multiplication, zero and one, whose contracts now say exactly what they give. For the activations it is assumed, except for `Linear`, which has a contract. `Relu` compares values of any type, and Rattle assumes nothing about such a comparison. `Tanh` and `Sigmoid` read a table, and that code has no contract yet. For `f32` and `f64` it is assumed throughout.
+
+Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
+
+Not proved: training, that is `train` and the optimizers. That no other code changes a bias neuron's output can be read off the source, but no contract says it.
+
 ## Layers that copy and pick
 
 Some int8 layers do no arithmetic, or none but a comparison. What can go wrong there is the place that a value is taken from.
@@ -995,5 +1013,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as the convolutions with a palette.
+- **More contracts.** Attention, training, the activation tables and the FFT's butterflies have none.
 - **More goldens.** 50 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

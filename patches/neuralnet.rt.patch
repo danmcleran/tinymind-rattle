@@ -1,0 +1,189 @@
+--- a/neuralnet.rt
++++ b/neuralnet.rt
+@@ -23,6 +23,9 @@
+ //! (`output_pre_activations()` returns them) rather than `learned_values()`:
+ //! the fixed-point sigmoid table is flat beyond ±6, so confident outputs tie.
+ 
++ghost { from native.List use length };
++ghost { from std.List use List };
++
+ use core::marker::PhantomData;
+ 
+ use crate::activation::Activation;
+@@ -68,7 +71,9 @@
+ impl<V: Scalar, const N: usize> Neuron<V, N> {
+     /// C++ `TrainableNeuron::initializeWeights`: one random weight per connection,
+     /// in connection order, then zero the delta weights.
+-    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V) {
++    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V)
++        ensures { self.new.output ≡ self.old.output }
++    {
+         for c in &mut self.connections {
+             c.weight = random_weight();
+         }
+@@ -124,7 +129,9 @@
+     ///
+     /// The C++ code reaches a static `generateRandomWeight()` policy that reads
+     /// global `rand()` state; passing a closure makes that dependency explicit.
+-    pub fn new(random_weight: impl FnMut() -> V) -> Self {
++    pub fn new(random_weight: impl FnMut() -> V) -> Self
++        ensures { V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output }
++    {
+         Self::with_optimizer(random_weight, Sgd)
+     }
+ }
+@@ -139,7 +146,9 @@
+ {
+     /// As [`new`](MultilayerPerceptron::new), trained with `optimizer`, for
+     /// example [`Adam`](crate::Adam).
+-    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
++    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
++        ensures { V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output }
++    {
+         let mut nn = Self {
+             input: [Neuron::default(); IN],
+             input_bias: Neuron::default(),
+@@ -206,7 +215,17 @@
+ 
+     /// Run one forward pass: load `inputs`, then compute the hidden and output
+     /// activations. Read the result with [`learned_values`](Self::learned_values).
+-    pub fn feed_forward(&mut self, inputs: &[V; IN]) {
++    pub fn feed_forward(&mut self, inputs: &[V; IN])
++        ensures {
++            V-Scalar.is_one self.old.input_bias.output → V-Scalar.is_one self.old.hidden_bias.output
++                → specs.NetworkGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates HID inputs.now (specs.layer_weights self.old.input) (specs.weights_from self.old.input_bias)
++                    (specs.layer_weights self.old.hidden) (specs.weights_from self.old.hidden_bias) (specs.layer_outputs self.new.output)
++        }
++        ensures weights {
++            (specs.layer_weights self.new.input ≡ specs.layer_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
++                × (specs.layer_weights self.new.hidden ≡ specs.layer_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
++        }
++    {
+         for (neuron, &value) in self.input.iter_mut().zip(inputs) {
+             neuron.output = value;
+         }
+@@ -227,7 +246,13 @@
+     /// [`learned_values`](Self::learned_values), but nothing is stored, so the
+     /// next training step still sees the last `feed_forward`. For readers that
+     /// hold the network by shared reference (`qlearn::QNetwork::q_value`).
+-    pub(crate) fn evaluate(&self, inputs: &[V; IN]) -> [V; OUT] {
++    pub(crate) fn evaluate(&self, inputs: &[V; IN]) -> [V; OUT]
++        ensures {
++            V-Scalar.is_one self.now.input_bias.output → V-Scalar.is_one self.now.hidden_bias.output
++                → specs.NetworkGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates HID inputs.now (specs.layer_weights self.now.input) (specs.weights_from self.now.input_bias)
++                    (specs.layer_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) result
++        }
++    {
+         let mut hidden = { let z = V::zero(); [z; HID] };
+         for (h, out) in hidden.iter_mut().enumerate() {
+             let weight = |n: &Neuron<V, HID>| n.connections.get(h).map_or(V::zero(), |c| c.weight);
+@@ -255,7 +280,9 @@
+ 
+     /// The output-layer activations from the latest
+     /// [`feed_forward`](Self::feed_forward).
+-    pub fn learned_values(&self) -> [V; OUT] {
++    pub fn learned_values(&self) -> [V; OUT]
++        ensures { result ≡ specs.layer_outputs self.now.output }
++    {
+         self.output.map(|n| n.output)
+     }
+ 
+@@ -437,22 +464,30 @@
+     }
+ 
+     /// Input-to-hidden weights: `input_weights()[input][hidden]`.
+-    pub fn input_weights(&self) -> [[V; HID]; IN] {
++    pub fn input_weights(&self) -> [[V; HID]; IN]
++        ensures { result ≡ specs.layer_weights self.now.input }
++    {
+         self.input.map(|n| n.connections.map(|c| c.weight))
+     }
+ 
+     /// Input-layer bias to hidden neuron weights: `input_bias_weights()[hidden]`.
+-    pub fn input_bias_weights(&self) -> [V; HID] {
++    pub fn input_bias_weights(&self) -> [V; HID]
++        ensures { result ≡ specs.weights_from self.now.input_bias }
++    {
+         self.input_bias.connections.map(|c| c.weight)
+     }
+ 
+     /// Hidden-to-output weights: `hidden_weights()[hidden][output]`.
+-    pub fn hidden_weights(&self) -> [[V; OUT]; HID] {
++    pub fn hidden_weights(&self) -> [[V; OUT]; HID]
++        ensures { result ≡ specs.layer_weights self.now.hidden }
++    {
+         self.hidden.map(|n| n.connections.map(|c| c.weight))
+     }
+ 
+     /// Hidden-layer bias to output neuron weights: `hidden_bias_weights()[output]`.
+-    pub fn hidden_bias_weights(&self) -> [V; OUT] {
++    pub fn hidden_bias_weights(&self) -> [V; OUT]
++        ensures { result ≡ specs.weights_from self.now.hidden_bias }
++    {
+         self.hidden_bias.connections.map(|c| c.weight)
+     }
+ 
+@@ -505,7 +540,12 @@
+ 
+     /// The trained network as an [`InferencePerceptron`]: the same weights and
+     /// the same outputs, bit for bit, without the training state.
+-    pub fn to_inference(&self) -> InferencePerceptron<V, H, O, IN, HID, OUT> {
++    pub fn to_inference(&self) -> InferencePerceptron<V, H, O, IN, HID, OUT>
++        ensures {
++            (result.input_weights ≡ specs.layer_weights self.now.input) × (result.input_bias_weights ≡ specs.weights_from self.now.input_bias)
++                × (result.hidden_weights ≡ specs.layer_weights self.now.hidden) × (result.hidden_bias_weights ≡ specs.weights_from self.now.hidden_bias)
++        }
++    {
+         InferencePerceptron::new(
+             self.input_weights(),
+             self.input_bias_weights(),
+@@ -573,7 +613,12 @@
+         input_bias_weights: [V; HID],
+         hidden_weights: [[V; OUT]; HID],
+         hidden_bias_weights: [V; OUT],
+-    ) -> Self {
++    ) -> Self
++        ensures {
++            (result.input_weights ≡ input_weights) × (result.input_bias_weights ≡ input_bias_weights)
++                × (result.hidden_weights ≡ hidden_weights) × (result.hidden_bias_weights ≡ hidden_bias_weights)
++        }
++    {
+         Self {
+             input_weights,
+             input_bias_weights,
+@@ -592,7 +637,12 @@
+     O: Activation<V>,
+ {
+     /// One forward pass: the output-layer activations for `inputs`.
+-    pub fn feed_forward(&self, inputs: &[V; IN]) -> [V; OUT] {
++    pub fn feed_forward(&self, inputs: &[V; IN]) -> [V; OUT]
++        ensures {
++            specs.NetworkGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates HID inputs.now
++                self.now.input_weights self.now.input_bias_weights self.now.hidden_weights self.now.hidden_bias_weights result
++        }
++    {
+         // The same sums, in the same order, as the trainable network: the bias
+         // neuron's output (1) times its weight, plus the layer sum from zero.
+         let mut hidden = { let z = V::zero(); [z; HID] };
+@@ -671,7 +721,12 @@
+     bias: &Neuron<V, C>,
+     layer: &[Neuron<V, C>; N],
+     target: usize,
+-) -> V {
++) -> V
++    ensures {
++        target < C → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target bias.now.output
++            (specs.layer_outputs layer.now) (specs.layer_weights layer.now) (specs.weights_from bias.now) result
++    }
++{
+     // Callers pass target < C. The lookup is total anyway (an out-of-range
+     // target would read 0), because when this function is not inlined, as at
+     // opt-level s and z, the compiler cannot see the callers' bound and would
+@@ -796,7 +851,6 @@
+         same_outputs::<Q16_16, Relu, Sigmoid, 4, 8, 3>(wide_q, 4);
+     }
+ 
+-    #[cfg(feature = "std")]
+     #[test]
+     fn inference_matches_trainable_f64() {
+         let small_f = |r: i32| f64::from(small(r, 1 << 16)) / 65536.0;
