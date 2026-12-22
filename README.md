@@ -179,6 +179,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   bits never overflows.
 - **Convolution is proved.** `QConv2D` and `QConv2DPerChannel`, for any size, channels,
   kernel, stride and padding, give the bias plus each window's products, rescaled.
+- **Depthwise convolution is proved.** `QDepthwiseConv2D` does the same for each channel
+  with its own filter, on all three of its paths, and the arm that the code calls
+  unreachable is.
 - **Layer norm is proved.** `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives
   the rounded mean and variance, the inverse square root, and each item scaled, shifted
   and clamped by them.

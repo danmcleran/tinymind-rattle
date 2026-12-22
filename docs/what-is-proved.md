@@ -489,9 +489,25 @@ Layers with a single input channel take the other path. It copies each window in
 
 The filter's weights reach their sum through three calls of `flatten`. Rattle's library specifies `flatten` but has no lemmas about it, so `proofs/Flatten.antt` proves the one that is needed: it yields the items of the rows in order, and then ends.
 
-The depthwise and pointwise convolutions have no contracts yet.
+The pointwise convolutions have no contracts yet.
 
 Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all. On the path for one channel, twelve more were refused, among them padding with 0 in place of the zero point, a tap's row and column swapped, a filter that takes the other's sum, bias or requantizer, and a zero point that is folded in with the wrong sign.
+
+### Depthwise convolution
+
+`QDepthwiseConv2D::forward` is proved for the same range of sizes. Each output channel has a filter of its own, which reads only the input channel of the same number: the output is the channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights, wrapped to 32 bits and rescaled with the channel's own requantizer.
+
+The code picks one of three ways to add up a window:
+
+- If the window lies within the input and the layer has a single output pixel, it takes the zero point off each input.
+- If the window lies within the input and the layer has more outputs, it adds up the inputs as they are, from a bias that has the zero point folded in.
+- If the window reaches into the padding, it goes tap by tap and skips the padded ones.
+
+All three are proved to give the same sum. A fourth arm of the `match` is for a window that sticks out of the input of a layer without padding. A comment in tinymind-rs says that it is unreachable, and the proof confirms it: `forward` checks the output size first, and `window_fits` is proved to accept only sizes for which every window lies within the padded input.
+
+The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here](what-rattle-needed.md#const---blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
+
+Thirteen breaks were refused, among them a zero point that is added, a path that starts from the wrong form of the bias, strides or paddings taken for each other, a tap's row and column swapped, a bias that is one channel off, an output written to the wrong channel, a forgotten right padding, and a size check that accepts one output too many.
 
 ## Layer norm
 
@@ -716,5 +732,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as depthwise convolution and padded pooling.
+- **More contracts.** The other int8 layers, such as pointwise convolution and padded pooling.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

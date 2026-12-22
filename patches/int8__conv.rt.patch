@@ -1,15 +1,29 @@
 --- a/int8/conv.rt
 +++ b/int8/conv.rt
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,11 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
 +ghost { from native.List use get_or, length, set };
-+ghost { from std.List use List };
++ghost { from std.List use List, [] };
++ghost { from std.Bool use cond, false, true };
++ghost { from RattleGenerated.Prelude use eqb };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
 +ghost { from Rattle.core.specs.Traits.Iterator use Drains };
  //! Int8 convolutions over NHWC tensors, ported from tinymind (C++)
  //! `cpp/qconv2d.hpp`, `cpp/qdepthwiseconv2d.hpp` and `cpp/qpointwiseconv2d.hpp`.
  //! Re-exported from [`int8`](super); the conventions are in its module docs.
-@@ -29,13 +33,16 @@
+@@ -16,7 +23,9 @@
+     before: usize,
+     after: usize,
+     out: usize,
+-) -> bool {
++) -> bool
++    ensures { result ≡ true → specs.AllFitIn (input + before + after) kernel stride out }
++{
+     let Some(padded) = input.checked_add(before) else {
+         return false;
+     };
+@@ -29,13 +38,16 @@
  /// The input element at padded position (`row`, `column`), or `None` in the
  /// padding.
  #[inline]
@@ -27,7 +41,7 @@
      let r = row.checked_sub(pad_top)?;
      let c = column.checked_sub(pad_left)?;
      input.get(r)?.get(c)
-@@ -43,7 +50,9 @@
+@@ -43,7 +55,9 @@
  
  /// `biases[i]`, or 0 without biases.
  #[inline]
@@ -38,7 +52,7 @@
      biases.map_or(0, |b| b.get(i).copied().unwrap_or(0))
  }
  
-@@ -85,15 +94,24 @@
+@@ -85,15 +99,24 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -65,7 +79,7 @@
      let folded: [i32; F] = core::array::from_fn(|f| {
          let taps = weights
              .get(f)
-@@ -158,7 +176,9 @@
+@@ -158,7 +181,9 @@
  /// of adjacent `i16` products into one `SMLAD`, whose sum wraps like
  /// `wrapping_add`.
  #[inline(always)]
@@ -76,7 +90,7 @@
      let n = x.len().min(w.len());
      let mut i = 0;
      while i + 1 < n && i + 1 < x.len() && i + 1 < w.len() {
-@@ -194,15 +214,24 @@
+@@ -194,15 +219,24 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -103,7 +117,7 @@
      let mut band = [[[0i16; C]; W]; KH];
      let mut valid = [false; KH];
      let mut wide = [[[0i16; C]; KW]; KH];
-@@ -268,7 +297,12 @@
+@@ -268,7 +302,12 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          rq: &Requantizer,
@@ -117,7 +131,7 @@
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let acc = self.edge(ow * self.window.stride_w);
              if let Some(out) = pixel.get_mut(f) {
-@@ -280,7 +314,12 @@
+@@ -280,7 +319,12 @@
      /// `bias + sum over the window` at padded column `left`, tap by tap: for
      /// windows reaching into the padding.
      #[inline(always)]
@@ -131,7 +145,7 @@
          let mut acc = self.bias;
          for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
              if !ok {
-@@ -304,7 +343,11 @@
+@@ -304,7 +348,11 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          requantize: impl Fn(i32) -> i8,
@@ -144,7 +158,7 @@
          let pad_left = self.window.pad_left;
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let left = ow * self.window.stride_w;
-@@ -399,7 +442,13 @@
+@@ -399,7 +447,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -159,7 +173,7 @@
          {
              assert!(
                  C > 0
-@@ -485,7 +534,13 @@
+@@ -485,7 +539,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -174,7 +188,60 @@
          {
              assert!(
                  C > 0
-@@ -753,7 +808,13 @@
+@@ -583,7 +643,13 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.depth_total self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW) (get_or self.now.weights.now c []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+@@ -654,7 +720,17 @@
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+         rq: Requantizer,
+-    ) {
++    )
++        ensures {
++            self.now.c < C → self.now.folded ≡ cond (eqb (OH * OW) 1) self.now.bias
++                    (specs.wrapped_32 (self.now.bias -ℤ self.now.zero_point *ℤ specs.sum_of (flattened self.now.taps.now)))
++                → (self.now.window.padded ≡ false → (self.now.window.pad_top ≡ 0) × (self.now.window.pad_left ≡ 0)
++                    × specs.AllFitIn H KH self.now.window.stride_h OH × specs.AllFitIn W KW self.now.window.stride_w OW)
++                → specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. new ≡ set old self.now.c (specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.wrapped_32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
++                    self.now.c (oh * self.now.window.stride_h) (ow * self.now.window.stride_w) self.now.taps.now)))) 0 old_row new_row) 0 output.old output.new
++        }
++    {
+         self.run(input, output, |acc| rq.apply(acc));
+     }
+ 
+@@ -668,7 +744,17 @@
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+         requantize: impl Fn(i32) -> i8,
+-    ) {
++    )
++        ensures {
++            self.now.c < C → self.now.folded ≡ cond (eqb (OH * OW) 1) self.now.bias
++                    (specs.wrapped_32 (self.now.bias -ℤ self.now.zero_point *ℤ specs.sum_of (flattened self.now.taps.now)))
++                → (self.now.window.padded ≡ false → (self.now.window.pad_top ≡ 0) × (self.now.window.pad_left ≡ 0)
++                    × specs.AllFitIn H KH self.now.window.stride_h OH × specs.AllFitIn W KW self.now.window.stride_w OW)
++                → specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. (made : ℤ) × impl-Fn-Fn.post requantize
++                    (specs.wrapped_32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
++                    self.now.c (oh * self.now.window.stride_h) (ow * self.now.window.stride_w) self.now.taps.now)) made × (new ≡ set old self.now.c made)) 0 old_row new_row) 0 output.old output.new
++        }
++    {
+         let Window {
+             stride_h,
+             stride_w,
+@@ -753,7 +839,13 @@
  /// multiply-accumulate. `i32` arithmetic wraps, so the two forms are equal
  /// modulo 2^32, as the C++'s are.
  #[inline]
@@ -189,7 +256,7 @@
      let sum = weights
          .into_iter()
          .fold(0i32, |s, w| s.wrapping_add(i32::from(w)));
-@@ -1049,7 +1110,12 @@
+@@ -1049,7 +1141,12 @@
  /// `(sum x * w0, sum x * w1)` over the shortest of the three, wrapping: one
  /// window against two filters (an odd last filter passes itself twice).
  #[inline(always)]

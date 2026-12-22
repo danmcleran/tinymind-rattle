@@ -604,3 +604,30 @@ band_sum left column _ _ _ = pos 0
 -- One filter's sum at an output column, from rows that are widened already.
 abbrev pub band_total : (bias : ℤ) (left stride column : ℕ) (valid : List Bool) (band wide : List (List (List ℤ))) → ℤ
 band_total bias left stride column valid band wide = wrapped_32 (bias +ℤ band_sum left (column * stride) valid band wide)
+
+-- ---- Depthwise convolution
+
+-- One channel's input at a padded position: the zero point in the padding.
+abbrev pub padded_input : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left row column channel : ℕ) → ℤ
+padded_input zero_point rows top left row column channel = get_or (padded_pixel [] rows top left row column) channel zero_point
+
+-- One row of a channel's window: each weight times its input less the zero point.
+abbrev pub depth_row : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel row column : ℕ) (taps : List ℤ) → ℤ
+depth_row zero_point rows top left channel row column [] = pos 0
+depth_row zero_point rows top left channel row column (w ∷ taps) =
+    w *ℤ (padded_input zero_point rows top left row column channel -ℤ zero_point) +ℤ depth_row zero_point rows top left channel row (suc column) taps
+
+abbrev pub depth_sum : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel row column : ℕ) (filter : List (List ℤ)) → ℤ
+depth_sum zero_point rows top left channel row column [] = pos 0
+depth_sum zero_point rows top left channel row column (taps ∷ filter) =
+    depth_row zero_point rows top left channel row column taps +ℤ depth_sum zero_point rows top left channel (suc row) column filter
+
+-- Every window of `kernel` that starts at one of `count` multiples of `stride` ends by `size`.
+abbrev pub AllFitIn : (size kernel stride count : ℕ) → Type 0
+AllFitIn size kernel stride count = (at : ℕ) → at < count → at * stride + kernel ≤ size
+
+-- One channel's output at a window, before it is rescaled.
+abbrev pub depth_total : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ)))
+    (row column : ℕ) (filter : List (List ℤ)) → ℤ
+depth_total zero_point rows top left channel biases row column filter =
+    wrapped_32 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)

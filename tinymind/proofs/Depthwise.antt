@@ -1,0 +1,434 @@
+-- One channel's window, for int8/conv.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Lift, inl, inr, leb, ltb, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ-+ℤ, *ℤ-zero
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Gather use Deep, Wide, pixel_tapped, set_long, point_moved
+from Rattle.tinymind.specs use Each, Every, At, Tapped, depth_row, depth_sum, padded_input, padded_pixel, sum_of, wrapped_32
+from native.List use drop, get_or, get_or-eq_default, length, set, take
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt, IsRange, between
+from Rattle.core.specs.Numbers.Int use SomeIf
+from RattleOwnership.References use RefValue
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- One row of a window that lies inside the input, from its first pixel on.
+abbrev pub cells_sum : (zero_point : ℤ) (channel : ℕ) (pixels : List (List ℤ)) (taps : List ℤ) → ℤ
+cells_sum zero_point channel (pixel ∷ pixels) (w ∷ taps) = w *ℤ (get_or pixel channel zero_point -ℤ zero_point) +ℤ cells_sum zero_point channel pixels taps
+cells_sum zero_point channel _ _ = pos 0
+
+-- All its rows, each from `column` on.
+abbrev pub rows_sum : (zero_point : ℤ) (channel column : ℕ) (rows : List (List (List ℤ))) (filter : List (List ℤ)) → ℤ
+rows_sum zero_point channel column (row ∷ rows) (taps ∷ filter) = cells_sum zero_point channel (drop column row) taps +ℤ rows_sum zero_point channel column rows filter
+rows_sum zero_point channel column _ _ = pos 0
+
+pub cells_done : (zero_point : ℤ) (channel : ℕ) (pixels : List (List ℤ)) (taps : List ℤ) → (length pixels ≡ 0) ⊎ (length taps ≡ 0) → cells_sum zero_point channel pixels taps ≡ pos 0
+cells_done zero_point channel [] taps none_ = refl
+cells_done zero_point channel (pixel ∷ pixels) [] none_ = refl
+cells_done zero_point channel (pixel ∷ pixels) (w ∷ taps) (inl none_) = absurd (grind only (none_))
+cells_done zero_point channel (pixel ∷ pixels) (w ∷ taps) (inr none_) = absurd (grind only (none_))
+
+pub rows_done : (zero_point : ℤ) (channel column : ℕ) (rows : List (List (List ℤ))) (filter : List (List ℤ)) → (length rows ≡ 0) ⊎ (length filter ≡ 0)
+    → rows_sum zero_point channel column rows filter ≡ pos 0
+rows_done zero_point channel column [] filter none_ = refl
+rows_done zero_point channel column (row ∷ rows) [] none_ = refl
+rows_done zero_point channel column (row ∷ rows) (taps ∷ filter) (inl none_) = absurd (grind only (none_))
+rows_done zero_point channel column (row ∷ rows) (taps ∷ filter) (inr none_) = absurd (grind only (none_))
+
+-- More pixels than taps make no difference.
+pub cells_take : (zero_point : ℤ) (channel size : ℕ) (pixels : List (List ℤ)) (taps : List ℤ) → length taps ≤ size
+    → cells_sum zero_point channel (take size pixels) taps ≡ cells_sum zero_point channel pixels taps
+cells_take zero_point channel zero pixels [] few = cells_done zero_point channel (take 0 pixels) [] (inr refl) ∙ sym (cells_done zero_point channel pixels [] (inr refl))
+cells_take zero_point channel zero pixels (w ∷ taps) few = absurd (omega few)
+cells_take zero_point channel (suc size) [] taps few = refl
+cells_take zero_point channel (suc size) (pixel ∷ pixels) [] few = refl
+cells_take zero_point channel (suc size) (pixel ∷ pixels) (w ∷ taps) few =
+    ap (λ it. w *ℤ (get_or pixel channel zero_point -ℤ zero_point) +ℤ it) (cells_take zero_point channel size pixels taps (omega few))
+
+pub rows_take : (zero_point : ℤ) (channel column size : ℕ) (rows : List (List (List ℤ))) (filter : List (List ℤ)) → length filter ≤ size
+    → rows_sum zero_point channel column (take size rows) filter ≡ rows_sum zero_point channel column rows filter
+rows_take zero_point channel column zero rows [] few = rows_done zero_point channel column (take 0 rows) [] (inr refl) ∙ sym (rows_done zero_point channel column rows [] (inr refl))
+rows_take zero_point channel column zero rows (w ∷ filter) few = absurd (omega few)
+rows_take zero_point channel column (suc size) [] filter few = refl
+rows_take zero_point channel column (suc size) (row ∷ rows) [] few = refl
+rows_take zero_point channel column (suc size) (row ∷ rows) (taps ∷ filter) few =
+    ap (λ it. cells_sum zero_point channel (drop column row) taps +ℤ it) (rows_take zero_point channel column size rows filter (omega few))
+
+-- ---- The zero point, folded into the bias
+
+pub sum_joined : (xs ys : List ℤ) → sum_of (xs ++ ys) ≡ sum_of xs +ℤ sum_of ys
+sum_joined [] ys = grind integers
+sum_joined (x ∷ xs) ys = ap (λ it. x +ℤ it) (sum_joined xs ys) ∙ grind integers
+
+pub drop_wide : {A : Type 0} (count : ℕ) (items : List A) → length (drop count items) ≡ length items - count
+drop_wide zero items = omega
+drop_wide (suc count) [] = omega
+drop_wide (suc count) (x ∷ items) = drop_wide count items ∙ omega
+
+-- Whichever default a pixel that has the channel is read with.
+pub any_default : (pixel : List ℤ) (at : ℕ) (a b : ℤ) → at < length pixel → get_or pixel at a ≡ get_or pixel at b
+any_default [] at a b inside = absurd (grind only (inside))
+any_default (x ∷ pixel) zero a b inside = refl
+any_default (x ∷ pixel) (suc at) a b inside = any_default pixel at a b (omega inside)
+
+pub cells_folded : (zero_point : ℤ) (channel depth : ℕ) (pixels : List (List ℤ)) (taps : List ℤ) → channel < depth → Wide depth pixels → length taps ≤ length pixels
+    → cells_sum (pos 0) channel pixels taps -ℤ zero_point *ℤ sum_of taps ≡ cells_sum zero_point channel pixels taps
+cells_folded zero_point channel depth [] [] inside wide few = grind integers
+cells_folded zero_point channel depth [] (w ∷ taps) inside wide few = absurd (omega few)
+cells_folded zero_point channel depth (pixel ∷ pixels) [] inside wide few = grind integers
+cells_folded zero_point channel depth (pixel ∷ pixels) (w ∷ taps) inside (is , wide) few =
+    point_moved zero_point (get_or pixel channel (pos 0)) w (cells_sum (pos 0) channel pixels taps) (sum_of taps)
+        ∙ ap (λ it. w *ℤ (it -ℤ zero_point) +ℤ (cells_sum (pos 0) channel pixels taps -ℤ zero_point *ℤ sum_of taps)) (any_default pixel channel (pos 0) zero_point (omega (inside, is)))
+        ∙ ap (λ it. w *ℤ (get_or pixel channel zero_point -ℤ zero_point) +ℤ it) (cells_folded zero_point channel depth pixels taps inside wide (omega few))
+
+pub wide_drop : (depth count : ℕ) (pixels : List (List ℤ)) → Wide depth pixels → Wide depth (drop count pixels)
+wide_drop depth zero pixels wide = wide
+wide_drop depth (suc count) [] wide = tt
+wide_drop depth (suc count) (pixel ∷ pixels) (_ , wide) = wide_drop depth count pixels wide
+
+pub rows_folded : (zero_point : ℤ) (channel column size width depth : ℕ) (rows : List (List (List ℤ))) (filter : List (List ℤ))
+    → channel < depth → column + size ≤ width → Deep width depth rows → Wide size filter → length filter ≤ length rows
+    → rows_sum (pos 0) channel column rows filter -ℤ zero_point *ℤ sum_of (flattened filter) ≡ rows_sum zero_point channel column rows filter
+rows_folded zero_point channel column size width depth [] [] inside fits deep wide few = grind integers
+rows_folded zero_point channel column size width depth [] (taps ∷ filter) inside fits deep wide few = absurd (omega few)
+rows_folded zero_point channel column size width depth (row ∷ rows) [] inside fits deep wide few = grind integers
+rows_folded zero_point channel column size width depth (row ∷ rows) (taps ∷ filter) inside fits (long , deep , all_deep) (tall , wide) few =
+    let one = cells_sum (pos 0) channel (drop column row) taps in
+    let rest = rows_sum (pos 0) channel column rows filter in
+    ap (λ it. (one +ℤ rest) -ℤ zero_point *ℤ it) (sum_joined taps (flattened filter))
+        ∙ ap (λ it. (one +ℤ rest) -ℤ it) (*ℤ-+ℤ zero_point (sum_of taps) (sum_of (flattened filter)))
+        ∙ apart one rest (zero_point *ℤ sum_of taps) (zero_point *ℤ sum_of (flattened filter))
+        ∙ ap (λ it. it +ℤ (rest -ℤ zero_point *ℤ sum_of (flattened filter)))
+            (cells_folded zero_point channel depth (drop column row) taps inside (wide_drop depth column row deep) (omega (drop_wide column row, fits, long, tall)))
+        ∙ ap (λ it. cells_sum zero_point channel (drop column row) taps +ℤ it)
+            (rows_folded zero_point channel column size width depth rows filter inside fits all_deep wide (omega few))
+  where
+    apart : (a b c d : ℤ) → (a +ℤ b) -ℤ (c +ℤ d) ≡ (a -ℤ c) +ℤ (b -ℤ d)
+    apart a b c d = grind integers
+
+-- ---- A window that lies inside is the window that the specification sums
+
+pub next_dropped : {A : Type 0} (items : List A) (at : ℕ) (default : A) → at < length items → drop at items ≡ get_or items at default ∷ drop (suc at) items
+next_dropped [] at default inside = absurd (grind only (inside))
+next_dropped (x ∷ items) zero default inside = refl
+next_dropped (x ∷ items) (suc at) default inside = next_dropped items at default (omega inside)
+
+pub at_itself : {A : Type 0} (items : List A) (at : ℕ) (default : A) → at < length items → At items at (get_or items at default)
+at_itself [] at default inside = absurd (grind only (inside))
+at_itself (x ∷ items) zero default inside = refl
+at_itself (x ∷ items) (suc at) default inside = at_itself items at default (omega inside)
+
+pub cells_there : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row column col : ℕ) (from : List (List ℤ)) (taps : List ℤ)
+    → top ≤ row → At map_ (row - top) from → column ≡ col + left → col + length taps ≤ length from
+    → cells_sum zero_point channel (drop col from) taps ≡ depth_row zero_point map_ top left channel row column taps
+cells_there zero_point map_ top left channel row column col from [] below at is fits = cells_done zero_point channel (drop col from) [] (inr refl)
+cells_there zero_point map_ top left channel row column col from (w ∷ taps) below at is fits =
+    let here : padded_pixel [] map_ top left row column ≡ get_or from col [] =
+            let not_above : ltb row top ≡ false = grind only (below) in
+            let not_before : ltb column left ≡ false = grind only (is) in
+            let back : column - left ≡ col = omega is in
+            rw not_above (rw not_before (ap (λ c. get_or c (column - left) []) ((found map_ (row - top) from at).1 []) ∙ ap (λ n. get_or from n []) back)) in
+    ap (λ it. cells_sum zero_point channel it (w ∷ taps)) (next_dropped from col [] (omega fits))
+        ∙ ap (λ it. w *ℤ (get_or it channel zero_point -ℤ zero_point) +ℤ cells_sum zero_point channel (drop (suc col) from) taps) (sym here)
+        ∙ ap (λ it. w *ℤ (padded_input zero_point map_ top left row column channel -ℤ zero_point) +ℤ it)
+            (cells_there zero_point map_ top left channel row (suc column) (suc col) from taps below at (omega is) (omega fits))
+
+pub rows_there : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row column r col width size : ℕ) (filter : List (List ℤ))
+    → ((i : ℕ) (item : List (List ℤ)) → At map_ i item → length item ≡ width) → row ≡ r + top → column ≡ col + left → r + length filter ≤ length map_ → col + size ≤ width → Wide size filter
+    → rows_sum zero_point channel col (drop r map_) filter ≡ depth_sum zero_point map_ top left channel row column filter
+rows_there zero_point map_ top left channel row column r col width size [] long row_is column_is tall fits wide = rows_done zero_point channel col (drop r map_) [] (inr refl)
+rows_there zero_point map_ top left channel row column r col width size (taps ∷ filter) long row_is column_is tall fits (taps_long , wide) =
+    let from = get_or map_ r [] in
+    let there : At map_ r from = at_itself map_ r [] (omega tall) in
+    let back : row - top ≡ r = omega row_is in
+    ap (λ it. rows_sum zero_point channel col it (taps ∷ filter)) (next_dropped map_ r [] (omega tall))
+        ∙ ap (λ it. it +ℤ rows_sum zero_point channel col (drop (suc r) map_) filter)
+            (cells_there zero_point map_ top left channel row column col from taps (omega row_is) (subst (λ n. At map_ n from) (sym back) there) column_is (omega (fits, taps_long, long r from there)))
+        ∙ ap (λ it. depth_row zero_point map_ top left channel row column taps +ℤ it)
+            (rows_there zero_point map_ top left channel (suc row) column (suc r) col width size filter long (omega row_is) column_is (omega tall) fits wide)
+
+-- ---- Two forms of one output
+
+pub once : (kept term rest : ℤ) → wrapped_32 (wrapped_32 (kept +ℤ term) +ℤ rest) ≡ wrapped_32 (kept +ℤ (term +ℤ rest))
+once kept term rest = again (kept +ℤ term) rest ∙ ap wrapped_32 (moved kept term rest)
+  where
+    again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+    again a b = grind integers
+    moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    moved a b c = grind integers
+
+-- A sum that starts from the folded bias.
+pub from_folded : (bias folded sum plain taken : ℤ) → folded ≡ wrapped_32 (bias -ℤ taken) → sum -ℤ taken ≡ plain → wrapped_32 (folded +ℤ sum) ≡ wrapped_32 (bias +ℤ plain)
+from_folded bias folded sum plain taken folded_is is =
+    ap (λ it. wrapped_32 (it +ℤ sum)) folded_is ∙ again (bias -ℤ taken) sum ∙ ap wrapped_32 (moved bias taken sum) ∙ ap (λ it. wrapped_32 (bias +ℤ it)) is
+  where
+    again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+    again a b = grind integers
+    moved : (b t s : ℤ) → (b -ℤ t) +ℤ s ≡ b +ℤ (s -ℤ t)
+    moved b t s = grind integers
+
+-- One product more of a channel's sum: nothing, where the input is the zero point.
+pub nothing_there : (kept w x zero_point : ℤ) → x ≡ zero_point → wrapped_32 (kept +ℤ w *ℤ (x -ℤ zero_point)) ≡ wrapped_32 kept
+nothing_there kept w x zero_point is = ap (λ it. wrapped_32 (kept +ℤ w *ℤ (it -ℤ zero_point))) is ∙ ap (λ it. wrapped_32 (kept +ℤ w *ℤ it)) (gone zero_point) ∙ zero_added kept w
+  where
+    gone : (z : ℤ) → z -ℤ z ≡ pos 0
+    gone z = grind integers
+    zero_added : (kept w : ℤ) → wrapped_32 (kept +ℤ w *ℤ pos 0) ≡ wrapped_32 kept
+    zero_added kept w = ap (λ it. wrapped_32 (kept +ℤ it)) (*ℤ-zero w) ∙ grind integers
+
+-- ---- A part of a list
+
+pub part_is : {A : Type 0} (items : List A) (start size : ℕ) → drop start (take (start + size) items) ≡ take size (drop start items)
+part_is items zero size = ap (λ n. take n items) (omega)
+part_is {A} [] (suc start) size = ap (drop (suc start)) (nothing (suc start + size)) ∙ sym (nothing size)
+  where
+    nothing : (size : ℕ) → take {A = A} size [] ≡ []
+    nothing zero = refl
+    nothing (suc size) = refl
+part_is (x ∷ items) (suc start) size =
+    let next : suc start + size ≡ suc (start + size) = omega in
+    ap (λ n. drop (suc start) (take n (x ∷ items))) next ∙ part_is items start size
+
+-- ---- The outputs, channel by channel
+
+-- Each pixel has an output for every channel, and the first `count` are as they should be.
+abbrev pub DepthMade : (channels count : ℕ) (Good : ℕ → ℕ → ℕ → ℤ → Type 0) (first : ℕ) (rows : List (List (List ℤ))) → Type 0
+DepthMade channels count Good first rows =
+    Every {0} (λ oh row. Every {0} (λ ow pixel. (length pixel ≡ channels) × ((c : ℕ) → c < count → (made : ℤ) → At pixel c made → Good oh ow c made)) 0 row) first rows
+
+-- ---- One step of each loop
+
+pub added : (kept after w x zero_point rest : ℤ) → after ≡ wrapped_32 (kept +ℤ w *ℤ (x -ℤ zero_point))
+    → wrapped_32 (after +ℤ rest) ≡ wrapped_32 (kept +ℤ (w *ℤ (x -ℤ zero_point) +ℤ rest))
+added kept after w x zero_point rest is = ap (λ it. wrapped_32 (it +ℤ rest)) is ∙ once kept (w *ℤ (x -ℤ zero_point)) rest
+
+pub left_out : (kept after w x zero_point rest : ℤ) → after ≡ kept → x ≡ zero_point
+    → wrapped_32 (after +ℤ rest) ≡ wrapped_32 (kept +ℤ (w *ℤ (x -ℤ zero_point) +ℤ rest))
+left_out kept after w x zero_point rest is x_is =
+    ap (λ it. wrapped_32 (it +ℤ rest)) is
+        ∙ ap (λ it. wrapped_32 (kept +ℤ it)) (none_added rest ∙ ap (λ it. it +ℤ rest) (sym (*ℤ-zero w) ∙ ap (λ it. w *ℤ it) (sym (gone zero_point) ∙ ap (λ it. it -ℤ zero_point) (sym x_is))))
+  where
+    gone : (z : ℤ) → z -ℤ z ≡ pos 0
+    gone z = grind integers
+    none_added : (a : ℤ) → a ≡ pos 0 +ℤ a
+    none_added a = grind integers
+
+abbrev pub held_or : (default : ℤ) → Option (RefValue ℤ) → ℤ
+held_or default (some it) = it.now
+held_or default none = default
+
+pub read : (pixel : List ℤ) (channel : ℕ) (default : ℤ) (got : Option (RefValue ℤ)) → Gets (channel < length pixel) (λ y. HasAt pixel channel y.now) got
+    → get_or pixel channel default ≡ held_or default got
+read pixel channel default (some it) (_ , there) = (found pixel channel it.now there).1 default
+read pixel channel default none gone = get_or-eq_default pixel default (past gone)
+  where
+    past : (channel < length pixel → ⊥) → length pixel ≤ channel
+    past gone = grind only (gone)
+
+pub cells_next : (zero_point : ℤ) (channel : ℕ) (all : List (List ℤ)) (taps : List ℤ) (pixel : List ℤ) (w : ℤ) (pixels : List (List ℤ)) (others : List ℤ)
+    → all ≡ pixel ∷ pixels → taps ≡ w ∷ others
+    → w *ℤ (get_or pixel channel zero_point -ℤ zero_point) +ℤ cells_sum zero_point channel pixels others ≡ cells_sum zero_point channel all taps
+cells_next zero_point channel all taps pixel w pixels others all_is taps_is = sym (ap (λ a. cells_sum zero_point channel a taps) all_is ∙ ap (cells_sum zero_point channel (pixel ∷ pixels)) taps_is)
+
+pub no_zero : (x : ℤ) → x ≡ x -ℤ pos 0
+no_zero x = grind integers
+
+-- What the layer reads at a padded position.
+pub input_read {ℓ} : (zero_point : ℤ) (map_ : List (List (List ℤ))) (row column top left channel : ℕ) (tapped : Option (RefValue (List ℤ))) (got : Option (RefValue ℤ))
+    (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → Tapped map_ row column top left tapped → ((it : RefValue (List ℤ)) → Mapped it → Gets (channel < length it.now) (λ y. HasAt it.now channel y.now) got) → (Default → got ≡ none)
+    → elim tapped [ some it ↦ Mapped it | none ↦ Default ] → padded_input zero_point map_ top left row column channel ≡ held_or zero_point got
+input_read zero_point map_ row column top left channel (some it) got Mapped Default tapped gets gone made =
+    ap (λ p. get_or p channel zero_point) (sym (pixel_tapped [] map_ row column top left (some it) it tapped refl)) ∙ read it.now channel zero_point got (gets it made)
+input_read zero_point map_ row column top left channel none got Mapped Default tapped gets gone made =
+    ap (λ p. get_or p channel zero_point) (sym (pixel_tapped [] map_ row column top left none (record { now = [] }) tapped refl)) ∙ ap (held_or zero_point) (sym (gone made))
+
+pub row_next : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row column count next : ℕ) (all others : List ℤ) (w : ℤ)
+    → all ≡ w ∷ others → next ≡ count + 1
+    → w *ℤ (padded_input zero_point map_ top left row (column + count) channel -ℤ zero_point) +ℤ depth_row zero_point map_ top left channel row (column + next) others
+        ≡ depth_row zero_point map_ top left channel row (column + count) all
+row_next zero_point map_ top left channel row column count next all others w all_is next_is =
+    let on : column + next ≡ suc (column + count) = omega next_is in
+    ap (λ n. w *ℤ (padded_input zero_point map_ top left row (column + count) channel -ℤ zero_point) +ℤ depth_row zero_point map_ top left channel row n others) on
+        ∙ ap (depth_row zero_point map_ top left channel row (column + count)) (sym all_is)
+
+pub filter_next : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row column count next : ℕ) (all others : List (List ℤ)) (taps : List ℤ)
+    → all ≡ taps ∷ others → next ≡ count + 1
+    → depth_row zero_point map_ top left channel (row + count) column taps +ℤ depth_sum zero_point map_ top left channel (row + next) column others
+        ≡ depth_sum zero_point map_ top left channel (row + count) column all
+filter_next zero_point map_ top left channel row column count next all others taps all_is next_is =
+    let on : row + next ≡ suc (row + count) = omega next_is in
+    ap (λ n. depth_row zero_point map_ top left channel (row + count) column taps +ℤ depth_sum zero_point map_ top left channel n column others) on
+        ∙ ap (depth_sum zero_point map_ top left channel (row + count) column) (sym all_is)
+
+pub rows_next : (zero_point : ℤ) (channel column : ℕ) (all : List (List (List ℤ))) (filter : List (List ℤ)) (row : List (List ℤ)) (taps : List ℤ) (rows : List (List (List ℤ))) (others : List (List ℤ))
+    → all ≡ row ∷ rows → filter ≡ taps ∷ others
+    → cells_sum zero_point channel (drop column row) taps +ℤ rows_sum zero_point channel column rows others ≡ rows_sum zero_point channel column all filter
+rows_next zero_point channel column all filter row taps rows others all_is filter_is =
+    sym (ap (λ a. rows_sum zero_point channel column a filter) all_is ∙ ap (rows_sum zero_point channel column (row ∷ rows)) filter_is)
+
+-- A whole row is added once the loop over it has ended.
+pub row_added : (kept after one left_over rest : ℤ) → left_over ≡ pos 0 → wrapped_32 (after +ℤ left_over) ≡ wrapped_32 (kept +ℤ one)
+    → wrapped_32 (after +ℤ rest) ≡ wrapped_32 (kept +ℤ (one +ℤ rest))
+row_added kept after one left_over rest none_left is =
+    sym (again after rest) ∙ ap (λ it. wrapped_32 (it +ℤ rest)) (ap wrapped_32 (plus_none after) ∙ ap (λ it. wrapped_32 (after +ℤ it)) (sym none_left) ∙ is) ∙ once kept one rest
+  where
+    again : (a b : ℤ) → wrapped_32 (wrapped_32 a +ℤ b) ≡ wrapped_32 (a +ℤ b)
+    again a b = grind integers
+    plus_none : (a : ℤ) → a ≡ a +ℤ pos 0
+    plus_none a = grind integers
+
+-- ---- Where a window lies
+
+abbrev pub ColumnIn : (left pad size width : ℕ) → Option ℕ → Type 0
+ColumnIn left pad size width (some col) = (left ≡ col + pad) × (col + size ≤ width)
+ColumnIn left pad size width none = (left < pad) ⊎ (width < (left - pad) + size)
+
+pub column_in {ℓ} : (left pad size width : ℕ) (from got : Option ℕ) (Post : ℕ → Bool → Type ℓ) (Dropped : ℕ → Bool → Type ℓ) (Default : Type ℓ)
+    → SomeIf from (pad ≤ left) (left - pad) → ((v : ℕ) (b : Bool) → Post v b → b ≡ leb (v + size) width) → ((got ≡ none) × Default → got ≡ none)
+    → elim from [ some v ↦ (kept : Bool) × Post v kept × (got ≡ elim kept [ true ↦ some v | false ↦ none ]) × Dropped v kept | none ↦ (got ≡ none) × Default ]
+    → ColumnIn left pad size width got
+column_in left pad size width (some v) got Post Dropped Default there keeps gone (true , post , is , _) =
+    let inside : (pad ≤ left) × (v ≡ left - pad) = grind only (there) in
+    subst (ColumnIn left pad size width) (sym is) (omega inside , grind only (keeps v true post))
+column_in left pad size width (some v) got Post Dropped Default there keeps gone (false , post , is , _) =
+    let inside : (pad ≤ left) × (v ≡ left - pad) = grind only (there) in
+    let out : width < v + size = grind only (keeps v false post) in
+    subst (ColumnIn left pad size width) (sym is) (inr (omega (inside, out)))
+column_in left pad size width none got Post Dropped Default there keeps gone made =
+    let out : left < pad = grind only (there) in
+    subst (ColumnIn left pad size width) (sym (gone made)) (inl out)
+
+abbrev pub RowsIn : (map_ : List (List (List ℤ))) (top pad size : ℕ) → Option (RefValue (List (List (List ℤ)))) → Type 0
+RowsIn map_ top pad size (some rows) = (r : ℕ) × (top ≡ r + pad) × (r + size ≤ length map_) × (rows.now ≡ take size (drop r map_))
+RowsIn map_ top pad size none = (top < pad) ⊎ (length map_ < (top - pad) + size)
+
+pub rows_in {ℓ} : (map_ : List (List (List ℤ))) (top pad size : ℕ) (from : Option ℕ) (got : Option (RefValue (List (List (List ℤ))))) (Mapped : ℕ → Type ℓ) (Default : Type ℓ)
+    → SomeIf from (pad ≤ top) (top - pad)
+    → ((v : ℕ) → Mapped v → Gets (IsRange map_ v (v + size)) (λ part. part.now ≡ between map_ v (v + size)) got) → (Default → got ≡ none)
+    → elim from [ some v ↦ Mapped v | none ↦ Default ] → RowsIn map_ top pad size got
+rows_in map_ top pad size (some v) (some rows) Mapped Default there gets gone made =
+    let inside : (pad ≤ top) × (v ≡ top - pad) = grind only (there) in
+    let (fits , is) = gets v made in
+    (v , omega inside , fits.1 , is ∙ part_is map_ v size)
+rows_in map_ top pad size (some v) none Mapped Default there gets gone made =
+    let inside : (pad ≤ top) × (v ≡ top - pad) = grind only (there) in
+    let out : length map_ < v + size = past v (gets v made) in inr (omega (inside, out))
+  where
+    past : (v : ℕ) → ((v ≤ v + size) × (v + size ≤ length map_) → ⊥) → length map_ < v + size
+    past v out = grind only (out)
+rows_in map_ top pad size none (some rows) Mapped Default there gets gone made = absurd (grind only (gone made))
+rows_in map_ top pad size none none Mapped Default there gets gone made = inl (grind only (there))
+
+pub deep_drop : (width depth count : ℕ) (rows : List (List (List ℤ))) → Deep width depth rows → Deep width depth (drop count rows)
+deep_drop width depth zero rows deep = deep
+deep_drop width depth (suc count) [] deep = tt
+deep_drop width depth (suc count) (row ∷ rows) (_ , _ , deep) = deep_drop width depth count rows deep
+
+-- One output with the zero point taken off each input.
+pub plain_total : (bias acc zero_point : ℤ) (map_ : List (List (List ℤ))) (top left pad_top pad_left channel r col size width tall : ℕ) (rows last : List (List (List ℤ))) (filter left_over : List (List ℤ))
+    → Deep width tall map_ → top ≡ r + pad_top → r + length filter ≤ length map_ → rows ≡ take (length filter) (drop r map_) → left ≡ col + pad_left → col + size ≤ width → Wide size filter
+    → (length last ≡ 0) ⊎ (length left_over ≡ 0) → wrapped_32 acc ≡ acc
+    → wrapped_32 (acc +ℤ rows_sum zero_point channel col last left_over) ≡ wrapped_32 (bias +ℤ rows_sum zero_point channel col rows filter)
+    → acc ≡ wrapped_32 (bias +ℤ depth_sum zero_point map_ pad_top pad_left channel top left filter)
+plain_total bias acc zero_point map_ top left pad_top pad_left channel r col size width tall rows last filter left_over deep top_is fits rows_is left_is within wide over fit is =
+    all_in acc _ fit (rows_done zero_point channel col last left_over over) ∙ is
+        ∙ ap (λ it. wrapped_32 (bias +ℤ it)) (ap (λ r. rows_sum zero_point channel col r filter) rows_is ∙ rows_take zero_point channel col (length filter) (drop r map_) filter (omega)
+            ∙ rows_there zero_point map_ pad_top pad_left channel top left r col width size filter (rows_long map_ deep) top_is left_is fits within wide)
+  where
+    all_in : (acc more : ℤ) → wrapped_32 acc ≡ acc → more ≡ pos 0 → acc ≡ wrapped_32 (acc +ℤ more)
+    all_in acc more fit none_ = sym fit ∙ ap wrapped_32 (plus acc) ∙ ap (λ it. wrapped_32 (acc +ℤ it)) (sym none_)
+      where
+        plus : (a : ℤ) → a ≡ a +ℤ pos 0
+        plus a = grind integers
+    rows_long : (rows : List (List (List ℤ))) → Deep width tall rows → (i : ℕ) (item : List (List ℤ)) → At rows i item → length item ≡ width
+    rows_long [] deep i item at = absurd (grind only (at))
+    rows_long (row ∷ rows) (long , _ , deep) zero item at = ap length (sym (grind only (at))) ∙ long
+    rows_long (row ∷ rows) (long , _ , deep) (suc i) item at = rows_long rows deep i item at
+
+-- One output from the folded bias, with the inputs as they are.
+pub folded_total : (bias folded acc zero_point : ℤ) (map_ : List (List (List ℤ))) (top left pad_top pad_left channel r col size width tall : ℕ) (rows last : List (List (List ℤ))) (filter left_over : List (List ℤ))
+    → Deep width tall map_ → channel < tall → top ≡ r + pad_top → r + length filter ≤ length map_ → rows ≡ take (length filter) (drop r map_) → left ≡ col + pad_left → col + size ≤ width → Wide size filter
+    → (length last ≡ 0) ⊎ (length left_over ≡ 0) → wrapped_32 acc ≡ acc
+    → folded ≡ wrapped_32 (bias -ℤ zero_point *ℤ sum_of (flattened filter))
+    → wrapped_32 (acc +ℤ rows_sum (pos 0) channel col last left_over) ≡ wrapped_32 (folded +ℤ rows_sum (pos 0) channel col rows filter)
+    → acc ≡ wrapped_32 (bias +ℤ depth_sum zero_point map_ pad_top pad_left channel top left filter)
+folded_total bias folded acc zero_point map_ top left pad_top pad_left channel r col size width tall rows last filter left_over deep inside top_is fits rows_is left_is within wide over fit folded_is is =
+    plain_total bias acc zero_point map_ top left pad_top pad_left channel r col size width tall rows last filter left_over deep top_is fits rows_is left_is within wide over fit
+        (ap (λ it. wrapped_32 (acc +ℤ it)) (rows_done zero_point channel col last left_over over ∙ sym (rows_done (pos 0) channel col last left_over over)) ∙ is
+            ∙ ap (λ r. wrapped_32 (folded +ℤ rows_sum (pos 0) channel col r filter)) rows_is
+            ∙ ap (λ it. wrapped_32 (folded +ℤ it)) (rows_take (pos 0) channel col (length filter) (drop r map_) filter (omega))
+            ∙ from_folded bias folded (rows_sum (pos 0) channel col (drop r map_) filter) (rows_sum zero_point channel col (drop r map_) filter) (zero_point *ℤ sum_of (flattened filter)) folded_is
+                (rows_folded zero_point channel col size width tall (drop r map_) filter inside within (deep_drop width tall r map_ deep) wide (omega (drop_wide r map_, fits)))
+            ∙ ap (λ it. wrapped_32 (bias +ℤ it)) (sym (rows_take zero_point channel col (length filter) (drop r map_) filter (omega)) ∙ ap (λ r. rows_sum zero_point channel col r filter) (sym rows_is)))
+
+pub set_gives : (xs : List ℤ) (i : ℕ) (x y : ℤ) → i < length xs → At (set xs i x) i y → y ≡ x
+set_gives [] i x y inside at = absurd (grind only (inside))
+set_gives (z ∷ xs) zero x y inside at = grind only (at)
+set_gives (z ∷ xs) (suc i) x y inside at = set_gives xs i x y (omega inside) at
+
+pub set_leaves : (xs : List ℤ) (i j : ℕ) (x y : ℤ) → j < i → At (set xs i x) j y → At xs j y
+set_leaves [] i j x y less at = at
+set_leaves (z ∷ xs) zero j x y less at = absurd (omega less)
+set_leaves (z ∷ xs) (suc i) zero x y less at = at
+set_leaves (z ∷ xs) (suc i) (suc j) x y less at = set_leaves xs i j x y (omega less) at
+
+pub depth_none : (channels count : ℕ) (Good : ℕ → ℕ → ℕ → ℤ → Type 0) (first width : ℕ) (rows : List (List (List ℤ))) → count ≡ 0 → Deep width channels rows → DepthMade channels count Good first rows
+depth_none channels count Good first width [] none_ deep = record { lower = tt }
+depth_none channels count Good first width (row ∷ rows) none_ (_ , wide , deep) = (pixels first 0 row wide , depth_none channels count Good (suc first) width rows none_ deep)
+  where
+    pixels : (oh from : ℕ) (row : List (List ℤ)) → Wide channels row
+        → Every {0} (λ ow pixel. (length pixel ≡ channels) × ((c : ℕ) → c < count → (made : ℤ) → At pixel c made → Good oh ow c made)) from row
+    pixels oh from [] wide = record { lower = tt }
+    pixels oh from (pixel ∷ row) (is , wide) = ((is , λ c less. absurd (omega (less, none_))) , pixels oh (suc from) row wide)
+
+-- One more channel is written.
+pub depth_step {ℓ} : (channels count next : ℕ) (Good : ℕ → ℕ → ℕ → ℤ → Type 0) (first : ℕ) (old new : List (List (List ℤ))) → count < channels → next ≡ count + 1
+    → DepthMade channels count Good first old
+    → Each {ℓ} (λ oh o n. Each {ℓ} (λ ow a b. Lift {0, ℓ} ((made : ℤ) × Good oh ow count made × (b ≡ set a count made))) 0 o n) first old new
+    → DepthMade channels next Good first new
+depth_step channels count next Good first [] [] less next_is made each = record { lower = tt }
+depth_step channels count next Good first [] (row ∷ new) less next_is made each = absurd each.lower
+depth_step channels count next Good first (row ∷ old) [] less next_is made each = absurd each.lower
+depth_step channels count next Good first (row ∷ old) (row' ∷ new) less next_is (here , made) (is , each) =
+    (pixels first 0 row row' here is , depth_step channels count next Good (suc first) old new less next_is made each)
+  where
+    which : (c : ℕ) → c < next → (c < count) ⊎ (c ≡ count)
+    which c below = omega (below, next_is)
+    pixels : (oh from : ℕ) (old new : List (List ℤ)) → Every {0} (λ ow pixel. (length pixel ≡ channels) × ((c : ℕ) → c < count → (made : ℤ) → At pixel c made → Good oh ow c made)) from old
+        → Each {ℓ} (λ ow a b. Lift {0, ℓ} ((made : ℤ) × Good oh ow count made × (b ≡ set a count made))) from old new
+        → Every {0} (λ ow pixel. (length pixel ≡ channels) × ((c : ℕ) → c < next → (made : ℤ) → At pixel c made → Good oh ow c made)) from new
+    pixels oh from [] [] made each = record { lower = tt }
+    pixels oh from [] (b ∷ new) made each = absurd each.lower
+    pixels oh from (a ∷ old) [] made each = absurd each.lower
+    pixels oh from (a ∷ old) (b ∷ new) ((long , good) , made) (is , each) =
+        let (v , fine , b_is) = is.lower in
+        ((ap length b_is ∙ set_long a count v ∙ long
+            , λ c below one at.
+                let at_ : At (set a count v) c one = subst (λ l. At l c one) b_is at in
+                elim (which c below) [
+                    inl earlier ↦ good c earlier one (set_leaves a count c v one earlier at_)
+                  | inr same ↦ subst (λ n. Good oh from n one) (sym same)
+                        (subst (Good oh from count) (sym (set_gives a count v one (omega (less, long)) (subst (λ n. At (set a count v) n one) same at_))) fine)
+                ])
+            , pixels oh (suc from) old new made each)
+
+pub depth_done : (channels : ℕ) (Good : ℕ → ℕ → ℕ → ℤ → Type 0) (first : ℕ) (rows : List (List (List ℤ))) → DepthMade channels channels Good first rows
+    → Every {0} (λ oh row. Every {0} (λ ow pixel. Every {0} (λ c made. Good oh ow c made) 0 pixel) 0 row) first rows
+depth_done channels Good first [] made = record { lower = tt }
+depth_done channels Good first (row ∷ rows) (here , made) = (pixels first 0 row here , depth_done channels Good (suc first) rows made)
+  where
+    each : (Fine : ℕ → ℤ → Type 0) (from : ℕ) (pixel : List ℤ) → ((c : ℕ) → c < length pixel → (made : ℤ) → At pixel c made → Fine (from + c) made) → Every {0} (λ c made. Fine c made) from pixel
+    each Fine from [] good = record { lower = tt }
+    each Fine from (x ∷ pixel) good =
+        (subst (λ n. Fine n x) (omega) (good 0 (omega) x refl) , each Fine (suc from) pixel (λ c less made at. subst (λ n. Fine n made) (omega) (good (suc c) (omega less) made at)))
+    pixels : (oh from : ℕ) (row : List (List ℤ)) → Every {0} (λ ow pixel. (length pixel ≡ channels) × ((c : ℕ) → c < channels → (made : ℤ) → At pixel c made → Good oh ow c made)) from row
+        → Every {0} (λ ow pixel. Every {0} (λ c made. Good oh ow c made) 0 pixel) from row
+    pixels oh from [] made = record { lower = tt }
+    pixels oh from (pixel ∷ row) ((long , good) , made) =
+        (each (Good oh from) 0 pixel (λ c less one at. subst (λ n. Good oh from n one) (omega) (good c (omega (less, long)) one at)) , pixels oh (suc from) row made)
