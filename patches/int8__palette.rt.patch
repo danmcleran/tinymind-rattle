@@ -52,7 +52,22 @@
          if self.per_channel {
              channel.wrapping_mul(self.table_stride)
          } else {
-@@ -161,7 +177,11 @@
+@@ -153,7 +169,13 @@
+ 
+     /// Element `k` of the tensor, in output channel `channel`.
+     #[inline]
+-    fn weight(&self, channel: usize, k: usize) -> i8 {
++    fn weight(&self, channel: usize, k: usize) -> i8
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → k * BITS < 2 ^ usize_bits → channel * self.now.table_stride + 128 < 2 ^ usize_bits
++                → result ≡ specs.palette_weight self.now.values.now
++                    (specs.table_start self.now.per_channel self.now.table_stride channel) self.now.indices.now BITS k
++        }
++    {
+         let index = self
+             .table(channel)
+             .wrapping_add(index_at(self.indices, BITS, k));
+@@ -161,7 +183,11 @@
      }
  
      /// The indices from element `first` on, one at a time.
@@ -65,7 +80,7 @@
          let bit = first.wrapping_mul(BITS);
          let mut bytes = self.indices.get(bit / 8..).unwrap_or(&[]).iter();
          let skip = (bit % 8) as u32;
-@@ -179,7 +199,16 @@
+@@ -179,7 +205,16 @@
      /// Decode `out.len()` consecutive elements from `first` on, all in output
      /// channel `channel` ([`decode_run`]).
      #[inline]
@@ -83,7 +98,7 @@
          decode_run::<BITS>(self.indices, self.values, self.table(channel), first, out);
      }
  }
-@@ -202,37 +231,44 @@
+@@ -202,37 +237,44 @@
      table: usize,
      first: usize,
      out: &mut [i8],
@@ -135,7 +150,7 @@
          *w = lut[index_at(indices, BITS, tail.wrapping_add(j)) & 127];
      }
  }
-@@ -248,7 +284,14 @@
+@@ -248,7 +290,14 @@
  
  impl<const BITS: usize> BitReader<'_, BITS> {
      #[inline]
@@ -151,7 +166,7 @@
          let bits = BITS as u32;
          if self.have < bits {
              self.acc = (self.acc << 8) | u32::from(self.bytes.next().copied().unwrap_or(0));
-@@ -263,7 +306,9 @@
+@@ -263,7 +312,9 @@
  
  /// The compile-time checks every palettized layer makes on its tensor of `n`
  /// weights.
@@ -162,7 +177,7 @@
      bits >= 1 && bits <= 7 && packed == palette_packed_bytes(n, bits)
  }
  
-@@ -322,7 +367,19 @@
+@@ -322,7 +373,19 @@
      QDensePalettized<'_, IN, OUT, BITS, PACKED>
  {
      /// One forward pass.
@@ -183,7 +198,7 @@
          {
              assert!(IN > 0 && OUT > 0, "at least one input and one output");
              assert!(
-@@ -341,7 +398,19 @@
+@@ -341,7 +404,19 @@
      /// does (the C++ decodes rows in chunks of up to
      /// `TINYMIND_PALETTE_DECODE_MAX_BYTES`; the sums are the same).
      #[inline(never)]
@@ -204,7 +219,7 @@
          let mut out = [0i8; OUT];
          let mut row = [0i8; IN];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
-@@ -357,7 +426,19 @@
+@@ -357,7 +432,19 @@
      }
  
      /// Decodes each row as it is summed: no buffer.
@@ -225,3 +240,117 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i8; OUT];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
+@@ -440,7 +527,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits → F * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.conv_total self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW)
++                            (specs.streamed_filter (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride f) self.now.weights.indices.now BITS)
++                                (f * KH * KW * C) KH KW C))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0
+@@ -467,7 +564,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits → F * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.conv_total self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW)
++                            (specs.streamed_filter (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride f) self.now.weights.indices.now BITS)
++                                (f * KH * KW * C) KH KW C))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         let mut weights = [[[[0i8; C]; KW]; KH]; F];
+         for (f, filter) in weights.iter_mut().enumerate() {
+             let flat = filter.as_flattened_mut().as_flattened_mut();
+@@ -488,7 +595,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits → F * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.conv_total self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW)
++                            (specs.streamed_filter (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride f) self.now.weights.indices.now BITS)
++                                (f * KH * KW * C) KH KW C))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         for (oh, row) in output.iter_mut().enumerate() {
+             for (ow, pixel) in row.iter_mut().enumerate() {
+@@ -575,7 +692,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            (C * KH * KW + 8) * BITS < 2 ^ usize_bits → C * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.depth_total self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW)
++                            (specs.streamed_rows (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride c) self.now.weights.indices.now BITS)
++                                (c * KH * KW) KH KW))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+@@ -599,7 +726,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (C * KH * KW + 8) * BITS < 2 ^ usize_bits → C * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.depth_total self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW)
++                            (specs.streamed_rows (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride c) self.now.weights.indices.now BITS)
++                                (c * KH * KW) KH KW))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         let mut weights = [[[0i8; KW]; KH]; C];
+         for (c, taps) in weights.iter_mut().enumerate() {
+             self.weights.decode(c, c * KH * KW, taps.as_flattened_mut());
+@@ -618,7 +755,17 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (C * KH * KW + 8) * BITS < 2 ^ usize_bits → C * self.now.weights.table_stride + 128 < 2 ^ usize_bits
++                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.depth_total self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW)
++                            (specs.streamed_rows (specs.palette_weight self.now.weights.values.now
++                                (specs.table_start self.now.weights.per_channel self.now.weights.table_stride c) self.now.weights.indices.now BITS)
++                                (c * KH * KW) KH KW))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         for (oh, row) in output.iter_mut().enumerate() {
+             for (ow, pixel) in row.iter_mut().enumerate() {

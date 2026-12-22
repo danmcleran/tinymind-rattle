@@ -1,0 +1,307 @@
+-- Convolutions whose weights are read from a packed stream, for int8/int4.rt and int8/palette.rt.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌%◌, ◌^◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.specs use Every, depth_row, depth_sum, dot, nibble_at, nibbles, padded_input, padded_pixel, palette_row, palette_weight, row_products, streamed, streamed_filter, streamed_rows, table_start, window_sum
+from Rattle.tinymind.crate.proofs.Decoding use SlotsLeft, part_all
+from Rattle.tinymind.crate.proofs.WideDepth use once_32, slot_filled
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Copies use same_item
+from Rattle.tinymind.crate.proofs.Dense use found
+from std.Option use Option, none, some
+from Rattle.core.specs.Sequences.Slice.Nested use rows
+from native.Nat use le_trans, mod-lt, mul-le-mul_right, pow-le-pow_right
+from std.Bool use Bool, false, true
+from native.List use drop, get_or, length, replicate, take
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use List, [], ◌∷◌
+
+pub nibbles_streamed : (packed : List ℕ) (first count : ℕ) → nibbles packed first count ≡ streamed (nibble_at packed) first count
+nibbles_streamed packed first zero = refl
+nibbles_streamed packed first (suc count) = ap (λ l. nibble_at packed first ∷ l) (nibbles_streamed packed (suc first) count)
+
+pub palette_streamed : (values : List ℤ) (table : ℕ) (packed : List ℕ) (bits first count : ℕ)
+    → palette_row values table packed bits first count ≡ streamed (palette_weight values table packed bits) first count
+palette_streamed values table packed bits first zero = refl
+palette_streamed values table packed bits first (suc count) = ap (λ l. palette_weight values table packed bits first ∷ l) (palette_streamed values table packed bits (suc first) count)
+
+pub streamed_long : (weight : ℕ → ℤ) (first count : ℕ) → length (streamed weight first count) ≡ count
+streamed_long weight first zero = refl
+streamed_long weight first (suc count) = ap suc (streamed_long weight (suc first) count)
+
+one_more : (base at size : ℕ) → base + suc at * size ≡ (base + at * size) + size
+one_more base at size = grind
+
+-- ---- Unpacked first: values, rows and filters that hold the right weights one by one are the stream's
+
+pub values_are : (weight : ℕ → ℤ) (base at : ℕ) (values : List ℤ) → Every (λ i w. w ≡ weight (base + i)) at values → values ≡ streamed weight (base + at) (length values)
+values_are weight base at [] are = refl
+values_are weight base at (w ∷ values) (is , are) =
+    ap (λ w. w ∷ values) is ∙ ap (λ l. weight (base + at) ∷ l) (values_are weight base (suc at) values are ∙ ap (λ n. streamed weight n (length values)) {x = base + suc at} {y = suc (base + at)} omega)
+
+pub rows_are : (weight : ℕ → ℤ) (base size at : ℕ) (rows : List (List ℤ)) → Every (λ i row. row ≡ streamed weight (base + i * size) size) at rows
+    → rows ≡ streamed_rows weight (base + at * size) (length rows) size
+rows_are weight base size at [] are = refl
+rows_are weight base size at (row ∷ rows) (is , are) =
+    ap (λ r. r ∷ rows) is ∙ ap (λ l. streamed weight (base + at * size) size ∷ l)
+        (rows_are weight base size (suc at) rows are ∙ ap (λ n. streamed_rows weight n (length rows) size) (one_more base at size))
+
+pub filter_is_streamed : (weight : ℕ → ℤ) (base width size at : ℕ) (rows : List (List (List ℤ))) → Every (λ i row. row ≡ streamed_rows weight (base + i * (width * size)) width size) at rows
+    → rows ≡ streamed_filter weight (base + at * (width * size)) (length rows) width size
+filter_is_streamed weight base width size at [] are = refl
+filter_is_streamed weight base width size at (row ∷ rows) (is , are) =
+    ap (λ r. r ∷ rows) is ∙ ap (λ l. streamed_rows weight (base + at * (width * size)) width size ∷ l)
+        (filter_is_streamed weight base width size (suc at) rows are ∙ ap (λ n. streamed_filter weight n (length rows) width size) (one_more base at (width * size)))
+
+-- ---- Read as they are used: one tap, and one row, of what is left
+
+pub tap_left : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row start : ℕ) (weight : ℕ → ℤ) (k at after next total : ℕ) → at < total → next ≡ at + 1 → after ≡ k + channels
+    → dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row (start + at)) (streamed weight k channels)
+            +ℤ row_products zero_point channels map_ top left row (start + next) (streamed_rows weight after (total - next) channels)
+        ≡ row_products zero_point channels map_ top left row (start + at) (streamed_rows weight k (total - at) channels)
+tap_left zero_point channels map_ top left row start weight k at after next total inside next_is after_is =
+    let product = dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row (start + at)) (streamed weight k channels) in
+    ap (λ n. product +ℤ row_products zero_point channels map_ top left row n (streamed_rows weight after (total - next) channels)) {x = start + next} {y = suc (start + at)} (omega next_is)
+        ∙ ap (λ n. product +ℤ row_products zero_point channels map_ top left row (suc (start + at)) (streamed_rows weight n (total - next) channels)) after_is
+        ∙ ap (λ n. row_products zero_point channels map_ top left row (start + at) (streamed_rows weight k n channels)) {x = suc (total - next)} {y = total - at} (omega (inside, next_is))
+
+pub line_left : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left start column : ℕ) (weight : ℕ → ℤ) (k width at next total : ℕ) → at < total → next ≡ at + 1
+    → row_products zero_point channels map_ top left (start + at) column (streamed_rows weight k width channels)
+            +ℤ window_sum zero_point channels map_ top left (start + next) column (streamed_filter weight (k + width * channels) (total - next) width channels)
+        ≡ window_sum zero_point channels map_ top left (start + at) column (streamed_filter weight k (total - at) width channels)
+line_left zero_point channels map_ top left start column weight k width at next total inside next_is =
+    let line = row_products zero_point channels map_ top left (start + at) column (streamed_rows weight k width channels) in
+    ap (λ n. line +ℤ window_sum zero_point channels map_ top left n column (streamed_filter weight (k + width * channels) (total - next) width channels)) {x = start + next} {y = suc (start + at)} (omega next_is)
+        ∙ ap (λ n. window_sum zero_point channels map_ top left (start + at) column (streamed_filter weight k n width channels)) {x = suc (total - next)} {y = total - at} (omega (inside, next_is))
+
+pub depth_tap_left : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row start : ℕ) (weight : ℕ → ℤ) (k at next total : ℕ) → at < total → next ≡ at + 1
+    → weight (k + at) *ℤ (padded_input zero_point map_ top left row (start + at) channel -ℤ zero_point) +ℤ depth_row zero_point map_ top left channel row (start + next) (streamed weight (k + next) (total - next))
+        ≡ depth_row zero_point map_ top left channel row (start + at) (streamed weight (k + at) (total - at))
+depth_tap_left zero_point map_ top left channel row start weight k at next total inside next_is =
+    let product = weight (k + at) *ℤ (padded_input zero_point map_ top left row (start + at) channel -ℤ zero_point) in
+    ap (λ n. product +ℤ depth_row zero_point map_ top left channel row n (streamed weight (k + next) (total - next))) {x = start + next} {y = suc (start + at)} (omega next_is)
+        ∙ ap (λ n. product +ℤ depth_row zero_point map_ top left channel row (suc (start + at)) (streamed weight n (total - next))) {x = k + next} {y = suc (k + at)} (omega next_is)
+        ∙ ap (λ n. depth_row zero_point map_ top left channel row (start + at) (streamed weight (k + at) n)) {x = suc (total - next)} {y = total - at} (omega (inside, next_is))
+
+pub depth_line_left : (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel start column : ℕ) (weight : ℕ → ℤ) (k width at next total : ℕ) → at < total → next ≡ at + 1
+    → depth_row zero_point map_ top left channel (start + at) column (streamed weight (k + at * width) width)
+            +ℤ depth_sum zero_point map_ top left channel (start + next) column (streamed_rows weight (k + next * width) (total - next) width)
+        ≡ depth_sum zero_point map_ top left channel (start + at) column (streamed_rows weight (k + at * width) (total - at) width)
+depth_line_left zero_point map_ top left channel start column weight k width at next total inside next_is =
+    let line = depth_row zero_point map_ top left channel (start + at) column (streamed weight (k + at * width) width) in
+    ap (λ n. line +ℤ depth_sum zero_point map_ top left channel n column (streamed_rows weight (k + next * width) (total - next) width)) {x = start + next} {y = suc (start + at)} (omega next_is)
+        ∙ ap (λ n. line +ℤ depth_sum zero_point map_ top left channel (suc (start + at)) column (streamed_rows weight n (total - next) width)) (ap (λ m. k + m * width) {x = next} {y = suc at} (omega next_is) ∙ one_more k at width)
+        ∙ ap (λ n. depth_sum zero_point map_ top left channel (start + at) column (streamed_rows weight (k + at * width) n width)) {x = suc (total - next)} {y = total - at} (omega (inside, next_is))
+
+-- ---- Sums in 32 bits
+
+pub products_added_32 : (kept after made product later rest : ℤ) → after ≡ wrapped 32 (kept +ℤ made) → made ≡ wrapped 32 product
+    → wrapped 32 (after +ℤ (later +ℤ rest)) ≡ wrapped 32 (kept +ℤ ((product +ℤ later) +ℤ rest))
+products_added_32 kept after made product later rest is made_is =
+    ap (λ a. wrapped 32 (a +ℤ (later +ℤ rest))) (is ∙ ap (λ m. wrapped 32 (kept +ℤ m)) made_is ∙ inner kept product) ∙ once_32 (kept +ℤ product) (later +ℤ rest) ∙ ap (wrapped 32) (moved kept product later rest)
+  where
+    inner : (a b : ℤ) → wrapped 32 (a +ℤ wrapped 32 b) ≡ wrapped 32 (a +ℤ b)
+    inner a b = grind integers
+    moved : (a b c d : ℤ) → (a +ℤ b) +ℤ (c +ℤ d) ≡ a +ℤ ((b +ℤ c) +ℤ d)
+    moved a b c d = grind integers
+
+pub products_skipped_32 : (kept after product later rest : ℤ) → after ≡ kept → product ≡ pos 0 → wrapped 32 (after +ℤ (later +ℤ rest)) ≡ wrapped 32 (kept +ℤ ((product +ℤ later) +ℤ rest))
+products_skipped_32 kept after product later rest is none_ =
+    ap (λ a. wrapped 32 (a +ℤ (later +ℤ rest))) is ∙ ap (λ l. wrapped 32 (kept +ℤ (l +ℤ rest))) (sym (nothing later) ∙ ap (λ p. p +ℤ later) (sym none_))
+  where
+    nothing : (x : ℤ) → pos 0 +ℤ x ≡ x
+    nothing x = grind integers
+
+pub place_kept : (k size at next total : ℕ) → at < total → next ≡ at + 1 → (k + size) + (total - next) * size ≡ k + (total - at) * size
+place_kept k size at next total inside next_is =
+    ap (λ n. (k + size) + n * size) {x = total - next} {y = total - suc at} (omega next_is) ∙ grouped k size (total - suc at) ∙ ap (λ n. k + n * size) {x = suc (total - suc at)} {y = total - at} (omega inside)
+  where
+    grouped : (k size n : ℕ) → (k + size) + n * size ≡ k + suc n * size
+    grouped k size n = grind
+
+pub filter_place : (f height width channels : ℕ) → 0 + f * (height * (width * channels)) ≡ f * height * width * channels
+filter_place f height width channels = grind
+
+pub rows_place : (c height width : ℕ) → 0 + c * (height * width) ≡ c * height * width
+rows_place c height width = grind
+
+pub weight_place : (c height width kh kw : ℕ) → (c * height + kh) * width + kw ≡ c * height * width + kh * width + kw
+weight_place c height width kh kw = grind
+
+-- ---- Unpacking: a loop over places to fill, with one counter for all the levels
+
+abbrev pub Unpacking {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total size start : ℕ) (left : MutValue (List B)) (whole : List B) (k : ℕ) → Type ℓ
+Unpacking Is total size start left whole k =
+    (length left.old ≤ total) × (k ≡ start + (total - length left.old) * size) × (length left.new ≡ length left.old → length whole ≡ total)
+        × SlotsLeft Is 0 total left (total - length left.old) whole
+
+pub unpacked_none {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total size start : ℕ) (left : MutValue (List B)) (whole : List B) (k : ℕ)
+    → length left.old ≡ total → left.new ≡ whole → k ≡ start → Unpacking Is total size start left whole k
+unpacked_none Is total size start left whole k long same k_is =
+    let none_yet : total - length left.old ≡ 0 = omega long in
+    (omega long , k_is ∙ first start size ∙ ap (λ n. start + n * size) (sym none_yet) , (λ even. sym (ap length same) ∙ even ∙ long)
+        , (omega long , λ made. subst (Every Is 0) same (subst (λ n. Every Is n left.new) {x = 0 + (total - length left.old)} {y = 0} (omega long) made)))
+  where
+    first : (start size : ℕ) → start ≡ start + 0 * size
+    first start size = grind
+
+pub unpacked_one {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total size start : ℕ) (left after : MutValue (List B)) (whole : List B) (k next : ℕ) (old new : B)
+    → Unpacking Is total size start left whole k → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → next ≡ k + size
+    → ((at : ℕ) → k ≡ start + at * size → Is at new) → Unpacking Is total size start after whole next
+unpacked_one Is total size start left after whole k next old new (within , k_is , even_so , slots) old_is new_is next_is is =
+    let long : length left.old ≡ suc (length after.old) = ap length old_is in
+    let long_new : length left.new ≡ suc (length after.new) = ap length new_is in
+    let count : total - length after.old ≡ (total - length left.old) + 1 = omega (within, long) in
+    (omega (within, long)
+        , next_is ∙ ap (λ n. n + size) k_is ∙ more start size (total - length left.old) ∙ ap (λ n. start + n * size) (sym count)
+        , (λ even. even_so (long_new ∙ ap suc even ∙ sym long))
+        , slot_filled Is total left after (total - length left.old) _ whole old new slots old_is new_is count (λ _. is (total - length left.old) k_is))
+  where
+    more : (start size at : ℕ) → (start + at * size) + size ≡ start + (at + 1) * size
+    more start size at = grind
+
+pub unpacked_all {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (total size start : ℕ) (left : MutValue (List B)) (whole : List B) (k : ℕ)
+    → Unpacking Is total size start left whole k → length left.old ≡ 0 → length left.new ≡ 0 → Every Is 0 whole × (length whole ≡ total) × (k ≡ start + total * size)
+unpacked_all Is total size start left whole k (_ , k_is , even_so , slots) no_old no_new =
+    (part_all Is 0 total left _ whole slots no_new , even_so (no_new ∙ sym no_old) , k_is ∙ ap (λ n. start + n * size) {x = total - length left.old} {y = total} (omega no_old))
+
+-- ---- An input that is there
+
+pub value_there {ℓ} : (pixel : List ℤ) (c : ℕ) (default : ℤ) (got : Option (RefValue ℤ)) (copied : Option ℤ) (x : ℤ) (Some_value : ℤ → Type ℓ) (No_value : Type ℓ) → c < length pixel
+    → Gets (c < length pixel) (λ y. HasAt pixel c y.now) got → copied ≡ elim got [ some v ↦ some v.now | none ↦ none ]
+    → ((v : ℤ) → Some_value v → x ≡ v) → elim copied [ some v ↦ Some_value v | none ↦ No_value ] → x ≡ get_or pixel c default
+value_there pixel c default (some v) (some w) x Some_value No_value inside (_ , there) copied_is value_ made =
+    value_ w made ∙ same_item copied_is ∙ sym ((found pixel c v.now there).1 default)
+value_there pixel c default (some v) none x Some_value No_value inside gets copied_is value_ made = absurd (grind only (copied_is))
+value_there pixel c default none copied x Some_value No_value inside gone copied_is value_ made = absurd (gone inside)
+
+-- ---- Palettes
+
+-- `weights` indices of `bits` bits, with room for eight more, and `banks` tables, with room for another, fit a machine's word.
+abbrev pub PaletteReach : (bits weights banks stride space : ℕ) → Type 0
+PaletteReach bits weights banks stride space =
+    (1 ≤ bits) × (bits ≤ 7) × ((weights + 8) * bits < space) × (banks * stride + 128 < space)
+
+pub weight_reach : (bits weights banks stride space k bank : ℕ) → PaletteReach bits weights banks stride space → k < weights → bank < banks
+    → (k * bits < space) × (bank * stride + 128 < space)
+weight_reach bits weights banks stride space k bank (some_ , few , fits , tables) inside in_bank =
+    let most : k * bits ≤ (weights + 8) * bits = mul-le-mul_right bits (omega inside) in
+    let starts : bank * stride ≤ banks * stride = mul-le-mul_right stride (omega in_bank) in
+    (omega (most, fits) , omega (starts, tables))
+
+-- Where `b` is in the `a`-th of `count` blocks of `size`.
+pub nested_under : (a b count size : ℕ) → a < count → b < size → a * size + b < count * size
+nested_under a b count size inside in_size =
+    let most : suc a * size ≤ count * size = mul-le-mul_right size (omega inside) in
+    omega (most, one a size, in_size)
+  where
+    one : (a size : ℕ) → suc a * size ≡ a * size + size
+    one a size = grind
+
+pub in_filters : (f kh kw i filters height width channels : ℕ) → f < filters → kh < height → kw < width → i < channels
+    → f * height * width * channels + kh * (width * channels) + kw * channels + i < filters * height * width * channels
+in_filters f kh kw i filters height width channels f_in kh_in kw_in i_in =
+    subst (λ n. n < filters * height * width * channels) (same f kh kw i height width channels)
+        (nested_under ((f * height + kh) * width + kw) i (filters * height * width) channels
+            (nested_under (f * height + kh) kw (filters * height) width (nested_under f kh filters height f_in kh_in) kw_in) i_in)
+  where
+    same : (f kh kw i height width channels : ℕ) → ((f * height + kh) * width + kw) * channels + i ≡ f * height * width * channels + kh * (width * channels) + kw * channels + i
+    same f kh kw i height width channels = grind
+
+pub in_channels : (c kh kw channels height width : ℕ) → c < channels → kh < height → kw < width → (c * height + kh) * width + kw < channels * height * width
+in_channels c kh kw channels height width c_in kh_in kw_in =
+    nested_under (c * height + kh) kw (channels * height) width (nested_under c kh channels height c_in kh_in) kw_in
+
+-- ---- Decoded first: cutting a run into rows and into a filter
+
+over : (count more : ℕ) → suc count + more ≡ suc (count + more)
+over count more = omega
+
+streamed_front : (weight : ℕ → ℤ) (first count more : ℕ) → take count (streamed weight first (count + more)) ≡ streamed weight first count
+streamed_front weight first zero more = refl
+streamed_front weight first (suc count) more = ap (λ n. take (suc count) (streamed weight first n)) (over count more) ∙ ap (λ l. weight first ∷ l) (streamed_front weight (suc first) count more)
+
+streamed_back : (weight : ℕ → ℤ) (first count more : ℕ) → drop count (streamed weight first (count + more)) ≡ streamed weight (first + count) more
+streamed_back weight first zero more = ap (streamed weight first) {x = 0 + more} {y = more} omega ∙ ap (λ n. streamed weight n more) {x = first} {y = first + 0} omega
+streamed_back weight first (suc count) more =
+    ap (λ n. drop (suc count) (streamed weight first n)) (over count more) ∙ streamed_back weight (suc first) count more ∙ ap (λ n. streamed weight n more) {x = suc first + count} {y = first + suc count} omega
+
+rows_front : (weight : ℕ → ℤ) (first count more size : ℕ) → take count (streamed_rows weight first (count + more) size) ≡ streamed_rows weight first count size
+rows_front weight first zero more size = refl
+rows_front weight first (suc count) more size =
+    ap (λ n. take (suc count) (streamed_rows weight first n size)) (over count more) ∙ ap (λ l. streamed weight first size ∷ l) (rows_front weight (first + size) count more size)
+
+rows_back : (weight : ℕ → ℤ) (first count more size : ℕ) → drop count (streamed_rows weight first (count + more) size) ≡ streamed_rows weight (first + count * size) more size
+rows_back weight first zero more size = ap (λ n. streamed_rows weight first n size) {x = 0 + more} {y = more} omega ∙ ap (λ n. streamed_rows weight n more size) {x = first} {y = first + 0 * size} grind
+rows_back weight first (suc count) more size =
+    ap (λ n. drop (suc count) (streamed_rows weight first n size)) (over count more) ∙ rows_back weight (first + size) count more size
+        ∙ ap (λ n. streamed_rows weight n more size) {x = first + size + count * size} {y = first + suc count * size} grind
+
+pub cut_rows : (weight : ℕ → ℤ) (first count size : ℕ) → rows size count (streamed weight first (count * size)) ≡ streamed_rows weight first count size
+cut_rows weight first zero size = refl
+cut_rows weight first (suc count) size =
+    let whole : streamed weight first (suc count * size) ≡ streamed weight first (size + count * size) = ap (streamed weight first) {x = suc count * size} {y = size + count * size} grind in
+    ap (λ l. take size l ∷ rows size count (drop size l)) whole
+        ∙ ap (λ r. r ∷ rows size count (drop size (streamed weight first (size + count * size)))) (streamed_front weight first size (count * size))
+        ∙ ap (λ l. streamed weight first size ∷ rows size count l) (streamed_back weight first size (count * size))
+        ∙ ap (λ l. streamed weight first size ∷ l) (cut_rows weight (first + size) count size)
+
+pub cut_filter : (weight : ℕ → ℤ) (first height width channels : ℕ) → rows width height (streamed_rows weight first (height * width) channels) ≡ streamed_filter weight first height width channels
+cut_filter weight first zero width channels = refl
+cut_filter weight first (suc height) width channels =
+    let whole : streamed_rows weight first (suc height * width) channels ≡ streamed_rows weight first (width + height * width) channels = ap (λ n. streamed_rows weight first n channels) {x = suc height * width} {y = width + height * width} grind in
+    ap (λ l. take width l ∷ rows width height (drop width l)) whole
+        ∙ ap (λ r. r ∷ rows width height (drop width (streamed_rows weight first (width + height * width) channels))) (rows_front weight first width (height * width) channels)
+        ∙ ap (λ l. streamed_rows weight first width channels ∷ rows width height l) (rows_back weight first width (height * width) channels)
+        ∙ ap (λ l. streamed_rows weight first width channels ∷ l) (cut_filter weight (first + width * channels) height width channels)
+
+pub run_reach : (bits weights banks stride space first count : ℕ) → PaletteReach bits weights banks stride space → first + count ≤ weights → (first + count + 8) * bits < space
+run_reach bits weights banks stride space first count (_ , _ , fits , _) inside =
+    let most : (first + count + 8) * bits ≤ (weights + 8) * bits = mul-le-mul_right bits (omega inside) in
+    omega (most, fits)
+
+pub block_end : (f filters height width channels : ℕ) → f < filters → f * height * width * channels + height * width * channels ≤ filters * height * width * channels
+block_end f filters height width channels inside =
+    subst (λ n. n ≤ filters * height * width * channels) (one f height width channels)
+        (mul-le-mul_right channels (mul-le-mul_right width (mul-le-mul_right height (omega inside))))
+  where
+    one : (f height width channels : ℕ) → (f + 1) * height * width * channels ≡ f * height * width * channels + height * width * channels
+    one f height width channels = grind
+
+pub channel_end : (c channels height width : ℕ) → c < channels → c * height * width + height * width ≤ channels * height * width
+channel_end c channels height width inside =
+    subst (λ n. n ≤ channels * height * width) (one c height width) (mul-le-mul_right width (mul-le-mul_right height (omega inside)))
+  where
+    one : (c height width : ℕ) → (c + 1) * height * width ≡ c * height * width + height * width
+    one c height width = grind
+
+pub next_tap_place : (first kh kw width channels : ℕ) → first + kh * (width * channels) + kw * channels + channels ≡ first + kh * (width * channels) + (kw + 1) * channels
+next_tap_place first kh kw width channels = grind
+
+pub next_row_place : (first kh width channels : ℕ) → first + kh * (width * channels) + width * channels ≡ first + (kh + 1) * (width * channels)
+next_row_place first kh width channels = grind
+
+pub index_small : (bits n : ℕ) → bits ≤ 7 → n % 2 ^ bits < 128
+index_small bits n few = le_trans (mod-lt n (pow_pos bits)) (pow-le-pow_right (omega) few)
+  where
+    pow_pos : (bits : ℕ) → 0 < 2 ^ bits
+    pow_pos bits = grind
+
+pub table_low : (per_channel : Bool) (stride channel : ℕ) → table_start per_channel stride channel ≤ channel * stride
+table_low true stride channel = omega
+table_low false stride channel = omega
+
+pub start_place : (first size : ℕ) → first ≡ first + 0 * size
+start_place first size = grind
+
+pub nothing_added : (k size : ℕ) → k ≡ k + 0 * size
+nothing_added k size = grind
+
+pub table_reach : (bits weights banks stride space bank : ℕ) → PaletteReach bits weights banks stride space → bank < banks → bank * stride < space
+table_reach bits weights banks stride space bank (_ , _ , _ , tables) in_bank =
+    let starts : bank * stride ≤ banks * stride = mul-le-mul_right stride (omega in_bank) in
+    omega (starts, tables)

@@ -215,6 +215,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **The int16 addition is proved.** `int16x8::QAdd` has four loops, three of them
   shortcuts for some settings. All give what TFLite defines, for tensors of any
   size, in place or not. The interpolated table `apply_lut` is proved too.
+- **The convolutions with packed weights are proved.** `QConv2DInt4`,
+  `QDepthwiseConv2DInt4`, `QConv2DPalettized` and `QDepthwiseConv2DPalettized`,
+  for every size, stride and padding that they accept. Unpacking the weights
+  first and reading them from the packed stream give the same results.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
   plain dense layer gives for the decoded weights, for indices of 1 to 7 bits
   and any size.

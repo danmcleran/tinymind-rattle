@@ -884,9 +884,32 @@ The dense layer has two passes. For up to 1024 inputs it decodes a row and sums 
 
 The contract assumes that two numbers fit a machine word: the number of the last index's bits, with room for eight more indices, and the place where the last table ends. An index past the end of a table counts as 0. That the size check on `PACKED` guarantees enough bytes is not part of the contract: indices past the end of the data read as 0.
 
-The convolutions with a palette are not proved, though they use the same `decode_run`.
+The convolutions with a palette [are proved too](#convolutions-with-packed-weights).
 
 Thirteen breaks were refused: tables at the wrong distance, a reader that starts a byte late or keeps a bit from before its place, bits that stay after they are read, a byte pushed up by 7 places and not 8, a table index cut to six bits, a first part that is one weight too long, groups that start at the wrong byte, are read in reverse or move on by one byte too few, a last part that starts one weight late, and a wrong first weight for a row in each of the two passes.
+
+## Convolutions with packed weights
+
+A filter's weights can be packed as well: `QConv2DInt4` and `QDepthwiseConv2DInt4` keep two per byte, and `QConv2DPalettized` and `QDepthwiseConv2DPalettized` keep indices into a table, with one table for all filters or one each. All four are proved for every size, stride and padding that their size check accepts. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's unpacked weights, wrapped to 32 bits and rescaled, as [for plain int8 weights](#convolution).
+
+Each layer has two ways to get there, and picks one by its number of weights:
+
+- **Up to 1024 weights.** It unpacks all of them into an array first, and then runs the plain convolution.
+- **More.** It reads each weight from the stream as it sums. Taps in the padding add nothing, and their weights still have to be counted, or every later tap would get the wrong ones.
+
+Both have the same contract, so which one runs can't change a result. The weights appear in it as a function from a place in the stream to a weight:
+
+```
+streamed_filter weight first height width channels
+```
+
+This is the filter whose first weight is at `first`. For the 4-bit layers `weight` is `nibble_at packed`, and for the palettized ones it is `palette_weight` with the filter's table.
+
+The palettized contracts assume that two numbers fit a machine word: the number of bits in all the indices, with room for eight more indices, and the place where the last table ends. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes, nor that nothing panics.
+
+No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks).
+
+Thirty-two breaks were refused. For the 4-bit layers, 15: among them a counter that doesn't move on, moves by two or isn't counted in the padding, a tap that starts one weight late, a filter that starts at the wrong weight, swapped strides or paddings, a weight's row and column swapped, and a zero point that is added. For the palettized ones, 17: among them the first filter's table for all, the wrong first weight, one weight for all channels of a tap, the first channel's input for all, an index one too high, and a missing value that counts as 1 in place of 0. For nine of these the size conditions stop holding too, so they were tried again with those left open, and each was still refused at the changed place.
 
 ## Layers that copy and pick
 
