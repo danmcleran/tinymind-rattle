@@ -731,6 +731,34 @@ What the contract says is this formula. That TFLite computes the same isn't prov
 
 Twelve breaks were refused: a lower pixel past the last one, another offset for half pixels, an upper pixel rounded down, a scale that is rounded down or not aligned to the corners, a weight that is one too large, two weights or two pixels taken for each other, the width used for the height in two places, half the rounding, and a division by 2¹⁹.
 
+## Weights from a palette
+
+A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.
+
+| Function | What it is proved to do |
+|---|---|
+| `decode_run` | Write any run of weights to a slice, starting anywhere in the stream. It takes the weights up to a multiple of 8 one at a time, then groups of eight, whose indices fill whole bytes and fit one 64-bit word, and then the rest. Every weight is the right one |
+| `BitReader` | Give the indices one after the other, from any place on. It holds at most 7 bits of the last byte |
+| `Palette::table`, `Palette::reader`, `Palette::decode` | Start at the right table and the right bit |
+| `QDensePalettized::forward` | Give each output from the exact sum over that row's weights, wrapped to 32 bits and rescaled |
+
+The dense layer has two passes. For up to 1024 inputs it decodes a row and sums that. For more, it reads the indices as it sums. Both have the same contract:
+
+```rust
+(rq : _) → specs.At self.now.requantizers.now output rq
+    → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+        (specs.total self.now.input_zero_point input.now self.now.biases output
+            (specs.palette_row values table indices BITS (output * IN) IN))
+```
+
+`palette_row` is the row's weights, each looked up on its own. This is the contract of `QDensePerChannel` with such a row in place of a stored one. So the layer gives what the plain layer gives for the decoded weights, which its documentation says.
+
+The contract assumes that two numbers fit a machine word: the number of the last index's bits, with room for eight more indices, and the place where the last table ends. An index past the end of a table counts as 0. That the size check on `PACKED` guarantees enough bytes is not part of the contract: indices past the end of the data read as 0.
+
+The convolutions with a palette are not proved, though they use the same `decode_run`.
+
+Thirteen breaks were refused: tables at the wrong distance, a reader that starts a byte late or keeps a bit from before its place, bits that stay after they are read, a byte pushed up by 7 places and not 8, a table index cut to six bits, a first part that is one weight too long, groups that start at the wrong byte, are read in reverse or move on by one byte too few, a last part that starts one weight late, and a wrong first weight for a row in each of the two passes.
+
 ## Layers that copy and pick
 
 Some int8 layers do no arithmetic, or none but a comparison. What can go wrong there is the place that a value is taken from.
@@ -795,5 +823,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as the dense layer with a palette.
+- **More contracts.** The other int8 layers, such as the convolutions with a palette.
 - **More goldens.** 50 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

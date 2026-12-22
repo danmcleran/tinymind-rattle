@@ -38,3 +38,190 @@
      let bit = k.wrapping_mul(bits);
      let byte = bit / 8;
      let offset = bit % 8;
+@@ -143,7 +154,12 @@
+ impl<const BITS: usize, const PACKED: usize> Palette<'_, BITS, PACKED> {
+     /// The first entry of output channel `channel`'s table.
+     #[inline]
+-    fn table(&self, channel: usize) -> usize {
++    fn table(&self, channel: usize) -> usize
++        ensures {
++            channel * self.now.table_stride < 2 ^ usize_bits
++                → result ≡ specs.table_start self.now.per_channel self.now.table_stride channel
++        }
++    {
+         if self.per_channel {
+             channel.wrapping_mul(self.table_stride)
+         } else {
+@@ -161,7 +177,11 @@
+     }
+ 
+     /// The indices from element `first` on, one at a time.
+-    fn reader(&self, first: usize) -> BitReader<'_, BITS> {
++    fn reader(&self, first: usize) -> BitReader<'_, BITS>
++        ensures {
++            first * BITS < 2 ^ usize_bits → specs.Reads self.now.indices.now BITS first result.bytes result.acc result.have
++        }
++    {
+         let bit = first.wrapping_mul(BITS);
+         let mut bytes = self.indices.get(bit / 8..).unwrap_or(&[]).iter();
+         let skip = (bit % 8) as u32;
+@@ -179,7 +199,16 @@
+     /// Decode `out.len()` consecutive elements from `first` on, all in output
+     /// channel `channel` ([`decode_run`]).
+     #[inline]
+-    fn decode(&self, channel: usize, first: usize, out: &mut [i8]) {
++    fn decode(&self, channel: usize, first: usize, out: &mut [i8])
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (first + length out.old + 8) * BITS < 2 ^ usize_bits
++                → channel * self.now.table_stride < 2 ^ usize_bits
++                → specs.Every
++                    (λ k made. made ≡ specs.palette_weight self.now.values.now
++                        (specs.table_start self.now.per_channel self.now.table_stride channel) self.now.indices.now BITS (first + k))
++                    0 out.new
++        }
++    {
+         decode_run::<BITS>(self.indices, self.values, self.table(channel), first, out);
+     }
+ }
+@@ -202,37 +231,44 @@
+     table: usize,
+     first: usize,
+     out: &mut [i8],
+-) {
++)
++    ensures {
++        1 ≤ BITS → BITS ≤ 7 → (first + length out.old + 8) * BITS < 2 ^ usize_bits
++            → specs.Every (λ k made. made ≡ specs.palette_weight values.now table indices.now BITS (first + k)) 0 out.new
++    }
++{
+     let mut lut = [0i8; 128];
+     let source = values.get(table..).unwrap_or(&[]);
+-    for (v, &value) in lut.iter_mut().take(1 << BITS).zip(source) {
+-        *v = value;
++    for (i, &value) in source.iter().take(1 << BITS).enumerate() {
++        if let Some(v) = lut.get_mut(i) {
++            *v = value;
++        }
+     }
+     let mask = (1usize << BITS) - 1;
+     // Element k's index starts a byte when k * BITS is a multiple of 8,
+     // which every multiple of 8 is.
+     let head = (8 - first % 8) % 8;
+     let (head_out, rest) = out.split_at_mut(head.min(out.len()));
+-    for (j, w) in head_out.iter_mut().enumerate() {
++    for (j, w) in head_out.into_iter().enumerate() {
+         *w = lut[index_at(indices, BITS, first.wrapping_add(j)) & 127];
+     }
+     let start = first.wrapping_add(head);
+     let tail = start.wrapping_add(rest.len() / 8 * 8);
+     let mut byte = (start / 8).wrapping_mul(BITS);
+     let mut groups = rest.chunks_exact_mut(8);
+-    for group in &mut groups {
++    while let Some(group) = groups.next() {
+         let mut word = 0u64;
+         for b in 0..BITS {
+             let next = indices.get(byte.wrapping_add(b)).copied().unwrap_or(0);
+             word = (word << 8) | u64::from(next);
+         }
+-        for (i, w) in group.iter_mut().enumerate() {
++        for (i, w) in group.into_iter().enumerate() {
+             let index = (word >> ((7 - i) * BITS)) as usize & mask;
+             *w = lut[index & 127];
+         }
+         byte = byte.wrapping_add(BITS);
+     }
+-    for (j, w) in groups.into_remainder().iter_mut().enumerate() {
++    for (j, w) in groups.into_remainder().into_iter().enumerate() {
+         *w = lut[index_at(indices, BITS, tail.wrapping_add(j)) & 127];
+     }
+ }
+@@ -248,7 +284,14 @@
+ 
+ impl<const BITS: usize> BitReader<'_, BITS> {
+     #[inline]
+-    fn next(&mut self) -> usize {
++    fn next(&mut self) -> usize
++        ensures {
++            (packed : List ℕ) (k : ℕ) → 1 ≤ BITS → BITS ≤ 7 → specs.AreBytes packed
++                → specs.Reads packed BITS k self.old.bytes self.old.acc self.old.have
++                → (result ≡ specs.index_in packed BITS k)
++                    × specs.Reads packed BITS (k + 1) self.new.bytes self.new.acc self.new.have
++        }
++    {
+         let bits = BITS as u32;
+         if self.have < bits {
+             self.acc = (self.acc << 8) | u32::from(self.bytes.next().copied().unwrap_or(0));
+@@ -263,7 +306,9 @@
+ 
+ /// The compile-time checks every palettized layer makes on its tensor of `n`
+ /// weights.
+-const fn palette_fits(bits: usize, n: usize, packed: usize) -> bool {
++const fn palette_fits(bits: usize, n: usize, packed: usize) -> bool
++    ensures { result ≡ true → (1 ≤ bits) × (bits ≤ 7) }
++{
+     bits >= 1 && bits <= 7 && packed == palette_packed_bytes(n, bits)
+ }
+ 
+@@ -322,7 +367,19 @@
+     QDensePalettized<'_, IN, OUT, BITS, PACKED>
+ {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
++    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            (IN * OUT + 8) * BITS < 2 ^ usize_bits → OUT * self.now.weights.table_stride < 2 ^ usize_bits
++                → specs.Every
++                    (λ output made. (rq : _) → specs.At self.now.requantizers.now output rq
++                        → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                            (specs.total self.now.input_zero_point input.now self.now.biases output
++                                (specs.palette_row self.now.weights.values.now
++                                    (specs.table_start self.now.weights.per_channel self.now.weights.table_stride output)
++                                    self.now.weights.indices.now BITS (output * IN) IN)))
++                    0 result
++        }
++    {
+         {
+             assert!(IN > 0 && OUT > 0, "at least one input and one output");
+             assert!(
+@@ -341,7 +398,19 @@
+     /// does (the C++ decodes rows in chunks of up to
+     /// `TINYMIND_PALETTE_DECODE_MAX_BYTES`; the sums are the same).
+     #[inline(never)]
+-    fn forward_decoded(&self, input: &[i8; IN]) -> [i8; OUT] {
++    fn forward_decoded(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (IN * OUT + 8) * BITS < 2 ^ usize_bits → OUT * self.now.weights.table_stride < 2 ^ usize_bits
++                → specs.Every
++                    (λ output made. (rq : _) → specs.At self.now.requantizers.now output rq
++                        → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                            (specs.total self.now.input_zero_point input.now self.now.biases output
++                                (specs.palette_row self.now.weights.values.now
++                                    (specs.table_start self.now.weights.per_channel self.now.weights.table_stride output)
++                                    self.now.weights.indices.now BITS (output * IN) IN)))
++                    0 result
++        }
++    {
+         let mut out = [0i8; OUT];
+         let mut row = [0i8; IN];
+         for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
+@@ -357,7 +426,19 @@
+     }
+ 
+     /// Decodes each row as it is summed: no buffer.
+-    fn forward_indexed(&self, input: &[i8; IN]) -> [i8; OUT] {
++    fn forward_indexed(&self, input: &[i8; IN]) -> [i8; OUT]
++        ensures {
++            1 ≤ BITS → BITS ≤ 7 → (IN * OUT + 8) * BITS < 2 ^ usize_bits → OUT * self.now.weights.table_stride < 2 ^ usize_bits
++                → specs.Every
++                    (λ output made. (rq : _) → specs.At self.now.requantizers.now output rq
++                        → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                            (specs.total self.now.input_zero_point input.now self.now.biases output
++                                (specs.palette_row self.now.weights.values.now
++                                    (specs.table_start self.now.weights.per_channel self.now.weights.table_stride output)
++                                    self.now.weights.indices.now BITS (output * IN) IN)))
++                    0 result
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         let mut out = [0i8; OUT];
+         for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {

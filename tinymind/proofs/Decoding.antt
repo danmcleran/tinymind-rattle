@@ -1,0 +1,491 @@
+-- Indices read eight at a time or one by one, for int8/palette.rt.
+from Prim.Native.Nat use min, suc, zero, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use Lift, cond, inl, inr, ltb, min, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice use HasAt
+from RattleIntegers.Integer use ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_comm
+from Rattle.tinymind.specs use bias_at
+from Rattle.tinymind.specs use At, Every, Reads, index_in, palette_row, palette_weight, requantized, table_start, total
+from Rattle.tinymind.contracts use int8-Requantizer-Value
+from RattleGenerated.Prelude use Bool, true
+from native.List use drop_of_length-le, drop-drop, get_or-drop, drop, get_or-replicate, length-replicate, replicate, get_elem?, get_or, get_or-eq_default, length, length-drop
+from Prim.Native.Nat use bit_and, bit_or
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_or, two-pow-le-two-pow, two-pow-pos
+from native.Nat use mul_comm, div-lt_iff_lt-mul, mod-eq_of_lt, pow-le-pow_right, add-mul-div_right, add-mul-mod_self_right, pow-suc, div-add-mod, div-div-eq-div-mul, mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from RattleOwnership.References use MutValue
+from Rattle.tinymind.crate.proofs.Pooling use first_of, none_of
+from Rattle.tinymind.crate.proofs.Copies use one_dropped
+from std.Option use Option, none, some
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Traits.Iterator use Counting, Enumerating
+from Rattle.core.specs.Sequences.Slice use Gets
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Bytes from `first` on, as one number, the first of them highest.
+abbrev pub word_of : (packed : List ℕ) (first count : ℕ) → ℕ
+word_of packed first zero = 0
+word_of packed first (suc count) = word_of packed first count * 256 + get_or packed (first + count) 0
+
+abbrev pub Bytes_ : (packed : List ℕ) → Type 0
+Bytes_ packed = (n : ℕ) → get_or packed n 0 < 256
+
+shorter : (packed : List ℕ) (first n : ℕ) → Bytes_ packed → word_of packed first (suc n) / 256 ≡ word_of packed first n
+shorter packed first n bytes = omega (bytes (first + n))
+
+-- Without its last `m` bytes, a word's last two are bytes `p` and `p + 1`.
+two_bytes : (packed : List ℕ) (first p m : ℕ) → Bytes_ packed
+    → word_of packed first (p + 2 + m) / 256 ^ m % 65536 ≡ get_or packed (first + p) 0 * 256 + get_or packed (first + (p + 1)) 0
+two_bytes packed first p zero bytes =
+    ap (λ n. n / 256 ^ 0 % 65536) spelled ∙ plain (word_of packed first p) (get_or packed (first + p) 0) (get_or packed (first + (p + 1)) 0) (bytes (first + p)) (bytes (first + (p + 1)))
+  where
+    up : (p : ℕ) → p + 2 + 0 ≡ suc (suc p)
+    up p = omega
+    next : (p : ℕ) → suc p ≡ p + 1
+    next p = omega
+    spelled : word_of packed first (p + 2 + 0) ≡ (word_of packed first p * 256 + get_or packed (first + p) 0) * 256 + get_or packed (first + (p + 1)) 0
+    spelled = ap (word_of packed first) (up p) ∙ ap (λ n. (word_of packed first p * 256 + get_or packed (first + p) 0) * 256 + get_or packed (first + n) 0) (next p)
+    plain : (w a b : ℕ) → a < 256 → b < 256 → ((w * 256 + a) * 256 + b) / 1 % 65536 ≡ a * 256 + b
+    plain w a b small_a small_b = omega
+two_bytes packed first p (suc m) bytes =
+    ap (λ n. n % 65536) (ap (λ n. word_of packed first n / 256 ^ suc m) (one_on p m) ∙ ap (λ n. word_of packed first (suc (p + 2 + m)) / n) (power m) ∙ sym (div-div-eq-div-mul (word_of packed first (suc (p + 2 + m))) 256 (256 ^ m))
+            ∙ ap (λ n. n / 256 ^ m) (shorter packed first (p + 2 + m) bytes))
+        ∙ two_bytes packed first p m bytes
+  where
+    power : (m : ℕ) → 256 ^ suc m ≡ 256 * 256 ^ m
+    power m = grind
+    one_on : (p m : ℕ) → p + 2 + suc m ≡ suc (p + 2 + m)
+    one_on p m = omega
+
+-- Low bits are the same in a number and in its last two bytes.
+low_bits : (n t bits rest : ℕ) → t + bits + rest ≡ 16 → n % 65536 / 2 ^ t % 2 ^ bits ≡ n / 2 ^ t % 2 ^ bits
+low_bits n t bits rest sum =
+    let one = 2 ^ t in
+    let kept = 2 ^ bits in
+    let more = 2 ^ rest in
+    let q = n / 65536 in
+    let r = n % 65536 in
+    let whole : 65536 ≡ more * kept * one = ap (λ n. 2 ^ n) (sym sum) ∙ pow-add 2 (t + bits) rest ∙ ap (λ n. n * more) (pow-add 2 t bits) ∙ turned one kept more in
+    let split : n ≡ r + (q * more * kept) * one = sym (div-add-mod n 65536) ∙ ap (λ w. w * q + r) whole ∙ again more kept one q r in
+    sym (ap (λ n. n / one % kept) split ∙ ap (λ n. n % kept) (add-mul-div_right r (q * more * kept) (two-pow-pos t)) ∙ add-mul-mod_self_right (r / one) (q * more) kept)
+  where
+    turned : (a b c : ℕ) → a * b * c ≡ c * b * a
+    turned a b c = grind
+    again : (more kept one q r : ℕ) → more * kept * one * q + r ≡ r + (q * more * kept) * one
+    again more kept one q r = grind
+
+eights : (m : ℕ) → 2 ^ (8 * m) ≡ 256 ^ m
+eights zero = refl
+eights (suc m) = ap (λ n. 2 ^ n) (next m) ∙ pow-add 2 (8 * m) 8 ∙ ap (λ n. n * 256) (eights m) ∙ sym (pow-suc 256 m)
+  where
+    next : (m : ℕ) → 8 * suc m ≡ 8 * m + 8
+    next m = omega
+
+shifted : (packed : List ℕ) (first p m t bits rest : ℕ) → t + bits + rest ≡ 16 → Bytes_ packed
+    → word_of packed first (p + 2 + m) / 2 ^ (8 * m + t) % 2 ^ bits
+        ≡ (get_or packed (first + p) 0 * 256 + get_or packed (first + (p + 1)) 0) / 2 ^ t % 2 ^ bits
+shifted packed first p m t bits rest sum bytes =
+    let word = word_of packed first (p + 2 + m) in
+    let power : 2 ^ (8 * m + t) ≡ 256 ^ m * 2 ^ t = pow-add 2 (8 * m) t ∙ ap (λ n. n * 2 ^ t) (eights m) in
+    ap (λ n. word / n % 2 ^ bits) power ∙ ap (λ n. n % 2 ^ bits) (sym (div-div-eq-div-mul word (256 ^ m) (2 ^ t)))
+        ∙ sym (low_bits (word / 256 ^ m) t bits rest sum) ∙ ap (λ n. n / 2 ^ t % 2 ^ bits) (two_bytes packed first p m bytes)
+
+-- Eight indices fill `bits` bytes, and index `i` of them is `7 - i` indices from the end.
+pub index_is : (packed : List ℕ) (bits group i : ℕ) → 1 ≤ bits → bits ≤ 7 → i < 8 → Bytes_ packed
+    → word_of packed (group * bits) bits / 2 ^ ((7 - i) * bits) % 2 ^ bits ≡ index_in packed bits (8 * group + i)
+index_is packed bits group i some_ few inner bytes =
+    let p : ℕ = i * bits / 8 in
+    let off : ℕ = i * bits % 8 in
+    let m : ℕ = bits - 1 - p in
+    let t : ℕ = 16 - off - bits in
+    let far : i * bits ≤ 7 * bits = mul-le-mul_right bits (up_to i inner) in
+    let count : p + 2 + m ≡ suc bits = omega (far, some_) in
+    let word = word_of packed (group * bits) in
+    let shift : 8 + (7 - i) * bits ≡ 8 * m + t = omega (far, some_, few, both i bits inner) in
+    let whole : word bits / 2 ^ ((7 - i) * bits) ≡ word (p + 2 + m) / 2 ^ (8 * m + t) =
+            ap (λ n. n / 2 ^ ((7 - i) * bits)) (sym (shorter packed (group * bits) bits bytes)) ∙ div-div-eq-div-mul (word (suc bits)) 256 (2 ^ ((7 - i) * bits))
+                ∙ ap (λ n. word (suc bits) / n) (sym (pow-add 2 8 ((7 - i) * bits)) ∙ ap (λ n. 2 ^ n) shift) ∙ ap (λ n. word n / 2 ^ (8 * m + t)) (sym count) in
+    let at : (8 * group + i) * bits ≡ 8 * (group * bits) + i * bits = grind in
+    let at_byte : (8 * group + i) * bits / 8 ≡ group * bits + p = omega (at) in
+    let at_bit : (8 * group + i) * bits % 8 ≡ off = omega (at) in
+    ap (λ n. n % 2 ^ bits) whole ∙ shifted packed (group * bits) p m t bits off (omega (few)) bytes
+        ∙ ap (λ n. (get_or packed (group * bits + p) 0 * 256 + get_or packed n 0) / 2 ^ t % 2 ^ bits) (omega)
+        ∙ ap (λ n. (get_or packed n 0 * 256 + get_or packed (n + 1) 0) / 2 ^ t % 2 ^ bits) (sym at_byte)
+        ∙ ap (λ n. (get_or packed ((8 * group + i) * bits / 8) 0 * 256 + get_or packed ((8 * group + i) * bits / 8 + 1) 0) / 2 ^ (16 - n - bits) % 2 ^ bits) (sym at_bit)
+  where
+    up_to : (i : ℕ) → i < 8 → i ≤ 7
+    up_to i inner = omega (inner)
+    both : (i bits : ℕ) → i < 8 → (7 - i) * bits + i * bits ≡ 7 * bits
+    both i bits inner = subst (λ n. (7 - i) * bits + i * bits ≡ n * bits) (total i inner) (grind)
+      where
+        total : (i : ℕ) → i < 8 → (7 - i) + i ≡ 7
+        total i inner = omega (inner)
+
+-- ---- What `decode_run` keeps true
+
+-- WeightIs `k` is right.
+abbrev pub WeightIs : (values : List ℤ) (table : ℕ) (packed : List ℕ) (bits : ℕ) → ℕ → ℤ → Type 0
+WeightIs values table packed bits k made = made ≡ palette_weight values table packed bits k
+
+-- No position overflows.
+abbrev pub InReach : (bits last space : ℕ) → Type 0
+InReach bits last space = (1 ≤ bits) × (bits ≤ 7) × ((last + 8) * bits < space)
+
+-- Of `total` slots from place `at` on, `count` are written. If the others come out right, all do.
+abbrev pub SlotsLeft {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at total : ℕ) (left : MutValue (List B)) (count : ℕ) (whole : List B) → Type ℓ
+SlotsLeft Is at total left count whole = (count + length left.old ≡ total) × (Every Is (at + count) left.new → Every Is at whole)
+
+pub part_one {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at total : ℕ) (left after : MutValue (List B)) (count : ℕ) (whole : List B) (old new : B)
+    → SlotsLeft Is at total left count whole → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → (count < total → Is (at + count) new)
+    → SlotsLeft Is at total after (count + 1) whole
+part_one Is at total left after count whole old new (sum , so_far) one_old one_new is =
+    let long : length left.old ≡ suc (length after.old) = ap length one_old in
+    (omega (sum, long) , λ made. so_far (first_of Is (at + count) (at + (count + 1)) new left.new after.new one_new (omega) (is (omega (sum, long))) made))
+
+pub part_all {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at total : ℕ) (left : MutValue (List B)) (count : ℕ) (whole : List B)
+    → SlotsLeft Is at total left count whole → length left.new ≡ 0 → Every Is at whole
+part_all Is at total left count whole (_ , so_far) none_left = so_far (none_of Is (at + count) left.new none_left)
+
+-- The table's first `count` values are copied, and the rest of the array is 0.
+abbrev pub LutPart : (lut source left : List ℤ) (count more total : ℕ) → Type 0
+LutPart lut source left count more total =
+    (left ≡ drop count source) × (count + more ≡ total)
+    × ((n : ℕ) → n < count → get_or lut n (pos 0) ≡ get_or source n (pos 0)) × ((n : ℕ) → count ≤ n → get_or lut n (pos 0) ≡ pos 0)
+
+-- The array holds the table that starts at `table`.
+abbrev pub Loaded : (lut values : List ℤ) (table total : ℕ) → Type 0
+Loaded lut values table total = (n : ℕ) → n < total → get_or lut n (pos 0) ≡ get_or values (table + n) (pos 0)
+
+-- `count` bytes are in the word, if no position overflowed.
+abbrev pub WordSoFar : (packed : List ℕ) (byte word count : ℕ) → Type 0
+WordSoFar packed byte word count = word ≡ word_of packed byte count
+
+-- Group `g` is next.
+abbrev pub GroupsLeft : (Is : ℕ → ℤ → Type 0) (bits start whole_ byte : ℕ) (left remainder : MutValue (List ℤ)) (size : ℕ) (whole : List ℤ) (g : ℕ) → Type 0
+GroupsLeft Is bits start whole_ byte left remainder size whole g =
+    (byte ≡ (start / 8 + g) * bits) × (8 * g + length left.old ≡ whole_ / 8 * 8) × (size ≡ 8) × (length remainder.old ≡ whole_ % 8)
+    × (Every Is (start + 8 * g) (left.new ++ remainder.new) → Every Is start whole)
+
+either : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+either a b = grind
+
+pub loaded : (lut source left values : List ℤ) (count more total table : ℕ) → LutPart lut source left count more total
+    → (more ≡ 0) ⊎ (left ≡ []) → ((n : ℕ) → get_or source n (pos 0) ≡ get_or values (table + n) (pos 0)) → Loaded lut values table total
+loaded lut source left values count more total table (left_is , sum , front , back) done from_values n inside =
+    elim (either n count) [
+    | inl before ↦ front n before ∙ from_values n
+    | inr after ↦ elim done [
+        | inl no_more ↦ absurd (omega (no_more, sum, after, inside))
+        | inr gone ↦
+            let short : length source ≤ n = omega (sym (length-drop count source) ∙ ap length (sym left_is ∙ gone), after) in
+            back n after ∙ sym (get_or-eq_default source (pos 0) short) ∙ from_values n
+        ]
+    ]
+
+pub lut_one : (lut lut_after source left after : List ℤ) (count more more_after total : ℕ) (value : ℤ) → LutPart lut source left count more total
+    → left ≡ value ∷ after → more ≡ suc more_after
+    → ((n : ℕ) → n ≢ count → get_or lut_after n (pos 0) ≡ get_or lut n (pos 0)) → get_or lut_after count (pos 0) ≡ value
+    → LutPart lut_after source after (count + 1) more_after total
+lut_one lut lut_after source left after count more more_after total value (left_is , sum , front , back) one_left one_more others here =
+    let (rest , _ , item) = one_dropped source left after count value left_is one_left in
+    (rest , omega (sum, one_more)
+        , (λ n inside. elim (either n count) [
+            | inl before ↦ others n (omega before) ∙ front n before
+            | inr at_least ↦ let same : n ≡ count = omega (at_least, inside) in subst (λ k. get_or lut_after k (pos 0) ≡ get_or source k (pos 0)) (sym same) (here ∙ sym (item (pos 0)))
+            ])
+        , λ n outside. others n (omega outside) ∙ back n (omega outside))
+
+-- A lookup at a weight's index gives the weight.
+pub weight_found : (lut values : List ℤ) (table : ℕ) (packed : List ℕ) (bits k index : ℕ) (value : ℤ) → bits ≤ 7
+    → Loaded lut values table (2 ^ bits) → get_elem? lut (bit_and index 127) ≡ some value → index ≡ index_in packed bits k
+    → WeightIs values table packed bits k value
+weight_found lut values table packed bits k index value few lut_is found index_is_ =
+    let small : index < 2 ^ bits = subst (λ n. n < 2 ^ bits) (sym index_is_) (mod-lt _ (two-pow-pos bits)) in
+    let most : 2 ^ bits ≤ 2 ^ 7 = two-pow-le-two-pow bits 7 few in
+    let whole : bit_and index 127 ≡ index = bit_and-two-pow-sub-one 7 index ∙ mod-eq_of_lt (omega (small, most)) in
+    sym (get_or-of_get lut (bit_and index 127) value found) ∙ ap (λ n. get_or lut n (pos 0)) whole ∙ lut_is index small ∙ ap (λ n. get_or values (table + n) (pos 0)) index_is_
+  where
+    get_or-of_get : (list : List ℤ) (n : ℕ) (v : ℤ) → get_elem? list n ≡ some v → get_or list n (pos 0) ≡ v
+    get_or-of_get [] n v is = absurd (grind only (is))
+    get_or-of_get (x ∷ list) zero v is = grind only (is)
+    get_or-of_get (x ∷ list) (suc n) v is = get_or-of_get list n v is
+
+-- One more byte.
+pub joined_one : (packed : List ℕ) (byte word count place next made : ℕ) → WordSoFar packed byte word count → Bytes_ packed → count < 7
+    → place ≡ byte + count → next ≡ get_or packed place 0 → made ≡ bit_or (word * 2 ^ 8 % 2 ^ 64) next → WordSoFar packed byte made (suc count)
+joined_one packed byte word count place next made so_far bytes few place_is next_is made_is =
+    let small : word < 256 ^ count = subst (λ n. n < 256 ^ count) (sym so_far) (bounded count) in
+    let most : 256 ^ count ≤ 256 ^ 6 = pow-le-pow_right {n = 256} (omega) {i = count} {j = 6} (omega few) in
+    let room : word * 2 ^ 8 % 2 ^ 64 ≡ word * 2 ^ 8 = mod-eq_of_lt (omega (small, most)) in
+    let byte_small : next < 2 ^ 8 = subst (λ n. n < 256) (sym next_is) (bytes place) in
+    made_is ∙ ap (λ n. bit_or n next) room ∙ mul-two-pow-bit_or 8 word next byte_small
+        ∙ ap (λ n. n * 2 ^ 8 + next) so_far ∙ ap (λ n. word_of packed byte count * 256 + n) (next_is ∙ ap (λ n. get_or packed n 0) place_is)
+  where
+    bounded : (n : ℕ) → word_of packed byte n < 256 ^ n
+    bounded zero = omega
+    bounded (suc n) = grind (bounded n, bytes (byte + n), pow-suc 256 n)
+
+pub low_of_low : (x bits space_bits : ℕ) → bits ≤ space_bits → x % 2 ^ space_bits % 2 ^ bits ≡ x % 2 ^ bits
+low_of_low x bits space_bits within =
+    let one = 2 ^ bits in
+    let more = 2 ^ (space_bits - bits) in
+    let whole : 2 ^ space_bits ≡ more * one = ap (λ n. 2 ^ n) (parts bits space_bits within) ∙ pow-add 2 (space_bits - bits) bits in
+    let split : x ≡ x % 2 ^ space_bits + (more * (x / 2 ^ space_bits)) * one =
+            sym (div-add-mod x (2 ^ space_bits)) ∙ ap (λ w. w * (x / 2 ^ space_bits) + x % 2 ^ space_bits) whole ∙ turned more one (x / 2 ^ space_bits) (x % 2 ^ space_bits) in
+    sym (ap (λ n. n % one) split ∙ add-mul-mod_self_right (x % 2 ^ space_bits) (more * (x / 2 ^ space_bits)) one)
+  where
+    parts : (a b : ℕ) → a ≤ b → b ≡ b - a + a
+    parts a b within = omega within
+    turned : (m o q r : ℕ) → m * o * q + r ≡ r + (m * q) * o
+    turned m o q r = grind
+
+-- Every position in reach is a number that the machine can hold, and so is its first bit's.
+pub in_reach : (bits last space k : ℕ) → InReach bits last space → k < last + 8 → (k * bits < space) × (k < space)
+in_reach bits last space k (some_ , few , fits) inside =
+    let most : k * bits ≤ (last + 8) * bits = mul-le-mul_right bits (omega inside) in
+    let least : k * 1 ≤ k * bits = mul-le-mul_left k some_ in
+    (omega (most, fits) , omega (most, fits, least))
+
+pub no_wrap : (count more total space : ℕ) → count + suc more ≡ total → total < space → (count + 1) % space ≡ count + 1
+no_wrap count more total space sum room = mod-eq_of_lt (omega (sum, room))
+
+pub zeros : (long n : ℕ) → get_or (replicate long (pos 0)) n (pos 0) ≡ pos 0
+zeros long n = elim (either n long) [
+    | inl inside ↦ get_or-replicate _ _ long inside
+    | inr outside ↦ get_or-eq_default _ (pos 0) (subst (λ m. m ≤ n) (sym (length-replicate long (pos 0))) outside)
+    ]
+
+-- Two parts, one behind the other.
+pub joined {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (at next : ℕ) (xs ys : List B) → at + length xs ≡ next → Every Is at xs → Every Is next ys → Every Is at (xs ++ ys)
+joined Is at next [] ys sum _ are = subst (λ n. Every Is n ys) (omega (sum)) are
+joined Is at next (x ∷ xs) ys sum (is , rest) are = (is , joined Is (suc at) next xs ys (omega (sum)) rest are)
+
+-- Counted from 0 with an offset, or from the offset.
+pub counted_from {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first at : ℕ) (xs : List B) → Every Is (first + at) xs → Every (λ k. Is (first + k)) at xs
+counted_from Is first at [] are = record { lower = tt }
+counted_from Is first at (x ∷ xs) (is , are) = (is , counted_from Is first (suc at) xs (subst (λ n. Every Is n xs) (omega) are))
+
+-- The array holds the table, after the loop that copies it.
+pub table_is : (bits : ℕ) (lut source values : List ℤ) (table : ℕ) (it : Enumerating (Counting (List ℤ))) (space : ℕ) → bits ≤ 7 → 65536 ≤ space
+    → LutPart lut source it.source.source it.count it.source.count (2 ^ bits % space) → (it.source.count ≡ 0) ⊎ (it.source.source ≡ [])
+    → ((n : ℕ) → get_or source n (pos 0) ≡ get_or values (table + n) (pos 0)) → Loaded lut values table (2 ^ bits)
+table_is bits lut source values table it space few wide part over from_values =
+    let small : 2 ^ bits % space ≡ 2 ^ bits = mod-eq_of_lt (omega (two-pow-le-two-pow bits 7 few, wide)) in
+    subst (λ n. Loaded lut values table n) small (loaded lut source it.source.source values it.count it.source.count _ table part over from_values)
+
+-- What `values.get(table..).unwrap_or(&[])` holds.
+pub source_is : (values : List ℤ) (table : ℕ) (found : Option (RefValue (List ℤ))) (source : RefValue (List ℤ))
+    → Gets (table ≤ length values) (λ part. part.now ≡ drop table values) found → source ≡ elim found [ some part ↦ part | none ↦ record { now = [] } ]
+    → (n : ℕ) → get_or source.now n (pos 0) ≡ get_or values (table + n) (pos 0)
+source_is values table (some part) source (_ , is) chosen n = ap (λ it. get_or it.now n (pos 0)) chosen ∙ ap (λ it. get_or it n (pos 0)) is ∙ get_or-drop table values n (pos 0)
+source_is values table none source outside chosen n =
+    ap (λ it. get_or it.now n (pos 0)) chosen ∙ sym (get_or-eq_default values (pos 0) (grind (outside)))
+
+-- ---- Where the groups start
+
+pub start_is : (bits first long middle rest head start space : ℕ) → InReach bits (first + long) space → head ≡ (8 - first % 8) % 8
+    → middle ≡ min head long → rest ≡ long - middle → start ≡ (first + head) % space
+    → (start ≡ first + head) × (start + rest ≤ first + long + 7) × (start / 8 * 8 ≡ start) × ((first + middle ≡ start) ⊎ (rest ≡ 0))
+start_is bits first long middle rest head start space reach head_is middle_is rest_is start_is_ =
+    let low : head < 8 = omega head_is in
+    let exact : start ≡ first + head = start_is_ ∙ mod-eq_of_lt (in_reach bits (first + long) space (first + head) reach (omega low)).1 in
+    let bound : start + rest ≤ first + long + 7 = grind only (exact, low, middle_is, rest_is) in
+    (exact , bound , omega (exact, head_is) , grind only (exact, middle_is, rest_is))
+
+-- The next group's bytes are all in reach.
+pub byte_in_reach : (bits last space start n rest left byte : ℕ) → InReach bits last space → start + rest ≤ last + 7 → start / 8 * 8 ≡ start
+    → byte ≡ (start / 8 + n) * bits → 8 * n + left ≡ rest / 8 * 8 → 8 ≤ left → byte + bits < space
+byte_in_reach bits last space start n rest left byte reach bound eights_ byte_is sum some_left =
+    let next : ℕ = start / 8 + n + 1 in
+    let inside : next < last + 8 = omega (bound, eights_, sum, some_left) in
+    subst (λ m. m < space) (one_more (start / 8 + n) bits ∙ ap (λ m. m + bits) (sym byte_is)) (in_reach bits last space next reach inside).0
+  where
+    one_more : (n bits : ℕ) → (n + 1) * bits ≡ n * bits + bits
+    one_more n bits = grind
+
+-- ---- Reading the stream index by index
+
+-- Bits `e` to `e + n` of a number, its higher bits cut off first or last.
+mod_div : (x e n : ℕ) → x % 2 ^ (e + n) / 2 ^ e ≡ x / 2 ^ e % 2 ^ n
+mod_div x e n =
+    let one = 2 ^ e in
+    let kept = 2 ^ n in
+    let q = x / 2 ^ (e + n) in
+    let r = x % 2 ^ (e + n) in
+    let split : x ≡ r + (q * kept) * one = sym (div-add-mod x (2 ^ (e + n))) ∙ ap (λ w. w * q + r) (pow-add 2 e n) ∙ turned one kept q r in
+    let small : r / one < kept = (div-lt_iff_lt-mul (two-pow-pos e)).1 (subst (λ w. r < w) (pow-add 2 e n ∙ mul_comm one kept) (mod-lt x (two-pow-pos (e + n)))) in
+    sym (ap (λ y. y / one % kept) split ∙ ap (λ y. y % kept) (add-mul-div_right r (q * kept) (two-pow-pos e)) ∙ add-mul-mod_self_right (r / one) q kept ∙ mod-eq_of_lt small)
+  where
+    turned : (o k q r : ℕ) → o * k * q + r ≡ r + (q * k) * o
+    turned o k q r = grind
+
+-- The byte that comes in goes below the bits that are left.
+pushed : (b c h : ℕ) → c < 256 → b % 2 ^ h * 256 + c ≡ (b * 256 + c) % 2 ^ (h + 8)
+pushed b c h small =
+    let low = b % 2 ^ h in
+    let q = b / 2 ^ h in
+    let least : low < 2 ^ h = mod-lt b (two-pow-pos h) in
+    let split : b * 256 + c ≡ (low * 256 + c) + q * (2 ^ h * 256) = ap (λ y. y * 256 + c) (sym (div-add-mod b (2 ^ h))) ∙ turned (2 ^ h) q low c in
+    sym (ap (λ y. (b * 256 + c) % y) (pow-add 2 h 8) ∙ ap (λ y. y % (2 ^ h * 256)) split ∙ add-mul-mod_self_right (low * 256 + c) q (2 ^ h * 256) ∙ mod-eq_of_lt (omega (least, small)))
+  where
+    turned : (o q l c : ℕ) → (o * q + l) * 256 + c ≡ (l * 256 + c) + q * (o * 256)
+    turned o q l c = grind
+
+past_byte : (b c e : ℕ) → c < 256 → (b * 256 + c) / 2 ^ (8 + e) ≡ b / 2 ^ e
+past_byte b c e small =
+    ap (λ y. (b * 256 + c) / y) (pow-add 2 8 e) ∙ sym (div-div-eq-div-mul (b * 256 + c) 256 (2 ^ e)) ∙ ap (λ y. y / 2 ^ e) (omega small)
+
+-- Where index `k` stands, if `h` bits are left of the first `t` bytes.
+index_split : (packed : List ℕ) (bits k byte off : ℕ) → k * bits / 8 ≡ byte → k * bits % 8 ≡ off
+    → index_in packed bits k ≡ (get_or packed byte 0 * 256 + get_or packed (byte + 1) 0) / 2 ^ (16 - off - bits) % 2 ^ bits
+index_split packed bits k byte off byte_is off_is =
+    ap (λ n. (get_or packed n 0 * 256 + get_or packed (n + 1) 0) / 2 ^ (16 - k * bits % 8 - bits) % 2 ^ bits) byte_is
+        ∙ ap (λ n. (get_or packed byte 0 * 256 + get_or packed (byte + 1) 0) / 2 ^ (16 - n - bits) % 2 ^ bits) off_is
+
+next_place : (k bits : ℕ) → (k + 1) * bits ≡ k * bits + bits
+next_place k bits = grind
+
+-- Enough bits are left.
+pub read_low : (packed : List ℕ) (bits k : ℕ) (bytes : List ℕ) (acc have : ℕ) → 1 ≤ bits → bits ≤ 7 → Bytes_ packed → Reads packed bits k bytes acc have → bits ≤ have
+    → (acc / 2 ^ (have - bits) ≡ index_in packed bits k) × Reads packed bits (k + 1) bytes (acc % 2 ^ (have - bits)) (have - bits)
+read_low packed bits k bytes acc have some_ few small (t , bytes_is , sum , low , acc_is) enough =
+    let b = get_or packed (t - 1) 0 in
+    let c = get_or packed (t - 1 + 1) 0 in
+    let e : ℕ = have - bits in
+    let whole : have ≡ e + bits = omega enough in
+    let made : acc / 2 ^ e ≡ b / 2 ^ e % 2 ^ bits = ap (λ a. a / 2 ^ e) (acc_is ∙ ap (λ h. b % 2 ^ h) whole) ∙ mod_div b e bits in
+    let right : index_in packed bits k ≡ b / 2 ^ e % 2 ^ bits =
+            index_split packed bits k (t - 1) (8 - have) (omega (sum, low, enough, some_)) (omega (sum, low, enough, some_))
+                ∙ ap (λ n. (b * 256 + c) / 2 ^ n % 2 ^ bits) (omega (low, enough, few)) ∙ ap (λ n. n % 2 ^ bits) (past_byte b c e (small (t - 1 + 1))) in
+    (made ∙ sym right
+        , (t , bytes_is , omega (next_place k bits, sum, enough) , omega low , ap (λ a. a % 2 ^ e) acc_is ∙ low_of_low b e have (omega)))
+
+-- One more byte is needed.
+pub read_more : (packed : List ℕ) (bits k : ℕ) (bytes after : List ℕ) (acc have next : ℕ) → 1 ≤ bits → bits ≤ 7 → Bytes_ packed → Reads packed bits k bytes acc have → have < bits
+    → next ≡ get_or bytes 0 0 → after ≡ drop 1 bytes
+    → ((acc * 256 + next) / 2 ^ (have + 8 - bits) ≡ index_in packed bits k)
+        × Reads packed bits (k + 1) after ((acc * 256 + next) % 2 ^ (have + 8 - bits)) (have + 8 - bits)
+read_more packed bits k bytes after acc have next some_ few small (t , bytes_is , sum , low , acc_is) short next_is after_is =
+    let b = get_or packed (t - 1) 0 in
+    let c = get_or packed t 0 in
+    let e : ℕ = have + 8 - bits in
+    let c_is : next ≡ c = next_is ∙ ap (λ l. get_or l 0 0) bytes_is ∙ get_or-drop t packed 0 0 ∙ ap (λ n. get_or packed n 0) (omega) in
+    let word : acc * 256 + next ≡ b % 2 ^ have * 256 + c = ap (λ a. a * 256 + next) acc_is ∙ ap (λ n. b % 2 ^ have * 256 + n) c_is in
+    let least : acc * 256 + next ≡ (b * 256 + c) % 2 ^ (e + bits) = word ∙ pushed b c have (small t) ∙ ap (λ n. (b * 256 + c) % 2 ^ n) (omega few) in
+    let made : (acc * 256 + next) / 2 ^ e ≡ (b * 256 + c) / 2 ^ e % 2 ^ bits = ap (λ w. w / 2 ^ e) least ∙ mod_div (b * 256 + c) e bits in
+    let right : index_in packed bits k ≡ (b * 256 + c) / 2 ^ e % 2 ^ bits = elim (either 0 have) [
+            | inl some_have ↦ index_split packed bits k (t - 1) (8 - have) (omega (sum, low, some_have)) (omega (sum, low, some_have))
+                ∙ ap (λ n. (b * 256 + get_or packed n 0) / 2 ^ (16 - (8 - have) - bits) % 2 ^ bits) (omega (sum, some_have))
+                ∙ ap (λ n. (b * 256 + c) / 2 ^ n % 2 ^ bits) (omega (low, few, some_have))
+            | inr no_have ↦
+                let d = get_or packed (t + 1) 0 in
+                let start = index_split packed bits k t 0 (omega (sum, no_have)) (omega (sum, no_have)) in
+                let there : (c * 256 + d) / 2 ^ (16 - 0 - bits) ≡ c / 2 ^ (8 - bits) = ap (λ n. (c * 256 + d) / 2 ^ n) (omega few) ∙ past_byte c d (8 - bits) (small (t + 1)) in
+                let e_is : 8 - bits ≡ e = omega no_have in
+                let same_low : c / 2 ^ (8 - bits) % 2 ^ bits ≡ (b * 256 + c) / 2 ^ (8 - bits) % 2 ^ bits =
+                        sym (mod_div c (8 - bits) bits) ∙ ap (λ w. w / 2 ^ (8 - bits)) (ap (λ n. c % 2 ^ n) (sum_8 bits few) ∙ byte_below b c ∙ ap (λ n. (b * 256 + c) % 2 ^ n) (sym (sum_8 bits few)))
+                            ∙ mod_div (b * 256 + c) (8 - bits) bits in
+                start ∙ ap (λ n. n % 2 ^ bits) there ∙ same_low ∙ ap (λ n. (b * 256 + c) / 2 ^ n % 2 ^ bits) e_is
+            ] in
+    let kept : (acc * 256 + next) % 2 ^ e ≡ get_or packed (t + 1 - 1) 0 % 2 ^ e =
+            ap (λ w. w % 2 ^ e) word ∙ sym (low_of_low (b % 2 ^ have * 256 + c) e 8 (omega short)) ∙ ap (λ w. w % 2 ^ e) (sym (byte_below (b % 2 ^ have) c))
+                ∙ low_of_low c e 8 (omega short) ∙ ap (λ n. get_or packed n 0 % 2 ^ e) (omega) in
+    (made ∙ sym right
+        , (t + 1 , after_is ∙ ap (drop 1) bytes_is ∙ drop-drop 1 t packed ∙ ap (λ n. drop n packed) (omega) , omega (next_place k bits, sum, few) , omega short , kept))
+  where
+    sum_8 : (bits : ℕ) → bits ≤ 7 → 8 - bits + bits ≡ 8
+    sum_8 bits few = omega few
+    byte_below : (b c : ℕ) → c % 256 ≡ (b * 256 + c) % 256
+    byte_below b c = omega
+
+-- What `indices.get(at..).unwrap_or(&[])` holds.
+pub dropped_is : (packed : List ℕ) (at : ℕ) (found : Option (RefValue (List ℕ))) (source : RefValue (List ℕ))
+    → Gets (at ≤ length packed) (λ part. part.now ≡ drop at packed) found → source ≡ elim found [ some part ↦ part | none ↦ record { now = [] } ]
+    → source.now ≡ drop at packed
+dropped_is packed at (some part) source (_ , is) chosen = ap (λ it. it.now) chosen ∙ is
+dropped_is packed at none source outside chosen = ap (λ it. it.now) chosen ∙ sym (drop_of_length-le packed (grind (outside)))
+
+-- The bits that are left of a byte after its first `s`.
+pub rest_of_byte : (b s : ℕ) → s < 8 → bit_and b (255 / 2 ^ s) ≡ b % 2 ^ (8 - s)
+rest_of_byte b s few = ap (bit_and b) (mask s few) ∙ bit_and-two-pow-sub-one (8 - s) b
+  where
+    mask : (s : ℕ) → s < 8 → 255 / 2 ^ s ≡ 2 ^ (8 - s) - 1
+    mask zero few = refl
+    mask (suc zero) few = refl
+    mask (suc (suc zero)) few = refl
+    mask (suc (suc (suc zero))) few = refl
+    mask (suc (suc (suc (suc zero)))) few = refl
+    mask (suc (suc (suc (suc (suc zero))))) few = refl
+    mask (suc (suc (suc (suc (suc (suc zero)))))) few = refl
+    mask (suc (suc (suc (suc (suc (suc (suc zero))))))) few = refl
+    mask (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) few = absurd (omega few)
+
+-- ---- The dense layer
+
+pub row_is : (values : List ℤ) (table : ℕ) (packed : List ℕ) (bits first at : ℕ) (xs : List ℤ)
+    → Every {0} (λ k made. made ≡ palette_weight values table packed bits (first + k)) at xs → xs ≡ palette_row values table packed bits (first + at) (length xs)
+row_is values table packed bits first at [] are = refl
+row_is values table packed bits first at (x ∷ xs) (is , are) =
+    ap (λ w. w ∷ xs) is ∙ ap (λ l. palette_weight values table packed bits (first + at) ∷ l)
+        (row_is values table packed bits first (suc at) xs are ∙ ap (λ n. palette_row values table packed bits n (length xs)) (omega))
+
+-- What a dense layer reads for its output `output`.
+abbrev pub DenseIs : (values : List ℤ) (per_channel : Bool) (stride : ℕ) (packed : List ℕ) (bits width : ℕ) (zero_point : ℤ) (input : List ℤ)
+    (biases : Option (RefValue (List ℤ))) (requantizers : List int8-Requantizer-Value) → ℕ → ℤ → Type 0
+DenseIs values per_channel stride packed bits width zero_point input biases requantizers output made =
+    (rq : int8-Requantizer-Value) → At requantizers output rq
+        → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+            (total zero_point input biases output (palette_row values (table_start per_channel stride output) packed bits (output * width) width))
+
+abbrev pub DenseReach : (bits width outputs stride space : ℕ) → Type 0
+DenseReach bits width outputs stride space =
+    (1 ≤ bits) × (bits ≤ 7) × ((width * outputs + 8) * bits < space) × (outputs * stride < space)
+
+pub output_reach : (bits width outputs stride space output : ℕ) → DenseReach bits width outputs stride space → output < outputs
+    → ((output * width + width + 8) * bits < space) × (output * stride < space) × (output * width < space) × (output * width * bits < space)
+output_reach bits width outputs stride space output (some_ , few , fits , tables) inside =
+    let row : output * width + width ≤ width * outputs = subst (λ n. n ≤ width * outputs) (one_more output width) (subst (λ n. (output + 1) * width ≤ n) (mul_comm outputs width) (mul-le-mul_right width (omega inside))) in
+    let most : (output * width + width + 8) * bits ≤ (width * outputs + 8) * bits = mul-le-mul_right bits (omega row) in
+    let starts : output * stride ≤ outputs * stride = mul-le-mul_right stride (omega inside) in
+    let at : output * width * bits ≤ (output * width + width + 8) * bits = mul-le-mul_right bits (omega) in
+    let least : output * width * 1 ≤ output * width * bits = mul-le-mul_left (output * width) some_ in
+    (omega (most, fits) , omega (starts, tables) , omega (least, at, most, fits) , omega (at, most, fits))
+  where
+    one_more : (n w : ℕ) → (n + 1) * w ≡ n * w + w
+    one_more n w = grind
+
+pub row_long : (values : List ℤ) (table : ℕ) (packed : List ℕ) (bits first count : ℕ) → length (palette_row values table packed bits first count) ≡ count
+row_long values table packed bits first zero = refl
+row_long values table packed bits first (suc count) = ap suc (row_long values table packed bits (suc first) count)
+
+pub some_same : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+some_same {x} {y} is = grind only (is)
+
+pub wrapped_after_32 : (bias sum : ℤ) → wrapped 32 (bias +ℤ wrapped 32 sum) ≡ wrapped 32 (bias +ℤ sum)
+wrapped_after_32 bias sum = grind integers
+
+pub product_is : (a b c x zero_point w : ℤ) → a ≡ x → b ≡ zero_point → c ≡ w → (a -ℤ b) *ℤ c ≡ w *ℤ (x -ℤ zero_point)
+product_is a b c x zero_point w a_is b_is c_is = ap (λ n. (n -ℤ b) *ℤ c) a_is ∙ ap (λ n. (x -ℤ n) *ℤ c) b_is ∙ ap (λ n. (x -ℤ zero_point) *ℤ n) c_is ∙ *ℤ_comm (x -ℤ zero_point) w
+
+-- The bias that `biases.and_then(|b| b.get(o)).copied().unwrap_or(0)` gives.
+pub biased : (biases : Option (RefValue (List ℤ))) (output : ℕ) (found : Option (RefValue ℤ)) (copied : Option ℤ) (result : ℤ)
+    → ((list : RefValue (List ℤ)) → biases ≡ some list → Gets (output < length list.now) (λ part. HasAt list.now output part.now) found) → (biases ≡ none → found ≡ none)
+    → copied ≡ elim found [ some value ↦ some value.now | none ↦ none ] → result ≡ elim copied [ some value ↦ value | none ↦ pos 0 ] → result ≡ bias_at biases output
+biased (some list) output (some v) copied result gets _ copied_is result_is =
+    result_is ∙ ap (λ c. elim c [ some value ↦ value | none ↦ pos 0 ]) copied_is ∙ sym (got list.now output v.now (gets list refl).1)
+  where
+    got : (list : List ℤ) (n : ℕ) (v : ℤ) → get_elem? list n ≡ some v → get_or list n (pos 0) ≡ v
+    got [] n v is = absurd (grind only (is))
+    got (x ∷ list) zero v is = grind only (is)
+    got (x ∷ list) (suc n) v is = got list n v is
+biased (some list) output none copied result gets _ copied_is result_is =
+    result_is ∙ ap (λ c. elim c [ some value ↦ value | none ↦ pos 0 ]) copied_is ∙ sym (get_or-eq_default list.now (pos 0) (grind (gets list refl)))
+biased none output found copied result _ nothing copied_is result_is = grind only (nothing refl, copied_is, result_is)
+
+-- The example in the documentation of `QDensePalettized`: two rows of three weights, each with its own table.
+example : (palette_row [ pos 10 , negsuc 2 , pos 0 , pos 0 , pos 1 , pos 2 , pos 0 , pos 0 ] (table_start true 4 0) [ 16 , 16 ] 2 0 3 ≡ [ pos 10 , negsuc 2 , pos 10 ])
+    × (palette_row [ pos 10 , negsuc 2 , pos 0 , pos 0 , pos 1 , pos 2 , pos 0 , pos 0 ] (table_start true 4 1) [ 16 , 16 ] 2 3 3 ≡ [ pos 1 , pos 1 , pos 2 ])
+example = (refl , refl)
