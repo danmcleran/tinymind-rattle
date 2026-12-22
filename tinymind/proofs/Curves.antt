@@ -1,0 +1,303 @@
+-- The curves of the int16 sigmoid and tanh, for int16x8.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i16
+from Rattle.core.specs.Numbers.Int use magnitude
+from Rattle.tinymind.specs use curve_input, on_curve, sigmoid_16, sigmoid_upper, tanh_16, tanh_upper
+from Rattle.tinymind.types use int16x8-sigmoid_table-SIGMOID_INT16
+from native.List use get_or, length
+from native.Bool use leb
+from native.Nat use div-add-mod, mod-lt, mul-le-mul, mul-le-mul_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The table
+
+abbrev pub Climbs : (entries : List ℕ) → Type 0
+Climbs entries = (i j : ℕ) → i ≤ j → j < length entries → get_or entries i 0 ≤ get_or entries j 0
+
+in_order : (entries : List ℕ) → Bool
+in_order [] = true
+in_order (a ∷ []) = true
+in_order (a ∷ b ∷ rest) = cond (leb a b) (in_order (b ∷ rest)) false
+
+climbing : (entries : List ℕ) → in_order entries ≡ true → Climbs entries
+unfolding in_order
+climbing [] ordered i j before inside = absurd (omega inside)
+climbing (a ∷ []) ordered zero zero before inside = omega
+climbing (a ∷ []) ordered i (suc j) before inside = absurd (omega inside)
+climbing (a ∷ []) ordered (suc i) zero before inside = absurd (omega before)
+climbing (a ∷ b ∷ rest) ordered (suc i) zero before inside = absurd (omega before)
+climbing (a ∷ b ∷ rest) ordered zero zero before inside = omega
+climbing (a ∷ b ∷ rest) ordered zero (suc j) before inside =
+    let first : a ≤ b = grind only (ordered) in
+    let later : b ≤ get_or (b ∷ rest) j 0 = climbing (b ∷ rest) (grind only (ordered)) 0 j omega (omega inside) in
+    omega (first, later)
+climbing (a ∷ b ∷ rest) ordered (suc i) (suc j) before inside =
+    climbing (b ∷ rest) (grind only (ordered)) i j (omega before) (omega inside)
+
+-- What the proofs need of a table: it climbs, from 32768 to 65535, and only the last entry is that large.
+abbrev pub Curve : (table : List ℕ) → Type 0
+Curve table = Climbs table × (length table ≡ 256) × (get_or table 0 0 ≡ 32768) × (get_or table 254 0 ≤ 65534) × (get_or table 255 0 ≡ 65535)
+
+pub the_table : Curve int16x8-sigmoid_table-SIGMOID_INT16
+unfolding in_order
+the_table = (climbing int16x8-sigmoid_table-SIGMOID_INT16 refl , refl , refl , omega , refl)
+
+-- ---- Between two entries
+
+-- The value between two entries, `step` units apart, is between them.
+pub between_entries : (a b off step : ℕ) → a ≤ b → off < step → (a * step ≤ a * step + off * (b - a)) × (a * step + off * (b - a) + (step - off) * (b - a) ≡ b * step)
+between_entries a b off step order inside = (omega , whole a (b - a) off (step - off) b step omega omega)
+  where
+    whole : (a d off left b step : ℕ) → b ≡ a + d → step ≡ off + left → a * step + off * d + left * d ≡ b * step
+    whole a d off left b step b_is step_is = grind
+
+index_less : (at size count : ℕ) → 0 < size → at / size < count → at / size + 1 ≤ count
+index_less at size count real less = omega less
+
+pub entries_at : (table : List ℕ) (i : ℕ) → Curve table → i < 255
+    → (32768 ≤ get_or table i 0) × (get_or table i 0 ≤ get_or table (i + 1) 0) × (get_or table i 0 ≤ 65534) × (get_or table (i + 1) 0 ≤ 65535)
+entries_at table i (climbs , long , first , last_but_one , last) inside =
+    let a = climbs 0 i omega (omega (inside, long)) in
+    let b = climbs i (i + 1) omega (omega (inside, long)) in
+    let c = climbs i 254 (omega inside) (omega long) in
+    let d = climbs (i + 1) 255 (omega inside) (omega long) in
+    (omega (a, first) , b , omega (c, last_but_one) , omega (d, last))
+
+-- On the curve, a later place is no lower.
+pub curve_rises : (table : List ℕ) (places one two : ℕ) → Curve table → one ≤ two → two / 2 ^ places < 255 → on_curve table places one ≤ on_curve table places two
+curve_rises table places one two curve before inside =
+    elim either [
+        inl same ↦ subst (λ i. get_or table i 0 * step + one % step * (get_or table (i + 1) 0 - get_or table i 0) ≤ on_curve table places two) (sym same)
+            (add_more (get_or table (two / step) 0 * step) (one % step) (two % step) (get_or table (two / step + 1) 0 - get_or table (two / step) 0) (offsets same))
+      | inr earlier ↦
+            let at_one = entries_at table (one / step) curve (omega (earlier, inside)) in
+            let at_two = entries_at table (two / step) curve inside in
+            let up = between_entries (get_or table (one / step) 0) (get_or table (one / step + 1) 0) (one % step) step at_one.1 (mod-lt one some) in
+            let across = curve.0 (one / step + 1) (two / step) (omega earlier) (omega (inside, curve.1)) in
+            joined _ _ (get_or table (one / step + 1) 0) (get_or table (two / step) 0) _ step up.1 across
+    ]
+  where
+    quotients : (one two step : ℕ) → one ≤ two → one / step ≤ two / step
+    quotients one two step before = grind
+    step : ℕ
+    step = 2 ^ places
+    some : 0 < step
+    some = grind
+    either : (one / step ≡ two / step) ⊎ (one / step < two / step)
+    either = let it : one / step ≤ two / step = quotients one two step before in omega it
+    offsets : one / step ≡ two / step → one % step ≤ two % step
+    offsets same = let a = div-add-mod one step in let b = div-add-mod two step in grind only (a, b, same, before)
+    add_more : (base x y d : ℕ) → x ≤ y → base + x * d ≤ base + y * d
+    add_more base x y d less = let it : x * d ≤ y * d = mul-le-mul_right d less in omega it
+    joined : (value rest b c more step : ℕ) → value + rest ≡ b * step → b ≤ c → value ≤ c * step + more
+    joined value rest b c more step is less = let it : b * step ≤ c * step = mul-le-mul_right step less in omega (is, it)
+
+-- How low and how high the curve is.
+pub curve_within : (table : List ℕ) (places at : ℕ) → Curve table → at / 2 ^ places < 255
+    → (32768 * 2 ^ places ≤ on_curve table places at) × (on_curve table places at < 65535 * 2 ^ places)
+curve_within table places at curve inside =
+    let (least , order , most , last) = entries_at table (at / 2 ^ places) curve inside in
+    let some : 0 < 2 ^ places = grind in
+    let less : at % 2 ^ places < 2 ^ places = mod-lt at some in
+    let up = between_entries (get_or table (at / 2 ^ places) 0) (get_or table (at / 2 ^ places + 1) 0) (at % 2 ^ places) (2 ^ places) order less in
+    (low (get_or table (at / 2 ^ places) 0) (2 ^ places) _ least up.0
+        , high (get_or table (at / 2 ^ places) 0) (get_or table (at / 2 ^ places + 1) 0) (at % 2 ^ places) (2 ^ places) order most last less up.1)
+  where
+    low : (a step value : ℕ) → 32768 ≤ a → a * step ≤ value → 32768 * step ≤ value
+    low a step value least above = let it : 32768 * step ≤ a * step = mul-le-mul_right step least in omega (it, above)
+    high : (a b off step : ℕ) → a ≤ b → a ≤ 65534 → b ≤ 65535 → off < step → a * step + off * (b - a) + (step - off) * (b - a) ≡ b * step → a * step + off * (b - a) < 65535 * step
+    high a b off step order most last less is = elim ways [
+          inl same ↦
+            let none_ : b - a ≡ 0 = omega same in
+            let flat : a * step + off * (b - a) ≡ a * step = ap (λ d. a * step + off * d) none_ ∙ omega in
+            let it : a * step ≤ 65534 * step = mul-le-mul_right step most in
+            omega (flat, it, less)
+        | inr more ↦
+            let one : 1 * (b - a) ≤ (step - off) * (b - a) = mul-le-mul_right (b - a) (omega less) in
+            let it : b * step ≤ 65535 * step = mul-le-mul_right step last in
+            omega (one, it, is, more)
+      ]
+      where
+        ways : (a ≡ b) ⊎ (a < b)
+        ways = omega order
+
+-- ---- The two functions
+
+pub sigmoid_within : (table : List ℕ) (at : ℕ) → Curve table → (16384 ≤ sigmoid_upper table at) × (sigmoid_upper table at ≤ 32767)
+sigmoid_within table at curve = elim ways [
+      inl inside ↦ let (low , high) = curve_within table 9 at curve inside in (grind (inside, low) , grind (inside, high))
+    | inr past ↦ (grind , grind)
+  ]
+  where
+    ways : (at / 512 < 255) ⊎ (255 ≤ at / 512)
+    ways = omega
+
+pub tanh_within : (table : List ℕ) (at : ℕ) → Curve table → tanh_upper table at ≤ 32767
+tanh_within table at curve = elim ways [
+      inl inside ↦ let (low , high) = curve_within table 8 at curve inside in grind (inside, low, high)
+    | inr past ↦ grind
+  ]
+  where
+    ways : (at / 256 < 255) ⊎ (255 ≤ at / 256)
+    ways = omega
+
+sigmoid_upper_rises : (table : List ℕ) (one two : ℕ) → Curve table → one ≤ two → sigmoid_upper table one ≤ sigmoid_upper table two
+sigmoid_upper_rises table one two curve before = elim ways [
+      inl inside ↦ let it = curve_rises table 9 one two curve before inside in grind (it, inside, before)
+    | inr past ↦ let it = sigmoid_within table one curve in grind (it, past)
+  ]
+  where
+    ways : (two / 512 < 255) ⊎ (255 ≤ two / 512)
+    ways = omega
+
+tanh_upper_rises : (table : List ℕ) (one two : ℕ) → Curve table → one ≤ two → tanh_upper table one ≤ tanh_upper table two
+tanh_upper_rises table one two curve before = elim ways [
+      inl inside ↦ let it = curve_rises table 8 one two curve before inside in grind (it, inside, before)
+    | inr past ↦ let it = tanh_within table one curve in grind (it, past)
+  ]
+  where
+    ways : (two / 256 < 255) ⊎ (255 ≤ two / 256)
+    ways = omega
+
+-- A larger input never gives a smaller output.
+pub sigmoid_rises : (table : List ℕ) (x y : ℤ) → Curve table → x ≤ℤ y → sigmoid_16 table x ≤ℤ sigmoid_16 table y
+sigmoid_rises table (pos a) (pos b) curve before = let it = sigmoid_upper_rises table a b curve (omega before) in grind (integers, it)
+sigmoid_rises table (negsuc a) (pos b) curve before = let one = sigmoid_within table (suc a) curve in let two = sigmoid_within table b curve in grind (integers, one, two)
+sigmoid_rises table (pos a) (negsuc b) curve before = absurd (grind (integers, before))
+sigmoid_rises table (negsuc a) (negsuc b) curve before = let it = sigmoid_upper_rises table (suc b) (suc a) curve (grind (integers, before)) in grind (integers, it)
+
+pub tanh_rises : (table : List ℕ) (x y : ℤ) → Curve table → x ≤ℤ y → tanh_16 table x ≤ℤ tanh_16 table y
+tanh_rises table (pos a) (pos b) curve before = let it = tanh_upper_rises table a b curve (omega before) in grind (integers, it)
+tanh_rises table (negsuc a) (pos b) curve before = grind integers
+tanh_rises table (pos a) (negsuc b) curve before = absurd (grind (integers, before))
+tanh_rises table (negsuc a) (negsuc b) curve before = let it = tanh_upper_rises table (suc b) (suc a) curve (grind (integers, before)) in grind (integers, it)
+
+pub input_rises : (x y multiplier : ℤ) (shift : ℕ) → pos 0 ≤ℤ multiplier → x ≤ℤ y → curve_input x multiplier shift ≤ℤ curve_input y multiplier shift
+input_rises x y multiplier shift up before =
+    let more : x *ℤ multiplier ≤ℤ y *ℤ multiplier = grind (integers, up, before) in
+    floors (x *ℤ multiplier +ℤ pos (cond (ltb 0 shift) (2 ^ (shift - 1)) 0)) (y *ℤ multiplier +ℤ pos (cond (ltb 0 shift) (2 ^ (shift - 1)) 0)) (2 ^ shift) grind (grind only (integers, more))
+  where
+    floors : (a b : ℤ) (n : ℕ) → 0 < n → a ≤ℤ b → floor_div a n ≤ℤ floor_div b n
+    floors a b n real less = grind integers
+
+-- ---- What the code computes
+
+-- The four operations that find the value between two entries don't wrap.
+pub mixed_entries : (a b off step first apart product sum : ℕ) → a ≤ b → b ≤ 65535 → off < step → step ≤ 512
+    → first ≡ a * step % 2 ^ 32 → (a ≤ b → apart ≡ b - a) → product ≡ off * apart % 2 ^ 32 → sum ≡ (first + product) % 2 ^ 32
+    → sum ≡ a * step + off * (b - a)
+mixed_entries a b off step first apart product sum order last less few first_is apart_is product_is sum_is =
+    let one : a * step ≤ 65535 * 512 = most a 65535 step 512 omega few in
+    let two : off * (b - a) ≤ 512 * 65535 = most off 512 (b - a) 65535 omega omega in
+    let apart_ : apart ≡ b - a = apart_is order in
+    let product_ : product ≡ off * (b - a) = product_is ∙ ap (λ d. off * d % 2 ^ 32) apart_ ∙ omega two in
+    omega (one, two, first_is, product_, sum_is)
+  where
+    most : (x y u v : ℕ) → x ≤ y → u ≤ v → x * u ≤ y * v
+    most x y u v one two = mul-le-mul one two
+
+-- The step is on the curve, or past its end.
+abbrev pub OnCurve : (table : List ℕ) (places at limit result : ℕ) → Type 0
+OnCurve table places at limit result =
+    ((at / 2 ^ places < 255) × (result ≡ on_curve table places at)) ⊎ ((255 ≤ at / 2 ^ places) × (result ≡ limit))
+
+pub sigmoid_made : (table : List ℕ) (input : ℤ) (at r out : ℕ) → Curve table → at ≡ magnitude input → OnCurve table 9 at 33553408 r
+    → (((pos 0 ≤ℤ input) × (out ≡ (r + 512) % 2 ^ 32)) ⊎ ((input <ℤ pos 0) × (out ≡ ((33554432 + 2 ^ 32 - r) % 2 ^ 32 + 511) % 2 ^ 32)))
+    → wrap i16 (pos (out / 1024)) ≡ sigmoid_16 table input
+sigmoid_made table input at r out curve at_is there signs = cases input at_is signs
+  where
+    upper : (r ≤ 33553919) × (sigmoid_upper table at ≡ (r + 512) / 1024)
+    upper = elim there [
+          inl (inside , is) ↦ let it = curve_within table 9 at curve inside in (omega (it, is) , grind (inside, is))
+        | inr (past , is) ↦ (omega is , grind (past, is))
+      ]
+    cases : (input : ℤ) → at ≡ magnitude input
+        → (((pos 0 ≤ℤ input) × (out ≡ (r + 512) % 2 ^ 32)) ⊎ ((input <ℤ pos 0) × (out ≡ ((33554432 + 2 ^ 32 - r) % 2 ^ 32 + 511) % 2 ^ 32)))
+        → wrap i16 (pos (out / 1024)) ≡ sigmoid_16 table input
+    cases (pos n) is (inl (_ , out_is)) =
+        subst (λ n. wrap i16 (pos (out / 1024)) ≡ pos (sigmoid_upper table n)) is (kept out r (sigmoid_upper table at) upper.0 out_is upper.1)
+      where
+        kept : (out r u : ℕ) → r ≤ 33553919 → out ≡ (r + 512) % 2 ^ 32 → u ≡ (r + 512) / 1024 → wrap i16 (pos (out / 1024)) ≡ pos u
+        kept out r u few out_is u_is = grind integers
+    cases (pos n) is (inr (below , _)) = absurd (grind (integers, below))
+    cases (negsuc n) is (inl (above , _)) = absurd (grind (integers, above))
+    cases (negsuc n) is (inr (_ , out_is)) =
+        subst (λ n. wrap i16 (pos (out / 1024)) ≡ pos 32768 -ℤ pos (sigmoid_upper table n)) is (turned out r (sigmoid_upper table at) upper.0 (sigmoid_within table at curve).0 out_is upper.1)
+      where
+        turned : (out r u : ℕ) → r ≤ 33553919 → 16384 ≤ u → out ≡ ((33554432 + 2 ^ 32 - r) % 2 ^ 32 + 511) % 2 ^ 32 → u ≡ (r + 512) / 1024 → wrap i16 (pos (out / 1024)) ≡ pos 32768 -ℤ pos u
+        turned out r u few least out_is u_is = grind integers
+
+pub tanh_made : (table : List ℕ) (input : ℤ) (at r : ℕ) (out : ℤ) → Curve table → at ≡ magnitude input → OnCurve table 8 at 16776960 r
+    → (((pos 0 ≤ℤ input) × (out ≡ pos r -ℤ pos 8388608 +ℤ pos 128)) ⊎ ((input <ℤ pos 0) × (out ≡ pos 8388735 -ℤ pos r)))
+    → wrap i16 (floor_div out 256) ≡ tanh_16 table input
+tanh_made table input at r out curve at_is there signs = cases input at_is signs
+  where
+    upper : (8388608 ≤ r) × (r ≤ 16776960) × (tanh_upper table at ≡ (r - 8388608 + 128) / 256)
+    upper = elim there [
+          inl (inside , is) ↦ let it = curve_within table 8 at curve inside in (omega (it, is) , omega (it, is) , grind (inside, is))
+        | inr (past , is) ↦ (omega is , omega is , grind (past, is))
+      ]
+    cases : (input : ℤ) → at ≡ magnitude input
+        → (((pos 0 ≤ℤ input) × (out ≡ pos r -ℤ pos 8388608 +ℤ pos 128)) ⊎ ((input <ℤ pos 0) × (out ≡ pos 8388735 -ℤ pos r)))
+        → wrap i16 (floor_div out 256) ≡ tanh_16 table input
+    cases (pos n) is (inl (_ , out_is)) =
+        subst (λ n. wrap i16 (floor_div out 256) ≡ pos (tanh_upper table n)) is (kept out r (tanh_upper table at) upper.0 upper.1 out_is upper.2)
+      where
+        kept : (out : ℤ) (r u : ℕ) → 8388608 ≤ r → r ≤ 16776960 → out ≡ pos r -ℤ pos 8388608 +ℤ pos 128 → u ≡ (r - 8388608 + 128) / 256 → wrap i16 (floor_div out 256) ≡ pos u
+        kept out r u low high out_is u_is = grind integers
+    cases (pos n) is (inr (below , _)) = absurd (grind (integers, below))
+    cases (negsuc n) is (inl (above , _)) = absurd (grind (integers, above))
+    cases (negsuc n) is (inr (_ , out_is)) =
+        subst (λ n. wrap i16 (floor_div out 256) ≡ pos 0 -ℤ pos (tanh_upper table n)) is (turned out r (tanh_upper table at) upper.0 upper.1 out_is upper.2)
+      where
+        turned : (out : ℤ) (r u : ℕ) → 8388608 ≤ r → r ≤ 16776960 → out ≡ pos 8388735 -ℤ pos r → u ≡ (r - 8388608 + 128) / 256 → wrap i16 (floor_div out 256) ≡ pos 0 -ℤ pos u
+        turned out r u low high out_is u_is = grind integers
+
+-- What the code reads from the table.
+pub looked_there : (table : List ℕ) (index i : ℕ) (got : Option (RefValue ℕ)) (value : RefValue ℕ) → length table ≡ 256 → index ≡ i
+    → Gets (index < length table) (λ y. HasAt table index y.now) got → got ≡ some value → (i < 256) × (value.now ≡ get_or table i 0)
+looked_there table index i got value long is gets there = grind (with_elements, gets, there, is, long)
+
+pub past_there : (table : List ℕ) (index i : ℕ) (got : Option (RefValue ℕ)) → length table ≡ 256 → index ≡ i
+    → Gets (index < length table) (λ y. HasAt table index y.now) got → got ≡ none → 256 ≤ i
+past_there table index i got long is gets gone = grind (with_elements, gets, gone, is, long)
+
+-- ---- About both functions, for the table in the code
+
+-- For any setting that the contracts allow, a larger input never gives a smaller output.
+pub sigmoid_16_rises : (x y multiplier : ℤ) (shift : ℕ) → pos 0 ≤ℤ multiplier → x ≤ℤ y
+    → sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input x multiplier shift) ≤ℤ sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input y multiplier shift)
+sigmoid_16_rises x y multiplier shift up before = sigmoid_rises int16x8-sigmoid_table-SIGMOID_INT16 (curve_input x multiplier shift) (curve_input y multiplier shift) the_table (input_rises x y multiplier shift up before)
+
+pub tanh_16_rises : (x y multiplier : ℤ) (shift : ℕ) → pos 0 ≤ℤ multiplier → x ≤ℤ y
+    → tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input x multiplier shift) ≤ℤ tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input y multiplier shift)
+tanh_16_rises x y multiplier shift up before = tanh_rises int16x8-sigmoid_table-SIGMOID_INT16 (curve_input x multiplier shift) (curve_input y multiplier shift) the_table (input_rises x y multiplier shift up before)
+
+-- The sigmoid of an input and of its opposite add up to 1, and tanh is odd.
+pub sigmoid_turned : (at : ℕ) → sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (negsuc at) ≡ pos 32768 -ℤ sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (pos (suc at))
+sigmoid_turned at = refl
+
+pub tanh_turned : (at : ℕ) → tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (negsuc at) ≡ pos 0 -ℤ tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (pos (suc at))
+tanh_turned at = refl
+
+-- The examples in the documentation of tinymind-rs.
+example_1 : sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input (pos 0) (pos 3) 0) ≡ pos 16384
+example_1 = refl
+example_2 : sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input (pos 32767) (pos 3) 0) ≡ pos 32757
+example_2 = refl
+example_3 : sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input (negsuc 32767) (pos 3) 0) ≡ pos 11
+example_3 = refl
+example_4 : tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input (negsuc 32767) (pos 6) 0) ≡ negsuc 32766
+example_4 = refl
+example_5 : tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input (pos 1) (pos 6) 0) ≡ pos 16
+example_5 = refl

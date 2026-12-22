@@ -14,6 +14,7 @@ pub mod Gather
 pub mod Depthwise
 pub mod Pointwise
 pub mod Clipping
+pub mod Curves
 pub mod WidePooling
 pub mod Halving
 pub mod Decoding
@@ -363,6 +364,11 @@ from Rattle.tinymind.crate.needs use
     int16x8-impl-QGlobalAvgPool2D-forward-loop-pixel-preserved-goal,
     int16x8-impl-QGlobalAvgPool2D-forward-returns-goal,
     int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal
+from Rattle.tinymind.crate.needs use int16x8-sigmoid_int16_input-returns-goal, int16x8-sigmoid_int16-returns-goal, int16x8-tanh_int16-returns-goal
+from Rattle.core.specs.Numbers.Int use negated
+from Rattle.tinymind.types use int16x8-sigmoid_table-SIGMOID_INT16
+from Rattle.tinymind.specs use on_curve, sigmoid_16, tanh_16
+from Rattle.tinymind.crate.proofs.Curves use OnCurve, curve_within, entries_at, looked_there, mixed_entries, past_there, sigmoid_made, tanh_made, the_table
 from Rattle.tinymind.crate.proofs.Dots use Summing, all_summed, product_turned, never_wraps_16, summed, turned, ended, wrapped_after
 from Rattle.tinymind.crate.proofs.Dense use bias_found
 from Rattle.tinymind.crate.proofs.Copies use at_drop, next_dropped, same_item
@@ -6473,3 +6479,137 @@ int16x8-impl-QMaxPool2D-PH-PW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved g know
     let after : known.after-match-and_then.best ≡ larger known.loop-kw.best (Tap kh kw) = grind (integers, x_is, known.after-match-and_then.branch, known.ranges-loop-kw.best) in
     subst (λ n. known.after-match-and_then.best ≡ larger rows (most_over (negsuc 32767) n (Tap kh))) (sym next)
         (larger_step rows (most_over (negsuc 32767) kw (Tap kh)) (Tap kh kw) known.loop-kw.best known.after-match-and_then.best known.loop-kw.invariant after)
+
+-- ---- Sigmoid and tanh for int16
+
+pub int16x8-sigmoid_int16_input-returns {𝓁} : int16x8-sigmoid_int16_input-returns-goal {𝓁}
+int16x8-sigmoid_int16_input-returns known m_low m_high s_low s_high =
+    let x : ℤ = known.args.x in
+    let m : ℤ = known.args.multiplier in
+    let s : ℕ = positive_part known.args.shift in
+    let few : s ≤ 30 = grind only (integers, s_high) in
+    let shift : known.shift.result ≡ s = grind (integers, known.shift.is, known.clamp.ensures.value, s_low, s_high) in
+    let half : 2 ^ (s - 1) ≤ 2 ^ 29 = two-pow-le-two-pow (s - 1) 29 (omega few) in
+    let round : known.if-shift-gt0.round ≡ pos (cond (ltb 0 s) (2 ^ (s - 1)) 0) = elim known.if-shift-gt0.branch [
+          | inl way ↦ way.round-is ∙ way.round.is ∙ ap (λ n. wrap i32 (pos 1 *ℤ pos (2 ^ (n - 1)))) shift ∙ unwrapped s half (subst (λ n. 0 < n) shift way.if-shift-gt0.is)
+          | inr way ↦ way.round-is ∙ nothing s (subst (λ n. n ≤ 0) shift way.if-shift-gt0.is)
+        ] in
+    let low : negsuc 1073741823 ≤ℤ x *ℤ m = grind (integers, known.ranges.x, m_low, m_high) in
+    let high : x *ℤ m ≤ℤ pos 1073741824 = grind (integers, known.ranges.x, m_low, m_high) in
+    let product : known.wrapping_mul.result ≡ x *ℤ m =
+            known.wrapping_mul.ensures.value ∙ ap (λ v. wrapped 32 (v *ℤ m)) known.from.ensures.value ∙ fits (x *ℤ m) (grind only (integers, low)) (grind only (integers, high)) in
+    let sum : known.wrapping_add.result ≡ x *ℤ m +ℤ pos (cond (ltb 0 s) (2 ^ (s - 1)) 0) =
+            known.wrapping_add.ensures.value ∙ ap (λ v. wrapped 32 (v +ℤ known.if-shift-gt0.round)) product ∙ ap (λ r. wrapped 32 (x *ℤ m +ℤ r)) round
+                ∙ added (x *ℤ m) (cond (ltb 0 s) (2 ^ (s - 1)) 0) low high (grind only (half)) in
+    ap (λ v. floor_div v (2 ^ known.shift.result)) sum ∙ ap (λ n. floor_div (x *ℤ m +ℤ pos (cond (ltb 0 s) (2 ^ (s - 1)) 0)) (2 ^ n)) shift
+  where
+    unwrapped : (s : ℕ) → 2 ^ (s - 1) ≤ 2 ^ 29 → 0 < s → wrap i32 (pos 1 *ℤ pos (2 ^ (s - 1))) ≡ pos (cond (ltb 0 s) (2 ^ (s - 1)) 0)
+    unwrapped s few some = grind integers
+    nothing : (s : ℕ) → s ≤ 0 → pos 0 ≡ pos (cond (ltb 0 s) (2 ^ (s - 1)) 0)
+    nothing s none_ = grind
+    fits : (v : ℤ) → negsuc 2147483647 ≤ℤ v → v ≤ℤ pos 2147483647 → wrapped 32 v ≡ v
+    fits v low high = grind only (integers, low, high)
+    added : (v : ℤ) (r : ℕ) → negsuc 1073741823 ≤ℤ v → v ≤ℤ pos 1073741824 → r ≤ 2 ^ 29 → wrapped 32 (v +ℤ pos r) ≡ v +ℤ pos r
+    added v r low high few = grind only (integers, low, high, few)
+
+pub int16x8-sigmoid_int16-returns {𝓁} : int16x8-sigmoid_int16-returns-goal {𝓁}
+int16x8-sigmoid_int16-returns known m_low m_high s_low s_high =
+    let table = int16x8-sigmoid_table-SIGMOID_INT16 in
+    let input = known.sigmoid_int16_input-input.result in
+    let at = known.unsigned_abs-magnitude.result in
+    let index : known.index.result ≡ at / 2 ^ 9 = grind (known.index.is) in
+    let there : OnCurve table 9 at 33553408 known.after-match.result = elim known.after-match.branch [
+          | inl way ↦
+                let a = way.in-Some.field-0.now in
+                let b = way.in-Some-2.field-0.now in
+                let got : (at / 2 ^ 9 < 256) × (a ≡ get_or table (at / 2 ^ 9) 0) =
+                        looked_there table known.index.result (at / 2 ^ 9) known.get.result way.in-Some.field-0 the_table.1 index known.get.ensures.value way.in-Some.is in
+                let got_2 : (at / 2 ^ 9 + 1 < 256) × (b ≡ get_or table (at / 2 ^ 9 + 1) 0) =
+                        looked_there table (known.index.result + 1) (at / 2 ^ 9 + 1) known.get-2.result way.in-Some-2.field-0 the_table.1 (ap (λ i. i + 1) index) known.get-2.ensures.value way.in-Some-2.is in
+                let inside : at / 2 ^ 9 < 255 = omega (got_2.0) in
+                let (_ , order , _ , last) = entries_at table (at / 2 ^ 9) the_table inside in
+                let off : bit_and at 511 ≡ at % 2 ^ 9 = bit_and-two-pow-sub-one 9 at in
+                let a_is : way.from-in-Some-2.result ≡ get_or table (at / 2 ^ 9) 0 = way.from-in-Some-2.ensures.value ∙ got.1 in
+                let b_is : way.from-in-Some.result ≡ get_or table (at / 2 ^ 9 + 1) 0 = way.from-in-Some.ensures.value ∙ got_2.1 in
+                let sum : way.wrapping_add-result.result ≡ on_curve table 9 at =
+                        mixed_entries (get_or table (at / 2 ^ 9) 0) (get_or table (at / 2 ^ 9 + 1) 0) (at % 2 ^ 9) (2 ^ 9) _ way.wrapping_sub.result way.wrapping_mul.result _
+                            order last (mod-lt at omega) omega
+                            (ap (λ a. a * 2 ^ 9 % 2 ^ 32) (way.from.ensures.value ∙ got.1))
+                            (λ less. way.wrapping_sub.ensures.exact (subst (λ a. a ≤ way.from-in-Some.result) (sym a_is) (subst (λ b. _ ≤ b) (sym b_is) less)) ∙ ap (λ b. b - way.from-in-Some-2.result) b_is ∙ ap (λ a. get_or table (at / 2 ^ 9 + 1) 0 - a) a_is)
+                            (way.wrapping_mul.ensures.value ∙ ap (λ o. o * way.wrapping_sub.result % 2 ^ 32) off) way.wrapping_add-result.ensures.value in
+                inl (inside , way.result-is ∙ sum)
+          | inr way ↦
+                let past : 255 ≤ at / 2 ^ 9 = elim way.not-in-Some.branch [
+                      | inl none_ ↦ let it = past_there table known.index.result (at / 2 ^ 9) known.get.result the_table.1 index known.get.ensures.value none_.in-None.is in omega it
+                      | inr none_ ↦ let it = past_there table (known.index.result + 1) (at / 2 ^ 9 + 1) known.get-2.result the_table.1 (ap (λ i. i + 1) index) known.get-2.ensures.value none_.in-None-2.is in omega it
+                    ] in
+                inr (past , way.result-is ∙ way.result.is)
+        ] in
+    let signs : ((pos 0 ≤ℤ input) × (known.if-input-ge0.result ≡ (known.after-match.result + 512) % 2 ^ 32)) ⊎ ((input <ℤ pos 0) × (known.if-input-ge0.result ≡ ((33554432 + 2 ^ 32 - known.after-match.result) % 2 ^ 32 + 511) % 2 ^ 32)) = elim known.if-input-ge0.branch [
+          | inl way ↦ inl (way.if-input-ge0.is , way.result-is ∙ way.wrapping_add-result-then-input-ge0.ensures.value)
+          | inr way ↦ inr (way.if-input-ge0.is , way.result-is ∙ way.wrapping_add-result-else-input-ge0.ensures.value ∙ ap (λ v. (v + 511) % 2 ^ 32) way.wrapping_sub-else-input-ge0.ensures.value)
+        ] in
+    sigmoid_made table input at known.after-match.result known.if-input-ge0.result the_table known.unsigned_abs-magnitude.ensures.value there signs
+        ∙ ap (sigmoid_16 table) (known.sigmoid_int16_input-input.ensures.value m_low m_high s_low s_high)
+
+pub int16x8-tanh_int16-returns {𝓁} : int16x8-tanh_int16-returns-goal {𝓁}
+int16x8-tanh_int16-returns known m_low m_high s_low s_high =
+    let table = int16x8-sigmoid_table-SIGMOID_INT16 in
+    let input = known.sigmoid_int16_input-input.result in
+    let at = known.unsigned_abs-magnitude.result in
+    let index : known.index.result ≡ at / 2 ^ 8 = grind (known.index.is) in
+    let there : OnCurve table 8 at 16776960 (positive_part known.after-match.result) = elim known.after-match.branch [
+          | inl way ↦
+                let a = way.in-Some.field-0.now in
+                let b = way.in-Some-2.field-0.now in
+                let got : (at / 2 ^ 8 < 256) × (a ≡ get_or table (at / 2 ^ 8) 0) =
+                        looked_there table known.index.result (at / 2 ^ 8) known.get.result way.in-Some.field-0 the_table.1 index known.get.ensures.value way.in-Some.is in
+                let got_2 : (at / 2 ^ 8 + 1 < 256) × (b ≡ get_or table (at / 2 ^ 8 + 1) 0) =
+                        looked_there table (known.index.result + 1) (at / 2 ^ 8 + 1) known.get-2.result way.in-Some-2.field-0 the_table.1 (ap (λ i. i + 1) index) known.get-2.ensures.value way.in-Some-2.is in
+                let inside : at / 2 ^ 8 < 255 = omega (got_2.0) in
+                let (_ , order , _ , last) = entries_at table (at / 2 ^ 8) the_table inside in
+                let off : bit_and at 255 ≡ at % 2 ^ 8 = bit_and-two-pow-sub-one 8 at in
+                let a_is : way.from-in-Some-2.result ≡ get_or table (at / 2 ^ 8) 0 = way.from-in-Some-2.ensures.value ∙ got.1 in
+                let b_is : way.from-in-Some.result ≡ get_or table (at / 2 ^ 8 + 1) 0 = way.from-in-Some.ensures.value ∙ got_2.1 in
+                let sum : way.wrapping_add.result ≡ on_curve table 8 at =
+                        mixed_entries (get_or table (at / 2 ^ 8) 0) (get_or table (at / 2 ^ 8 + 1) 0) (at % 2 ^ 8) (2 ^ 8) _ way.wrapping_sub.result way.wrapping_mul.result _
+                            order last (mod-lt at omega) omega
+                            (ap (λ a. a * 2 ^ 8 % 2 ^ 32) (way.from.ensures.value ∙ got.1))
+                            (λ less. way.wrapping_sub.ensures.exact (subst (λ a. a ≤ way.from-in-Some.result) (sym a_is) (subst (λ b. _ ≤ b) (sym b_is) less)) ∙ ap (λ b. b - way.from-in-Some-2.result) b_is ∙ ap (λ a. get_or table (at / 2 ^ 8 + 1) 0 - a) a_is)
+                            (way.wrapping_mul.ensures.value ∙ ap (λ o. o * way.wrapping_sub.result % 2 ^ 32) off) way.wrapping_add.ensures.value in
+                inl (inside , ap positive_part (way.result-is ∙ way.result.is) ∙ unwrapped way.wrapping_add.result (subst (λ n. n < 16776960) (sym sum) (curve_within table 8 at the_table inside).1) ∙ sum)
+          | inr way ↦
+                let past : 255 ≤ at / 2 ^ 8 = elim way.not-in-Some.branch [
+                      | inl none_ ↦ let it = past_there table known.index.result (at / 2 ^ 8) known.get.result the_table.1 index known.get.ensures.value none_.in-None.is in omega it
+                      | inr none_ ↦ let it = past_there table (known.index.result + 1) (at / 2 ^ 8 + 1) known.get-2.result the_table.1 (ap (λ i. i + 1) index) known.get-2.ensures.value none_.in-None-2.is in omega it
+                    ] in
+                inr (past , ap positive_part (way.result-is ∙ way.result.is))
+        ] in
+    let r : ℕ = positive_part known.after-match.result in
+    let least_there : 8388608 ≤ r = elim there [
+          | inl (inside , is) ↦ let it = curve_within table 8 at the_table inside in omega (it, is)
+          | inr (past , is) ↦ omega is
+        ] in
+    let whole : known.after-match.result ≡ pos r = natural known.after-match.result least_there in
+    let range : (8388608 ≤ r) × (r ≤ 16776960) = elim there [
+          | inl (inside , is) ↦ let it = curve_within table 8 at the_table inside in (omega (it, is) , omega (it, is))
+          | inr (past , is) ↦ (omega is , omega is)
+        ] in
+    let signs : ((pos 0 ≤ℤ input) × (known.if-input-ge0.result ≡ pos r -ℤ pos 8388608 +ℤ pos 128)) ⊎ ((input <ℤ pos 0) × (known.if-input-ge0.result ≡ pos 8388735 -ℤ pos r)) = elim known.if-input-ge0.branch [
+          | inl way ↦ inl (way.if-input-ge0.is , way.result-is ∙ upward known.after-match.result way.wrapping_sub-then-input-ge0.result way.wrapping_add-result.result r whole range.0 range.1 way.wrapping_sub-then-input-ge0.ensures.value way.wrapping_add-result.ensures.value)
+          | inr way ↦ inr (way.if-input-ge0.is , way.result-is ∙ downward known.after-match.result way.wrapping_neg.result way.wrapping_add-result-else-input-ge0.result r whole range.0 range.1 way.wrapping_neg.ensures.value way.wrapping_add-result-else-input-ge0.ensures.value)
+        ] in
+    tanh_made table input at r known.if-input-ge0.result the_table known.unsigned_abs-magnitude.ensures.value there signs
+        ∙ ap (tanh_16 table) (known.sigmoid_int16_input-input.ensures.value m_low m_high s_low s_high)
+  where
+    unwrapped : (n : ℕ) → n < 16776960 → positive_part (wrap i32 (pos n)) ≡ n
+    unwrapped n few = grind integers
+    upward : (v w o : ℤ) (r : ℕ) → v ≡ pos r → 8388608 ≤ r → r ≤ 16776960 → w ≡ wrapped 32 (v -ℤ wrap i32 (pos 1 *ℤ pos (2 ^ 23))) → o ≡ wrapped 32 (w +ℤ wrap i32 (pos 1 *ℤ pos (2 ^ 7)))
+        → o ≡ pos r -ℤ pos 8388608 +ℤ pos 128
+    upward v w o r v_is low high w_is o_is = grind only (integers, v_is, low, high, w_is, o_is)
+    downward : (v w o : ℤ) (r : ℕ) → v ≡ pos r → 8388608 ≤ r → r ≤ 16776960 → w ≡ wrapped 32 (negated v)
+        → o ≡ wrapped 32 (w +ℤ (wrap i32 (pos 1 *ℤ pos (2 ^ 23)) +ℤ wrap i32 (pos 1 *ℤ pos (2 ^ 7)) -ℤ pos 1))
+        → o ≡ pos 8388735 -ℤ pos r
+    downward v w o r v_is low high w_is o_is = grind only (integers, v_is, low, high, w_is, o_is)
+    natural : (v : ℤ) → 8388608 ≤ positive_part v → v ≡ pos (positive_part v)
+    natural v some_ = grind only (integers, some_)

@@ -784,6 +784,28 @@ The function never panics. Whether a table holds the right values for its functi
 
 Four breaks were refused: six bits of the input in place of seven, the entry after the next, a tie that goes down, and a start from the upper entry.
 
+## Sigmoid and tanh for int16
+
+`sigmoid_int16` and `tanh_int16` follow TensorFlow Lite Micro. They rescale the input, take two neighbours from a table of 256 entries, and go from one to the other in a straight line. Both use the same table, tanh with half the steps, since tanh(x) = 2 sigmoid(2x) - 1.
+
+| Function | What it is proved to do |
+|---|---|
+| `sigmoid_int16_input` | Give the input times `multiplier / 2^shift`, to nearest with ties up |
+| `sigmoid_int16` | Give the point on the line between the two entries, to nearest, and past the table 32767. Below 0, give 32768 less what the opposite input gives |
+| `tanh_int16` | Give the same line for tanh, and below 0 the exact opposite |
+
+This is for every input, and for the settings that the documentation allows: a multiplier from 1 to 32767 and a shift from 0 to 30. In that range nothing wraps.
+
+Three things about the results are theorems of their own, in `proofs/Curves.antt`:
+
+- **A larger input never gives a smaller output**, for either function and any of those settings. The last entries are the tight spot, where the straight line stops and the fixed limit takes over. If the entry before the last were 65535 too, the sigmoid would reach 32768 there, which an `i16` wraps to -32768. It is 65534, which is just low enough.
+- **The curves are symmetric.** The sigmoids of an input and of its opposite add up to 1, and tanh is odd. That holds for the rescaled input.
+- Five of the six examples in the functions' documentation come out as written.
+
+That the table holds the right values of the sigmoid is not proved, only that it climbs from 32768 to 65535.
+
+Nine breaks were refused: a shift that stops at 29, eight bits of the input in place of nine, a sigmoid limit one too high, a tie that goes the other way below 0, a slope turned around, the sigmoid's steps or its limit for tanh, a tanh that isn't odd, and the wrong constant taken off.
+
 ## Weights from a palette
 
 A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.
