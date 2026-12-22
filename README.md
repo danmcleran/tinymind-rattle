@@ -174,6 +174,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   every output the dot product plus its bias, rescaled as above.
 - **Batch normalization is proved.** `QBatchNorm1D` and `QBatchNorm2D`, of any
   size, rescale, offset and clamp every value with its channel's parameters.
+- **The int16 dense layers are proved.** `int16x8::QDense` and `QDensePerChannel`, of any
+  size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32
+  bits never overflows.
 - **Pooling is proved.** `QMaxPool2D` and `QAvgPool2D` without padding, and
   `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.

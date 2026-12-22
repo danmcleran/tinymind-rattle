@@ -1,6 +1,16 @@
 --- a/int16x8.rt
 +++ b/int16x8.rt
-@@ -39,7 +39,6 @@
+@@ -32,6 +32,9 @@
+ //! Micro's). `calibration` (feature `std`) builds the parameters from float
+ //! scales.
+ 
++ghost { from native.List use length };
++ghost { from RattleIntegers.Integer use negsuc, pos, ◌≤ℤ◌ };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
+ use crate::int8::conv::{tap, window_fits};
+ use crate::int8::pool::{padding_fits, pool_window, rounded_divide};
+ use crate::int8::{
+@@ -39,7 +42,6 @@
  };
  
  pub mod acc32;
@@ -8,7 +18,7 @@
  pub mod calibration;
  mod sigmoid_table;
  mod softmax_tables;
-@@ -88,7 +87,10 @@
+@@ -88,7 +90,10 @@
  impl Requantizer {
      /// The scaled accumulator before the zero point: TFLite's 64-bit
      /// `MultiplyByQuantizedMultiplier`, saturated to `i32`.
@@ -20,7 +30,7 @@
          const LIMIT: i64 = 1 << 47;
          let x = acc.clamp(-LIMIT, LIMIT - 1);
          let s = self.shift.clamp(-14, 47);
-@@ -121,9 +123,15 @@
+@@ -121,9 +126,15 @@
      /// `scale`, without the 64-bit multiply and shift ARMv6-M has to call
      /// library routines for.
      #[inline]
@@ -38,7 +48,7 @@
              return None;
          }
          // (m + 2^15) >> 16 without 64 bits: m >= 0, so no overflow below
-@@ -146,12 +154,23 @@
+@@ -146,12 +157,23 @@
      /// [`apply`](Self::apply) for an accumulator in `i32` through
      /// [`FastRequantizer`], or `None` where it has no such form.
      #[inline]
@@ -64,7 +74,7 @@
          // An accumulator in i32 takes a 32-bit form, which gives the same
          // value: on ARMv6-M (the only target without 32-bit atomics among
          // Cortex-M), which has no 32x32 -> 64 multiply, the split form; on
-@@ -175,13 +194,21 @@
+@@ -175,13 +197,21 @@
      /// kernels' output loops.
      #[cold]
      #[inline(never)]
@@ -88,7 +98,7 @@
          // |zero_point|, |qmin| and |qmax| are below 2^16, so clamping to
          // +-2^30 first keeps the sum in i32 and changes no result.
          let rail = 1 << 30;
-@@ -209,8 +236,15 @@
+@@ -209,8 +239,15 @@
  impl FastRequantizer {
      /// The prepared form of `rq`, or `None` where it has none.
      #[inline]
@@ -106,7 +116,7 @@
              return None;
          }
          let m16 = if rq.multiplier < 0x7FFF_0000 {
-@@ -228,7 +262,15 @@
+@@ -228,7 +265,15 @@
  
      /// [`Requantizer::apply`] of `acc`.
      #[inline]
@@ -123,7 +133,7 @@
          let v = ((i64::from(acc) * i64::from(self.multiplier)) as u64).wrapping_add(self.nudge);
          clamp16((v >> 32) as u32 as i32, self.qmin, self.qmax)
      }
-@@ -237,7 +279,10 @@
+@@ -237,7 +282,10 @@
  /// `v` saturated to `[qmin, qmax]` with two `if`s, so `qmin > qmax` gives
  /// `qmax` (as the C++) rather than a panic.
  #[inline]
@@ -135,7 +145,22 @@
      let mut v = v;
      if v < i32::from(qmin) {
          v = i32::from(qmin);
-@@ -284,7 +329,7 @@
+@@ -267,8 +315,12 @@
+ 
+ impl Requantizer32 {
+     /// Rescale `acc`, add the zero point and saturate to `[qmin, qmax]`.
+-    pub fn apply(&self, acc: i32) -> i16 {
+-        let scaled = if self.multiplier >= 0 && (2..=31).contains(&self.shift) {
++    pub fn apply(&self, acc: i32) -> i16
++        ensures {
++            result ≡ specs.requantized self.now.multiplier self.now.shift self.now.zero_point self.now.qmin self.now.qmax acc
++        }
++    {
++        let scaled = if self.multiplier >= 0 && 2 <= self.shift && self.shift <= 31 {
+             rounding_high_mul_divide_by_pot(acc, self.multiplier, self.shift)
+         } else {
+             let rail = 1 << 30;
+@@ -284,7 +336,7 @@
  /// cfg that differs between thumbv6m and thumbv7em.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// the differential fuzzer can check it on the host (see `lib.rs`).
@@ -144,7 +169,20 @@
  
  /// Products that sum exactly in an `i32`: an int16 value less an int16 zero
  /// point times an int8 weight is below 2^23 in magnitude (65,535 x 128), and
-@@ -321,7 +366,7 @@
+@@ -296,7 +348,11 @@
+ /// `sum_i (x[i] - zp) * w[i]` in `i32`, for at most [`SUM32_TERMS`] terms
+ /// (more would wrap).
+ #[inline]
+-fn dot32(x: &[i16], w: &[i8], zp: i32) -> i32 {
++fn dot32(x: &[i16], w: &[i8], zp: i32) -> i32
++    requires { (negsuc 32767 ≤ℤ zp) × (zp ≤ℤ pos 32767) }
++    ensures wraps { length w.now ≡ length x.now → result ≡ wrapped 32 (specs.dot zp x.now w.now) }
++    ensures exact { length w.now ≡ length x.now → length x.now ≤ 255 → result ≡ specs.dot zp x.now w.now }
++{
+     let mut acc = 0i32;
+     for (&v, &wi) in x.iter().zip(w) {
+         acc = acc.wrapping_add((i32::from(v) - zp) * i32::from(wi));
+@@ -321,7 +377,7 @@
  /// closest sign stable Rust's `cfg` offers.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// the differential fuzzer can check it on the host (see `lib.rs`).
@@ -153,7 +191,65 @@
  
  /// [`dot32_zp0`] for two windows and two filters at once: the four sums
  /// `x0 . w0`, `x1 . w0`, `x0 . w1`, `x1 . w1`, each over at most
-@@ -1023,8 +1068,15 @@
+@@ -345,7 +401,10 @@
+ /// `sum_i (x[i] - zp) * w[i]` in `i64`, [`SUM32_TERMS`] products at a time
+ /// in `i32`.
+ #[inline]
+-fn dot(x: &[i16], w: &[i8], zp: i32) -> i64 {
++fn dot(x: &[i16], w: &[i8], zp: i32) -> i64
++    requires { (negsuc 32767 ≤ℤ zp) × (zp ≤ℤ pos 32767) }
++    ensures { length w.now ≡ length x.now → result ≡ wrapped 64 (specs.dot zp x.now w.now) }
++{
+     let mut acc = 0i64;
+     for (xs, ws) in x.chunks(SUM32_TERMS).zip(w.chunks(SUM32_TERMS)) {
+         acc = acc.wrapping_add(i64::from(dot32(xs, ws, zp)));
+@@ -355,7 +414,9 @@
+ 
+ /// `biases[i]`, or 0 without biases.
+ #[inline]
+-fn bias_of<const N: usize>(biases: Option<&[i64; N]>, i: usize) -> i64 {
++fn bias_of<const N: usize>(biases: Option<&[i64; N]>, i: usize) -> i64
++    ensures { result ≡ specs.bias_at biases i }
++{
+     biases.and_then(|b| b.get(i)).copied().unwrap_or(0)
+ }
+ 
+@@ -385,7 +446,16 @@
+ 
+ impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT] {
++    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT]
++        ensures {
++            specs.Each
++                (λ output row made. made ≡
++                    let rq = self.now.requantizer in
++                    specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.total_64 self.now.input_zero_point input.now self.now.biases output row))
++                0 self.now.weights.now result
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         let mut out = [0i16; OUT];
+         for (o, (y, w)) in out.iter_mut().zip(self.weights).enumerate() {
+@@ -413,7 +483,15 @@
+ 
+ impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT] {
++    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT]
++        ensures {
++            specs.Each
++                (λ output row made. (rq : _) → specs.At self.now.requantizers.now output rq → made ≡
++                    specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                        (specs.total_64 self.now.input_zero_point input.now self.now.biases output row))
++                0 self.now.weights.now result
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         let mut out = [0i16; OUT];
+         for (o, ((y, w), rq)) in out
+@@ -1023,8 +1101,15 @@
  }
  
  impl FastAddInput {
@@ -171,7 +267,7 @@
              return None;
          }
          let zp = i64::from(zero_point);
-@@ -1048,12 +1100,28 @@
+@@ -1048,12 +1133,28 @@
      }
  
      /// The shift that rescales this input exactly, if it is a halving.

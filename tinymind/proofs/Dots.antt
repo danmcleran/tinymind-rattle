@@ -1,15 +1,15 @@
 -- Dot products of int8 vectors, for int8.rt.
-from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌-◌, ◌≡◌, ◌≤◌
 from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.specs use dot
-from Prim.Native.Nat use suc
+from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use Some
 from RattleOwnership.References use RefValue
-from native.List use get_elem?, length
+from native.List use drop, get_elem?, length, length-drop, take
 from RattleLanguage.Options use pair_up
-from RattleLanguage.Syntax use IntTy, i8, i32
+from RattleLanguage.Syntax use IntTy, i8, i16, i32, i64, i64
 from RattleLanguage.Value use max_value, min_value
 from std.List use List, [], foldl, ◌∷◌
 from std.Path use ap, sym, ◌∙◌
@@ -114,3 +114,71 @@ pub never_wraps : (zero_point : ℤ) (inputs weights : List ℤ) → Fits i8 zer
 never_wraps zero_point inputs weights fits_z fits_x fits_w few =
     let small = dot_small zero_point inputs weights fits_z fits_x fits_w in
     grind (integers, small, few)
+
+-- ---- 16-bit inputs with 8-bit weights
+
+abbrev pub AllFit16 : List ℤ → Type 0
+AllFit16 items = (i : ℕ) (item : ℤ) → get_elem? items i ≡ Some item → Fits i16 item
+
+abbrev pub Zero16 : ℤ → Type 0
+Zero16 zero_point = (negsuc 32767 ≤ℤ zero_point) × (zero_point ≤ℤ pos 32767)
+
+-- A term is at most 128 * 65535 in size, on either side of zero.
+pub term_small_16 : (weight input zero_point : ℤ) → Fits i8 weight → Fits i16 input → Zero16 zero_point
+    → (negsuc 8388479 ≤ℤ weight *ℤ (input -ℤ zero_point)) × (weight *ℤ (input -ℤ zero_point) ≤ℤ pos 8388480)
+term_small_16 weight input zero_point in_w in_x in_z = grind integers
+
+pub dot_small_16 : (zero_point : ℤ) (inputs weights : List ℤ) → Zero16 zero_point → AllFit16 inputs → AllFit weights
+    → (negative (8388480 * length inputs) ≤ℤ dot zero_point inputs weights)
+        × (dot zero_point inputs weights ≤ℤ pos (8388480 * length inputs))
+dot_small_16 zero_point [] weights fits_z fits_x fits_w = grind integers
+dot_small_16 zero_point (x ∷ inputs) [] fits_z fits_x fits_w = grind integers
+dot_small_16 zero_point (x ∷ inputs) (w ∷ weights) fits_z fits_x fits_w =
+    let term = term_small_16 w x zero_point (fits_w 0 w refl) (fits_x 0 x refl) fits_z in
+    let rest = dot_small_16 zero_point inputs weights fits_z (λ i. fits_x (suc i)) (λ i. fits_w (suc i)) in
+    grind (integers, term, rest)
+
+-- So 255 of them fit 32 bits.
+pub never_wraps_16 : (zero_point : ℤ) (inputs weights : List ℤ) → Zero16 zero_point → AllFit16 inputs → AllFit weights
+    → length inputs ≤ 255 → wrapped 32 (dot zero_point inputs weights) ≡ dot zero_point inputs weights
+never_wraps_16 zero_point inputs weights fits_z fits_x fits_w few =
+    let small = dot_small_16 zero_point inputs weights fits_z fits_x fits_w in
+    grind (integers, small, few)
+
+-- A sum is that of the first few terms and that of the others.
+pub dot_split : (zero_point : ℤ) (count : ℕ) (inputs weights : List ℤ)
+    → dot zero_point inputs weights
+        ≡ dot zero_point (take count inputs) (take count weights) +ℤ dot zero_point (drop count inputs) (drop count weights)
+dot_split zero_point zero inputs weights = grind integers
+dot_split zero_point (suc count) [] weights = grind integers
+dot_split zero_point (suc count) (x ∷ inputs) [] = grind integers
+dot_split zero_point (suc count) (x ∷ inputs) (w ∷ weights) = grind (integers, dot_split zero_point count inputs weights)
+
+pub wraps_once_64 : (kept term rest : ℤ) → wrapped 64 (wrapped 64 (kept +ℤ term) +ℤ rest) ≡ wrapped 64 (kept +ℤ (term +ℤ rest))
+wraps_once_64 kept term rest = grind integers
+
+-- The sum so far, with what the vectors have left, is the whole.
+abbrev pub Summing : (zero_point : ℤ) (inputs weights : List ℤ) (sum : ℤ) (inputs_left weights_left : List ℤ) → Type 0
+Summing zero_point inputs weights sum inputs_left weights_left =
+    (length weights_left ≡ length inputs_left)
+        × (wrapped 64 (sum +ℤ dot zero_point inputs_left weights_left) ≡ wrapped 64 (dot zero_point inputs weights))
+
+pub summed : (zero_point : ℤ) (count : ℕ) (inputs weights : List ℤ) (sum after term : ℤ) (xs ws : List ℤ)
+    → Summing zero_point inputs weights sum xs ws → term ≡ dot zero_point (take count xs) (take count ws)
+    → after ≡ wrapped 64 (sum +ℤ term) → Summing zero_point inputs weights after (drop count xs) (drop count ws)
+summed zero_point count inputs weights sum after term xs ws (same , is) term_is after_is =
+    (length-drop count ws ∙ ap (λ it. it - count) same ∙ sym (length-drop count xs)
+      , ap (λ it. wrapped 64 (it +ℤ dot zero_point (drop count xs) (drop count ws))) (after_is ∙ ap (λ it. wrapped 64 (sum +ℤ it)) term_is)
+            ∙ wraps_once_64 sum (dot zero_point (take count xs) (take count ws)) (dot zero_point (drop count xs) (drop count ws))
+            ∙ ap (λ it. wrapped 64 (sum +ℤ it)) (sym (dot_split zero_point count xs ws)) ∙ is)
+
+pub all_summed : (zero_point : ℤ) (inputs weights : List ℤ) (sum : ℤ) (xs ws : List ℤ)
+    → Summing zero_point inputs weights sum xs ws → length xs ≡ 0 → Fits i64 sum → sum ≡ wrapped 64 (dot zero_point inputs weights)
+all_summed zero_point inputs weights sum [] ws (_ , is) none fits = grind (integers, is)
+all_summed zero_point inputs weights sum (x ∷ xs) ws _ none fits = absurd (grind only none)
+
+pub product_turned : (a b zero_point x w : ℤ) → a ≡ x → b ≡ w → (a -ℤ zero_point) *ℤ b ≡ w *ℤ (x -ℤ zero_point)
+product_turned a b zero_point x w a_is b_is = grind (integers, a_is, b_is)
+
+pub wrapped_after : (bias sum : ℤ) → wrapped 64 (bias +ℤ wrapped 64 sum) ≡ wrapped 64 (bias +ℤ sum)
+wrapped_after bias sum = grind integers

@@ -45,6 +45,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The int16 rescaling is proved** | The step that turns a 64-bit sum into a 16-bit output has four forms in the code, for different sums and processors. All four give the exact result that TFLite defines, for every sum and every setting. |
 | **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Batch normalization is proved** | `QBatchNorm1D` and `QBatchNorm2D`, of any size, rescale, offset and clamp every value with its own channel's parameters. |
+| **The int16 dense layers are proved** | `int16x8::QDense` and `QDensePerChannel`, of any size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32 bits never overflows. |
 | **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D` without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. |
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |

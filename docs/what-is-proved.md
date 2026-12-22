@@ -335,6 +335,16 @@ Its loops had to be written another way for this: see [What Rattle needed]({{ si
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
 
+### The same with 16-bit inputs
+
+`int16x8::QDense` and `int16x8::QDensePerChannel` take 16-bit inputs, 8-bit weights and 64-bit biases. Their contracts are the same but for the widths: every output is the dot product plus its bias, wrapped to 64 bits, and then rescaled as [above](#the-int16-rescaling). They hold for layers of any size.
+
+The code adds up 255 products at a time in 32 bits, and those sums in 64. That is meant to change nothing: a product is at most 128 × 65535 in size, so 255 of them stay just below 2³¹. The proof shows this, for `dot32`, and then that the pieces add up to the whole, for `dot`. With 257 at a time it would be wrong, and is refused.
+
+`Requantizer32`, which rescales the 32-bit sums of the int16 addition, is proved to be the [int8 rescaling](#the-int8-rescaling) with 16-bit bounds, for every input and setting. It also limits its value to ±2³⁰ before it adds the zero point, and the proof shows that this never changes the output.
+
+Nine breaks were refused, among them a zero point left out, a limit that is far too low, a sum in place of a product, inputs and weights cut into pieces of different lengths, another output's bias, and a bias left out. For some of them the proof had to be changed along with the code, so that it is the mistake that is refused, and not a name or a number that the proof repeats. With 257 products at a time, Rattle gives the sum that breaks it: exactly 2³¹.
+
 ## Int8 addition, subtraction and multiplication
 
 `QAdd` adds two int8 tensors that have different scales. Each input is rescaled to a common scale, the two are added, and the sum is rescaled to the output's scale. From 256 elements up, the code first computes what every possible `i8` becomes, in two tables, and then only looks numbers up. Below that it computes each element directly.
