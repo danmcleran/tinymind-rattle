@@ -1,0 +1,355 @@
+-- Exact integer math, for int8/features.rs, int8/microfrontend.rs, int8/anomaly.rs and int8/tta.rs.
+from Prim.Native.Nat use bit_or, log2, max, suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.tinymind.crate.proofs.Roots use Dividing, Extending, GrowingAt, GrowingIn, next_square
+from Rattle.tinymind.specs use NearestRoot, NearestRootUpTo
+from native.Bits use bit_or-zero, bit_or_step, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod, div-eq_of_lt-le, div-lt_iff_lt-mul, div-mul-le_self, mod-eq_of_lt, mod-lt, mul-le-mul, mul-le-mul_left, mul-lt-mul_of_pos_right, pow-add
+from RattleIntegers.Integer use floor_div, magnitude, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use Fits, wrapped
+from Rattle.tinymind.specs use symmetric
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub or_one : (a : ℕ) → bit_or a 1 ≡ a / 2 * 2 + 1
+or_one a = bit_or_step a 1 ∙ ap (λ it. it * 2 + max (a % 2) 1) (bit_or-zero (a / 2)) ∙ omega
+
+pub or_two : (a b : ℕ) → a % 4 ≡ 0 → b < 4 → bit_or a b ≡ a + b
+or_two a b fours small =
+    let gone : b / 2 / 2 ≡ 0 = omega in
+    let inner : bit_or (a / 2) (b / 2) ≡ a / 2 + b / 2 =
+            bit_or_step (a / 2) (b / 2) ∙ ap (λ it. bit_or (a / 2 / 2) it * 2 + max (a / 2 % 2) (b / 2 % 2)) gone
+                ∙ ap (λ it. it * 2 + max (a / 2 % 2) (b / 2 % 2)) (bit_or-zero (a / 2 / 2)) ∙ omega in
+    bit_or_step a b ∙ ap (λ it. it * 2 + max (a % 2) (b % 2)) inner ∙ omega
+
+-- A root is less than that of a bound.
+pub root_below : (root bound : ℕ) → root * root < bound * bound → root < bound
+root_below root bound squares =
+    let which : (root < bound) ⊎ (bound ≤ root) = omega in
+    elim which [ inl it ↦ it | inr over ↦ absurd (omega (squares, mul-le-mul over over)) ]
+
+-- ---- Two more bits of a wide root
+
+four_more : (count : ℕ) → 2 ^ (2 * suc count) ≡ 4 * 2 ^ (2 * count)
+four_more count =
+    let same : 2 * suc count ≡ 2 + 2 * count = omega in
+    ap (λ it. 2 ^ it) same ∙ pow-add 2 2 (2 * count)
+
+few_wholes : (tail k : ℕ) → tail < 4 * k → tail / k < 4
+few_wholes tail k below =
+    let which : (tail / k < 4) ⊎ (4 ≤ tail / k) = omega in
+    elim which [ inl it ↦ it | inr over ↦ absurd (omega (below, div-add-mod tail k, mul-le-mul_left k over)) ]
+
+-- The next two bits of the number, and the rest of them.
+next_two : (tail scale k : ℕ) → 0 < k → 0 < scale → scale * k ≡ 2 ^ 30 → tail < 4 * k
+    → (tail * scale / 2 ^ 30 ≡ tail / k) × (tail * scale * 4 % 2 ^ 32 ≡ tail % k * (scale * 4))
+next_two tail scale k some_k some_scale whole below =
+    let product : tail * scale ≡ tail / k * 2 ^ 30 + tail % k * scale =
+            ap (λ it. it * scale) (sym (div-add-mod tail k)) ∙ omega (ap (λ it. tail / k * it) whole) in
+    let rest : tail % k * scale < 2 ^ 30 = omega (mul-lt-mul_of_pos_right {k = scale} (mod-lt tail some_k) some_scale, whole) in
+    let few = few_wholes tail k below in
+    (div-eq_of_lt-le (2 ^ 30) (omega product) (omega (product, rest)) , ap (λ it. it * 4 % 2 ^ 32) product ∙ omega (rest, few))
+
+some_factor : (scale k : ℕ) → scale * k ≡ 2 ^ 30 → 0 < scale
+some_factor zero k is = absurd (omega is)
+some_factor (suc scale) k is = omega
+
+-- One turn: `digits` are the next two bits, and `after` what the root leaves with them.
+pub extended : (n root rest low count digits after root_after : ℕ) → n < 2 ^ 64 → Extending n root rest low (suc count)
+    → digits ≡ low / 2 ^ 30
+    → ((4 * root + 1 ≤ rest * 4 + digits) × (after ≡ rest * 4 + digits - (4 * root + 1)) × (root_after ≡ root * 2 + 1))
+        ⊎ ((rest * 4 + digits < 4 * root + 1) × (after ≡ rest * 4 + digits) × (root_after ≡ root * 2))
+    → Extending n root_after after (low * 4 % 2 ^ 32) count
+extended n root rest low count digits after root_after fits (prefix , tail , scale , n_is , below , low_is , whole , sum , most) digits_is step =
+    let k = 2 ^ (2 * count) in
+    let four : 2 ^ (2 * suc count) ≡ 4 * k = four_more count in
+    let some_k : 0 < k = two-pow-pos (2 * count) in
+    let wide : scale * (4 * k) ≡ 2 ^ 32 = ap (λ it. scale * it) (sym four) ∙ whole in
+    let whole_k : scale * k ≡ 2 ^ 30 = omega wide in
+    let some_scale : 0 < scale = some_factor scale k whole_k in
+    let below : tail < 4 * k = subst (λ it. tail < it) four below in
+    let (first , others) = next_two tail scale k some_k some_scale whole_k below in
+    let digit : digits ≡ tail / k = digits_is ∙ ap (λ it. it / 2 ^ 30) low_is ∙ first in
+    let split = div-add-mod tail k in
+    let few = few_wholes tail k below in
+    (prefix * 4 + tail / k , tail % k , scale * 4
+        , n_is ∙ ap (λ it. prefix * it + tail) four ∙ omega split
+        , mod-lt tail some_k
+        , ap (λ it. it * 4 % 2 ^ 32) low_is ∙ others
+        , omega whole_k
+        , elim step [
+            inl (enough , after_is , root_is) ↦ rw root_is (rw after_is (rw digit (omega (sum, subst (λ it. 4 * root + 1 ≤ rest * 4 + it) digit enough))))
+          | inr (_ , after_is , root_is) ↦ rw root_is (rw after_is (rw digit (omega sum)))
+          ]
+        , elim step [
+            inl (_ , _ , root_is) ↦ rw root_is (omega (sum, most, few))
+          | inr (short , _ , root_is) ↦ rw root_is (omega (sum, most, few, subst (λ it. rest * 4 + it < 4 * root + 1) digit short))
+          ])
+
+-- What the root and the rest are at most, before a turn.
+pub before_turn : (n root rest low count : ℕ) → n < 2 ^ 64 → Extending n root rest low (suc count) → (root < 2 ^ 31) × (rest ≤ 2 * root)
+before_turn n root rest low count fits (prefix , tail , scale , n_is , below , low_is , whole , sum , most) =
+    let k = 2 ^ (2 * count) in
+    let more : prefix * 4 ≤ prefix * (4 * k) = mul-le-mul_left prefix (let some : 0 < k = two-pow-pos (2 * count) in omega some) in
+    let n_is : n ≡ prefix * (4 * k) + tail = n_is ∙ ap (λ it. prefix * it + tail) (four_more count) in
+    let small : prefix < 2 ^ 62 = omega (more, n_is, fits) in
+    (root_below root (2 ^ 31) (omega (sum, small)) , omega (sum, most))
+
+-- ---- One more bit of a quotient
+
+pub divided_on : (num den q r count q_after r_after : ℕ) → Dividing num den q r count
+    → ((den ≤ 2 * r) × (r_after ≡ 2 * r - den) × (q_after ≡ q * 2 % 2 ^ 64 + 1)) ⊎ ((2 * r < den) × (r_after ≡ 2 * r) × (q_after ≡ q * 2 % 2 ^ 64))
+    → Dividing num den q_after r_after (count + 1)
+divided_on num den q r count q_after r_after (whole , q_is , sum , less) step =
+    let double : num * 2 ^ (count + 1) ≡ 2 * (num * 2 ^ count) = ap (λ it. num * it) (pow-add 2 count 1) ∙ omega in
+    elim step [
+        inl (enough , r_is , q_after_is) ↦
+            (2 * whole + 1 , q_after_is ∙ omega q_is , rw r_is (omega (sum, enough) ∙ sym double) , omega (r_is, less, enough))
+      | inr (short , r_is , q_after_is) ↦
+            (2 * whole , q_after_is ∙ omega q_is , rw r_is (omega sum ∙ sym double) , omega (r_is, short))
+    ]
+
+-- ---- Rounding a root
+
+-- The code's test, whether `n` is at least the square of the odd number halfway.
+pub to_nearest : (n root result : ℕ) → root * root ≤ n / 4 → n / 4 < (root + 1) * (root + 1)
+    → (((2 * root + 1) * (2 * root + 1) ≤ n) × (result ≡ root + 1)) ⊎ ((n < (2 * root + 1) * (2 * root + 1)) × (result ≡ root))
+    → NearestRoot n result
+to_nearest n root result low high (inl (over , is)) = rw is ((λ _. let same : 2 * (root + 1) - 1 ≡ 2 * root + 1 = omega in rw same over) , omega high)
+to_nearest n zero result low high (inr (under , is)) = rw is ((λ some. absurd (omega some)) , under)
+to_nearest n (suc root) result low high (inr (under , is)) =
+    rw is ((λ _. let same : 2 * suc root - 1 ≡ 2 * root + 1 = omega in rw same (omega low)) , under)
+
+low : {num n : ℕ} (p : ℕ) → num + p * p ≡ n → 0 < p → (2 * p - 1) * (2 * p - 1) ≤ 4 * n
+low zero sum some = absurd (omega some)
+low (suc p) sum some = let same : 2 * suc p - 1 ≡ 2 * p + 1 = omega in rw same (omega sum)
+
+pub up_to_nearest : (most n num p result : ℕ) → num + p * p ≡ n → n < (p + 1) * (p + 1) → p ≤ most
+    → ((p < num) × (p < most) × (result ≡ p + 1)) ⊎ (((num ≤ p) ⊎ (p ≡ most)) × (result ≡ p))
+    → NearestRootUpTo most (4 * n) result
+up_to_nearest most n num p result sum below fits (inl (over , more , is)) =
+    rw is (omega more , (λ _. let same : 2 * (p + 1) - 1 ≡ 2 * p + 1 = omega in rw same (omega (sum, over))) , λ _. omega below)
+up_to_nearest most n num p result sum below fits (inr (why , is)) =
+    rw is (fits , low p sum , λ short. elim why [ inl under ↦ omega (sum, under) | inr rail ↦ absurd (omega (short, rail)) ])
+
+-- The first square to try, for a number with `width - zeros` bits, where `half * 2 = width`.
+pub first_square : (half zeros n bit : ℕ) → zeros < half * 2 → n < 2 ^ (half * 2 - zeros)
+    → bit ≡ 2 ^ (half * 2 - 1 - (zeros / 2 * 2 + 1)) → GrowingAt (2 ^ half * 2 ^ half) n n 0 bit (half - zeros / 2)
+first_square half zeros n bit inside below bit_is =
+    let h = half - zeros / 2 in
+    let less = half - zeros / 2 - 1 in
+    let one : h ≡ suc less = omega inside in
+    let split : half * 2 - 1 - (zeros / 2 * 2 + 1) ≡ less + less = omega inside in
+    let square : 2 ^ h * 2 ^ h ≡ 2 ^ (h + h) = sym (pow-add 2 h h) in
+    let wide : half * 2 - zeros ≤ h + h = omega inside in
+    let from_none : (it : ℕ) → 0 + it ≡ it = λ it. omega in
+    let under : n < 2 ^ h * 2 ^ h =
+            subst (λ it. n < it) (sym square) (let more = two-pow-le-two-pow (half * 2 - zeros) (h + h) wide in omega (below, more)) in
+    let room : 2 ^ h * 2 ^ h ≤ 2 ^ half * 2 ^ half =
+            mul-le-mul (two-pow-le-two-pow h half omega) (two-pow-le-two-pow h half omega) in
+    (0 , bit_is ∙ ap (λ it. 2 ^ it) split ∙ pow-add 2 less less ∙ ap next_square (sym one) , omega , omega
+        , subst (λ it. n < it * it) (sym (from_none (2 ^ h))) under
+        , subst (λ it. it * it ≤ 2 ^ half * 2 ^ half) (sym (from_none (2 ^ h))) room)
+
+-- ---- What the code computes is what the lemmas above are about
+
+pub one_less : (e : ℕ) → 0 < e → (rest : ℕ) × (e ≡ suc rest)
+one_less zero some = absurd (omega some)
+one_less (suc rest) some = (rest , refl)
+
+-- Neither sum of a turn leaves the word.
+pub root_room : {n x root bit : ℕ} → ¬ (bit ≡ 0) → GrowingIn (2 ^ 32) n x root bit → (root + bit < 2 ^ 32) × (root / 2 + bit < 2 ^ 32)
+root_room more (zero , (_ , at , _ , _ , _ , _)) = absurd (more at)
+root_room {bit = bit} more (suc e , (p , at , root-at , _ , _ , most)) =
+    let some : 0 < bit = omega more in
+    (omega (root-at, at, most, some) , omega (root-at, at, most, some))
+
+pub wide_turn : (n root rest low count next digits trial doubled whole after root_after : ℕ) → n < 2 ^ 64
+    → Extending n root rest low (suc count)
+    → next ≡ low * 2 ^ 2 % 2 ^ 32 → digits ≡ low / 2 ^ 30 → low < 2 ^ 32
+    → trial ≡ bit_or (root * 2 ^ 2 % 2 ^ 64) 1 → doubled ≡ root * 2 ^ 1 % 2 ^ 32
+    → whole ≡ bit_or (rest * 2 ^ 2 % 2 ^ 64) digits
+    → ((trial ≤ whole) × (after ≡ whole - trial) × (root_after ≡ bit_or doubled 1))
+        ⊎ ((whole < trial) × (after ≡ whole) × (root_after ≡ doubled))
+    → Extending n root_after after next count
+wide_turn n root rest low count next digits trial doubled whole after root_after fits it next_is digits_is inside trial_is doubled_is whole_is step =
+    let (small , rest_small) = before_turn n root rest low count fits it in
+    let trial_is : trial ≡ 4 * root + 1 = trial_is ∙ or_one (root * 2 ^ 2 % 2 ^ 64) ∙ omega small in
+    let doubled_is : doubled ≡ root * 2 = doubled_is ∙ omega small in
+    let odd : bit_or doubled 1 ≡ root * 2 + 1 = or_one doubled ∙ omega doubled_is in
+    let few : digits < 4 = omega (digits_is, inside) in
+    let whole_is : whole ≡ rest * 4 + digits =
+            whole_is ∙ or_two (rest * 2 ^ 2 % 2 ^ 64) digits (omega) few ∙ omega (rest_small, small) in
+    let step' : ((4 * root + 1 ≤ rest * 4 + digits) × (after ≡ rest * 4 + digits - (4 * root + 1)) × (root_after ≡ root * 2 + 1))
+                ⊎ ((rest * 4 + digits < 4 * root + 1) × (after ≡ rest * 4 + digits) × (root_after ≡ root * 2)) =
+            elim step [
+                inl (enough , after_is , root_is) ↦ inl (omega (enough, trial_is, whole_is) , omega (after_is, trial_is, whole_is) , root_is ∙ odd)
+              | inr (short , after_is , root_is) ↦ inr (omega (short, trial_is, whole_is) , after_is ∙ whole_is , root_is ∙ doubled_is)
+            ] in
+    rw next_is (extended n root rest low count digits after root_after fits it digits_is step')
+
+-- The next root up is for a number at least the square halfway, computed in a word of 64 bits.
+pub nearest_from_quarter : (quarter root more product fourfold halfway result : ℕ) → quarter < 2 ^ 64
+    → root * root ≤ quarter / 2 ^ 2 → quarter / 2 ^ 2 < (root + 1) * (root + 1)
+    → more ≡ (root + 1) % 2 ^ 64 → product ≡ root * more % 2 ^ 64 → fourfold ≡ product * 4 % 2 ^ 64 → halfway ≡ (fourfold + 1) % 2 ^ 64
+    → ((halfway ≤ quarter) × (result ≡ (root + 1) % 2 ^ 32)) ⊎ ((quarter < halfway) × (result ≡ root))
+    → NearestRoot quarter result
+nearest_from_quarter quarter root more product fourfold halfway result inside low high more_is product_is fourfold_is halfway_is step =
+    let small : root < 2 ^ 31 = root_below root (2 ^ 31) (omega (low, inside)) in
+    let more_is : more ≡ root + 1 = more_is ∙ omega small in
+    let product_is : product ≡ root * (root + 1) = product_is ∙ ap (λ it. root * it % 2 ^ 64) more_is ∙ mod-eq_of_lt (omega (low, inside, small)) in
+    let room : root * (root + 1) ≤ root * 2 ^ 31 = mul-le-mul_left root (omega small) in
+    let halfway_is : halfway ≡ (2 * root + 1) * (2 * root + 1) = omega (halfway_is, fourfold_is, product_is, low, inside, small, room) in
+    to_nearest quarter root result low high (elim step [
+        inl (over , is) ↦ inl (subst (λ it. it ≤ quarter) halfway_is over , is ∙ omega small)
+      | inr (under , is) ↦ inr (subst (λ it. quarter < it) halfway_is under , is)
+    ])
+
+pub divided_turn : (num den q r count doubled_r doubled_q q_after r_after : ℕ) → den ≤ 2 ^ 63 → Dividing num den q r count
+    → doubled_r ≡ r * 2 ^ 1 % 2 ^ 64 → doubled_q ≡ q * 2 ^ 1 % 2 ^ 64
+    → ((den ≤ doubled_r) × (r_after ≡ doubled_r - den) × (q_after ≡ bit_or doubled_q 1))
+        ⊎ ((doubled_r < den) × (r_after ≡ doubled_r) × (q_after ≡ doubled_q))
+    → Dividing num den q_after r_after (count + 1)
+divided_turn num den q r count doubled_r doubled_q q_after r_after small it r_is q_is step =
+    let (whole , _ , _ , less) = it in
+    let r_is : doubled_r ≡ 2 * r = r_is ∙ omega (less, small) in
+    let odd : bit_or doubled_q 1 ≡ q * 2 % 2 ^ 64 + 1 = or_one doubled_q ∙ omega q_is in
+    divided_on num den q r count q_after r_after it (elim step [
+        inl (enough , after_is , quotient_is) ↦ inl (omega (enough, r_is) , omega (after_is, r_is) , quotient_is ∙ odd)
+      | inr (short , after_is , quotient_is) ↦ inr (omega (short, r_is) , after_is ∙ r_is , quotient_is ∙ omega q_is)
+    ])
+
+-- The number of bits, from the number of zeros above them.
+pub bits_of : (x width above result : ℕ) → log2 x + 1 + above ≡ width → result ≡ width - above → 0 < x
+    → (2 ^ (result - 1) ≤ x) × (x < 2 ^ result) × (0 < result)
+bits_of x width above result count is some =
+    let one : result - 1 ≡ log2 x = omega (count, is) in
+    let all : result ≡ suc (log2 x) = omega (count, is) in
+    (subst (λ it. 2 ^ it ≤ x) (sym one) (log2_self-le x some) , subst (λ it. x < 2 ^ it) (sym all) (lt-log2_self x) , omega all)
+
+-- The end of a rounded root.
+pub rounded_root : (most n num root bit e after result : ℕ) → GrowingAt ((most + 1) * (most + 1)) n num root bit e → e ≡ 0
+    → ((root < num) × ¬ (root ≡ most) × (after ≡ root + 1)) ⊎ (((num ≤ root) ⊎ (root ≡ most)) × (after ≡ root))
+    → result ≡ after % (most + 1) → NearestRootUpTo most (4 * n) result
+rounded_root most n num root bit (suc e) after result it none step is = absurd (omega none)
+rounded_root most n num root bit zero after result (p , _ , root_at , sum , below , room) none step is =
+    let same : p ≡ root = omega root_at in
+    let fits : root ≤ most =
+            let which : (p ≤ most) ⊎ (most + 1 ≤ p) = omega in
+            elim which [ inl it ↦ omega (it, same) | inr over ↦ absurd (omega (room, mul-le-mul over over)) ] in
+    up_to_nearest most n num root result (subst (λ it. num + it * it ≡ n) same sum)
+        (subst (λ it. n < (it + 1) * (it + 1)) same below) fits (elim step [
+            inl (over , short , after_is) ↦ inl (over , omega (fits, short) , is ∙ ap (λ it. it % (most + 1)) after_is ∙ mod-eq_of_lt (omega (fits, short)))
+          | inr (why , after_is) ↦ inr (why , is ∙ ap (λ it. it % (most + 1)) after_is ∙ mod-eq_of_lt (omega fits))
+        ])
+
+-- The bits a number has, and the bits above them, as the code writes them.
+pub first_square_of : (half bits n top bit wide : ℕ) → 0 < bits → bits ≤ half * 2 → n < 2 ^ bits
+    → top ≡ bit_or (half * 2 - bits) 1 → wide ≡ 1 * 2 ^ (half * 2 - 1 - top) → wide < 2 ^ (half * 2)
+    → bit ≡ wide % 2 ^ (half * 2)
+    → (half * 2 - 1 - top) / 2 + 1 ≡ half - (half * 2 - bits) / 2
+        × GrowingAt (2 ^ half * 2 ^ half) n n 0 bit (half - (half * 2 - bits) / 2)
+first_square_of half bits n top bit wide some fits below top_is wide_is room bit_is =
+    let top_is : top ≡ (half * 2 - bits) / 2 * 2 + 1 = top_is ∙ or_one (half * 2 - bits) in
+    let same : half * 2 - (half * 2 - bits) ≡ bits = omega fits in
+    (omega (top_is, some, fits)
+        , first_square half (half * 2 - bits) n bit (omega (some, fits)) (subst (λ it. n < 2 ^ it) (sym same) below)
+            (bit_is ∙ mod-eq_of_lt room ∙ wide_is ∙ omega (ap (λ it. 2 ^ (half * 2 - 1 - it)) top_is)))
+
+pub word_32 : (top : ℕ) → 1 * 2 ^ (31 - top) < 2 ^ 32
+word_32 top = omega (two-pow-le-two-pow (31 - top) 31 omega)
+
+pub word_64 : (top : ℕ) → 1 * 2 ^ (63 - top) < 2 ^ 64
+word_64 top = omega (two-pow-le-two-pow (63 - top) 63 omega)
+
+-- ---- Rounded quotients with a sign
+
+-- What the code gives for a number below zero: the quotient of its magnitude, and then its sign.
+pub negated_back : (q : ℕ) → q < 2 ^ 63 → wrapped 64 (neg_ℤ (pos q)) ≡ negative q
+negated_back zero small = refl
+negated_back (suc q) small = grind integers
+
+pub half_sum : (m half k : ℕ) → 0 < k → k < 64 → m ≤ 2 ^ 63 → half ≡ 2 ^ (k - 1)
+    → ((m + half) % 2 ^ 64 ≡ m + 2 ^ (k - 1)) × ((m + 2 ^ (k - 1)) / 2 ^ k < 2 ^ 63)
+half_sum m half k some short small is =
+    let little : 2 ^ (k - 1) ≤ 2 ^ 62 = two-pow-le-two-pow (k - 1) 62 (omega short) in
+    let wide : 2 ^ 1 ≤ 2 ^ k = two-pow-le-two-pow 1 k (omega some) in
+    let fall : (m + 2 ^ (k - 1)) / 2 ^ k < 2 ^ 63 =
+            (div-lt_iff_lt-mul (two-pow-pos k)).1 (omega (mul-le-mul_left (2 ^ 63) wide, small, little)) in
+    (omega (is, small, little) , fall)
+
+pub shifted : (x : ℤ) (k half total q : ℕ) (value : ℤ) → 0 < k → k < 64 → magnitude x ≤ 2 ^ 63 → half ≡ 2 ^ (k - 1)
+    → total ≡ (magnitude x + half) % 2 ^ 64 → q ≡ total / 2 ^ k
+    → ((x <ℤ pos 0) × (value ≡ wrapped 64 (neg_ℤ (pos q)))) ⊎ ((pos 0 ≤ℤ x) × (value ≡ pos q))
+    → value ≡ symmetric (2 ^ (k - 1)) (2 ^ k) x
+shifted (pos m) k half total q value some short small half_is total_is q_is step =
+    let (sum , _) = half_sum m half k some short small half_is in
+    let q_is : q ≡ (m + 2 ^ (k - 1)) / 2 ^ k = q_is ∙ ap (λ it. it / 2 ^ k) (total_is ∙ sum) in
+    elim step [ inl (below , _) ↦ absurd (grind only (integers, below)) | inr (_ , is) ↦ is ∙ ap pos q_is ]
+shifted (negsuc m) k half total q value some short small half_is total_is q_is step =
+    let (sum , room) = half_sum (suc m) half k some short small half_is in
+    let q_is : q ≡ (suc m + 2 ^ (k - 1)) / 2 ^ k = q_is ∙ ap (λ it. it / 2 ^ k) (total_is ∙ sum) in
+    elim step [
+        inl (_ , is) ↦ is ∙ negated_back q (subst (λ it. it < 2 ^ 63) (sym q_is) room) ∙ ap negative q_is
+      | inr (above , _) ↦ absurd (grind only (integers, above))
+    ]
+
+-- Rounding a quotient below zero down.
+pub down : (m n q : ℕ) → 0 < n → q ≡ suc m / n → ((q * n ≡ suc m) × (q ≡ suc (m / n))) ⊎ (¬ (q * n ≡ suc m) × (q ≡ m / n))
+down m n q some is =
+    let split : n * q + suc m % n ≡ suc m = rw is (div-add-mod (suc m) n) in
+    let less = mod-lt (suc m) some in
+    let which : (suc m % n ≡ 0) ⊎ (0 < suc m % n) = omega in
+    elim which [
+        inl none ↦ inl (omega (split, none) , divides q split none)
+      | inr more ↦ inr (omega (split, more) , sym (div-eq_of_lt-le n (omega (split, more)) (omega (split, less))))
+    ]
+  where
+    divides : (q : ℕ) → n * q + suc m % n ≡ suc m → suc m % n ≡ 0 → q ≡ suc (m / n)
+    divides zero split none = absurd (omega (split, none))
+    divides (suc q) split none = ap suc (sym (div-eq_of_lt-le n (omega (split, none, some)) (omega (split, none))))
+
+one_below : (q : ℕ) → negative q -ℤ pos 1 ≡ negsuc q
+one_below zero = refl
+one_below (suc q) = grind integers
+
+pub floored : (a value : ℤ) (n q back : ℕ) → 1 < n → magnitude a ≤ 2 ^ 63 → q ≡ magnitude a / n → back ≡ q * n % 2 ^ 64
+    → ((pos 0 ≤ℤ a) × (value ≡ pos q))
+        ⊎ ((a <ℤ pos 0) × (((back ≡ magnitude a) × (value ≡ wrapped 64 (neg_ℤ (pos q))))
+            ⊎ (¬ (back ≡ magnitude a) × (value ≡ wrapped 64 (neg_ℤ (pos q)) -ℤ pos 1))))
+    → value ≡ floor_div a n
+floored (pos m) value n q back wide small q_is back_is step =
+    elim step [ inl (_ , is) ↦ is ∙ ap pos q_is | inr (below , _) ↦ absurd (grind only (integers, below)) ]
+floored (negsuc m) value n q back wide small q_is back_is step =
+    let less : q < 2 ^ 63 = subst (λ it. it < 2 ^ 63) (sym q_is) ((div-lt_iff_lt-mul (omega wide)).1 (omega (mul-le-mul_left (2 ^ 63) wide, small))) in
+    let least : q * n ≤ suc m = rw q_is (div-mul-le_self (suc m) n) in
+    let back_is : back ≡ q * n = back_is ∙ mod-eq_of_lt (omega (least, small)) in
+    let sign = negated_back q less in
+    elim step [
+        inl (above , _) ↦ absurd (grind only (integers, above))
+      | inr (_ , inl (even , is)) ↦ elim (down m n q (omega wide) q_is) [
+            inl (_ , next) ↦ is ∙ sign ∙ ap negative next
+          | inr (odd , _) ↦ absurd (odd (sym back_is ∙ even))
+          ]
+      | inr (_ , inr (odd , is)) ↦ elim (down m n q (omega wide) q_is) [
+            inl (even , _) ↦ absurd (odd (back_is ∙ even))
+          | inr (_ , same) ↦ is ∙ ap (λ it. it -ℤ pos 1) (sign ∙ ap negative same) ∙ one_below (m / n)
+          ]
+    ]
+
+pub one_fits : (k : ℕ) → k < 64 → 1 * 2 ^ (k - 1) % 2 ^ 64 ≡ 2 ^ (k - 1)
+one_fits k short = omega (two-pow-le-two-pow (k - 1) 62 (omega short))
+
+pub shifted_small : (x : ℤ) (k half total q : ℕ) → 0 < k → k < 64 → magnitude x ≤ 2 ^ 63 → half ≡ 2 ^ (k - 1)
+    → total ≡ (magnitude x + half) % 2 ^ 64 → q ≡ total / 2 ^ k → q < 2 ^ 63
+shifted_small x k half total q some short small half_is total_is q_is =
+    let (sum , room) = half_sum (magnitude x) half k some short small half_is in
+    subst (λ it. it < 2 ^ 63) (sym (q_is ∙ ap (λ it. it / 2 ^ k) (total_is ∙ sum))) room
+
+pub quotient_small : (m n q : ℕ) → 1 < n → m ≤ 2 ^ 63 → q ≡ m / n → q < 2 ^ 63
+quotient_small m n q wide small is =
+    subst (λ it. it < 2 ^ 63) (sym is) ((div-lt_iff_lt-mul (omega wide)).1 (omega (mul-le-mul_left (2 ^ 63) wide, small)))
+
+-- A sum that fits is exact, though a part of it may have wrapped.
+pub wrapped_twice : (a b : ℤ) → Fits 64 (a +ℤ b) → wrapped 64 (wrapped 64 a +ℤ b) ≡ a +ℤ b
+wrapped_twice a b fits = grind integers

@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -180,6 +180,33 @@ and the root lies from *p* up to, but not including, *p* + *h*. Each turn halves
 `proofs/Roots.antt` states this and proves each turn, once for a bit that is in the root and once for one that isn't. The default tactic does the rest: that the first loop shrinks `bit` as it should, that both loops end, that nothing overflows, and that the last `root` meets the contract.
 
 It was broken on purpose too, in five ways: a comparison that misses perfect squares, a start that is too low for large numbers, a wrong shift, a result that is one too large, and an extra sum that overflows. Rattle refused each, as it did a contract that asks for too much.
+
+## Exact integer math
+
+The feature extraction and the audio front end have their own integer roots and quotients, since a small microcontroller has no fast way to divide 64-bit numbers. tinymind-rs's Kani proofs show that several of them never panic, `div_frac` with up to 4 fractional bits, and that `shift_round` is exact for shifts up to 30. What the others return was left to tests. Now it is proved, and also that each always ends and never panics:
+
+| Function | What it returns |
+|---|---|
+| `isqrt32` | The root of a `u32`, rounded down, and what is left over |
+| `isqrt64` | The root of a `u64`, rounded down, from the root of its high half and then two bits at a time |
+| `round_sqrt_from_quarter` | The root of a quarter of a `u64`, rounded to nearest |
+| `div_frac` | `num * 2^frac / den`, rounded down and cut to 64 bits, for a `den` from 1 to 2⁶³ |
+| `round_div_signed` | `num / den` rounded to nearest, halves up, also below zero, where twice `num` plus `den` fits 64 bits |
+| `signal_sqrt32`, `signal_sqrt64` | The root rounded to nearest, or the greatest number allowed if the root is above it. That is 65,535, and 2³² − 1 for a `u64` of 2³² or more, as in TFLite Micro. |
+| `shift_round`, `div_round` | A quotient rounded to nearest, halves away from zero: by a power of two below 2⁶⁴, or by any number above 0 |
+| `rounded_divide` | The same in 32 bits, where `\|a\| + b / 2` fits an `i32` |
+
+"Rounded to nearest" can be said without a root or a fraction. `root` is the nearest one to the root of `n / 4` if `n` lies between the squares of two odd numbers in a row:
+
+```
+NearestRoot n root = (0 < root → (2 * root - 1) * (2 * root - 1) ≤ n) × (n < (2 * root + 1) * (2 * root + 1))
+```
+
+Most of these reuse the [invariant of the first square root](#the-invariant). `isqrt64` needs another one, since the number is wider than the word that holds its root: at each turn, the root and the rest are right for the bits read so far, and the bits not read yet are still at the top of the low word. `div_frac` is long division, and its invariant is the one taught in school: what is divided so far is the quotient times the divisor, plus a remainder that is less than the divisor.
+
+The proof of `rounded_divide` failed at first, for a good reason. Its documentation promises `round(a / b)` for every `b` above 0, but its sum saturates near the ends of an `i32`, so that `i32::MIN / 1` comes out as -2,147,483,647. Its two callers pass numbers that are far smaller, so no result of tinymind-rs is wrong. The contract says where the result is exact, and [the ledger](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream) proposes to say the same in the documentation.
+
+Fifteen breaks were refused, among them a tie that is missed, bits read from the wrong place, one turn too few, a remainder that is as large as the divisor, a negative quotient that isn't rounded down, a root that doesn't stop at the greatest number, and a sign that is dropped.
 
 ## The int8 dot product
 

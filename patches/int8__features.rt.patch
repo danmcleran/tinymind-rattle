@@ -1,0 +1,77 @@
+--- a/int8/features.rt
++++ b/int8/features.rt
+@@ -1,4 +1,6 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use floor_div };
++ghost { from Rattle.core.specs.Numbers.Int use Fits };
+ //! Integer features of vibration, IMU and other sensor windows, the summaries
+ //! a classifier or an anomaly model is usually fed instead of raw samples,
+ //! ported from tinymind (C++) `cpp/qfeatures.hpp`. Integer arithmetic only.
+@@ -67,11 +69,14 @@
+ /// told apart by its lack of 32-bit atomics.
+ /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
+ /// host checks can cover it (see `lib.rs`).
+-const NARROW_PRODUCTS: bool = cfg!(any(not(target_has_atomic = "32"), tinymind_armv6m_paths));
++const NARROW_PRODUCTS: bool = false;
+ 
+ /// `floor(sqrt(x))`, digit by digit, and `x - floor(sqrt(x))^2` (C++
+ /// `detail::isqrt32`, `cpp/include/tinymind_isqrt.hpp`).
+-pub(crate) fn isqrt32(mut x: u32) -> (u32, u32) {
++#[total]
++pub(crate) fn isqrt32(mut x: u32) -> (u32, u32)
++    ensures { (result.0 * result.0 + result.1 ≡ x) × (x < (result.0 + 1) * (result.0 + 1)) }
++{
+     let mut result = 0u32;
+     let mut bit = 1u32 << 30;
+     while bit > x {
+@@ -94,7 +99,10 @@
+ /// at a time. The root stays below 2^32 and the remainder at most twice the
+ /// root, so only the remainder and the trial value need 64 bits.
+ #[inline(never)]
+-pub(crate) fn isqrt64(x: u64) -> u32 {
++#[total]
++pub(crate) fn isqrt64(x: u64) -> u32
++    ensures { (result * result ≤ x) × (x < (result + 1) * (result + 1)) }
++{
+     let high = (x >> 32) as u32;
+     let mut low = x as u32;
+     if high == 0 {
+@@ -119,7 +127,10 @@
+ /// below 2^62: with `r = floor(sqrt(v)) = isqrt(floor(v))`, `sqrt(v) >= r + 1/2`
+ /// exactly when `4 v >= 4 r^2 + 4 r + 1`, which, the right side being an
+ /// integer, holds exactly when `floor(4 v)` does.
+-pub(crate) fn round_sqrt_from_quarter(quarter: u64) -> u32 {
++#[total]
++pub(crate) fn round_sqrt_from_quarter(quarter: u64) -> u32
++    ensures { specs.NearestRoot quarter result }
++{
+     let r = isqrt64(quarter >> 2);
+     let wide = u64::from(r);
+     let half_way = wide
+@@ -137,7 +148,10 @@
+ /// result past 64 bits (never asked for) loses its top bits. A `den` of 0
+ /// (never passed) gives 0.
+ #[inline(never)]
+-pub(crate) fn div_frac(num: u64, den: u64, frac: u32) -> u64 {
++#[total]
++pub(crate) fn div_frac(num: u64, den: u64, frac: u32) -> u64
++    ensures { 0 < den → den ≤ 2 ^ 63 → result ≡ (num * 2 ^ frac / den) % 2 ^ 64 }
++{
+     let Some(divisor) = NonZeroU64::new(den) else {
+         return 0;
+     };
+@@ -157,7 +171,13 @@
+ /// `round(num / den)` for `den > 0`, halves rounded up (toward positive
+ /// infinity): `floor((2 num + den) / (2 den))`. A `den` of 0 (never passed)
+ /// gives 0.
+-pub(crate) fn round_div_signed(num: i64, den: u32) -> i64 {
++#[total]
++pub(crate) fn round_div_signed(num: i64, den: u32) -> i64
++    ensures {
++        0 < den → Fits 64 (num *ℤ pos 2 +ℤ pos den)
++            → result ≡ floor_div (num *ℤ pos 2 +ℤ pos den) (den * 2)
++    }
++{
+     let a = num.wrapping_mul(2).wrapping_add(i64::from(den));
+     let Some(b) = NonZeroU64::new(u64::from(den) * 2) else {
+         return 0;

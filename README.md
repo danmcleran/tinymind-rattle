@@ -146,6 +146,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   ```
 
   Its loops need invariants, which are in `tinymind/proofs/`.
+- **Exact integer math is proved.** The roots and rounded quotients that feature
+  extraction, the audio front end and test-time adaptation use return the exact
+  result, rounded as documented, and never panic.
 - **The int8 dot product is proved.** `dot_with_zero_point`, the sum that every
   int8 dense layer rests on, never panics and returns the exact sum for vectors
   of any length, wrapped to 32 bits. With up to 65,793 inputs it can't wrap.
