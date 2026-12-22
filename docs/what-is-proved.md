@@ -806,6 +806,27 @@ That the table holds the right values of the sigmoid is not proved, only that it
 
 Nine breaks were refused: a shift that stops at 29, eight bits of the input in place of nine, a sigmoid limit one too high, a tie that goes the other way below 0, a slope turned around, the sigmoid's steps or its limit for tanh, a tanh that isn't odd, and the wrong constant taken off.
 
+## Softmax for int16
+
+`QSoftmax` in `int16x8.rs` turns a row of scores into shares of 1, where 32768 stands for 1. Its `forward` follows TensorFlow Lite, and `forward_micro` follows TensorFlow Lite Micro, which has a slightly different table. Both are proved to give, for each input:
+
+1. **Its power.** The distance to the row's greatest input is rescaled, and e to that power is read from a table, with a straight line between two entries.
+2. **One over the sum of the powers.** This is read from a second table, by the sum's leading bits.
+3. **The product of the two**, to nearest with ties up, and kept between 0 and 32767.
+
+The proof is for every row of 1 to 65535 inputs, every shift, and every multiplier that isn't negative. In that range the sum of the powers never wraps. The code's own check of the row's length is what makes that so.
+
+Two more facts are theorems in `proofs/Powers.antt`:
+
+- **A larger input never gets a smaller share**, in the same row and with either table.
+- The greatest input always has the power 32762. A comment in the code says 32767, the table's last entry, but the line stops one step before it. What the comment concludes from it, that the sum has at most 17 leading zeros, holds all the same.
+
+Not proved: that the shares add up to 1, how close they are to the true softmax, or that the tables hold the right values.
+
+Eight breaks were refused: the distance taken the wrong way round, the table read one step off, the inputs summed in place of their powers, the sum rounded by the wrong amount, its leading bit left on, a last shift one short, the wrong half in the last rounding, and shares cut at 32766.
+
+One loop was changed for this: the row's greatest value was `input.iter().copied().max()`, and Rattle's library doesn't say what `max` returns. [More on such changes]({{ site.baseurl }}/what-rattle-needed#hand-patches).
+
 ## Weights from a palette
 
 A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.

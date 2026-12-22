@@ -195,6 +195,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
   that it accepts, gives the exact mix of the four pixels around each place,
   rounded.
+- **The int16 softmax is proved.** For every row that the code accepts, each
+  share is exactly what the two tables define, and a larger input never gets a
+  smaller share.
 - **The int16 sigmoid and tanh are proved.** For every input and allowed setting,
   both give the exact value that the table defines. A larger input never gives a
   smaller output.

@@ -1,0 +1,427 @@
+-- The powers and their sum in the int16 softmax, for int16x8.rt.
+from Prim.Native.Nat use log2, min, suc, zero, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, negsuc, pos, positive_part, negative_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i16, i32
+from Rattle.tinymind.specs use Each, clipped, divided, greatest_of, high_product, interpolated, larger, nearest, power_of, reciprocal_of, rescaled, rounded, softmax_16, sum_of, symmetric
+from Rattle.tinymind.types use int16x8-softmax_tables-EXP, int16x8-softmax_tables-RECIPROCAL, int16x8-softmax_tables-RECIPROCAL_MICRO
+from native.List use get_or, length
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod, mod-lt, mul-le-mul, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The greatest value
+
+pub greatest_least : (row : List ℤ) → negsuc 32767 ≤ℤ greatest_of row
+greatest_least [] = grind integers
+greatest_least (x ∷ row) = let it = greatest_least row in grind (integers, it)
+
+pub greatest_step : (most after x all : ℤ) (row rest : List ℤ) → row ≡ x ∷ rest → after ≡ larger most x → larger most (greatest_of row) ≡ all → larger after (greatest_of rest) ≡ all
+greatest_step most after x all row rest is after_is so_far =
+    ap (λ m. larger m (greatest_of rest)) after_is ∙ grouped most x (greatest_of rest) ∙ ap (λ r. larger most (greatest_of r)) (sym is) ∙ so_far
+  where
+    grouped : (a b c : ℤ) → larger (larger a b) c ≡ larger a (larger b c)
+    grouped a b c = grind integers
+
+pub greatest_done : (most all : ℤ) (row : List ℤ) → row ≡ [] → negsuc 32767 ≤ℤ most → larger most (greatest_of row) ≡ all → most ≡ all
+greatest_done most all row none_ least so_far = subst (λ r. larger most (greatest_of r) ≡ all → most ≡ all) (sym none_) (λ it. grind (integers, least, it)) so_far
+
+pub greatest_parts : (x top : ℤ) (rest : List ℤ) → greatest_of (x ∷ rest) ≤ℤ top → (x ≤ℤ top) × (greatest_of rest ≤ℤ top)
+greatest_parts x top rest under = (grind (integers, under) , grind (integers, under))
+
+under_greatest : (row : List ℤ) (top : ℤ) (i : ℕ) → greatest_of row ≤ℤ top → i < length row → get_or row i (pos 0) ≤ℤ top
+under_greatest [] top i under inside = absurd (omega inside)
+under_greatest (x ∷ row) top zero under inside = (greatest_parts x top row under).0
+under_greatest (x ∷ row) top (suc i) under inside = under_greatest row top i (greatest_parts x top row under).1 (omega inside)
+
+-- ---- Rescaling keeps the order
+
+saturated_rises : (a b : ℤ) → a ≤ℤ b → saturated 32 a ≤ℤ saturated 32 b
+saturated_rises a b before = grind integers
+
+times_rises : (a b m : ℤ) → pos 0 ≤ℤ m → a ≤ℤ b → a *ℤ m ≤ℤ b *ℤ m
+times_rises a b m up before = grind integers
+
+floor_rises : (a b : ℤ) (n : ℕ) → 0 < n → a ≤ℤ b → floor_div a n ≤ℤ floor_div b n
+floor_rises a b n real before = grind integers
+
+nearest_rises : (a b : ℤ) (places : ℕ) → a ≤ℤ b → nearest places a ≤ℤ nearest places b
+nearest_rises a b places before = it a b (2 ^ (places - 1)) (2 ^ places) (two-pow-pos places) before
+  where
+    it : (a b : ℤ) (extra n : ℕ) → 0 < n → a ≤ℤ b → symmetric extra n a ≤ℤ symmetric extra n b
+    it (pos a) (pos b) extra n real before = grind integers
+    it (negsuc a) (pos b) extra n real before = grind integers
+    it (pos a) (negsuc b) extra n real before = absurd (grind (integers, before))
+    it (negsuc a) (negsuc b) extra n real before = grind integers
+
+pub rescaled_rises : (multiplier shift a b : ℤ) → pos 0 ≤ℤ multiplier → a ≤ℤ b → rescaled multiplier shift a ≤ℤ rescaled multiplier shift b
+rescaled_rises multiplier shift a b up before =
+    let scaled = saturated_rises _ _ (times_rises a b (pos (2 ^ negative_part shift)) (grind integers) before) in
+    let product = saturated_rises _ _ (floor_rises _ _ (2 ^ 31) omega (added _ _ (pos (2 ^ 30)) (times_rises _ _ multiplier up scaled))) in
+    last shift _ _ product
+  where
+    added : (a b c : ℤ) → a ≤ℤ b → a +ℤ c ≤ℤ b +ℤ c
+    added a b c before = grind integers
+    last : (shift a b : ℤ) → a ≤ℤ b → divided shift a ≤ℤ divided shift b
+    last shift a b before = let it = nearest_rises a b (min 31 (positive_part shift)) before in grind only (integers, it, before)
+
+rescaled_nothing : (multiplier shift : ℤ) → rescaled multiplier shift (pos 0) ≡ pos 0
+rescaled_nothing multiplier shift = 
+    ap (λ x. divided shift (high_product (saturated 32 x) multiplier)) (none_ (pos (2 ^ negative_part shift)))
+        ∙ ap (λ x. divided shift (saturated 32 (rounded true 31 x))) (none_ multiplier) ∙ last shift
+  where
+    none_ : (n : ℤ) → pos 0 *ℤ n ≡ pos 0
+    none_ n = grind integers
+    small : (places : ℕ) → 1 ≤ places → nearest places (pos 0) ≡ pos 0
+    small zero real = absurd (omega real)
+    small (suc places) real = let it = two-pow-pos places in subst (λ n. pos ((0 + 2 ^ n) / 2 ^ suc places) ≡ pos 0) {x = places} omega (halved (2 ^ places) (2 ^ suc places) it grind)
+      where
+        halved : (half whole : ℕ) → 0 < half → whole ≡ 2 * half → pos ((0 + half) / whole) ≡ pos 0
+        halved half whole real is = grind
+    last : (shift : ℤ) → divided shift (pos 0) ≡ pos 0
+    last shift = elim ways [
+          inl low ↦ grind only (integers, low)
+        | inr real ↦ let it = small (min 31 (positive_part shift)) (grind only (integers, real)) in grind only (integers, it, real)
+      ]
+      where
+        ways : (shift ≤ℤ pos 0) ⊎ (pos 1 ≤ℤ shift)
+        ways = grind integers
+
+-- Nothing above 0 comes from an input that isn't above the greatest one.
+pub rescaled_under : (multiplier shift n : ℤ) → pos 0 ≤ℤ multiplier → n ≤ℤ pos 0 → rescaled multiplier shift n ≤ℤ pos 0
+rescaled_under multiplier shift n up under = subst (λ it. rescaled multiplier shift n ≤ℤ it) (rescaled_nothing multiplier shift) (rescaled_rises multiplier shift n (pos 0) up under)
+
+-- ---- The table of powers
+
+-- From `least` on, each entry is as large as the one before, and none is above 32767.
+steady : (least : ℤ) (entries : List ℤ) → Bool
+steady least [] = leb_ℤ least (pos 32767)
+steady least (a ∷ rest) = cond (leb_ℤ least a) (steady a rest) false
+
+steady_most : (least : ℤ) (entries : List ℤ) → steady least entries ≡ true → least ≤ℤ pos 32767
+unfolding steady
+steady_most least [] is = grind only (integers, is)
+steady_most least (a ∷ rest) is = let it = steady_most a rest (grind only (is)) in grind only (integers, is, it)
+
+steady_at : (least : ℤ) (entries : List ℤ) (i : ℕ) → steady least entries ≡ true → i < length entries
+    → (least ≤ℤ get_or entries i (pos 0)) × (get_or entries i (pos 0) ≤ℤ pos 32767)
+unfolding steady
+steady_at least [] i is inside = absurd (omega inside)
+steady_at least (a ∷ rest) zero is inside = (grind only (integers, is) , steady_most a rest (grind only (is)))
+steady_at least (a ∷ rest) (suc i) is inside = let (low , high) = steady_at a rest i (grind only (is)) (omega inside) in (grind only (integers, is, low) , high)
+
+steady_next : (least : ℤ) (entries : List ℤ) (i j : ℕ) → steady least entries ≡ true → i ≤ j → j < length entries → get_or entries i (pos 0) ≤ℤ get_or entries j (pos 0)
+unfolding steady
+steady_next least [] i j is before inside = absurd (omega inside)
+steady_next least (a ∷ rest) zero zero is before inside = grind integers
+steady_next least (a ∷ rest) (suc i) zero is before inside = absurd (omega before)
+steady_next least (a ∷ rest) zero (suc j) is before inside = (steady_at a rest j (grind only (is)) (omega inside)).0
+steady_next least (a ∷ rest) (suc i) (suc j) is before inside = steady_next a rest i j (grind only (is)) (omega before) (omega inside)
+
+-- What the proofs need of a table of powers.
+abbrev pub Powers : (table : List ℤ) → Type 0
+Powers table = (length table ≡ 513)
+    × ((i : ℕ) → i < 513 → (pos 2 ≤ℤ get_or table i (pos 0)) × (get_or table i (pos 0) ≤ℤ pos 32767))
+    × ((i j : ℕ) → i ≤ j → j < 513 → get_or table i (pos 0) ≤ℤ get_or table j (pos 0))
+
+pub the_powers : Powers int16x8-softmax_tables-EXP
+unfolding steady
+the_powers = (refl , λ i. steady_at (pos 2) int16x8-softmax_tables-EXP i refl , λ i j. steady_next (pos 2) int16x8-softmax_tables-EXP i j refl)
+
+
+-- The way from one entry to the next.
+part : (d off : ℕ) → ℕ
+part d off = (d * off + 64) / 128
+
+part_most : (d off : ℕ) → off < 128 → part d off ≤ d
+unfolding part
+part_most d off few = let it : d * off ≤ d * 127 = mul-le-mul omega (omega few) in omega it
+
+part_rises : (d one two : ℕ) → one ≤ two → part d one ≤ part d two
+unfolding part
+part_rises d one two before = let it : d * one ≤ d * two = mul-le-mul omega before in omega it
+
+-- Two entries in order, and what lies between them.
+step_is : (l h : ℤ) (off : ℕ) → pos 0 ≤ℤ l → l ≤ℤ h → h ≤ℤ pos 32767 → off < 128
+    → wrapped 16 (l +ℤ floor_div (wrapped 16 (h -ℤ l) *ℤ pos off +ℤ pos 64) 128) ≡ l +ℤ pos (part (positive_part (h -ℤ l)) off)
+unfolding part
+step_is l h off low order high few =
+    let d : ℕ = positive_part (h -ℤ l) in
+    let gap : wrapped 16 (h -ℤ l) ≡ pos d = grind only (integers, low, order, high) in
+    let most : part d off ≤ d = part_most d off few in
+    ap (λ g. wrapped 16 (l +ℤ floor_div (g *ℤ pos off +ℤ pos 64) 128)) gap ∙ ap (λ g. wrapped 16 (l +ℤ g)) (natural d off) ∙ fits l h (part d off) low order high most
+  where
+    natural : (d off : ℕ) → floor_div (pos d *ℤ pos off +ℤ pos 64) 128 ≡ pos ((d * off + 64) / 128)
+    natural d off = refl
+    fits : (l h : ℤ) (p : ℕ) → pos 0 ≤ℤ l → l ≤ℤ h → h ≤ℤ pos 32767 → p ≤ positive_part (h -ℤ l) → wrapped 16 (l +ℤ pos p) ≡ l +ℤ pos p
+    fits l h p low order high most = grind only (integers, low, order, high, most)
+
+pub power_at : (table : List ℤ) (at : ℕ) → Powers table → at ≤ 65535
+    → (get_or table (at / 128) (pos 0) ≤ℤ interpolated table at) × (interpolated table at ≤ℤ get_or table (at / 128 + 1) (pos 0))
+power_at table at (long , fits , rises) inside =
+    let (low , _) = fits (at / 128) (omega inside) in
+    let (_ , high) = fits (at / 128 + 1) (omega inside) in
+    let order = rises (at / 128) (at / 128 + 1) omega (omega inside) in
+    let is = step_is (get_or table (at / 128) (pos 0)) (get_or table (at / 128 + 1) (pos 0)) (at % 128) (grind only (integers, low)) order high (mod-lt at omega) in
+    let most = part_most (positive_part (get_or table (at / 128 + 1) (pos 0) -ℤ get_or table (at / 128) (pos 0))) (at % 128) (mod-lt at omega) in
+    bounded _ _ _ _ order is most
+  where
+    bounded : (l h v : ℤ) (p : ℕ) → l ≤ℤ h → v ≡ l +ℤ pos p → p ≤ positive_part (h -ℤ l) → (l ≤ℤ v) × (v ≤ℤ h)
+    bounded l h v p order is most = (grind only (integers, is) , grind only (integers, is, order, most))
+
+interpolated_rises : (table : List ℤ) (one two : ℕ) → Powers table → one ≤ two → two ≤ 65535 → interpolated table one ≤ℤ interpolated table two
+interpolated_rises table one two table_ok before inside = elim ways [
+      inl same ↦
+        let (_ , fits , rises) = table_ok in
+        let l = get_or table (two / 128) (pos 0) in
+        let h = get_or table (two / 128 + 1) (pos 0) in
+        let (low , _) = fits (two / 128) (omega inside) in
+        let (_ , high) = fits (two / 128 + 1) (omega inside) in
+        let order = rises (two / 128) (two / 128 + 1) omega (omega inside) in
+        let is = λ (off : ℕ) (few : off < 128). step_is l h off (grind only (integers, low)) order high few in
+        let more = part_rises (positive_part (h -ℤ l)) (one % 128) (two % 128) (omega (same, before)) in
+        subst (λ i. wrapped 16 (get_or table i (pos 0) +ℤ floor_div (wrapped 16 (get_or table (i + 1) (pos 0) -ℤ get_or table i (pos 0)) *ℤ pos (one % 128) +ℤ pos 64) 128) ≤ℤ interpolated table two)
+            (sym same) (joined l _ _ _ _ (is (one % 128) (mod-lt one omega)) (is (two % 128) (mod-lt two omega)) more)
+    | inr later ↦
+        let (_ , fits , rises) = table_ok in
+        let (_ , below) = power_at table one table_ok (omega (before, inside)) in
+        let (above , _) = power_at table two table_ok inside in
+        chained _ _ _ _ below (rises (one / 128 + 1) (two / 128) (omega later) (omega inside)) above
+  ]
+  where
+    ways : (one / 128 ≡ two / 128) ⊎ (one / 128 < two / 128)
+    ways = omega before
+    joined : (l v w : ℤ) (p q : ℕ) → v ≡ l +ℤ pos p → w ≡ l +ℤ pos q → p ≤ q → v ≤ℤ w
+    joined l v w p q v_is w_is more = grind only (integers, v_is, w_is, more)
+    chained : (a b c d : ℤ) → a ≤ℤ b → b ≤ℤ c → c ≤ℤ d → a ≤ℤ d
+    chained a b c d one two three = grind only (integers, one, two, three)
+
+-- ---- The powers
+
+pub power_fits : (multiplier shift top x : ℤ) → pos 0 ≤ℤ multiplier → x ≤ℤ top
+    → (pos 2 ≤ℤ power_of int16x8-softmax_tables-EXP multiplier shift top x) × (power_of int16x8-softmax_tables-EXP multiplier shift top x ≤ℤ pos 32767)
+power_fits multiplier shift top x up under =
+    let less = rescaled_under multiplier shift (x -ℤ top) up (grind only (integers, under)) in
+    let at : ℕ = positive_part (rescaled multiplier shift (x -ℤ top) +ℤ pos 65535) in
+    let inside : at ≤ 65535 = grind only (integers, less) in
+    let (_ , fits , _) = the_powers in
+    let (low , high) = power_at int16x8-softmax_tables-EXP at the_powers inside in
+    chained _ _ _ _ _ (fits (at / 128) (omega inside)).0 low high (fits (at / 128 + 1) (omega inside)).1
+  where
+    chained : (a b c d e : ℤ) → a ≤ℤ b → b ≤ℤ c → c ≤ℤ d → d ≤ℤ e → (a ≤ℤ c) × (c ≤ℤ e)
+    chained a b c d e one two three four = (grind only (integers, one, two) , grind only (integers, three, four))
+
+pub power_rises : (multiplier shift top x y : ℤ) → pos 0 ≤ℤ multiplier → x ≤ℤ y → y ≤ℤ top
+    → power_of int16x8-softmax_tables-EXP multiplier shift top x ≤ℤ power_of int16x8-softmax_tables-EXP multiplier shift top y
+power_rises multiplier shift top x y up before under =
+    let less = rescaled_under multiplier shift (y -ℤ top) up (grind only (integers, under)) in
+    let order = rescaled_rises multiplier shift (x -ℤ top) (y -ℤ top) up (grind only (integers, before)) in
+    interpolated_rises int16x8-softmax_tables-EXP (positive_part (rescaled multiplier shift (x -ℤ top) +ℤ pos 65535)) (positive_part (rescaled multiplier shift (y -ℤ top) +ℤ pos 65535)) the_powers (grind only (integers, order)) (grind only (integers, less))
+
+-- Their sum.
+pub sum_fits : (multiplier shift top : ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → greatest_of row ≤ℤ top
+    → (pos (2 * length row) ≤ℤ sum_of (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row))
+        × (sum_of (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row) ≤ℤ pos (32767 * length row))
+sum_fits multiplier shift top [] up under = (grind integers , grind integers)
+sum_fits multiplier shift top (x ∷ row) up under =
+    let (here , later) = greatest_parts x top row under in
+    let (low , high) = power_fits multiplier shift top x up here in
+    let (low_ , high_) = sum_fits multiplier shift top row up later in
+    more (power_of int16x8-softmax_tables-EXP multiplier shift top x) (sum_of (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row)) (length row) low high low_ high_
+  where
+    more : (p s : ℤ) (n : ℕ) → pos 2 ≤ℤ p → p ≤ℤ pos 32767 → pos (2 * n) ≤ℤ s → s ≤ℤ pos (32767 * n) → (pos (2 * suc n) ≤ℤ p +ℤ s) × (p +ℤ s ≤ℤ pos (32767 * suc n))
+    more p s n low high low_ high_ = (grind only (integers, low, low_) , grind only (integers, high, high_))
+
+-- ---- The sum's leading bits
+
+pub sum_scaled : (s : ℕ) → 2 ≤ s → s < 2 ^ 31 → (1 ≤ log2 s) × (log2 s ≤ 30) × (2 ^ 30 ≤ s * 2 ^ (30 - log2 s)) × (s * 2 ^ (30 - log2 s) < 2 ^ 31)
+sum_scaled s two few =
+    let below : 2 ^ log2 s ≤ s = log2_self-le s (omega two) in
+    let above : s < 2 ^ suc (log2 s) = lt-log2_self s in
+    let least : 1 ≤ log2 s = not_less (log2 s) 1 s two above in
+    let most : log2 s ≤ 30 = not_more (log2 s) s few below in
+    let whole : 2 ^ log2 s * 2 ^ (30 - log2 s) ≡ 2 ^ 30 = joined (log2 s) most in
+    let (low , high) = scaled s (2 ^ log2 s) (2 ^ suc (log2 s)) (2 ^ (30 - log2 s)) below above grind whole in
+    (least , most , low , high)
+  where
+    not_less : (l one s : ℕ) → 2 ≤ s → s < 2 ^ suc l → 1 ≤ l
+    not_less zero one s two above = absurd (omega (two, above))
+    not_less (suc l) one s two above = omega
+    not_more : (l s : ℕ) → s < 2 ^ 31 → 2 ^ l ≤ s → l ≤ 30
+    not_more l s few below = elim ways [
+          inl it ↦ it
+        | inr more ↦ let it = two-pow-le-two-pow 31 l more in absurd (omega (it, few, below))
+      ]
+      where
+        ways : (l ≤ 30) ⊎ (31 ≤ l)
+        ways = omega
+    joined : (l : ℕ) → l ≤ 30 → 2 ^ l * 2 ^ (30 - l) ≡ 2 ^ 30
+    joined l few = sym (pow-add 2 l (30 - l)) ∙ ap (λ n. 2 ^ n) {y = 30} (omega few)
+    scaled : (s p q r : ℕ) → p ≤ s → s < q → q ≡ 2 * p → p * r ≡ 2 ^ 30 → (2 ^ 30 ≤ s * r) × (s * r < 2 ^ 31)
+    scaled s p q r below above q_is whole =
+        let low : p * r ≤ s * r = mul-le-mul below omega in
+        let high : suc s * r ≤ q * r = mul-le-mul (omega above) omega in
+        let some_ : 0 < r = positive p r whole in
+        let double : q * r ≡ 2 * (p * r) = ap (λ n. n * r) q_is ∙ grind in
+        (omega (low, whole) , omega (high, double, whole, some_))
+      where
+        positive : (p r : ℕ) → p * r ≡ 2 ^ 30 → 0 < r
+        positive p zero whole = absurd (grind only (whole))
+        positive p (suc r) whole = omega
+
+pub centred : (s lead l : ℕ) (shifted centred_ : ℤ) → l ≤ 30 → lead ≡ 31 - l → 2 ^ 30 ≤ s * 2 ^ (30 - l) → s * 2 ^ (30 - l) < 2 ^ 31
+    → shifted ≡ pos ((s * 2 ^ (30 - l) + 8192) / 16384) → centred_ ≡ clipped (negsuc 32767) (pos 32767) (shifted -ℤ pos 98304)
+    → (negsuc 32767 ≤ℤ centred_) × (centred_ ≤ℤ pos 32767) × (positive_part (centred_ +ℤ pos 32768) ≡ min 65535 ((s * 2 ^ (30 - l) + 8192) / 16384 - 65536))
+centred s lead l shifted centred_ few lead_is low high shifted_is is = it (s * 2 ^ (30 - l)) low high shifted_is
+  where
+    it : (n : ℕ) → 2 ^ 30 ≤ n → n < 2 ^ 31 → shifted ≡ pos ((n + 8192) / 16384)
+        → (negsuc 32767 ≤ℤ centred_) × (centred_ ≤ℤ pos 32767) × (positive_part (centred_ +ℤ pos 32768) ≡ min 65535 ((n + 8192) / 16384 - 65536))
+    it n low high shifted_is = grind only (integers, low, high, shifted_is, is)
+
+-- ---- Rows
+
+pub all_mapped : (f : ℤ → ℤ) (at : ℕ) (xs ys : List ℤ) → Each {0} (λ _ x made. made ≡ f x) at xs ys → ys ≡ map f xs
+all_mapped f at [] [] made = refl
+all_mapped f at (x ∷ xs) (y ∷ ys) (one , rest) = ap (λ y. y ∷ ys) one ∙ ap (λ ys. f x ∷ ys) (all_mapped f (suc at) xs ys rest)
+all_mapped f at [] (y ∷ ys) made = absurd made.lower
+all_mapped f at (x ∷ xs) [] made = absurd made.lower
+
+pub same_powers : (multiplier shift top : ℤ) (f g : ℤ → ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → greatest_of row ≤ℤ top
+    → ((p : ℤ) → pos 2 ≤ℤ p → p ≤ℤ pos 32767 → f p ≡ g p)
+    → map f (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row) ≡ map g (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row)
+same_powers multiplier shift top f g [] up under agree = refl
+same_powers multiplier shift top f g (x ∷ row) up under agree =
+    let (here , later) = greatest_parts x top row under in
+    let (low , high) = power_fits multiplier shift top x up here in
+    let p = power_of int16x8-softmax_tables-EXP multiplier shift top x in
+    ap (λ y. y ∷ map f (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row)) (agree p low high) ∙ ap (λ ys. g p ∷ ys) (same_powers multiplier shift top f g row up later agree)
+
+-- The last product and its rounding stay inside 32 bits.
+pub share_is : (p r round : ℤ) (l shift : ℕ) → pos 2 ≤ℤ p → p ≤ℤ pos 32767 → negsuc 32767 ≤ℤ r → r ≤ℤ pos 32767 → l ≤ 30 → shift ≡ l → round ≡ wrap i32 (pos 1 *ℤ pos (2 ^ (shift - 1)))
+    → clipped (pos 0) (pos 32767) (floor_div (wrapped 32 (p *ℤ r +ℤ round)) (2 ^ shift)) ≡ clipped (pos 0) (pos 32767) (floor_div (p *ℤ r +ℤ pos (2 ^ (l - 1))) (2 ^ l))
+share_is p r round l shift p_low p_high r_low r_high few shift_is round_is =
+    let half : 2 ^ (l - 1) ≤ 2 ^ 29 = two-pow-le-two-pow (l - 1) 29 (omega few) in
+    let round_ : round ≡ pos (2 ^ (l - 1)) = round_is ∙ ap (λ n. wrap i32 (pos 1 *ℤ pos (2 ^ (n - 1)))) shift_is ∙ whole (2 ^ (l - 1)) half in
+    let low : negsuc 1073741823 ≤ℤ p *ℤ r = grind only (integers, p_low, p_high, r_low, r_high) in
+    let high : p *ℤ r ≤ℤ pos 1073741824 = grind only (integers, p_low, p_high, r_low, r_high) in
+    ap (λ o. clipped (pos 0) (pos 32767) (floor_div (wrapped 32 (p *ℤ r +ℤ o)) (2 ^ shift))) round_
+        ∙ ap (λ v. clipped (pos 0) (pos 32767) (floor_div v (2 ^ shift))) (added (p *ℤ r) (2 ^ (l - 1)) low high half)
+        ∙ ap (λ n. clipped (pos 0) (pos 32767) (floor_div (p *ℤ r +ℤ pos (2 ^ (l - 1))) (2 ^ n))) shift_is
+  where
+    whole : (n : ℕ) → n ≤ 2 ^ 29 → wrap i32 (pos 1 *ℤ pos n) ≡ pos n
+    whole n few = grind only (integers, few)
+    added : (v : ℤ) (r : ℕ) → negsuc 1073741823 ≤ℤ v → v ≤ℤ pos 1073741824 → r ≤ 2 ^ 29 → wrapped 32 (v +ℤ pos r) ≡ v +ℤ pos r
+    added v r low high few = grind only (integers, low, high, few)
+
+-- The sum of the powers so far doesn't wrap.
+pub power_added : (sum p rest total made : ℤ) → pos 0 ≤ℤ sum → pos 2 ≤ℤ p → pos 0 ≤ℤ rest → total ≤ℤ pos 2147385345 → sum +ℤ (p +ℤ rest) ≡ total → made ≡ wrapped 32 (sum +ℤ p)
+    → (pos 0 ≤ℤ made) × (made +ℤ rest ≡ total)
+power_added sum p rest total made low p_low rest_low high so_far is =
+    let exact : made ≡ sum +ℤ p = is ∙ fits (sum +ℤ p) (grind only (integers, low, p_low)) (grind only (integers, rest_low, high, so_far)) in
+    (grind only (integers, exact, low, p_low) , grind only (integers, exact, so_far))
+  where
+    fits : (v : ℤ) → pos 0 ≤ℤ v → v ≤ℤ pos 2147385345 → wrapped 32 v ≡ v
+    fits v low high = grind only (integers, low, high)
+
+pub power_made : (scaled added_ centred_ : ℤ) → scaled ≤ℤ pos 0 → added_ ≡ saturated 32 (scaled +ℤ pos 32767) → centred_ ≡ larger added_ (negsuc 32767) → negsuc 2147483647 ≤ℤ scaled
+    → (wrap i16 centred_ ≡ centred_) × (positive_part (wrap i16 centred_ +ℤ pos 32768) ≡ positive_part (scaled +ℤ pos 65535))
+power_made scaled added_ centred_ under added_is centred_is least = (grind only (integers, under, added_is, centred_is, least) , grind only (integers, under, added_is, centred_is, least))
+
+-- ---- A larger input never gets a smaller share
+
+-- No entry is above the one before, the first is at most `most`, and none is below 0.
+falling : (most : ℤ) (entries : List ℤ) → Bool
+falling most [] = leb_ℤ (pos 0) most
+falling most (a ∷ rest) = cond (leb_ℤ a most) (falling a rest) false
+
+falling_least : (most : ℤ) (entries : List ℤ) → falling most entries ≡ true → pos 0 ≤ℤ most
+unfolding falling
+falling_least most [] is = grind only (integers, is)
+falling_least most (a ∷ rest) is = let it = falling_least a rest (grind only (is)) in grind only (integers, is, it)
+
+falling_at : (most : ℤ) (entries : List ℤ) (i : ℕ) → falling most entries ≡ true → suc i < length entries
+    → (pos 0 ≤ℤ get_or entries (suc i) (pos 0)) × (get_or entries (suc i) (pos 0) ≤ℤ get_or entries i (pos 0)) × (get_or entries i (pos 0) ≤ℤ most)
+unfolding falling
+falling_at most [] i is inside = absurd (omega inside)
+falling_at most (a ∷ []) i is inside = absurd (omega inside)
+falling_at most (a ∷ b ∷ rest) zero is inside = (falling_least b rest (grind only (is)) , grind only (integers, is) , grind only (integers, is))
+falling_at most (a ∷ b ∷ rest) (suc i) is inside =
+    let (low , order , high) = falling_at a (b ∷ rest) i (grind only (is)) (omega inside) in (low , order , grind only (integers, is, high))
+
+abbrev pub Reciprocals : (table : List ℤ) → Type 0
+Reciprocals table = (i : ℕ) → i < 512
+    → (pos 0 ≤ℤ get_or table (suc i) (pos 0)) × (get_or table (suc i) (pos 0) ≤ℤ get_or table i (pos 0)) × (get_or table i (pos 0) ≤ℤ pos 32767)
+
+pub the_reciprocals : Reciprocals int16x8-softmax_tables-RECIPROCAL
+unfolding falling
+the_reciprocals i inside = falling_at (pos 32767) int16x8-softmax_tables-RECIPROCAL i refl (omega inside)
+
+pub the_reciprocals_micro : Reciprocals int16x8-softmax_tables-RECIPROCAL_MICRO
+unfolding falling
+the_reciprocals_micro i inside = falling_at (pos 32767) int16x8-softmax_tables-RECIPROCAL_MICRO i refl (omega inside)
+
+reciprocal_least : (table : List ℤ) (at : ℕ) → Reciprocals table → at ≤ 65535 → pos 0 ≤ℤ interpolated table at
+reciprocal_least table at falls inside =
+    let (low , order , high) = falls (at / 128) (omega inside) in
+    let next : at / 128 + 1 ≡ suc (at / 128) = omega in
+    subst (λ i. pos 0 ≤ℤ wrapped 16 (get_or table (at / 128) (pos 0) +ℤ floor_div (wrapped 16 (get_or table i (pos 0) -ℤ get_or table (at / 128) (pos 0)) *ℤ pos (at % 128) +ℤ pos 64) 128)) (sym next)
+        (down (get_or table (at / 128) (pos 0)) (get_or table (suc (at / 128)) (pos 0)) (at % 128) low order high (mod-lt at omega))
+  where
+    ends : (l h p : ℤ) → pos 0 ≤ℤ h → h ≤ℤ l → l ≤ℤ pos 32767 → (h -ℤ l) *ℤ pos 128 ≤ℤ p → p ≤ℤ pos 0 → pos 0 ≤ℤ wrapped 16 (l +ℤ floor_div (p +ℤ pos 64) 128)
+    ends l h p low order high least most = grind only (integers, low, order, high, least, most)
+    down : (l h : ℤ) (off : ℕ) → pos 0 ≤ℤ h → h ≤ℤ l → l ≤ℤ pos 32767 → off < 128 → pos 0 ≤ℤ wrapped 16 (l +ℤ floor_div (wrapped 16 (h -ℤ l) *ℤ pos off +ℤ pos 64) 128)
+    down l h off low order high few =
+        let gap : wrapped 16 (h -ℤ l) ≡ h -ℤ l = grind only (integers, low, order, high) in
+        let least : (h -ℤ l) *ℤ pos 128 ≤ℤ (h -ℤ l) *ℤ pos off = grind only (integers, order, few) in
+        let most : (h -ℤ l) *ℤ pos off ≤ℤ pos 0 = grind only (integers, order) in
+        subst (λ g. pos 0 ≤ℤ wrapped 16 (l +ℤ floor_div (g *ℤ pos off +ℤ pos 64) 128)) (sym gap) (ends l h ((h -ℤ l) *ℤ pos off) low order high least most)
+
+mapped_at : (f : ℤ → ℤ) (row : List ℤ) (i : ℕ) → i < length row → get_or (map f row) i (pos 0) ≡ f (get_or row i (pos 0))
+mapped_at f [] i inside = absurd (omega inside)
+mapped_at f (x ∷ row) zero inside = refl
+mapped_at f (x ∷ row) (suc i) inside = mapped_at f row i (omega inside)
+
+mapped_long : (f : ℤ → ℤ) (row : List ℤ) → length (map f row) ≡ length row
+mapped_long f [] = refl
+mapped_long f (x ∷ row) = ap suc (mapped_long f row)
+
+pub softmax_rises : (reciprocal : List ℤ) (multiplier shift : ℤ) (row : List ℤ) (i j : ℕ) → Reciprocals reciprocal → pos 0 ≤ℤ multiplier
+    → i < length row → j < length row → get_or row i (pos 0) ≤ℤ get_or row j (pos 0)
+    → get_or (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row) i (pos 0) ≤ℤ get_or (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row) j (pos 0)
+softmax_rises reciprocal multiplier shift row i j falls up i_in j_in before =
+    let top = greatest_of row in
+    let power = power_of int16x8-softmax_tables-EXP multiplier shift top in
+    let sum : ℕ = positive_part (sum_of (map power row)) in
+    let r = reciprocal_of reciprocal sum in
+    let share = λ (p : ℤ). clipped (pos 0) (pos 32767) (floor_div (p *ℤ r +ℤ pos (2 ^ (log2 sum - 1))) (2 ^ log2 sum)) in
+    let least : pos 0 ≤ℤ r = reciprocal_least reciprocal (min 65535 ((sum * 2 ^ (30 - log2 sum) + 8192) / 16384 - 65536)) falls omega in
+    let more = power_rises multiplier shift top (get_or row i (pos 0)) (get_or row j (pos 0)) up before (under_greatest row top j (grind integers) j_in) in
+    let at = λ (n : ℕ) (inside : n < length row). mapped_at share (map power row) n (subst (λ l. n < l) (sym (mapped_long power row)) inside) ∙ ap share (mapped_at power row n inside) in
+    subst (λ a. a ≤ℤ get_or (map share (map power row)) j (pos 0)) (sym (at i i_in))
+        (subst (λ b. share (power (get_or row i (pos 0))) ≤ℤ b) (sym (at j j_in))
+            (shared (power (get_or row i (pos 0))) (power (get_or row j (pos 0))) r (pos (2 ^ (log2 sum - 1))) (2 ^ log2 sum) (two-pow-pos (log2 sum)) least more))
+  where
+    clips : (a b : ℤ) → a ≤ℤ b → clipped (pos 0) (pos 32767) a ≤ℤ clipped (pos 0) (pos 32767) b
+    clips a b before = grind integers
+    added : (a b c : ℤ) → a ≤ℤ b → a +ℤ c ≤ℤ b +ℤ c
+    added a b c before = grind integers
+    shared : (p q r half : ℤ) (n : ℕ) → 0 < n → pos 0 ≤ℤ r → p ≤ℤ q → clipped (pos 0) (pos 32767) (floor_div (p *ℤ r +ℤ half) n) ≤ℤ clipped (pos 0) (pos 32767) (floor_div (q *ℤ r +ℤ half) n)
+    shared p q r half n real least more = clips _ _ (floor_rises _ _ n real (added _ _ half (times_rises p q r least more)))
+
+-- The row's greatest input always has this power. The table's last entry, 32767, is never quite reached.
+pub greatest_power : (multiplier shift top : ℤ) → power_of int16x8-softmax_tables-EXP multiplier shift top top ≡ pos 32762
+greatest_power multiplier shift top =
+    ap (λ d. interpolated int16x8-softmax_tables-EXP (positive_part (rescaled multiplier shift d +ℤ pos 65535))) (nothing top)
+        ∙ ap (λ d. interpolated int16x8-softmax_tables-EXP (positive_part (d +ℤ pos 65535))) (rescaled_nothing multiplier shift) ∙ refl
+  where
+    nothing : (n : ℤ) → n -ℤ n ≡ pos 0
+    nothing n = grind integers
+
+-- The example in the documentation of tinymind-rs.
+example_1 : softmax_16 int16x8-softmax_tables-EXP int16x8-softmax_tables-RECIPROCAL (pos 1073741824) (negsuc 0) (pos 0 ∷ pos 0 ∷ []) ≡ pos 16384 ∷ pos 16384 ∷ []
+example_1 = refl

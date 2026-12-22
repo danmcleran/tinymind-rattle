@@ -1,7 +1,7 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
-from Prim.Native.Nat use bit_xor, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
+from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
 from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
@@ -789,3 +789,28 @@ tanh_upper table at = cond (ltb (at / 256) 255) ((on_curve table 8 at - 8388608 
 abbrev pub tanh_16 : (table : List ℕ) (input : ℤ) → ℤ
 tanh_16 table (pos at) = pos (tanh_upper table at)
 tanh_16 table (negsuc at) = pos 0 -ℤ pos (tanh_upper table (suc at))
+
+-- ---- Softmax for int16
+
+-- The greatest value of a row, and the least that an int16 can hold for an empty one.
+abbrev pub greatest_of : (row : List ℤ) → ℤ
+greatest_of [] = negsuc 32767
+greatest_of (x ∷ row) = larger x (greatest_of row)
+
+-- e to the power of how far an input is below `top`, the row's greatest one, from a table over
+-- -10 to 0. The multiplier and the shift turn -10 into -65535, and what is lower counts as that.
+abbrev pub power_of : (exp : List ℤ) (multiplier shift top x : ℤ) → ℤ
+power_of exp multiplier shift top x = interpolated exp (positive_part (rescaled multiplier shift (x -ℤ top) +ℤ pos 65535))
+
+-- 1 over `sum`, from a table of 1 / (1 + x) over 0 to 1: the sum's `places` leading bits are taken off,
+-- so it is `2^places` times too large. It uses 16 bits of the sum, rounded.
+abbrev pub reciprocal_of : (reciprocal : List ℤ) (sum : ℕ) → ℤ
+reciprocal_of reciprocal sum = interpolated reciprocal (min 65535 ((sum * 2 ^ (30 - log2 sum) + 8192) / 16384 - 65536))
+
+-- Each power times that, to nearest with ties up.
+abbrev pub softmax_16 : (exp reciprocal : List ℤ) (multiplier shift : ℤ) (row : List ℤ) → List ℤ
+softmax_16 exp reciprocal multiplier shift row =
+    let powers = map (power_of exp multiplier shift (greatest_of row)) row in
+    let sum = positive_part (sum_of powers) in
+    map (λ power. clipped (pos 0) (pos 32767)
+        (floor_div (power *ℤ reciprocal_of reciprocal sum +ℤ pos (2 ^ (log2 sum - 1))) (2 ^ log2 sum))) powers
