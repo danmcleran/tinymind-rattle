@@ -290,7 +290,7 @@ So `apply` gives the same output whichever way it goes, for all 2⁶⁴ sums and
 
 On x86-64 `apply` never takes `scale_split`, so that one is proved on its own, and the choice of a Cortex-M0+ isn't part of the proof of `apply`.
 
-The int16 `QAdd` has a shortcut too. `FastAddInput` rescales one input with one rounding, where the reference has two, and it is proved to give the same for every input and setting that it accepts, including the case where it is only a shift. The loop that adds the two inputs has no contract yet.
+The int16 `QAdd` has a shortcut too. `FastAddInput` rescales one input with one rounding, where the reference has two, and it is proved to give the same for every input and setting that it accepts, including the case where it is only a shift. The loops that add the two inputs are proved [below](#int16-addition).
 
 Twelve breaks were refused, among them a half that is twice too large or in the wrong place, a multiplier that is cut and not rounded, a tie that goes down, a lost carry between the halves, the wrong word of the product, and an exact shift that is one place off.
 
@@ -730,6 +730,36 @@ The code computes with `wrapping_mul` and `wrapping_add` on `i32`, and casts the
 What the contract says is this formula. That TFLite computes the same isn't proved, but the integration test `layout_sweep` compares the layer with tinymind (C++), and the example in tinymind-rs's documentation is checked against the formula.
 
 Twelve breaks were refused: a lower pixel past the last one, another offset for half pixels, an upper pixel rounded down, a scale that is rounded down or not aligned to the corners, a weight that is one too large, two weights or two pixels taken for each other, the width used for the height in two places, half the rounding, and a division by 2¹⁹.
+
+## Int16 addition
+
+`int16x8::QAdd` adds two tensors of 16-bit values with different scales. Its definition is TFLite's: take each input's zero point off, shift the difference up, rescale it with two roundings, add the two in 32 bits, and rescale the sum.
+
+The code has four loops for this. One follows the definition. The other three use `FastAddInput`, which rounds once: one for when the second input needs only a shift, one for the first input, and one for when neither does. All four are proved to write what the definition says, for every element, tensors of any size and every setting:
+
+```rust
+made ≡ specs.combined (λ x y. wrapped 32 (x +ℤ y))
+    (specs.add_input input_a_zero_point left_shift input_a_multiplier input_a_shift)
+    (specs.add_input input_b_zero_point left_shift input_b_multiplier input_b_shift)
+    multiplier shift zero_point qmin qmax x y
+```
+
+`forward`, `forward_in_place` and `forward_in_place_b` have contracts in the same terms, over all elements in memory order, for tensors with one, two or three dimensions. They ask that the lengths agree. In each of the three layouts that `tinymind-rs` implements they do, since they are part of the type.
+
+The code is as in tinymind-rs, except that a closure now states its result type, which a contract on it needs.
+
+Seven breaks were refused: the first input used twice, or the second, a shift one place off, one input's shift or zero point used for the other, a common scale that is wrong for a setting of 0, and the two inputs swapped in place.
+
+## An interpolated table for int16
+
+`int16x8::apply_lut` computes a function such as sigmoid from a table of 513 entries, 128 input steps apart. Two things are proved, for every table and every input:
+
+- The result is the lower entry plus as much of the way to the upper entry as the input is past the lower one, to nearest with ties up. Where 16 bits don't hold a value it wraps, as in TFLite.
+- If the upper entry isn't below the lower one, and at most 32767 above it, the result lies between the two.
+
+The function never panics. Whether a table holds the right values for its function is not proved.
+
+Four breaks were refused: six bits of the input in place of seven, the entry after the next, a tie that goes down, and a start from the upper entry.
 
 ## Weights from a palette
 

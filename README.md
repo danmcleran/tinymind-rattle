@@ -195,6 +195,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
   that it accepts, gives the exact mix of the four pixels around each place,
   rounded.
+- **The int16 addition is proved.** `int16x8::QAdd` has four loops, three of them
+  shortcuts for some settings. All give what TFLite defines, for tensors of any
+  size, in place or not. The interpolated table `apply_lut` is proved too.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
   plain dense layer gives for the decoded weights, for indices of 1 to 7 bits
   and any size.

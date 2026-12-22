@@ -1,16 +1,20 @@
 --- a/int16x8.rt
 +++ b/int16x8.rt
-@@ -32,6 +32,9 @@
+@@ -32,6 +32,13 @@
  //! Micro's). `calibration` (feature `std`) builds the parameters from float
  //! scales.
  
 +ghost { from native.List use length };
-+ghost { from RattleIntegers.Integer use negsuc, pos, ◌≤ℤ◌ };
++ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ◌≤ℤ◌ };
 +ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
++ghost { from std.List use List };
++ghost { from RattleIntegers.Integer use ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
  use crate::int8::conv::{tap, window_fits};
  use crate::int8::pool::{padding_fits, pool_window, rounded_divide};
  use crate::int8::{
-@@ -39,7 +42,6 @@
+@@ -39,7 +46,6 @@
  };
  
  pub mod acc32;
@@ -18,7 +22,7 @@
  pub mod calibration;
  mod sigmoid_table;
  mod softmax_tables;
-@@ -88,7 +90,10 @@
+@@ -88,7 +94,10 @@
  impl Requantizer {
      /// The scaled accumulator before the zero point: TFLite's 64-bit
      /// `MultiplyByQuantizedMultiplier`, saturated to `i32`.
@@ -30,7 +34,7 @@
          const LIMIT: i64 = 1 << 47;
          let x = acc.clamp(-LIMIT, LIMIT - 1);
          let s = self.shift.clamp(-14, 47);
-@@ -121,9 +126,15 @@
+@@ -121,9 +130,15 @@
      /// `scale`, without the 64-bit multiply and shift ARMv6-M has to call
      /// library routines for.
      #[inline]
@@ -48,7 +52,7 @@
              return None;
          }
          // (m + 2^15) >> 16 without 64 bits: m >= 0, so no overflow below
-@@ -146,12 +157,23 @@
+@@ -146,12 +161,23 @@
      /// [`apply`](Self::apply) for an accumulator in `i32` through
      /// [`FastRequantizer`], or `None` where it has no such form.
      #[inline]
@@ -74,7 +78,7 @@
          // An accumulator in i32 takes a 32-bit form, which gives the same
          // value: on ARMv6-M (the only target without 32-bit atomics among
          // Cortex-M), which has no 32x32 -> 64 multiply, the split form; on
-@@ -175,13 +197,21 @@
+@@ -175,13 +201,21 @@
      /// kernels' output loops.
      #[cold]
      #[inline(never)]
@@ -98,7 +102,7 @@
          // |zero_point|, |qmin| and |qmax| are below 2^16, so clamping to
          // +-2^30 first keeps the sum in i32 and changes no result.
          let rail = 1 << 30;
-@@ -209,8 +239,15 @@
+@@ -209,8 +243,15 @@
  impl FastRequantizer {
      /// The prepared form of `rq`, or `None` where it has none.
      #[inline]
@@ -116,7 +120,7 @@
              return None;
          }
          let m16 = if rq.multiplier < 0x7FFF_0000 {
-@@ -228,7 +265,15 @@
+@@ -228,7 +269,15 @@
  
      /// [`Requantizer::apply`] of `acc`.
      #[inline]
@@ -133,7 +137,7 @@
          let v = ((i64::from(acc) * i64::from(self.multiplier)) as u64).wrapping_add(self.nudge);
          clamp16((v >> 32) as u32 as i32, self.qmin, self.qmax)
      }
-@@ -237,7 +282,10 @@
+@@ -237,7 +286,10 @@
  /// `v` saturated to `[qmin, qmax]` with two `if`s, so `qmin > qmax` gives
  /// `qmax` (as the C++) rather than a panic.
  #[inline]
@@ -145,7 +149,7 @@
      let mut v = v;
      if v < i32::from(qmin) {
          v = i32::from(qmin);
-@@ -267,8 +315,12 @@
+@@ -267,8 +319,12 @@
  
  impl Requantizer32 {
      /// Rescale `acc`, add the zero point and saturate to `[qmin, qmax]`.
@@ -160,7 +164,7 @@
              rounding_high_mul_divide_by_pot(acc, self.multiplier, self.shift)
          } else {
              let rail = 1 << 30;
-@@ -284,7 +336,7 @@
+@@ -284,7 +340,7 @@
  /// cfg that differs between thumbv6m and thumbv7em.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// the differential fuzzer can check it on the host (see `lib.rs`).
@@ -169,7 +173,7 @@
  
  /// Products that sum exactly in an `i32`: an int16 value less an int16 zero
  /// point times an int8 weight is below 2^23 in magnitude (65,535 x 128), and
-@@ -296,7 +348,11 @@
+@@ -296,7 +352,11 @@
  /// `sum_i (x[i] - zp) * w[i]` in `i32`, for at most [`SUM32_TERMS`] terms
  /// (more would wrap).
  #[inline]
@@ -182,7 +186,7 @@
      let mut acc = 0i32;
      for (&v, &wi) in x.iter().zip(w) {
          acc = acc.wrapping_add((i32::from(v) - zp) * i32::from(wi));
-@@ -321,7 +377,7 @@
+@@ -321,7 +381,7 @@
  /// closest sign stable Rust's `cfg` offers.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// the differential fuzzer can check it on the host (see `lib.rs`).
@@ -191,7 +195,7 @@
  
  /// [`dot32_zp0`] for two windows and two filters at once: the four sums
  /// `x0 . w0`, `x1 . w0`, `x0 . w1`, `x1 . w1`, each over at most
-@@ -345,7 +401,10 @@
+@@ -345,7 +405,10 @@
  /// `sum_i (x[i] - zp) * w[i]` in `i64`, [`SUM32_TERMS`] products at a time
  /// in `i32`.
  #[inline]
@@ -203,7 +207,7 @@
      let mut acc = 0i64;
      for (xs, ws) in x.chunks(SUM32_TERMS).zip(w.chunks(SUM32_TERMS)) {
          acc = acc.wrapping_add(i64::from(dot32(xs, ws, zp)));
-@@ -355,7 +414,9 @@
+@@ -355,7 +418,9 @@
  
  /// `biases[i]`, or 0 without biases.
  #[inline]
@@ -214,7 +218,7 @@
      biases.and_then(|b| b.get(i)).copied().unwrap_or(0)
  }
  
-@@ -385,7 +446,16 @@
+@@ -385,7 +450,16 @@
  
  impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
      /// One forward pass.
@@ -232,7 +236,7 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, (y, w)) in out.iter_mut().zip(self.weights).enumerate() {
-@@ -413,7 +483,15 @@
+@@ -413,7 +487,15 @@
  
  impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
      /// One forward pass.
@@ -249,7 +253,7 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, ((y, w), rq)) in out
-@@ -1023,8 +1101,15 @@
+@@ -1023,8 +1105,15 @@
  }
  
  impl FastAddInput {
@@ -267,7 +271,7 @@
              return None;
          }
          let zp = i64::from(zero_point);
-@@ -1048,12 +1133,28 @@
+@@ -1048,12 +1137,28 @@
      }
  
      /// The shift that rescales this input exactly, if it is a halving.
@@ -298,3 +302,168 @@
          // In range by construction: (q - zp) << (left_shift + 1) fits i32.
          let x2 = (i32::from(q) - self.zero_point).wrapping_shl(self.left_shift2);
          let negative = ((x2 as u32) >> 31) & self.negative_step;
+@@ -1092,7 +1197,17 @@
+ impl QAdd {
+     /// `out = a + b` element by element; the three tensors have the same
+     /// shape (`[i16; N]`, `[[i16; C]; W]` or `[[[i16; C]; W]; H]`).
+-    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
++        ensures {
++            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat out.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
++        }
++    {
+         self.add_elements(
+             out.as_flat_mut()
+                 .iter_mut()
+@@ -1106,7 +1221,17 @@
+     /// result written over the first input, as tinymind (C++)'s generated
+     /// models run an addition whose first input dies there. Each element is
+     /// read before it is written, so the result equals `forward`'s.
+-    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
++        ensures {
++            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
++                → T-Tensor.flat a.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.old) (T-Tensor.flat b.now)
++        }
++    {
+         self.add_elements(a.as_flat_mut().iter_mut().zip(b.as_flat()).map(|(o, &y)| {
+             let x = *o;
+             (o, x, y)
+@@ -1115,7 +1240,17 @@
+ 
+     /// `b = a + b` element by element: [`forward`](Self::forward) with its
+     /// result written over the second input.
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired
++                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         self.add_elements(b.as_flat_mut().iter_mut().zip(a.as_flat()).map(|(o, &x)| {
+             let y = *o;
+             (o, x, y)
+@@ -1128,7 +1263,16 @@
+     /// or one shift for the input TFLite halves exactly; otherwise the
+     /// reference arithmetic. The results are the same.
+     #[inline(never)]
+-    fn add_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>) {
++    fn add_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>)
++        ensures {
++            specs.Fills impl-Iterator-Iterator.next_gives
++                (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                elements
++        }
++    {
+         let rq = self.output_requantizer;
+         let a = FastAddInput::new(
+             self.input_a_zero_point,
+@@ -1166,9 +1310,20 @@
+     }
+ 
+     /// TFLite's arithmetic for any parameters.
+-    fn add_elements_reference<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>) {
++    fn add_elements_reference<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>)
++        ensures {
++            specs.Fills impl-Iterator-Iterator.next_gives
++                (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                elements
++        }
++    {
+         let shift = self.left_shift.max(0).unsigned_abs();
+-        let scale = |x: i16, zp: i16, m: i32, s: i32| {
++        let scale = |x: i16, zp: i16, m: i32, s: i32| -> i32
++            ensures { result ≡ specs.rescaled m s (saturated 32 ((x -ℤ zp) *ℤ pos (2 ^ shift.now))) }
++        {
+             multiply_by_quantized_multiplier(
+                 saturating_shl(i32::from(x) - i32::from(zp), shift),
+                 m,
+@@ -1200,14 +1355,20 @@
+ /// An int16 tensor [`QAdd`] can add: `[i16; N]`, `[[i16; C]; W]` or
+ /// `[[[i16; C]; W]; H]`. Sealed.
+ pub trait Tensor: sealed::Sealed {
++    /// The elements in memory order, for contracts.
++    ghost flat: { Self → List ℤ };
+     /// The elements in memory order.
+-    fn as_flat(&self) -> &[i16];
++    fn as_flat(&self) -> &[i16]
++        ensures { result.now ≡ flat self.now };
+     /// The elements in memory order, mutable.
+-    fn as_flat_mut(&mut self) -> &mut [i16];
++    fn as_flat_mut(&mut self) -> &mut [i16]
++        ensures before { result.old ≡ flat self.old }
++        ensures after { flat self.new ≡ result.new };
+ }
+ 
+ impl<const N: usize> sealed::Sealed for [i16; N] {}
+ impl<const N: usize> Tensor for [i16; N] {
++    ghost flat = { λ it. it };
+     fn as_flat(&self) -> &[i16] {
+         self
+     }
+@@ -1218,6 +1379,7 @@
+ 
+ impl<const W: usize, const C: usize> sealed::Sealed for [[i16; C]; W] {}
+ impl<const W: usize, const C: usize> Tensor for [[i16; C]; W] {
++    ghost flat = { λ it. flattened it };
+     fn as_flat(&self) -> &[i16] {
+         self.as_flattened()
+     }
+@@ -1228,6 +1390,7 @@
+ 
+ impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i16; C]; W]; H] {}
+ impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i16; C]; W]; H] {
++    ghost flat = { λ it. flattened (flattened it) };
+     fn as_flat(&self) -> &[i16] {
+         self.as_flattened().as_flattened()
+     }
+@@ -1242,7 +1405,10 @@
+ 
+ /// Two's-complement wrap to `i16`, as TFLite's int16 arithmetic does.
+ #[inline]
+-fn wrap16(v: i32) -> i32 {
++#[never_panics]
++fn wrap16(v: i32) -> i32
++    ensures { result ≡ wrapped 16 v }
++{
+     i32::from(v as i16)
+ }
+ 
+@@ -1259,7 +1425,14 @@
+ /// let lut: [i16; LUT_SIZE] = core::array::from_fn(|i| (-32768 + 128 * i as i32).min(32767) as i16);
+ /// assert_eq!(apply_lut(1234, &lut), 1234);
+ /// ```
+-pub fn apply_lut(x: i16, lut: &[i16; LUT_SIZE]) -> i16 {
++#[never_panics]
++pub fn apply_lut(x: i16, lut: &[i16; LUT_SIZE]) -> i16
++    ensures value { result ≡ specs.interpolated lut.now (positive_part (x +ℤ pos 32768)) }
++    ensures between {
++        specs.knot lut.now x 0 ≤ℤ specs.knot lut.now x 1 → specs.knot lut.now x 1 ≤ℤ specs.knot lut.now x 0 +ℤ pos 32767
++            → (specs.knot lut.now x 0 ≤ℤ result) × (result ≤ℤ specs.knot lut.now x 1)
++    }
++{
+     let biased = (i32::from(x) + 32768) as u32;
+     let index = (biased >> 7) as usize; // 0..=511
+     let offset = (biased & 0x7F) as i32;
