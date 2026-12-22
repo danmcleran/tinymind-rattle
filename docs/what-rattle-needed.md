@@ -108,6 +108,8 @@ The transpose in `int8/layout.rs` copies a row with `for (o, &v) in out.by_ref()
 
 The patch of `int8/palette.rs` changes `decode_run`. It copies the table into its array with `lut.get_mut(i)` for each value, in place of zipping `lut.iter_mut().take(n)` with the values, for the reason above. The loop over groups of eight is a `while let`, and three loops write `into_iter()` for `iter_mut()`.
 
+The patch of `int8/fft.rs` settles one build choice, as on x86-64: `SKIP_SATURATION`, a shortcut for processors without 32-bit atomics, is `false`. The patch of `qlearn.rs` gives the trait `QValues` three ghost members, which exist only in proofs, and changes no line of code.
+
 The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
 
 The patch of `int8/layernorm.rs` puts the output first in two zips, and adds up the mean and the variance with `for` loops in place of `map` and `sum`.

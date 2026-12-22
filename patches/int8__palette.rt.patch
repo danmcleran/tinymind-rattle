@@ -5,12 +5,23 @@
  //! trusted data, like an int8 layer's weights.
  
 +ghost { from RattleGenerated.Prelude use usize_bits };
-+ghost { from native.List use length };
++ghost { from native.List use get_or, length };
 +ghost { from Rattle.core.specs.Sequences.Slice use Gets };
  use super::conv::{tap, window_fits};
  use super::{QConv2DPerChannel, QDepthwiseConv2D, Requantizer, dot_with_zero_point};
  
-@@ -58,8 +61,13 @@
+@@ -41,7 +44,9 @@
+ 
+ /// Bytes needed for `n` palette indices of `bits` bits each (C++
+ /// `palettePackedBytes`), saturating where `n * bits` would overflow.
+-pub const fn palette_packed_bytes(n: usize, bits: usize) -> usize {
++pub const fn palette_packed_bytes(n: usize, bits: usize) -> usize
++    ensures { n * bits < 2 ^ usize_bits → n * bits ≤ result * 8 }
++{
+     n.saturating_mul(bits).div_ceil(8)
+ }
+ 
+@@ -58,8 +63,13 @@
  /// assert_eq!(palette_index(&packed, 3, 2), Some(7));
  /// assert_eq!(palette_index(&packed, 3, 6), None);
  /// ```
@@ -26,7 +37,7 @@
          return None;
      }
      let last = k.checked_add(1)?.checked_mul(bits)?;
-@@ -72,7 +80,10 @@
+@@ -72,7 +82,10 @@
  /// Index `k` of a packed stream, the bytes past its end read as 0. `bits` is
  /// in `1..=7`.
  #[inline]
@@ -38,7 +49,20 @@
      let bit = k.wrapping_mul(bits);
      let byte = bit / 8;
      let offset = bit % 8;
-@@ -143,7 +154,12 @@
+@@ -95,7 +108,11 @@
+ /// ```
+ pub fn pack_palette_indices<const BITS: usize, const N: usize, const PACKED: usize>(
+     indices: &[u8; N],
+-) -> [u8; PACKED] {
++) -> [u8; PACKED]
++    ensures {
++        N * BITS < 2 ^ usize_bits → (k : ℕ) → k < N → specs.index_in result BITS k ≡ get_or indices.now k 0 % 2 ^ BITS
++    }
++{
+     {
+         assert!(
+             BITS >= 1 && BITS <= 7,
+@@ -143,7 +160,12 @@
  impl<const BITS: usize, const PACKED: usize> Palette<'_, BITS, PACKED> {
      /// The first entry of output channel `channel`'s table.
      #[inline]
@@ -52,7 +76,7 @@
          if self.per_channel {
              channel.wrapping_mul(self.table_stride)
          } else {
-@@ -153,7 +169,13 @@
+@@ -153,7 +175,13 @@
  
      /// Element `k` of the tensor, in output channel `channel`.
      #[inline]
@@ -67,7 +91,7 @@
          let index = self
              .table(channel)
              .wrapping_add(index_at(self.indices, BITS, k));
-@@ -161,7 +183,11 @@
+@@ -161,7 +189,11 @@
      }
  
      /// The indices from element `first` on, one at a time.
@@ -80,7 +104,7 @@
          let bit = first.wrapping_mul(BITS);
          let mut bytes = self.indices.get(bit / 8..).unwrap_or(&[]).iter();
          let skip = (bit % 8) as u32;
-@@ -179,7 +205,16 @@
+@@ -179,7 +211,16 @@
      /// Decode `out.len()` consecutive elements from `first` on, all in output
      /// channel `channel` ([`decode_run`]).
      #[inline]
@@ -98,7 +122,7 @@
          decode_run::<BITS>(self.indices, self.values, self.table(channel), first, out);
      }
  }
-@@ -202,37 +237,44 @@
+@@ -202,37 +243,44 @@
      table: usize,
      first: usize,
      out: &mut [i8],
@@ -150,7 +174,7 @@
          *w = lut[index_at(indices, BITS, tail.wrapping_add(j)) & 127];
      }
  }
-@@ -248,7 +290,14 @@
+@@ -248,7 +296,14 @@
  
  impl<const BITS: usize> BitReader<'_, BITS> {
      #[inline]
@@ -166,7 +190,7 @@
          let bits = BITS as u32;
          if self.have < bits {
              self.acc = (self.acc << 8) | u32::from(self.bytes.next().copied().unwrap_or(0));
-@@ -263,7 +312,9 @@
+@@ -263,7 +318,9 @@
  
  /// The compile-time checks every palettized layer makes on its tensor of `n`
  /// weights.
@@ -177,7 +201,7 @@
      bits >= 1 && bits <= 7 && packed == palette_packed_bytes(n, bits)
  }
  
-@@ -322,7 +373,19 @@
+@@ -322,7 +379,19 @@
      QDensePalettized<'_, IN, OUT, BITS, PACKED>
  {
      /// One forward pass.
@@ -198,7 +222,7 @@
          {
              assert!(IN > 0 && OUT > 0, "at least one input and one output");
              assert!(
-@@ -341,7 +404,19 @@
+@@ -341,7 +410,19 @@
      /// does (the C++ decodes rows in chunks of up to
      /// `TINYMIND_PALETTE_DECODE_MAX_BYTES`; the sums are the same).
      #[inline(never)]
@@ -219,7 +243,7 @@
          let mut out = [0i8; OUT];
          let mut row = [0i8; IN];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
-@@ -357,7 +432,19 @@
+@@ -357,7 +438,19 @@
      }
  
      /// Decodes each row as it is summed: no buffer.
@@ -240,7 +264,7 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i8; OUT];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
-@@ -440,7 +527,17 @@
+@@ -440,7 +533,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -259,7 +283,7 @@
          {
              assert!(
                  C > 0
-@@ -467,7 +564,17 @@
+@@ -467,7 +570,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -278,7 +302,7 @@
          let mut weights = [[[[0i8; C]; KW]; KH]; F];
          for (f, filter) in weights.iter_mut().enumerate() {
              let flat = filter.as_flattened_mut().as_flattened_mut();
-@@ -488,7 +595,17 @@
+@@ -488,7 +601,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -297,7 +321,7 @@
          let zp = i32::from(self.input_zero_point);
          for (oh, row) in output.iter_mut().enumerate() {
              for (ow, pixel) in row.iter_mut().enumerate() {
-@@ -575,7 +692,17 @@
+@@ -575,7 +698,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -316,7 +340,7 @@
          {
              assert!(
                  C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -599,7 +726,17 @@
+@@ -599,7 +732,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -335,7 +359,7 @@
          let mut weights = [[[0i8; KW]; KH]; C];
          for (c, taps) in weights.iter_mut().enumerate() {
              self.weights.decode(c, c * KH * KW, taps.as_flattened_mut());
-@@ -618,7 +755,17 @@
+@@ -618,7 +761,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],

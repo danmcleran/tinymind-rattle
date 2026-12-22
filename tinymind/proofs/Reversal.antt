@@ -1,0 +1,237 @@
+-- The order that an FFT takes its samples in, for int8/fft.rs.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Bits use bit_and-two-pow, bit_or_comm, bit_xor_assoc, bit_xor_comm, bit_xor_self, bit_xor-zero, mul-two-pow-bit_or, mul-two-pow-bit_xor, test_bit_of_lt-two-pow, eq_of_test_bit-eq_of_lt, test_bit, test_bit-mul-two-pow-add_of_le, test_bit-mul-two-pow-add_of_lt, test_bit-suc, test_bit-zero, two-pow-pos
+from native.Bool use eqb
+from native.Nat use mod-lt, mod-eq_of_lt, pow-suc
+from Rattle.tinymind.specs use reversed
+from Rattle.tinymind.crate.proofs.Packing use set_other, set_same
+from native.List use get_or, length, length-set, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from RattleIntegers.Integer use pos, ℤ
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub reversed_small : (bits n : ℕ) → reversed bits n < 2 ^ bits
+reversed_small zero n = omega
+reversed_small (suc bits) n =
+    let rest : reversed bits (n / 2) < 2 ^ bits = reversed_small bits (n / 2) in
+    let two : 2 ^ suc bits ≡ 2 ^ bits * 2 = pow-suc 2 bits in
+    elim (low n) [
+        | inl even ↦ subst (λ b. b * 2 ^ bits + reversed bits (n / 2) < 2 ^ suc bits) (sym even) (omega (rest, two))
+        | inr odd ↦ subst (λ b. b * 2 ^ bits + reversed bits (n / 2) < 2 ^ suc bits) (sym odd) (omega (rest, two))
+    ]
+  where
+    low : (n : ℕ) → (n % 2 ≡ 0) ⊎ (n % 2 ≡ 1)
+    low n = grind
+
+-- Adding 1 at the top bit, carrying down.
+abbrev pub step : (bits j : ℕ) → ℕ
+step zero j = 0
+step (suc bits) j = cond (ltb j (2 ^ bits)) (j + 2 ^ bits) (step bits (j - 2 ^ bits))
+
+pub step_reversed : (bits n : ℕ) → step bits (reversed bits n) ≡ reversed bits (n + 1)
+step_reversed zero n = refl
+step_reversed (suc bits) n =
+    let rest : reversed bits (n / 2) < 2 ^ bits = reversed_small bits (n / 2) in
+    elim (low n) [
+        | inl even ↦
+            ap (λ b. step (suc bits) (b * 2 ^ bits + reversed bits (n / 2))) even
+                ∙ below (reversed bits (n / 2)) rest
+                ∙ ap (λ m. 1 * 2 ^ bits + reversed bits m) {x = n / 2} {y = (n + 1) / 2} (omega even)
+                ∙ ap (λ b. b * 2 ^ bits + reversed bits ((n + 1) / 2)) {x = 1} {y = (n + 1) % 2} (omega even)
+        | inr odd ↦
+            ap (λ b. step (suc bits) (b * 2 ^ bits + reversed bits (n / 2))) odd
+                ∙ above (reversed bits (n / 2))
+                ∙ step_reversed bits (n / 2)
+                ∙ ap (reversed bits) {x = n / 2 + 1} {y = (n + 1) / 2} (omega odd)
+                ∙ nothing (reversed bits ((n + 1) / 2))
+                ∙ ap (λ b. b * 2 ^ bits + reversed bits ((n + 1) / 2)) {x = 0} {y = (n + 1) % 2} (omega odd)
+    ]
+  where
+    low : (n : ℕ) → (n % 2 ≡ 0) ⊎ (n % 2 ≡ 1)
+    low n = grind
+    below : (r : ℕ) → r < 2 ^ bits → step (suc bits) (0 * 2 ^ bits + r) ≡ 1 * 2 ^ bits + r
+    below r small =
+        let is : ltb (0 * 2 ^ bits + r) (2 ^ bits) ≡ true = grind only (small) in
+        ap (λ b. cond b (0 * 2 ^ bits + r + 2 ^ bits) (step bits (0 * 2 ^ bits + r - 2 ^ bits))) is ∙ omega
+    nothing : (r : ℕ) → r ≡ 0 * 2 ^ bits + r
+    nothing r = omega
+    not_less : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+    not_less a b more = grind
+    above : (r : ℕ) → step (suc bits) (1 * 2 ^ bits + r) ≡ step bits r
+    above r =
+        let is : ltb (1 * 2 ^ bits + r) (2 ^ bits) ≡ false = not_less (1 * 2 ^ bits + r) (2 ^ bits) omega in
+        ap (λ b. cond b (1 * 2 ^ bits + r + 2 ^ bits) (step bits (1 * 2 ^ bits + r - 2 ^ bits))) is ∙ ap (step bits) {x = 1 * 2 ^ bits + r - 2 ^ bits} {y = r} omega
+
+-- Bit `i` of the reversed number is bit `bits - 1 - i`.
+pub reversed_bit : (bits n i : ℕ) → i < bits → test_bit (reversed bits n) i ≡ test_bit n (bits - 1 - i)
+reversed_bit zero n i inside = absurd (omega inside)
+reversed_bit (suc bits) n i inside = elim (either i bits) [
+    | inl less ↦
+        test_bit-mul-two-pow-add_of_lt bits (n % 2) (reversed bits (n / 2)) i less ∙ reversed_bit bits (n / 2) i less
+            ∙ sym (test_bit-suc n (bits - 1 - i)) ∙ ap (test_bit n) {x = suc (bits - 1 - i)} {y = suc bits - 1 - i} (omega less)
+    | inr more ↦
+        test_bit-mul-two-pow-add_of_le bits (n % 2) (reversed bits (n / 2)) i (reversed_small bits (n / 2)) more
+            ∙ ap (test_bit (n % 2)) {x = i - bits} {y = 0} (omega (inside, more)) ∙ test_bit-zero (n % 2) ∙ ap (λ m. eqb m 1) {x = n % 2 % 2} {y = n % 2} omega
+            ∙ sym (test_bit-zero n) ∙ ap (test_bit n) {x = 0} {y = suc bits - 1 - i} (omega (inside, more))
+  ]
+  where
+    either : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+    either a b = grind
+
+pub reversed_twice : (bits n : ℕ) → n < 2 ^ bits → reversed bits (reversed bits n) ≡ n
+reversed_twice bits n small = eq_of_test_bit-eq_of_lt bits _ n (reversed_small bits (reversed bits n)) small (λ i i_in.
+    reversed_bit bits (reversed bits n) i i_in ∙ reversed_bit bits n (bits - 1 - i) (omega i_in) ∙ ap (test_bit n) {x = bits - 1 - (bits - 1 - i)} {y = i} (omega i_in))
+
+-- What is left of a carry: `left` bits, of which `bit` is the highest.
+abbrev pub Carrying : (bits start j bit : ℕ) → Type 0
+Carrying bits start j bit = (left : ℕ) × (j < 2 ^ left) × (bit ≡ 2 ^ left / 2) × (step bits start ≡ step left j)
+
+half : (n : ℕ) → 2 ^ suc n / 2 ≡ 2 ^ n
+half n = omega (pow-suc 2 n)
+
+top_bit : (n r : ℕ) → r < 2 ^ n → test_bit (1 * 2 ^ n + r) n ≡ true
+top_bit n r small = test_bit-mul-two-pow-add_of_le n 1 r n small omega ∙ ap (test_bit 1) {x = n - n} {y = 0} omega ∙ test_bit-zero 1
+
+parted : (n j : ℕ) → j < 2 ^ suc n → (j < 2 ^ n) ⊎ ((r : ℕ) × (r < 2 ^ n) × (j ≡ 1 * 2 ^ n + r) × (j - 2 ^ n ≡ r))
+parted n j small = elim (either j (2 ^ n)) [
+    | inl less ↦ inl less
+    | inr more ↦ inr (j - 2 ^ n , omega (pow-suc 2 n, small, more) , omega more , refl)
+  ]
+  where
+    either : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+    either a b = grind
+
+pub carry_starts : (bits start size : ℕ) → size ≡ 2 ^ bits → start < size → Carrying bits start start (size / 2)
+carry_starts bits start size is inside = (bits , subst (λ n. start < n) is inside , ap (λ n. n / 2) is , refl)
+
+pub carry_goes_on : (bits start j bit : ℕ) → Carrying bits start j bit → bit_and j bit ≢ 0 → Carrying bits start (bit_xor j bit) (bit / 2)
+carry_goes_on bits start j bit (zero , small , bit_is , same) set_ =
+    absurd (set_ (ap (λ b. bit_and b bit) {x = j} {y = 0} (omega small) ∙ no_bits bit))
+  where
+    no_bits : (b : ℕ) → bit_and 0 b ≡ 0
+    no_bits b = grind
+carry_goes_on bits start j bit (suc n , small , bit_is , same) set_ =
+    let is : bit ≡ 2 ^ n = bit_is ∙ half n in
+    elim (parted n j small) [
+        | inl less ↦ absurd (set_ (ap (bit_and j) is ∙ bit_and-two-pow n j ∙ ap (λ b. cond b (2 ^ n) 0) (test_bit_of_lt-two-pow n j n less omega)))
+        | inr (r , r_in , j_is , r_is) ↦
+            let off : bit_xor j bit ≡ r =
+                    ap (bit_xor j) is ∙ ap (λ m. bit_xor m (2 ^ n)) (j_is ∙ sym (mul-two-pow-bit_xor n 1 r r_in) ∙ ap (λ m. bit_xor m r) {x = 1 * 2 ^ n} {y = 2 ^ n} omega ∙ bit_xor_comm (2 ^ n) r)
+                        ∙ bit_xor_assoc r (2 ^ n) (2 ^ n) ∙ ap (bit_xor r) (bit_xor_self (2 ^ n)) ∙ bit_xor-zero r in
+            (n , subst (λ m. m < 2 ^ n) (sym off) r_in , ap (λ m. m / 2) is
+                , same ∙ ap (λ b. cond b (j + 2 ^ n) (step n (j - 2 ^ n))) {x = ltb j (2 ^ n)} {y = false} (grind only (j_is)) ∙ ap (step n) (r_is ∙ sym off))
+    ]
+
+pub carry_ends : (bits start j bit : ℕ) → Carrying bits start j bit → bit_and j bit ≡ 0 → bit_or j bit ≡ step bits start
+carry_ends bits start j bit (zero , small , bit_is , same) clear =
+    ap (λ m. bit_or m bit) {x = j} {y = 0} (omega small) ∙ ap (bit_or 0) {x = bit} {y = 0} (omega bit_is) ∙ nothing ∙ sym same
+  where
+    nothing : bit_or 0 0 ≡ 0
+    nothing = refl
+carry_ends bits start j bit (suc n , small , bit_is , same) clear =
+    let is : bit ≡ 2 ^ n = bit_is ∙ half n in
+    elim (parted n j small) [
+        | inl less ↦ ap (bit_or j) (is ∙ omega) ∙ bit_or_comm j (1 * 2 ^ n) ∙ mul-two-pow-bit_or n 1 j less ∙ sum_ (2 ^ n) j
+            ∙ sym (same ∙ ap (λ b. cond b (j + 2 ^ n) (step n (j - 2 ^ n))) {x = ltb j (2 ^ n)} {y = true} (grind only (less)))
+        | inr (r , r_in , j_is , r_is) ↦
+            absurd (positive (sym (ap (bit_and j) is ∙ bit_and-two-pow n j ∙ ap (λ b. cond b (2 ^ n) 0) (ap (λ m. test_bit m n) j_is ∙ top_bit n r r_in)) ∙ clear))
+    ]
+  where
+    sum_ : (a b : ℕ) → 1 * a + b ≡ b + a
+    sum_ a b = omega
+    positive : 2 ^ n ≢ 0
+    positive none_ = omega (two-pow-pos n, none_)
+
+-- The pairs up to `count` are exchanged.
+abbrev pub Reordered : (bits count : ℕ) (old now : List ℤ) → Type 0
+Reordered bits count old now = (k : ℕ) → k < 2 ^ bits
+    → get_or now k (pos 0) ≡ cond (ltb k count || ltb (reversed bits k) count) (get_or old (reversed bits k) (pos 0)) (get_or old k (pos 0))
+
+pub nothing_moved : (bits : ℕ) (old : List ℤ) → Reordered bits 0 old old
+nothing_moved bits old k k_in = grind
+
+pick : {A : Type 0} (a b c d : Bool) (x y : A) → a ≡ c → b ≡ d → cond (a || b) x y ≡ cond (c || d) x y
+pick a b c d x y one two = ap (λ e. cond (e || b) x y) one ∙ ap (λ e. cond (c || e) x y) two
+
+later : (a i : ℕ) → a ≢ i → ltb a i ≡ ltb a (i + 1)
+later a i other = grind
+
+not_yet : (a i : ℕ) → i ≤ a → ltb a i ≡ false
+not_yet a i more = grind
+
+now_ : (i : ℕ) → true ≡ ltb i (i + 1)
+now_ i = grind
+
+or_true : (b : Bool) → (b || true) ≡ true
+or_true b = grind
+
+-- Places `i` and its reverse are exchanged, if that comes later.
+pub pair_moved : (bits i : ℕ) (old now : List ℤ) → i < 2 ^ bits → length now ≡ 2 ^ bits → i < reversed bits i → Reordered bits i old now
+    → (first second : ℤ) → first ≡ get_or now (reversed bits i) (pos 0) → second ≡ get_or now i (pos 0)
+    → Reordered bits (i + 1) old (set (set now i first) (reversed bits i) second)
+pair_moved bits i old now i_in long after before first second first_is second_is k k_in =
+    let j : ℕ = reversed bits i in
+    let j_in : j < 2 ^ bits = reversed_small bits i in
+    let back : reversed bits j ≡ i = reversed_twice bits i i_in in
+    let long_ : length (set now i first) ≡ 2 ^ bits = length-set now i first ∙ long in
+    let untouched : k ≢ i → k ≢ j → get_or (set (set now i first) j second) k (pos 0) ≡ cond (ltb k (i + 1) || ltb (reversed bits k) (i + 1)) (get_or old (reversed bits k) (pos 0)) (get_or old k (pos 0)) =
+            λ not_i not_j.
+                let not_back : reversed bits k ≢ i = λ is. not_j (sym (reversed_twice bits k k_in) ∙ ap (reversed bits) is) in
+                set_other (set now i first) j k second (pos 0) not_j ∙ set_other now i k first (pos 0) not_i ∙ before k k_in
+                    ∙ pick _ _ _ _ _ _ (later k i not_i) (later (reversed bits k) i not_back) in
+    elim (same_or k i) [
+        | inl is ↦ subst (λ n. get_or (set (set now i first) j second) n (pos 0) ≡ cond (ltb n (i + 1) || ltb (reversed bits n) (i + 1)) (get_or old (reversed bits n) (pos 0)) (get_or old n (pos 0))) (sym is)
+            (set_other (set now i first) j i second (pos 0) (λ e. omega (e, after)) ∙ set_same now i first (pos 0) (omega (i_in, long)) ∙ first_is ∙ before j j_in
+                ∙ pick _ _ false false _ _ (not_yet j i (omega after)) (ap (λ n. ltb n i) back ∙ not_yet i i omega)
+                ∙ pick true (ltb j (i + 1)) (ltb i (i + 1)) (ltb j (i + 1)) (get_or old j (pos 0)) (get_or old i (pos 0)) (now_ i) refl)
+        | inr not_i ↦ elim (same_or k j) [
+            | inl is ↦ subst (λ n. get_or (set (set now i first) j second) n (pos 0) ≡ cond (ltb n (i + 1) || ltb (reversed bits n) (i + 1)) (get_or old (reversed bits n) (pos 0)) (get_or old n (pos 0))) (sym is)
+                (set_same (set now i first) j second (pos 0) (omega (j_in, long_)) ∙ second_is ∙ before i i_in
+                    ∙ pick _ _ false false _ _ (not_yet i i omega) (not_yet j i (omega after))
+                    ∙ ap (λ n. get_or old n (pos 0)) (sym back)
+                    ∙ sym (ap (λ b. cond b (get_or old (reversed bits j) (pos 0)) (get_or old j (pos 0))) (ap (λ n. ltb j (i + 1) || ltb n (i + 1)) back ∙ ap (λ b. ltb j (i + 1) || b) (sym (now_ i)) ∙ or_true (ltb j (i + 1)))))
+            | inr not_j ↦ untouched not_i not_j
+        ]
+    ]
+  where
+    same_or : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+    same_or a b = grind
+
+-- They stay, if that came before or is the same place.
+pub pair_kept : (bits i : ℕ) (old now : List ℤ) → i < 2 ^ bits → reversed bits i ≤ i → Reordered bits i old now → Reordered bits (i + 1) old now
+pair_kept bits i old now i_in after before k k_in =
+    let j : ℕ = reversed bits i in
+    let New : ℕ → Type 0 = λ n. get_or now n (pos 0) ≡ cond (ltb n (i + 1) || ltb (reversed bits n) (i + 1)) (get_or old (reversed bits n) (pos 0)) (get_or old n (pos 0)) in
+    let A : ℕ → ℤ = λ n. get_or old (reversed bits n) (pos 0) in
+    let B : ℕ → ℤ = λ n. get_or old n (pos 0) in
+    let at_i : New i = elim (same_or j i) [
+        | inl even ↦ before i i_in ∙ pick (ltb i i) (ltb j i) false false (A i) (B i) (not_yet i i omega) (not_yet j i (omega even)) ∙ ap B (sym even)
+            ∙ pick true (ltb j (i + 1)) (ltb i (i + 1)) (ltb j (i + 1)) (A i) (B i) (now_ i) refl
+        | inr apart ↦ before i i_in ∙ ap (λ b. cond b (A i) (B i)) {x = ltb i i || ltb j i} {y = ltb i (i + 1) || ltb j (i + 1)} (second_true i j (omega (after, apart)))
+    ] in
+    elim (same_or k i) [
+        | inl is ↦ subst New (sym is) at_i
+        | inr not_i ↦ elim (same_or k j) [
+            | inl is ↦ subst New (sym is) (before j (reversed_small bits i)
+                ∙ ap (λ b. cond b (A j) (B j)) {x = ltb j i || ltb (reversed bits j) i} {y = ltb j (i + 1) || ltb (reversed bits j) (i + 1)} (first_true j (reversed bits j) i (omega (after, not_i, is))))
+            | inr not_j ↦ before k k_in ∙ pick _ _ _ _ _ _ (later k i not_i) (later (reversed bits k) i (λ e. not_j (sym (reversed_twice bits k k_in) ∙ ap (reversed bits) e)))
+        ]
+    ]
+  where
+    same_or : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+    same_or a b = grind
+    first_true : (a b i : ℕ) → a < i → (ltb a i || ltb b i) ≡ (ltb a (i + 1) || ltb b (i + 1))
+    first_true a b i less = grind
+    second_true : (i j : ℕ) → j < i → (ltb i i || ltb j i) ≡ (ltb i (i + 1) || ltb j (i + 1))
+    second_true i j less = grind
+
+pub all_moved : (bits count k : ℕ) (old now : List ℤ) → Reordered bits count old now → count ≡ 2 ^ bits → k < 2 ^ bits → get_or now k (pos 0) ≡ get_or old (reversed bits k) (pos 0)
+all_moved bits count k old now moved all_ k_in =
+    moved k k_in ∙ ap (λ b. cond (b || ltb (reversed bits k) count) (get_or old (reversed bits k) (pos 0)) (get_or old k (pos 0))) {x = ltb k count} {y = true} (grind only (all_, k_in))
+
+pub reversed_none : (bits : ℕ) → reversed bits 0 ≡ 0
+reversed_none zero = refl
+reversed_none (suc bits) = omega (reversed_none bits)

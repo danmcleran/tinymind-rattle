@@ -1,0 +1,198 @@
+-- Packing palette indices, for int8/palette.rt: bit by bit.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Bits use bit_and-two-pow-sub-one, eq_of_test_bit-eq_of_lt, test_bit, test_bit_def, test_bit-bit_or, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two-pow-add_of_le, test_bit-mul-two-pow-add_of_lt, test_bit-two-pow, two-pow-pos, zero-test_bit
+from RattleOwnership.References use MutValue
+from std.Option use none
+from std.Option use some
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt, mod-lt
+from Rattle.core.specs.Sequences.Slice use GetsOr, LendsAt
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.specs use index_in
+from Rattle.tinymind.crate.proofs.Streams use nested_under
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub set_same : {A : Type 0} (xs : List A) (at : ℕ) (made default : A) → at < length xs → get_or (set xs at made) at default ≡ made
+set_same [] at made default inside = absurd (grind only (inside))
+set_same (x ∷ xs) zero made default inside = refl
+set_same (x ∷ xs) (suc at) made default inside = set_same xs at made default (omega inside)
+
+pub set_other : {A : Type 0} (xs : List A) (at n : ℕ) (made default : A) → n ≢ at → get_or (set xs at made) n default ≡ get_or xs n default
+set_other [] at n made default other = grind
+set_other (x ∷ xs) zero zero made default other = absurd (other refl)
+set_other (x ∷ xs) zero (suc n) made default other = refl
+set_other (x ∷ xs) (suc at) zero made default other = refl
+set_other (x ∷ xs) (suc at) (suc n) made default other = set_other xs at n made default (λ same. other (ap suc same))
+
+-- Bit `at` of the stream, highest bit of each byte first.
+abbrev pub stream_bit : (packed : List ℕ) (at : ℕ) → Bool
+stream_bit packed at = test_bit (get_or packed (at / 8) 0) (7 - at % 8)
+
+either : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+either a b = grind
+
+-- Bit `i` of an index is the stream's bit at its place.
+pub index_bit : (packed : List ℕ) (bits k i : ℕ) → ((n : ℕ) → get_or packed n 0 < 256) → bits ≤ 7 → i < bits
+    → test_bit (index_in packed bits k) i ≡ stream_bit packed (k * bits + (bits - 1 - i))
+index_bit packed bits k i bytes few inside = go (k * bits)
+  where
+    go : (first : ℕ) → test_bit ((get_or packed (first / 8) 0 * 256 + get_or packed (first / 8 + 1) 0) / 2 ^ (16 - first % 8 - bits) % 2 ^ bits) i ≡ stream_bit packed (first + (bits - 1 - i))
+    go first =
+        let off : ℕ = first % 8 in
+        let q : ℕ = bits - 1 - i in
+        let hi : ℕ = get_or packed (first / 8) 0 in
+        let lo : ℕ = get_or packed (first / 8 + 1) 0 in
+        let s : ℕ = 16 - off - bits in
+        let cut : test_bit ((hi * 256 + lo) / 2 ^ s % 2 ^ bits) i ≡ test_bit (hi * 2 ^ 8 + lo) (s + i) =
+                test_bit-mod-two-pow bits ((hi * 256 + lo) / 2 ^ s) i ∙ ap (λ b. b && test_bit ((hi * 256 + lo) / 2 ^ s) i) {x = ltb i bits} {y = true} (grind only (inside)) ∙ test_bit-div-two-pow s (hi * 256 + lo) i in
+        elim (either (off + q) 8) [
+            | inl here ↦ cut ∙ test_bit-mul-two-pow-add_of_le 8 hi lo (s + i) (bytes (first / 8 + 1)) (omega (here, few, inside))
+                ∙ ap (test_bit hi) {x = s + i - 8} {y = 7 - (first + q) % 8} (omega (here, few, inside))
+                ∙ ap (λ n. test_bit (get_or packed n 0) (7 - (first + q) % 8)) {x = first / 8} {y = (first + q) / 8} (omega (here))
+            | inr there ↦ cut ∙ test_bit-mul-two-pow-add_of_lt 8 hi lo (s + i) (omega (there, few, inside))
+                ∙ ap (test_bit lo) {x = s + i} {y = 7 - (first + q) % 8} (omega (there, few, inside))
+                ∙ ap (λ n. test_bit (get_or packed n 0) (7 - (first + q) % 8)) {x = first / 8 + 1} {y = (first + q) / 8} (omega (there, few, inside))
+        ]
+
+-- The first `done` bits of the stream are the indices', and the others are 0.
+abbrev pub Streamed : (indices : List ℕ) (bits count : ℕ) (packed : List ℕ) (done : ℕ) → Type 0
+Streamed indices bits count packed done =
+    (at i : ℕ) → at < count → i < bits → stream_bit packed (at * bits + i) ≡ (ltb (at * bits + i) done && test_bit (get_or indices at 0) (bits - 1 - i))
+
+zeros : (size n : ℕ) → ◌≡◌ {A = ℕ} (get_or (replicate size 0) n 0) 0
+unfolding replicate
+zeros zero n = refl
+zeros (suc size) zero = refl
+zeros (suc size) (suc n) = zeros size n
+
+pub written_none : (indices : List ℕ) (bits count size : ℕ) → Streamed indices bits count (replicate size 0) 0
+written_none indices bits count size at i at_in i_in =
+    ap (λ b. test_bit b (7 - (at * bits + i) % 8)) (zeros size ((at * bits + i) / 8)) ∙ zero-test_bit (7 - (at * bits + i) % 8)
+        ∙ sym (ap (λ b. b && test_bit (get_or indices at 0) (bits - 1 - i)) {x = ltb (at * bits + i) 0} {y = false} grind)
+
+one_place : (at i k j bits : ℕ) → i < bits → j < bits → at * bits + i ≡ k * bits + j → (at ≡ k) × (i ≡ j)
+one_place at i k j bits i_in j_in same = elim (either at k) [
+    | inl less ↦ absurd (omega (nested_under at i k bits less i_in, same))
+    | inr more ↦ elim (either k at) [
+        | inl less ↦ absurd (omega (nested_under k j at bits less j_in, same))
+        | inr less ↦ let even : at ≡ k = omega (more, less) in (even , omega (ap (λ n. n * bits) even, same))
+    ]
+  ]
+
+-- What the next bit adds, whether it is set or not.
+next_bit : (indices : List ℕ) (bits count : ℕ) (packed after : List ℕ) (k j : ℕ) → j < bits → Streamed indices bits count packed (k * bits + j)
+    → ((p : ℕ) → p ≢ k * bits + j → stream_bit after p ≡ stream_bit packed p)
+    → (k < count → stream_bit packed (k * bits + j) ≡ false → stream_bit after (k * bits + j) ≡ test_bit (get_or indices k 0) (bits - 1 - j))
+    → Streamed indices bits count after (k * bits + j + 1)
+next_bit indices bits count packed after k j j_in before others this at i at_in i_in =
+    let p : ℕ = at * bits + i in
+    let pos : ℕ = k * bits + j in
+    let bit = test_bit (get_or indices at 0) (bits - 1 - i) in
+    let old = before at i at_in i_in in
+    let onto : (a b : Bool) → a ≡ b → (a && bit) ≡ (b && bit) = λ a b same. ap (λ c. c && bit) same in
+    elim (either p pos) [
+        | inl less ↦ others p (omega less) ∙ old ∙ onto (ltb p pos) (ltb p (pos + 1)) (grind only (less))
+        | inr more ↦ elim (either pos p) [
+            | inl less ↦ others p (omega less) ∙ old ∙ onto (ltb p pos) (ltb p (pos + 1)) (grind only (less))
+            | inr less ↦
+                let same : p ≡ pos = omega (more, less) in
+                let (at_is , i_is) = one_place at i k j bits i_in j_in same in
+                let off : stream_bit packed pos ≡ false = ap (stream_bit packed) (sym same) ∙ old ∙ onto (ltb p pos) false (grind only (same)) in
+                ap (stream_bit after) same ∙ this (subst (λ n. n < count) at_is at_in) off
+                    ∙ ap (λ n. test_bit (get_or indices n 0) (bits - 1 - j)) (sym at_is) ∙ ap (λ n. test_bit (get_or indices at 0) (bits - 1 - n)) (sym i_is)
+                    ∙ onto true (ltb p (pos + 1)) (grind only (same))
+        ]
+    ]
+
+pub bit_skipped : (indices : List ℕ) (bits count : ℕ) (packed : List ℕ) (k j : ℕ) → j < bits → Streamed indices bits count packed (k * bits + j)
+    → test_bit (get_or indices k 0) (bits - 1 - j) ≡ false → Streamed indices bits count packed (k * bits + j + 1)
+bit_skipped indices bits count packed k j j_in before clear = next_bit indices bits count packed packed k j j_in before (λ p _. refl) (λ _ off. off ∙ sym clear)
+
+pub bit_set : (indices : List ℕ) (bits count : ℕ) (packed after : List ℕ) (k j : ℕ) → j < bits → Streamed indices bits count packed (k * bits + j)
+    → test_bit (get_or indices k 0) (bits - 1 - j) ≡ true → (k * bits + j) / 8 < length packed
+    → after ≡ set packed ((k * bits + j) / 8) (bit_or (get_or packed ((k * bits + j) / 8) 0) (2 ^ (7 - (k * bits + j) % 8)))
+    → Streamed indices bits count after (k * bits + j + 1)
+bit_set indices bits count packed after k j j_in before set_ inside is =
+    next_bit indices bits count packed after k j j_in before (λ p other. ap (λ l. stream_bit l p) is ∙ elsewhere p (k * bits + j) other inside)
+        (λ _ _. ap (λ l. stream_bit l (k * bits + j)) is ∙ here (k * bits + j) inside ∙ sym set_)
+  where
+    here : (pos : ℕ) → pos / 8 < length packed → stream_bit (set packed (pos / 8) (bit_or (get_or packed (pos / 8) 0) (2 ^ (7 - pos % 8)))) pos ≡ true
+    here pos inside =
+        let old : ℕ = get_or packed (pos / 8) 0 in
+        let r : ℕ = 7 - pos % 8 in
+        ap (λ b. test_bit b r) (set_same packed (pos / 8) _ 0 inside) ∙ test_bit-bit_or old (2 ^ r) r ∙ ap (λ b. test_bit old r || b) (test_bit-two-pow r r) ∙ grind
+    elsewhere : (p pos : ℕ) → p ≢ pos → pos / 8 < length packed → stream_bit (set packed (pos / 8) (bit_or (get_or packed (pos / 8) 0) (2 ^ (7 - pos % 8)))) p ≡ stream_bit packed p
+    elsewhere p pos other inside =
+        let old : ℕ = get_or packed (pos / 8) 0 in
+        let r : ℕ = 7 - pos % 8 in
+        let new = set packed (pos / 8) (bit_or old (2 ^ r)) in
+        let same_byte : p / 8 ≡ pos / 8 → stream_bit new p ≡ stream_bit packed p = λ same.
+                let apart : 7 - p % 8 ≢ r = λ even. other (omega (same, even)) in
+                ap (λ n. test_bit (get_or new n 0) (7 - p % 8)) same ∙ ap (λ b. test_bit b (7 - p % 8)) (set_same packed (pos / 8) _ 0 inside)
+                    ∙ test_bit-bit_or old (2 ^ r) (7 - p % 8) ∙ ap (λ b. test_bit old (7 - p % 8) || b) (test_bit-two-pow r (7 - p % 8) ∙ grind only (apart))
+                    ∙ nothing (test_bit old (7 - p % 8)) ∙ ap (λ n. test_bit (get_or packed n 0) (7 - p % 8)) (sym same) in
+        let other_byte : p / 8 ≢ pos / 8 → stream_bit new p ≡ stream_bit packed p = λ apart. ap (λ b. test_bit b (7 - p % 8)) (set_other packed (pos / 8) (p / 8) _ 0 apart) in
+        elim (either (p / 8) (pos / 8)) [
+            | inl less ↦ other_byte (omega less)
+            | inr more ↦ elim (either (pos / 8) (p / 8)) [
+                | inl less ↦ other_byte (omega less)
+                | inr less ↦ same_byte (omega (more, less))
+            ]
+        ]
+      where
+        nothing : (b : Bool) → (b || false) ≡ b
+        nothing b = grind
+
+pub all_written : (indices : List ℕ) (bits count : ℕ) (packed : List ℕ) (done k : ℕ) → Streamed indices bits count packed done → done ≡ count * bits → ((n : ℕ) → get_or packed n 0 < 256)
+    → bits ≤ 7 → k < count → index_in packed bits k ≡ get_or indices k 0 % 2 ^ bits
+all_written indices bits count packed done k written done_is bytes few inside =
+    eq_of_test_bit-eq_of_lt bits _ _ (mod-lt _ (two-pow-pos bits)) (mod-lt _ (two-pow-pos bits)) (λ i i_in.
+        let q : ℕ = bits - 1 - i in
+        let q_in : q < bits = omega i_in in
+        index_bit packed bits k i bytes few i_in ∙ written k q inside q_in
+            ∙ ap (λ b. b && test_bit (get_or indices k 0) (bits - 1 - q)) {x = ltb (k * bits + q) done} {y = true} (grind only (done_is, nested_under k q count bits inside q_in))
+            ∙ ap (test_bit (get_or indices k 0)) {x = bits - 1 - q} {y = i} (omega i_in)
+            ∙ sym (test_bit-mod-two-pow bits (get_or indices k 0) i ∙ ap (λ b. b && test_bit (get_or indices k 0) i) {x = ltb i bits} {y = true} (grind only (i_in))))
+
+-- `(value >> i) & 1` for a value whose higher bits are cut off.
+pub bit_tested : (x value bits i : ℕ) → value ≡ x % 2 ^ bits → i < bits → test_bit x i ≡ eqb (bit_and (value / 2 ^ i) 1) 1
+bit_tested x value bits i is inside =
+    sym (test_bit-mod-two-pow bits x i ∙ ap (λ b. b && test_bit x i) {x = ltb i bits} {y = true} (grind only (inside)))
+        ∙ ap (λ v. test_bit v i) (sym is) ∙ test_bit_def value i ∙ ap (λ n. eqb n 1) (sym (bit_and-two-pow-sub-one 1 (value / 2 ^ i)))
+
+pub mask_of_byte : (r : ℕ) → r < 8 → 128 / 2 ^ r ≡ 2 ^ (7 - r)
+mask_of_byte zero _ = refl
+mask_of_byte (suc zero) _ = refl
+mask_of_byte (suc (suc zero)) _ = refl
+mask_of_byte (suc (suc (suc zero))) _ = refl
+mask_of_byte (suc (suc (suc (suc zero)))) _ = refl
+mask_of_byte (suc (suc (suc (suc (suc zero))))) _ = refl
+mask_of_byte (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+mask_of_byte (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+mask_of_byte (suc (suc (suc (suc (suc (suc (suc (suc r)))))))) inside = absurd (omega inside)
+
+pub one_block : (n size : ℕ) → n * size + size ≡ (n + 1) * size
+one_block n size = grind
+
+pub bit_there : (n : ℕ) → (bit_and n 1 ≡ 0 → ⊥) → eqb (bit_and n 1) 1 ≡ true
+bit_there n some_ =
+    let is : bit_and n 1 ≡ n % 2 = bit_and-two-pow-sub-one 1 n in
+    let small : n % 2 < 2 = omega in
+    ap (λ m. eqb m 1) {x = bit_and n 1} {y = 1} (omega (is, some_, small))
+
+pub cut_off : (x bits space value : ℕ) → 2 ^ bits < space → value ≡ bit_and x ((1 * 2 ^ bits) % space - 1) → value ≡ x % 2 ^ bits
+cut_off x bits space value small is =
+    let one : 1 * 2 ^ bits ≡ 2 ^ bits = omega in
+    is ∙ ap (λ n. bit_and x (n - 1)) (ap (λ n. n % space) one ∙ mod-eq_of_lt small) ∙ bit_and-two-pow-sub-one bits x
+
+pub put_there : (packed : MutValue (List ℕ)) (index r : ℕ) (byte : MutValue ℕ) → r < 8
+    → GetsOr (index < length packed.old) (LendsAt packed index) (packed.new ≡ packed.old) (some byte)
+    → byte.new ≡ bit_or byte.old (128 / 2 ^ r) → packed.new ≡ set packed.old index (bit_or (get_or packed.old index 0) (2 ^ (7 - r)))
+put_there packed index r byte r_in gets is =
+    let old_is : get_or packed.old index 0 ≡ byte.old = (found packed.old index byte.old gets.1.0).1 0 in
+    gets.1.1 ∙ ap (set packed.old index) (is ∙ ap (bit_or byte.old) (mask_of_byte r r_in) ∙ ap (λ b. bit_or b (2 ^ (7 - r))) (sym old_is))

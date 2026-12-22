@@ -439,6 +439,7 @@ crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 3988292384) (c / 2)
 | `unpack_int4` | Give element `k` as a number from -8 to 7: the low half of byte `k / 2` for an even `k`, the high half for an odd one. `None` exactly past the end |
 | `pack_int4` | Pack two numbers per byte. Every number from -8 to 7 comes back when it is unpacked, for any count |
 | `palette_index` | Give the `k`-th group of bits, highest bit first, also where it crosses from one byte to the next |
+| `pack_palette_indices` | Pack indices of 1 to 7 bits without gaps. Each one comes back when it is unpacked, for any count whose bits fit a machine word, cut to its number of bits. It is proved bit by bit: the packed stream has the indices' bits, in order |
 | `QDenseInt4::forward` | Give each output from the exact sum over that row's packed weights, wrapped to 32 bits and rescaled, for any size and also where a row starts in the middle of a byte |
 
 A machine's word can have 32 or 64 bits here, and these contracts hold for both. That matters for `palette_index`: it gives `None` if the number of bits in the data doesn't fit a word, which on a 32-bit processor is at 512 MiB, and the contract says so.
@@ -910,6 +911,25 @@ The palettized contracts assume that two numbers fit a machine word: the number 
 No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks).
 
 Thirty-two breaks were refused. For the 4-bit layers, 15: among them a counter that doesn't move on, moves by two or isn't counted in the padding, a tap that starts one weight late, a filter that starts at the wrong weight, swapped strides or paddings, a weight's row and column swapped, and a zero point that is added. For the palettized ones, 17: among them the first filter's table for all, the wrong first weight, one weight for all channels of a tap, the first channel's input for all, an index one too high, and a missing value that counts as 1 in place of 0. For nine of these the size conditions stop holding too, so they were tried again with those left open, and each was still refused at the changed place.
+
+## The FFT's order, a Q table and a table index
+
+**Bit reversal.** A radix-2 FFT first moves each sample to the place whose number has the same bits in reverse. tinymind-rs doesn't keep a table of those places. It steps a second counter `j` through them, by adding 1 at the top bit and carrying down, and exchanges `i` with `j` when `i < j`. `bit_reverse_permute` is proved to do what the definition says, for any power of two:
+
+```
+reversed zero n = 0
+reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
+```
+
+Entry `k` of the result is entry `reversed bits k` of the input, in the real and the imaginary part. The proof shows that the carry gives the next reversed number, that reversing twice gives the number back, and so that each pair is exchanged once. The rest of the FFT, its butterflies, has no contract.
+
+**The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, the table stays as it was. That reading out of range gives 0 is not in the contract, since nothing here says what a generic `V::zero()` is. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, promises nothing.
+
+**The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
+
+Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
+
+`best_action`, `argmax` and `clip_gradient` have no contract. They compare values of any type that has Rust's `PartialOrd`, which may define `<` as it likes. So Rattle assumes nothing about it, and there is nothing useful to state.
 
 ## Layers that copy and pick
 

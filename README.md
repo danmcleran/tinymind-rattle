@@ -219,6 +219,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   `QDepthwiseConv2DInt4`, `QConv2DPalettized` and `QDepthwiseConv2DPalettized`,
   for every size, stride and padding that they accept. Unpacking the weights
   first and reading them from the packed stream give the same results.
+- **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,
+  the packing of palette indices and the softmax table's index. The FFT's
+  butterflies have no contract.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
   plain dense layer gives for the decoded weights, for indices of 1 to 7 bits
   and any size.
