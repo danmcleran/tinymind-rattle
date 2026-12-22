@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
 from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
@@ -123,3 +123,45 @@ Each Is first _ _ = Lift ⊥
 -- `item` is the one at `index`.
 abbrev pub At : {A : Type 0} (items : List A) (index : ℕ) (item : A) → Type 0
 At items index item = get_elem? items index ≡ some item
+
+-- ---- Pooling
+
+-- Adding half of the divisor to `sum`, away from zero, stays within 32 bits.
+abbrev pub HasRoom : (divisor sum : ℤ) → Type 0
+HasRoom divisor sum =
+    (sum +ℤ pos (positive_part divisor / 2) ≤ℤ pos 2147483647)
+        × (negsuc 2147483647 ≤ℤ sum -ℤ pos (positive_part divisor / 2))
+
+-- ---- glibc's rand
+
+-- The number after `before`, which has the ones so far, from the last to the
+-- first. The first 31 are from a linear congruential generator, on signed
+-- numbers, the next three repeat the first three, and each one after that is
+-- the sum of the ones 3 and 31 places before it.
+abbrev pub following : (index : ℕ) (before : List ℕ) → ℕ
+following index before =
+    cond (ltb_ℤ (pos index) (pos 31)) (modulo (pos 16807 *ℤ wrapped 32 (pos (get_or before 0 0))) 2147483647)
+        (cond (ltb_ℤ (pos index) (pos 34)) (get_or before 30 0) ((get_or before 2 0 + get_or before 30 0) % 2 ^ 32))
+
+-- A seed of 0 is one of 1.
+abbrev pub first_word : (seed : ℕ) → ℕ
+first_word seed = cond (ltb_ℤ (pos 0) (pos seed)) seed 1
+
+-- Numbers `index` to 0.
+unfoldable pub words : (seed index : ℕ) → List ℕ
+words seed zero = first_word seed ∷ []
+words seed (suc index) = following (suc index) (words seed index) ∷ words seed index
+
+abbrev pub word : (seed index : ℕ) → ℕ
+word seed index = get_or (words seed index) 0 0
+
+-- What `rand()` gives after `srand(seed)` and `drawn` other calls: the first
+-- 310 numbers are thrown away, and the lowest bit is dropped.
+abbrev pub rand : (seed drawn : ℕ) → ℕ
+rand seed drawn = word seed (344 + drawn) / 2
+
+-- The ring has the 34 numbers before the one at `at`.
+abbrev pub Holds : (seed at : ℕ) (ring : List ℕ) (next : ℕ) → Type 0
+Holds seed at ring next =
+    (next ≡ at) × (34 ≤ at)
+        × ((index : ℕ) → index < at → at ≤ index + 34 → get_or ring (index % 34) 0 ≡ word seed index)

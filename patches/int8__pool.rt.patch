@@ -1,0 +1,63 @@
+--- a/int8/pool.rt
++++ b/int8/pool.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use negsuc, positive_part };
++ghost { from RattleGenerated.Prelude use usize_bits };
++ghost { from Prim.Native.Nat use min };
+ //! Int8 pooling over NHWC tensors, ported from tinymind (C++) `cpp/qpool2d.hpp`.
+ //! Re-exported from [`int8`](super).
+ //!
+@@ -13,7 +16,14 @@
+ /// denominator (C++ `detail::roundedDivide`). Total: where the C++ would
+ /// overflow (a numerator within `denominator / 2` of the `i32` rails) the sum
+ /// wraps, and `i32::MIN / -1` gives 0.
+-pub(crate) fn rounded_divide(numerator: i32, denominator: i32) -> i32 {
++#[total]
++pub(crate) fn rounded_divide(numerator: i32, denominator: i32) -> i32
++    ensures {
++        pos 0 <ℤ denominator → specs.HasRoom denominator numerator
++            → result ≡ specs.symmetric (positive_part denominator / 2) (positive_part denominator) numerator
++    }
++    ensures by_zero { denominator ≡ pos 0 → result ≡ pos 0 }
++{
+     let half = denominator / 2;
+     let biased = if numerator >= 0 {
+         numerator.wrapping_add(half)
+@@ -25,7 +35,10 @@
+ 
+ /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ does: with
+ /// `qmin > qmax` the result is `qmax` (and `clamp` would panic).
+-fn saturate(v: i32, qmin: i8, qmax: i8) -> i8 {
++#[total]
++fn saturate(v: i32, qmin: i8, qmax: i8) -> i8
++    ensures { result ≡ specs.clipped qmin qmax v }
++{
+     let mut v = v;
+     if v < i32::from(qmin) {
+         v = i32::from(qmin);
+@@ -40,7 +53,10 @@
+ /// (v > qmax ? qmax : v)`: with `qmin > qmax` a value below `qmin` gives
+ /// `qmin`, where [`saturate`] (the unpadded pools') gives `qmax`. Results
+ /// differ only for such an empty range.
+-fn saturate_low_first(v: i32, qmin: i8, qmax: i8) -> i8 {
++#[total]
++fn saturate_low_first(v: i32, qmin: i8, qmax: i8) -> i8
++    ensures { qmin ≤ℤ qmax → result ≡ specs.clipped qmin qmax v }
++{
+     if v < i32::from(qmin) {
+         qmin
+     } else if v > i32::from(qmax) {
+@@ -67,7 +83,11 @@
+ /// stride `s`, `p` rows of leading padding, a window of `k`, an input of `n`
+ /// rows (C++ `detail::poolWindow`).
+ #[inline]
+-pub(crate) fn pool_window(o: usize, s: usize, p: usize, k: usize, n: usize) -> (usize, usize) {
++pub(crate) fn pool_window(o: usize, s: usize, p: usize, k: usize, n: usize) -> (usize, usize)
++    ensures { result ≡ (o * s - p , min (o * s + k - p) n) }
++    total_if { o * s + k < 2 ^ usize_bits }
++    panics_only_if { ¬ (o * s + k < 2 ^ usize_bits) }
++{
+     let start = o * s; // in padded coordinates
+     let first = start.saturating_sub(p);
+     let last = (start + k).saturating_sub(p).min(n);

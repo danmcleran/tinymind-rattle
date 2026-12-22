@@ -155,7 +155,13 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   requantizer. So does the faster form that the layers prepare.
 - **Whole int8 dense layers are proved.** `QDense::forward` and
   `QDensePerChannel::forward`, for layers of any size, never panic and return for
-  every output the dot product plus its bias, rescaled as above. See
+  every output the dot product plus its bias, rescaled as above.
+- **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
+  algorithm defines, for every seed and number of draws, until its `usize` count
+  of them is full.
+- **Steps of other int8 layers are proved**, though not yet the layers:
+  `inv_sqrt_q30` of layer norm, `qrelu`, `qrelu6`, `apply_lut`, and the rounding,
+  clamping and windows of pooling. See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:

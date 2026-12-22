@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on.
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -280,11 +280,75 @@ Its loops had to be written another way for this: see [What Rattle needed]({{ si
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
 
+## The inverse square root
+
+Layer norm divides by a standard deviation, and does it by multiplying with `1 / sqrt(x)`, as a number with 30 fractional bits. `inv_sqrt_q30` is proved for all 2³² inputs:
+
+```rust
+#[total]
+pub fn inv_sqrt_q30(x: u32) -> u32
+    ensures of_zero { x ≡ 0 → result ≡ 2147483647 }
+    ensures of_root { (root : ℕ) → specs.IsRoot (x * 2 ^ 28) (pos root) → ¬ (x ≡ 0) → result ≡ min 2147483647 (2 ^ 44 / root) }
+    ensures not_low { result < 2147483647 → 2 ^ 60 < (result + 1) * (result + 1) * x }
+```
+
+The second clause is the formula, with an exact root rounded down. The third says what the formula is worth: `result + 1` is above 2³⁰/√*x*, so the result is never below the true value rounded down. It can be above it, since the root in the divisor is rounded down. The contract doesn't say by how much.
+
+The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lemmas in `proofs/InverseRoots.antt`: that a number has one root, rounded down, and the bound. Two breaks were refused, a dividend that is half as large and a root of half as much.
+
+This is one step of layer norm. The layer itself has no contract yet.
+
+## Small int8 steps
+
+These are short, and Rattle's default tactic proves them all without help:
+
+| Function | Proved result |
+|---|---|
+| `qrelu` | The larger of the input and the zero point |
+| `qrelu6` | The input, clamped from the zero point to the code of 6 |
+| `lut_index`, `apply_lut` | The table's entry at the input plus 128, which is always in the table |
+| `rounded_divide`, for average pooling | The mean, rounded to nearest with ties away from zero, for a divisor above zero, if adding half of the divisor stays within 32 bits |
+| `saturate`, `saturate_low_first`, for average pooling | The value, clamped to the layer's range; for the second, if that range isn't empty |
+| `pool_window`, for padded pooling | The rows, or columns, of the input that lie under an output |
+
+The pooling layers that call these have no contract yet. Five breaks were refused.
+
+## glibc's rand
+
+tinymind's C++ examples draw their weights with `rand()`, so tinymind-rs has its own copy of glibc's generator, to repeat a C++ run bit for bit. It is proved to give the sequence that glibc's algorithm defines, for all 2³² seeds and however many draws.
+
+The definition is in `tinymind/specs/Lib.antt`. `words seed index` lists the numbers from `index` back to 0, and `following` makes the next one:
+
+```
+following index before =
+    cond (ltb_ℤ (pos index) (pos 31)) (modulo (pos 16807 *ℤ wrapped 32 (pos (get_or before 0 0))) 2147483647)
+        (cond (ltb_ℤ (pos index) (pos 34)) (get_or before 30 0) ((get_or before 2 0 + get_or before 30 0) % 2 ^ 32))
+rand seed drawn = word seed (344 + drawn) / 2
+```
+
+`ltb_ℤ` is less-than. The code doesn't keep that list. It keeps the last 34 numbers in a ring, and the proof's invariant, `Holds`, says that each is in its place. `new` is proved to set this up, and each draw to return the next number and to keep it so:
+
+```rust
+pub fn next_i32(&mut self) -> i32
+    ensures {
+        (seed drawn : ℕ) → specs.Holds seed (344 + drawn) self.old.ring self.old.pos
+            → (result ≡ pos (specs.rand seed drawn)) × specs.Holds seed (345 + drawn) self.new.ring self.new.pos
+    }
+```
+
+The code never multiplies by 16,807 outright, since the product needs more than 32 bits. It uses Schrage's method, which splits the number by 127,773 first, and `proofs/Random.antt` shows that the result is the same, also for the negative numbers that large seeds start with.
+
+A definition can be wrong as well as code can. So this one was also written out in Python and compared with the real `rand()` of glibc 2.39, over 500 draws from each of 500 seeds. All agreed. That is a test, not a proof.
+
+The contract also shows a limit. A generator counts its draws in a `usize`, and when that is full the next draw panics, or, in a release build by rustc, the sequence goes wrong. On a 64-bit machine nobody will see this. On a 32-bit one it comes after about 4.3 billion draws.
+
+Six breaks were refused: a wrong constant in Schrage's method, a wrong correction of its negative results, a seed of 0 left as it is, 309 numbers thrown away in place of 310, a lag of 4 in place of 3, and a low bit that isn't dropped.
+
 ## What is trusted
 
 The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md#what-is-trusted) lists it in full. In short: AnTT's kernel, Rattle's front end (which lowers source to MIR), the semantics and the theorems' statements, its models of x86 and Linux, the `rattle` executable, and Bazel. Here, also `sync.sh` and `rewrite.py`, which decide what source Rattle sees.
 
 ## Next
 
-- **More contracts.** The other int8 layers, such as convolution and pooling.
+- **More contracts.** The other int8 layers, such as convolution, pooling and layer norm, whose steps are partly proved.
 - **More goldens.** 29 integration tests run; the rest read files through `CARGO_MANIFEST_DIR`, which needs Bazel data and `crate_env`.

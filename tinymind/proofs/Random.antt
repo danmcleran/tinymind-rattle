@@ -1,0 +1,136 @@
+-- glibc's generator, for rand.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, modulo, pos, ℤ, ◌%ℤ◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌, negsuc
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Array use Steps
+from Rattle.tinymind.specs use Holds, first_word, following, rand, word, words
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, set
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, sym, subst, ◌∙◌
+
+-- ---- The sequence
+
+pub from_first : (seed : ℕ) → word seed 0 ≡ first_word seed
+unfolding words
+from_first seed = refl
+
+pub earlier : (seed index back : ℕ) → back ≤ index → get_or (words seed index) back 0 ≡ word seed (index - back)
+unfolding words
+earlier seed zero zero _ = refl
+earlier seed (suc index) zero _ =
+    let same : suc index ≡ suc index - 0 = omega in ap (word seed) same
+earlier seed zero (suc back) less = absurd (omega less)
+earlier seed (suc index) (suc back) less =
+    let same : index - back ≡ suc index - suc back = omega in
+    earlier seed index back (omega less) ∙ ap (word seed) same
+
+from_before : (seed index : ℕ) → word seed (suc index) ≡ following (suc index) (words seed index)
+unfolding words
+from_before seed index = refl
+
+pub congruential : (seed at : ℕ) → 1 ≤ at → at < 31
+    → word seed at ≡ modulo (pos 16807 *ℤ wrapped 32 (pos (word seed (at - 1)))) 2147483647
+congruential seed zero some less = absurd (omega some)
+congruential seed (suc index) some less = grind only (integers, from_before seed index, less)
+
+pub repeated : (seed at : ℕ) → 31 ≤ at → at < 34 → word seed at ≡ word seed (at - 31)
+repeated seed zero more less = absurd (omega more)
+repeated seed (suc index) more less =
+    let it : get_or (words seed index) 30 0 ≡ word seed (index - 30) = earlier seed index 30 (omega more) in
+    let same : index - 30 ≡ suc index - 31 = omega in
+    grind only (integers, from_before seed index, it, same, more, less)
+
+pub added : (seed at : ℕ) → 34 ≤ at → word seed at ≡ (word seed (at - 3) + word seed (at - 31)) % 2 ^ 32
+added seed zero more = absurd (omega more)
+added seed (suc index) more =
+    let near : get_or (words seed index) 2 0 ≡ word seed (index - 2) = earlier seed index 2 (omega more) in
+    let far : get_or (words seed index) 30 0 ≡ word seed (index - 30) = earlier seed index 30 (omega more) in
+    let same : index - 2 ≡ suc index - 3 = omega in
+    let same' : index - 30 ≡ suc index - 31 = omega in
+    grind only (integers, from_before seed index, near, far, same, same', more)
+
+fits_early : (seed at : ℕ) → seed < 2 ^ 32 → at < 31 → word seed at < 2 ^ 32
+fits_early seed zero small less = grind (integers, small, from_first seed)
+fits_early seed (suc index) small less = grind only (integers, congruential seed (suc index) omega less)
+
+pub fits : (seed at : ℕ) → seed < 2 ^ 32 → word seed at < 2 ^ 32
+fits seed at small =
+    let cases : (at < 31) ⊎ ((31 ≤ at) × (at < 34)) ⊎ (34 ≤ at) = omega in
+    elim cases [
+        inl less ↦ fits_early seed at small less
+      | inr (inl (more , less)) ↦
+            let it = fits_early seed (at - 31) small omega in
+            grind only (it, repeated seed at more less)
+      | inr (inr more) ↦ grind only (added seed at more)
+    ]
+
+-- ---- Seeding
+
+-- Schrage's method: `16807 * r` modulo `2 ^ 31 - 1`, with no product that is
+-- too big for 32 bits, since `16807 * 127773 + 2836` is `2 ^ 31 - 1`.
+pub schrage : (r high low made : ℤ) → negsuc 2147483647 ≤ℤ r → r ≤ℤ pos 2147483647
+    → high ≡ r /ℤ pos 127773 → low ≡ r %ℤ pos 127773
+    → made ≡ pos 16807 *ℤ low -ℤ pos 2836 *ℤ high
+    → (made <ℤ pos 0 → made +ℤ pos 2147483647 ≡ pos (modulo (pos 16807 *ℤ r) 2147483647))
+        × (pos 0 ≤ℤ made → made ≡ pos (modulo (pos 16807 *ℤ r) 2147483647))
+schrage r high low made least most high_is low_is made_is = (grind integers , grind integers)
+
+-- While the first numbers are made, as signed ones.
+abbrev pub Signed : (seed upto : ℕ) (made : List ℤ) → Type 0
+Signed seed upto made = (index : ℕ) → index < upto → get_or made index (pos 0) ≡ wrapped 32 (pos (word seed index))
+
+pub one_more : (seed upto next : ℕ) (made : List ℤ) (item : ℤ) → upto < length made → next ≡ upto + 1
+    → item ≡ wrapped 32 (pos (word seed upto)) → Signed seed upto made → Signed seed next (set made upto item)
+one_more seed upto next made item inside next_is is so_far index less =
+    let cases : (index ≡ upto) ⊎ ((index < upto) × (upto ≡ index → ⊥)) = grind only (less, next_is) in
+    elim cases [
+        inl same ↦ grind only (same, is, get_or-set_same made upto item (pos 0) inside)
+      | inr (before , apart) ↦ get_or-set-ne made upto index item (pos 0) apart ∙ so_far index before
+    ]
+
+pub each_step {ℓ} : {State : Type 0} (gives : State → ℤ → ℕ → State → Type ℓ) (h : ℤ → ℕ)
+    → ((state : State) (item : ℤ) (result : ℕ) (next : State) → gives state item result next → result ≡ h item)
+    → (state : State) (items : List ℤ) (results : List ℕ) → Steps gives state items results
+    → (index : ℕ) → index < length items → get_or results index 0 ≡ h (get_or items index (pos 0))
+each_step gives h is state [] results steps index less = absurd (omega less)
+each_step gives h is state (item ∷ items) [] steps index less = absurd steps.lower
+each_step gives h is state (item ∷ items) (result ∷ results) (next , one , rest) zero less = is state item result next one
+each_step gives h is state (item ∷ items) (result ∷ results) (next , one , rest) (suc index) less =
+    each_step gives h is next items results rest index (omega less)
+
+-- The signed numbers, seen as words, are the ones that the ring starts with.
+pub filled : (seed : ℕ) (made : List ℤ) (ring : List ℕ) → seed < 2 ^ 32 → length made ≡ 34 → Signed seed 34 made
+    → ((index : ℕ) → index < length made → get_or ring index 0 ≡ modulo (get_or made index (pos 0)) (2 ^ 32))
+    → Holds seed 34 ring 34
+filled seed made ring small long made_is ring_is = (refl , omega , λ index less _.
+    let same : index % 34 ≡ index = omega in
+    let one : get_or ring index 0 ≡ modulo (get_or made index (pos 0)) (2 ^ 32) = ring_is index (grind only (less, long)) in
+    let two : get_or made index (pos 0) ≡ wrapped 32 (pos (word seed index)) = made_is index less in
+    let small' : word seed index < 2 ^ 32 = fits seed index small in
+    grind only (integers, same, one, two, small'))
+
+-- ---- One draw
+
+pub drawn : (seed at next : ℕ) (ring : List ℕ) → Holds seed at ring next
+    → word seed at ≡ (get_or ring ((next - 31) % 34) 0 + get_or ring ((next - 3) % 34) 0) % 2 ^ 32
+drawn seed at next ring (same , more , has) =
+    let far : get_or ring ((at - 31) % 34) 0 ≡ word seed (at - 31) = has (at - 31) omega omega in
+    let near : get_or ring ((at - 3) % 34) 0 ≡ word seed (at - 3) = has (at - 3) omega omega in
+    grind only (added seed at more, far, near, same)
+
+pub advanced : (seed at next next' : ℕ) (ring : List ℕ) (made : ℕ) → length ring ≡ 34 → next' ≡ next + 1
+    → made ≡ word seed at → Holds seed at ring next → Holds seed (at + 1) (set ring (next % 34) made) next'
+advanced seed at next next' ring made long next_is is (same , more , has) = (grind only (next_is, same) , omega , λ index less near.
+    let cases : (index ≡ at) ⊎ (index < at) = omega in
+    elim cases [
+        inl last ↦
+            let slot : index % 34 ≡ next % 34 = grind only (last, same) in
+            let inside : next % 34 < length ring = grind only (long) in
+            grind only (slot, last, is, get_or-set_same ring (next % 34) made 0 inside)
+      | inr before ↦
+            let apart : next % 34 ≡ index % 34 → ⊥ = λ it. grind only (it, same, before, near) in
+            get_or-set-ne ring (next % 34) (index % 34) made 0 apart ∙ has index before omega
+    ])
