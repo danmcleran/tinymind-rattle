@@ -604,7 +604,7 @@ So every output, at its row, column and channel, is the sum over its window, div
 
 The bound is 2⁴⁸, about 281 trillion pixels, far more than any model has. The code adds up in 32 bits where the sum surely fits, which is up to 16,711,935 pixels, and [in 64 bits past that](#averages-of-any-size).
 
-`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map, as far as the 32-bit sum goes; for a larger one the contract doesn't say.
+`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map.
 
 Each layer is five loops, one inside the other, or three. Once the invariants were right, Rattle's default tactic did nearly all of the steps. What is left, in `proofs/Pooling.antt`, is that the sum doesn't overflow, and that a missing place adds nothing.
 
