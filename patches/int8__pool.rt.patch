@@ -1,14 +1,15 @@
 --- a/int8/pool.rt
 +++ b/int8/pool.rt
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use negsuc, positive_part };
 +ghost { from RattleGenerated.Prelude use usize_bits };
 +ghost { from Prim.Native.Nat use min };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
  //! Int8 pooling over NHWC tensors, ported from tinymind (C++) `cpp/qpool2d.hpp`.
  //! Re-exported from [`int8`](super).
  //!
-@@ -13,7 +16,14 @@
+@@ -16,7 +20,14 @@
  /// denominator (C++ `detail::roundedDivide`). Total: where the C++ would
  /// overflow (a numerator within `denominator / 2` of the `i32` rails) the sum
  /// wraps, and `i32::MIN / -1` gives 0.
@@ -24,7 +25,7 @@
      let half = denominator / 2;
      let biased = if numerator >= 0 {
          numerator.wrapping_add(half)
-@@ -25,7 +35,10 @@
+@@ -28,7 +39,10 @@
  
  /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ does: with
  /// `qmin > qmax` the result is `qmax` (and `clamp` would panic).
@@ -36,7 +37,7 @@
      let mut v = v;
      if v < i32::from(qmin) {
          v = i32::from(qmin);
-@@ -40,7 +53,10 @@
+@@ -43,7 +57,10 @@
  /// (v > qmax ? qmax : v)`: with `qmin > qmax` a value below `qmin` gives
  /// `qmin`, where [`saturate`] (the unpadded pools') gives `qmax`. Results
  /// differ only for such an empty range.
@@ -48,7 +49,7 @@
      if v < i32::from(qmin) {
          qmin
      } else if v > i32::from(qmax) {
-@@ -67,7 +83,11 @@
+@@ -70,7 +87,11 @@
  /// stride `s`, `p` rows of leading padding, a window of `k`, an input of `n`
  /// rows (C++ `detail::poolWindow`).
  #[inline]
@@ -61,7 +62,7 @@
      let start = o * s; // in padded coordinates
      let first = start.saturating_sub(p);
      let last = (start + k).saturating_sub(p).min(n);
-@@ -129,7 +149,27 @@
+@@ -132,7 +153,27 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -90,7 +91,7 @@
          {
              assert!(
                  C > 0
-@@ -144,8 +184,8 @@
+@@ -147,8 +188,8 @@
              return;
          }
          for (oh, out_row) in output.iter_mut().enumerate() {
@@ -101,7 +102,7 @@
                      let mut max = i8::MIN;
                      for kh in 0..PH {
                          for kw in 0..PW {
-@@ -173,11 +213,21 @@
+@@ -176,11 +217,21 @@
      >(
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -125,14 +126,50 @@
                  let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
                  *out_pixel = [i8::MIN; C];
                  for row in rows {
-@@ -244,7 +294,28 @@
+@@ -204,13 +255,17 @@
+ /// than the input, but never holds more taps than all of it. The limit is a
+ /// `u32` and the product a `u64`, as the int8 limit does not fit a 16-bit
+ /// `usize`.
++#[total]
+ pub(crate) const fn averages_in_32_bits(
+     ph: usize,
+     h: usize,
+     pw: usize,
+     w: usize,
+     max: u32,
+-) -> bool {
++) -> bool
++    ensures { result ≡ true → min ph h * min pw w ≤ max }
++    ensures wide { result ≡ false → max < min ph h * min pw w }
++{
+     let rows = if ph < h { ph } else { h };
+     let cols = if pw < w { pw } else { w };
+     match (rows as u64).checked_mul(cols as u64) {
+@@ -226,7 +281,15 @@
+     rows: &[[[T; C]; W]],
+     cols: (usize, usize),
+     c: usize,
+-) -> i32 {
++) -> i32
++    ensures {
++        (read : T → ℤ) → ((x : T) (y : ℤ) → T-Into.into_gives x y → y ≡ read x)
++            → c < C → cols.1 ≤ W → length rows.now * (cols.1 - cols.0) < 18446744073709551616
++            → specs.Fits64 (specs.map_sum_by read c (specs.columns cols.0 cols.1 rows.now))
++            → result ≡ wrapped 32 (specs.symmetric (length rows.now * (cols.1 - cols.0) / 2) (length rows.now * (cols.1 - cols.0))
++                (specs.map_sum_by read c (specs.columns cols.0 cols.1 rows.now)))
++    }
++{
+     let mut sum = 0i64;
+     let mut taps = 0u64;
+     for row in rows {
+@@ -297,7 +360,28 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
 -    ) {
 +    )
 +        ensures unpadded {
-+            PT + PB + PL + PR ≡ 0 → PH * PW ≤ 16711935 → specs.Every
++            PT + PB + PL + PR ≡ 0 → PH * PW < 281474976710656 → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
 +                        (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
@@ -143,7 +180,7 @@
 +                0 output.new
 +        }
 +        ensures padded {
-+            (PT + PB + PL + PR ≡ 0 → ⊥) → PH * PW ≤ 16711935 → self.now.qmin ≤ℤ self.now.qmax → specs.Every
++            (PT + PB + PL + PR ≡ 0 → ⊥) → PH * PW < 281474976710656 → self.now.qmin ≤ℤ self.now.qmax → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
 +                        (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))))
@@ -155,7 +192,7 @@
          {
              assert!(
                  C > 0
-@@ -261,8 +332,8 @@
+@@ -318,8 +402,8 @@
          // As the C++ casts the window area to int32_t.
          let area = { PH.wrapping_mul(PW) as i32 };
          for (oh, out_row) in output.iter_mut().enumerate() {
@@ -166,14 +203,14 @@
                      let mut sum = 0i32;
                      for kh in 0..PH {
                          for kw in 0..PW {
-@@ -290,11 +361,21 @@
+@@ -347,11 +431,21 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
 -    ) {
 +    )
 +        ensures {
-+            PH * PW ≤ 16711935 → self.now.qmin ≤ℤ self.now.qmax → specs.Every
++            min PH H * min PW W ≤ 16711935 → self.now.qmin ≤ℤ self.now.qmax → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
 +                        (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))))
@@ -190,25 +227,58 @@
                  let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
                  // As the C++ casts the tap count to int32_t.
                  let count = (rows.len().wrapping_mul(iw1.saturating_sub(iw0))) as i32;
-@@ -330,7 +411,16 @@
+@@ -382,14 +476,29 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            PH * PW < 281474976710656 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made.
++                            (PT + PB + PL + PR ≡ 0 → specs.AllFitIn (H + PT + PB) PH SH OH → specs.AllFitIn (W + PL + PR) PW SW OW
++                                → made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
++                                    (specs.sum_over PH (λ kh. specs.sum_over PW (λ kw.
++                                        specs.value (pos 0) input.now (oh * SH + kh) (ow * SW + kw) channel)))))
++                            × (self.now.qmin ≤ℤ self.now.qmax → made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now)))))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++    {
+         for (oh, out_row) in output.iter_mut().enumerate() {
+             // Unpadded, the window lies inside the input (window_fits).
+             let (ih0, ih1) = pool_window(oh, SH, PT, PH, H);
+             let rows = input.get(ih0..ih1).unwrap_or(&[]);
+-            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
++            for (ow, out_pixel) in out_row.into_iter().enumerate() {
+                 let cols = pool_window(ow, SW, PL, PW, W);
+-                for (c, out) in out_pixel.iter_mut().enumerate() {
++                for (c, out) in out_pixel.into_iter().enumerate() {
+                     let avg = wide_mean(rows, cols, c);
+                     *out = if PT | PB | PL | PR != 0 {
+                         saturate_low_first(avg, self.qmin, self.qmax)
+@@ -419,7 +528,16 @@
      pub fn forward<const H: usize, const W: usize, const C: usize>(
          &self,
          input: &[[[i8; C]; W]; H],
 -    ) -> [i8; C] {
 +    ) -> [i8; C]
 +        ensures {
-+            H * W ≤ 16711935
++            H * W < 281474976710656
 +                → specs.Every
 +                    (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax
 +                        (specs.symmetric (H * W / 2) (H * W) (specs.map_sum channel input.now)))
 +                    0 result
 +        }
-+        panics_only_if { ¬ ((0 < H) × (0 < W) × (0 < C)) }
++        panics_only_if { (¬ ((0 < H) × (0 < W) × (0 < C))) ⊎ (16711935 < H * W) }
 +    {
          {
              assert!(
                  H > 0 && W > 0 && C > 0,
-@@ -342,11 +432,16 @@
+@@ -438,11 +556,16 @@
          // kept on the stack.
          let mut output = [0i8; C];
          for (c, out) in output.iter_mut().enumerate() {

@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.4.8`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.4.9`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,7 +84,7 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.4.9`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
@@ -93,9 +93,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
 - **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
-- **50 of tinymind-rs's integration tests pass**, so what Rattle builds matches
+- **51 of tinymind-rs's integration tests pass**, so what Rattle builds matches
   tinymind (C++) bit for bit on them, but for three float tables that need a
-  `sin` and a `cos`, whose last bits differ. 41 of the 50 test crates are proved
+  `sin` and a `cos`, whose last bits differ. 42 of the 51 test crates are proved
   too; for the other nine, Rattle can't generate a proof yet, or checking it
   needs more than 62 GB. `itests/BUILD.bazel` says which and why, and which tests
   are left out: most of those run a whole example and read its files.
@@ -209,9 +209,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on a 16-core machine:
   both give the exact value that the table defines. A larger input never gives a
   smaller output.
 - **The int16 pools are proved.** Maximum, average and global average over 16-bit
-  values, for any size, with and without padding. The averages hold for up to
-  65,535 pixels. Past that, the proof turned up a bug in tinymind-rs: the sum
-  overflows silently. [`upstream/`](upstream/README.md) proposes a fix.
+  values, for any size, with and without padding. The proof turned up a bug in
+  tinymind-rs, fixed in 0.4.9: past 65,535 pixels, the average's sum overflowed
+  silently. [`upstream/`](upstream/README.md) has the history.
 - **The int16 addition is proved.** `int16x8::QAdd` has four loops, three of them
   shortcuts for some settings. All give what TFLite defines, for tensors of any
   size, in place or not. The interpolated table `apply_lut` is proved too.

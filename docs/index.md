@@ -25,13 +25,13 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.4.9`, on x86-64 Linux:
 
 | | |
 |---|---|
 | **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
 | **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
-| **50 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 41 of them are proved. |
+| **51 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
@@ -59,7 +59,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.8`, on x86-64 Linux:
 | **The int16 depthwise layer is proved** | For every size, stride and padding that it accepts, on both of its paths. Where it sums in 32 bits, the sum is exact. |
 | **The int16 softmax is proved** | For every row that the code accepts, each share is exactly what the two tables define. The sum never wraps, and a larger input never gets a smaller share. |
 | **The int16 sigmoid and tanh are proved** | For every input and allowed setting, both give the exact value that the table defines. A larger input never gives a smaller output, and the curves are symmetric. |
-| **The int16 pools are proved** | Maximum, average and global average over 16-bit values, for any size, with and without padding. The averages hold for up to 65,535 pixels. Past that, the proof turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-same-with-16-bit-values): the sum overflows silently. |
+| **The int16 pools are proved** | Maximum, average and global average over 16-bit values, for any size, with and without padding. The proof turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#averages-of-any-size), fixed in 0.4.9: past 65,535 pixels, the average's sum overflowed silently. |
 | **The int16 addition is proved** | `int16x8::QAdd` has four loops, three of them shortcuts for some settings. All give what TFLite defines, for tensors of any size, in place or not. The interpolated table `apply_lut` is proved too, and stays between two entries that are in order. |
 | **The convolutions with packed weights are proved** | `QConv2DInt4`, `QDepthwiseConv2DInt4`, `QConv2DPalettized` and `QDepthwiseConv2DPalettized`, for every size, stride and padding that they accept. Unpacking the weights first and reading them from the packed stream give the same results. |
 | **A network's inference copy is proved to match it** | `InferencePerceptron` gives the outputs of the `MultilayerPerceptron` that it was made from, bit for bit, for any size. The activations are assumed to give the same result for the same input. |

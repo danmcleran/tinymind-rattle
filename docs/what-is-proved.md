@@ -331,7 +331,7 @@ The outputs are written through mutable slices that are cut into blocks, and the
 
 `forward` looks at its requantizer once and then runs the loop with either the short form, which rounds once, or the general one. The per-channel layer takes the short form only if `all` of its requantizers allow it. The proof uses the contracts of both forms, and what `all` returned for each requantizer. tinymind-rs has Kani proofs that the two forms agree for a requantizer, and that four rows give the same as one, in a layer of 16 inputs and 5 outputs. This one is for layers of any size, and says what the outputs are.
 
-Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch). They do the same work in the same order.
+Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#hand-patches). They do the same work in the same order.
 
 Eight breaks were refused: a bias one place off, a counter that doesn't advance, two rows swapped, the last rows left out, a bias left out, the short form for every requantizer, `any` in place of `all`, and the first requantizer for every output.
 
@@ -576,7 +576,7 @@ pub fn forward<const L: usize>(&self, input: &[[i8; C]; L], output: &mut [[i8; C
 
 `Each` is the one of the dense layer, here one inside the other: every row, and in it every channel, with that channel's parameters. `normalized` is the rescaling above, then the two offsets, wrapped to 32 bits, then the clamp. The 2D form has one more `Each` around it. The last clause says that nothing but an empty tensor makes it panic, which tinymind-rs refuses at compile time.
 
-As for the dense layer, the invariants say that if what is left comes out right, then all does. The loops had to name the output first: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#one-hand-patch).
+As for the dense layer, the invariants say that if what is left comes out right, then all does. The loops had to name the output first: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#hand-patches).
 
 Four breaks were refused: a zero point that is added, an offset left out, the two limits swapped, and an upper limit that isn't checked.
 
@@ -588,7 +588,7 @@ The three int8 pooling layers are proved for maps, windows and strides of any si
 
 ```rust
 ensures unpadded {
-    PT + PB + PL + PR ≡ 0 → PH * PW ≤ 16711935 → specs.Every
+    PT + PB + PL + PR ≡ 0 → PH * PW < 281474976710656 → specs.Every
         (λ oh row. specs.Every
             (λ ow pixel. specs.Every
                 (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
@@ -602,9 +602,9 @@ ensures unpadded {
 
 So every output, at its row, column and channel, is the sum over its window, divided by the window's size, rounded to nearest with ties away from zero, and clamped. `sum_over` adds up the first so many terms, and `value` is what the map has at a row, a column and a channel. The contract of the maximum is the same with `max_over`, and needs no bound. The global average sums over the whole map.
 
-The bound, 16,711,935 pixels in a window, is where the sum of that many bytes, with half of the count for the rounding, still fits in 32 bits. A window of 4,088 by 4,088 is just within it.
+The bound is 2⁴⁸, about 281 trillion pixels, far more than any model has. The code adds up in 32 bits where the sum surely fits, which is up to 16,711,935 pixels, and [in 64 bits past that](#averages-of-any-size).
 
-`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map.
+`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map, as far as the 32-bit sum goes; for a larger one the contract doesn't say.
 
 Each layer is five loops, one inside the other, or three. Once the invariants were right, Rattle's default tactic did nearly all of the steps. What is left, in `proofs/Pooling.antt`, is that the sum doesn't overflow, and that a missing place adds nothing.
 
@@ -620,7 +620,7 @@ made ≡ specs.map_max channel (specs.cut
 
 `cut` takes the rows from the first bound up to the second, and the same of each row's columns. `pool_first` is where the window starts, less the padding, or 0, and `pool_last` where it ends, or the size of the input if that comes first. So the padding never counts, as in TFLite's SAME pooling.
 
-The average has the sum over the same part of the input, divided by the number of pixels in it, not by the size of the window. It needs the bound above, and a range that isn't empty: with `qmin` above `qmax` the padded form gives `qmin` where the other gives `qmax`, as tinymind-rs says in a comment.
+The average has the sum over the same part of the input, divided by the number of pixels in it, not by the size of the window. It has the bound above, and needs a range that isn't empty: with `qmin` above `qmax` the padded form gives `qmin` where the other gives `qmax`, as tinymind-rs says in a comment.
 
 That every window has at least one pixel, which the size check is there for, is not proved. For a window without any, the contracts would give -128, and 0 clamped to the range.
 
@@ -630,24 +630,35 @@ The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D
 
 - **The average** has one contract, the one with `cut` above. Without padding the code divides by the window's area, and with padding by the number of pixels it found. The proof shows that without padding the two are equal, which follows from the size check.
 - **The maximum** is over all places of the window, where a place in the padding counts as -32768, the least value there is.
-- **The bound** on the averages is 65,535 pixels in a window, or in the whole map for the global one: 16-bit values fill a 32-bit sum sooner. A window of 255 by 257 is just within it. For the global average that is a real limit, since a map of 256 by 256 is one pixel over it.
-
-The bound turned out to be a mistake in tinymind-rs, the first that a proof has found there. Nothing checks it, and past it the sum wraps silently. The real crate gives these averages:
-
-| Map | Every value | `QGlobalAvgPool2D` gives |
-|---|---|---|
-| 255 × 257 | -32768 | -32768 |
-| 256 × 256 | -32768 | **32767** |
-| 300 × 300 | 32767 | **-14955** |
-| 512 × 512 | 10000 | **-6384** |
-
-`QAvgPool2D` does the same for a window that large. By the same arithmetic the int8 pools have the gap past 16,711,935 pixels, which wasn't run. A [proposed fix](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md) makes tinymind-rs refuse such sizes at compile time, as it does for sizes that don't match. It hasn't been applied there.
+- **The bound** on the averages is 2⁴⁸ pixels, as for int8. 16-bit values fill a 32-bit sum sooner, so here the 64-bit one takes over past 65,535 pixels. A window of 255 by 257 is the largest that adds up in 32 bits.
 
 As above, the windowed average asks for a range that isn't empty.
 
 Ten breaks were refused: padding on the right forgotten, an area of height by height or width by width, the padding of the bottom used for the top, one column too few in the count, a low bound used for the high one, the bounds swapped, a maximum that starts from 0, a minimum in its place, and the strides swapped.
 
 Eleven breaks of the padded forms were refused: a maximum that starts at 0, a minimum in its place, strides, extents or paddings taken for each other, the bounds of the rows used for the columns, a window one row too long, a padding left out, a sum that starts at 1, a wrong count of pixels, and the two limits swapped.
+
+### Averages of any size
+
+Up to tinymind-rs 0.4.8, the averages added up in 32 bits whatever the size, and nothing checked that the sum fits. The proofs didn't go through without a bound on the size, and the bound turned out to be a mistake in tinymind-rs, the first that a proof has found there. Past it, the sum wrapped silently. Version 0.4.8 gives these averages:
+
+| Map | Every value | `int16x8::QGlobalAvgPool2D` gives |
+|---|---|---|
+| 255 × 257 | -32768 | -32768 |
+| 256 × 256 | -32768 | **32767** |
+| 300 × 300 | 32767 | **-14955** |
+| 512 × 512 | 10000 | **-6384** |
+
+tinymind (C++) had the same mistake. Both are fixed: tinymind-rs in 0.4.9, and tinymind (C++) after its version 28.0. A window or map that could overflow the 32-bit sum is now added up and divided in 64 bits, and the size decides it at compile time.
+
+So the contracts no longer stop at 65,535 or 16,711,935 pixels. Two functions carry the proof:
+
+- **`averages_in_32_bits`** says yes only if the pixels that a window can hold are within the limit, and no only if they aren't, for sizes whose product doesn't fit in 64 bits too.
+- **`wide_mean`** gives the exact sum of one channel over the window, divided by the number of its pixels and rounded, if the sum fits in 64 bits. It is generic over the type of the values, so its contract holds for any type and any way in which that type turns into an `i64`.
+
+Each average then has two paths, and both are proved to give what the one contract says. Past 2⁴⁸ pixels, a sum of 16-bit values may no longer fit in 64 bits.
+
+Twenty-two breaks were refused. Among them: pixels counted twice, a window that starts at the first column, a division that rounds toward zero, a limit one too high in each of the pools, the stride or the bounds of the rows used for the columns, and the whole input summed in place of the window.
 
 ### Breaks
 
@@ -1014,4 +1025,4 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 ## Next
 
 - **More contracts.** Attention, training, the activation tables and the FFT's butterflies have none.
-- **More goldens.** 50 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.
+- **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

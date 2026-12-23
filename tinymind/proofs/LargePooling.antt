@@ -1,0 +1,321 @@
+-- Means of windows too large for a 32-bit sum, for `wide_mean` in int8/pool.rt and the pools that call it.
+from Prim.Native.Nat use bit_or, suc, zero, min, ◌%◌
+from RattleGenerated.Prelude use Lift, inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Clipping use columns_long
+from Rattle.tinymind.crate.proofs.Dots use wraps_once_64
+from Rattle.tinymind.crate.proofs.Pooling use Items
+from Rattle.tinymind.specs use Every, Fits64, clipped, columns, cut, map_sum, map_sum_by, pool_first, pool_last, read_at, row_sum, row_sum_by, sum_over, symmetric, value
+from native.Nat use div-lt_iff_lt-mul
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take, take
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The loops of `wide_mean`
+
+-- With the pixels and the rows that are left, the sum and the count come to
+-- those of all rows, however `gives` reads an item as a number.
+abbrev pub Adding : {A : Type 0} (gives : A → ℤ → Type 0) (channel count left right width : ℕ) (sum : ℤ) (taps : ℕ)
+    (pixels : List (List A)) (rows whole : List (List (List A))) → Type 0
+Adding {A} gives channel count left right width sum taps pixels rows whole =
+    (read : A → ℤ) → ((x : A) (y : ℤ) → gives x y → y ≡ read x) → channel < count → right ≤ width
+        → length whole * (right - left) < 18446744073709551616
+        → (wrapped 64 (sum +ℤ (row_sum_by read channel pixels +ℤ map_sum_by read channel (columns left right rows)))
+                ≡ wrapped 64 (map_sum_by read channel (columns left right whole)))
+            × (taps + length pixels + length rows * (right - left) ≡ length whole * (right - left))
+
+pub read_found : {A : Type 0} (read : A → ℤ) (channel : ℕ) (pixel : List A) (x : A) → get_elem? pixel channel ≡ some x → read_at read channel pixel ≡ read x
+read_found read channel [] x at = absurd (grind only (at))
+read_found read zero (y ∷ pixel) x at = ap read (grind only (at))
+read_found read (suc channel) (y ∷ pixel) x at = read_found read channel pixel x at
+
+pub adding_one : {A : Type 0} (gives : A → ℤ → Type 0) (channel count left right width : ℕ) (sum after y : ℤ) (taps next : ℕ)
+    (pixel : List A) (x : A) (pixels later : List (List A)) (rows whole : List (List (List A)))
+    → pixels ≡ pixel ∷ later → get_elem? pixel channel ≡ some x → gives x y → after ≡ wrapped 64 (sum +ℤ y) → next ≡ (taps + 1) % 18446744073709551616
+    → Adding gives channel count left right width sum taps pixels rows whole → Adding gives channel count left right width after next later rows whole
+adding_one gives channel count left right width sum after y taps next pixel x pixels later rows whole split at given after_is next_is so_far read reads inside fits few =
+    let (summed , counted) = so_far read reads inside fits few in
+    let y_is : y ≡ read_at read channel pixel = reads x y given ∙ sym (read_found read channel pixel x at) in
+    let rest : ℤ = row_sum_by read channel later +ℤ map_sum_by read channel (columns left right rows) in
+    let long : length pixels ≡ suc (length later) = ap length split in
+    (ap (λ a. wrapped 64 (a +ℤ rest)) after_is ∙ wraps_once_64 sum y rest
+            ∙ ap (wrapped 64) (moved sum y (row_sum_by read channel later) (map_sum_by read channel (columns left right rows)))
+            ∙ ap (λ v. wrapped 64 (sum +ℤ ((v +ℤ row_sum_by read channel later) +ℤ map_sum_by read channel (columns left right rows)))) y_is
+            ∙ ap (λ p. wrapped 64 (sum +ℤ (row_sum_by read channel p +ℤ map_sum_by read channel (columns left right rows)))) (sym split) ∙ summed
+        , count_one taps next (length pixels) (length later) (length rows * (right - left)) (length whole * (right - left)) long next_is counted few)
+  where
+    moved : (a b c d : ℤ) → a +ℤ (b +ℤ (c +ℤ d)) ≡ a +ℤ ((b +ℤ c) +ℤ d)
+    moved a b c d = grind integers
+    count_one : (taps next pixels later rows whole : ℕ) → pixels ≡ suc later → next ≡ (taps + 1) % 18446744073709551616
+        → taps + pixels + rows ≡ whole → whole < 18446744073709551616 → next + later + rows ≡ whole
+    count_one taps next pixels later rows whole long is counted few = omega
+
+pub adding_none : {A : Type 0} (gives : A → ℤ → Type 0) (channel count left right width : ℕ) (sum : ℤ) (taps : ℕ)
+    (pixel : List A) (pixels later : List (List A)) (rows whole : List (List (List A))) → length pixel ≡ count → length pixel ≤ channel
+    → Adding gives channel count left right width sum taps pixels rows whole → Adding gives channel count left right width sum taps later rows whole
+adding_none gives channel count left right width sum taps pixel pixels later rows whole wide past so_far read reads inside fits few =
+    absurd (omega (wide, past, inside))
+
+-- ---- The same for numbers, as the other proofs say it
+
+pub read_number : (channel : ℕ) (pixel : List ℤ) → read_at (λ x. x) channel pixel ≡ get_or pixel channel (pos 0)
+read_number channel [] = refl
+read_number zero (x ∷ pixel) = refl
+read_number (suc channel) (x ∷ pixel) = read_number channel pixel
+
+pub row_sum_number : (channel : ℕ) (pixels : List (List ℤ)) → row_sum_by (λ x. x) channel pixels ≡ row_sum channel pixels
+row_sum_number channel [] = refl
+row_sum_number channel (pixel ∷ pixels) =
+    ap (λ a. a +ℤ row_sum_by (λ x. x) channel pixels) (read_number channel pixel) ∙ ap (λ b. get_or pixel channel (pos 0) +ℤ b) (row_sum_number channel pixels)
+
+pub map_sum_number : (channel : ℕ) (rows : List (List (List ℤ))) → map_sum_by (λ x. x) channel rows ≡ map_sum channel rows
+map_sum_number channel [] = refl
+map_sum_number channel (row ∷ rows) =
+    ap (λ a. a +ℤ map_sum_by (λ x. x) channel rows) (row_sum_number channel row) ∙ ap (λ b. row_sum channel row +ℤ b) (map_sum_number channel rows)
+
+pub columns_mapped : (left right : ℕ) (rows : List (List (List ℤ))) → columns left right rows ≡ map (λ row. drop left (take right row)) rows
+columns_mapped left right [] = refl
+columns_mapped left right (row ∷ rows) = ap (λ r. drop left (take right row) ∷ r) (columns_mapped left right rows)
+
+-- ---- How large the results are
+
+-- With fewer than 2^48 values of 16 bits, the sum fits 64 bits.
+pub sum_fits : (count : ℕ) (total : ℤ) → count < 281474976710656
+    → pos 0 -ℤ pos 32768 *ℤ pos count ≤ℤ total → total ≤ℤ pos 32768 *ℤ pos count → Fits64 total
+sum_fits count total few low high = (grind only (integers, few, low) , grind only (integers, few, high))
+
+below_quotient : (m n most : ℕ) → 0 < n → m < suc most * n → m / n ≤ most
+below_quotient m n most some_ less = omega ((div-lt_iff_lt-mul {k = n} {x = m} {y = suc most} some_).1 less)
+
+-- A mean is no larger than the largest value.
+pub mean_fits : (count : ℕ) (total : ℤ) → pos 0 -ℤ pos 32768 *ℤ pos count ≤ℤ total → total ≤ℤ pos 32768 *ℤ pos count
+    → (negsuc 32767 ≤ℤ symmetric (count / 2) count total) × (symmetric (count / 2) count total ≤ℤ pos 32768)
+mean_fits zero total low high =
+    let nothing : total ≡ pos 0 = grind only (integers, low, high) in
+    subst (λ t. (negsuc 32767 ≤ℤ symmetric 0 0 t) × (symmetric 0 0 t ≤ℤ pos 32768)) (sym nothing) (grind integers , grind integers)
+mean_fits (suc n) (pos m) low high =
+    let small : m ≤ 32768 * suc n = grind only (integers, high) in
+    let it : (m + suc n / 2) / suc n ≤ 32768 = below_quotient (m + suc n / 2) (suc n) 32768 omega (omega small) in
+    (grind integers , grind only (integers, it))
+mean_fits (suc n) (negsuc m) low high =
+    let small : suc m ≤ 32768 * suc n = grind only (integers, low) in
+    let it : (suc m + suc n / 2) / suc n ≤ 32768 = below_quotient (suc m + suc n / 2) (suc n) 32768 omega (omega small) in
+    (grind only (integers, it) , grind only (integers, it))
+
+-- What `wide_mean` gives for a window, as the contracts of the pools say it.
+pub window_mean : (made : ℤ) (channel left right taps : ℕ) (rows : List (List (List ℤ))) → length rows * (right - left) ≡ taps → taps < 281474976710656
+    → pos 0 -ℤ pos 32768 *ℤ pos taps ≤ℤ map_sum channel (map (λ row. drop left (take right row)) rows)
+    → map_sum channel (map (λ row. drop left (take right row)) rows) ≤ℤ pos 32768 *ℤ pos taps
+    → (length rows * (right - left) < 18446744073709551616 → Fits64 (map_sum_by (λ x. x) channel (columns left right rows))
+        → made ≡ wrapped 32 (symmetric (length rows * (right - left) / 2) (length rows * (right - left)) (map_sum_by (λ x. x) channel (columns left right rows))))
+    → made ≡ symmetric (taps / 2) taps (map_sum channel (map (λ row. drop left (take right row)) rows))
+window_mean made channel left right taps rows taps_is few low high makes =
+    let total : ℤ = map_sum channel (map (λ row. drop left (take right row)) rows) in
+    let same : map_sum_by (λ x. x) channel (columns left right rows) ≡ total =
+            map_sum_number channel (columns left right rows) ∙ ap (map_sum channel) (columns_mapped left right rows) in
+    let room : length rows * (right - left) < 18446744073709551616 = omega (taps_is, few) in
+    let is = makes room (subst Fits64 (sym same) (sum_fits taps total few low high)) in
+    let (least , most) = mean_fits taps total low high in
+    is ∙ ap (λ n. wrapped 32 (symmetric (n / 2) n (map_sum_by (λ x. x) channel (columns left right rows)))) taps_is
+        ∙ ap (λ s. wrapped 32 (symmetric (taps / 2) taps s)) same ∙ kept (symmetric (taps / 2) taps total) least most
+  where
+    kept : (x : ℤ) → negsuc 32767 ≤ℤ x → x ≤ℤ pos 32768 → wrapped 32 x ≡ x
+    kept x low high = grind only (integers, low, high)
+
+-- ---- The window as two sums, as the int8 pool without padding says it
+
+pub first_term : (count : ℕ) (term : ℕ → ℤ) → sum_over (suc count) term ≡ term 0 +ℤ sum_over count (λ k. term (suc k))
+first_term zero term = grind integers
+first_term (suc count) term = ap (λ s. s +ℤ term (suc count)) (first_term count term) ∙ grouped (term 0) (sum_over count (λ k. term (suc k))) (term (suc count))
+  where
+    grouped : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    grouped a b c = grind integers
+
+row_window : (width channel : ℕ) (row : List (List ℤ)) → sum_over width (λ kw. get_or (get_or row kw []) channel (pos 0)) ≡ row_sum channel (take width row)
+row_window width channel [] = nothing width ∙ sym (no_pixels width)
+  where
+    no_pixels : (width : ℕ) → row_sum channel (take width []) ≡ pos 0
+    no_pixels zero = refl
+    no_pixels (suc width) = refl
+    nothing : (width : ℕ) → sum_over width (λ kw. pos 0) ≡ pos 0
+    nothing zero = refl
+    nothing (suc width) = ap (λ s. s +ℤ pos 0) (nothing width) ∙ grind integers
+row_window zero channel (pixel ∷ row) = refl
+row_window (suc width) channel (pixel ∷ row) =
+    first_term width (λ kw. get_or (get_or (pixel ∷ row) kw []) channel (pos 0)) ∙ ap (λ s. get_or pixel channel (pos 0) +ℤ s) (row_window width channel row)
+
+-- Addition doesn't compute on a successor that it can't see.
+later : (n k : ℕ) → suc n + k ≡ suc (n + k)
+later n k = omega
+
+same_terms : (count : ℕ) (one two : ℕ → ℤ) → ((k : ℕ) → one k ≡ two k) → sum_over count one ≡ sum_over count two
+same_terms zero one two same = refl
+same_terms (suc count) one two same = ap (λ s. s +ℤ one count) (same_terms count one two same) ∙ ap (λ t. sum_over count two +ℤ t) (same count)
+
+row_window_zero : (width channel : ℕ) (row : List (List ℤ))
+    → sum_over width (λ kw. get_or (get_or row (0 + kw) []) channel (pos 0)) ≡ row_sum channel (drop 0 (take (0 + width) row))
+row_window_zero width channel row =
+    same_terms width (λ kw. get_or (get_or row (0 + kw) []) channel (pos 0)) (λ kw. get_or (get_or row kw []) channel (pos 0))
+            (λ kw. ap (λ k. get_or (get_or row k []) channel (pos 0)) (none_more kw))
+        ∙ row_window width channel row ∙ ap (λ n. row_sum channel (take n row)) (sym (none_more width))
+  where
+    none_more : (n : ℕ) → 0 + n ≡ n
+    none_more n = omega
+
+row_window_from : (left width channel : ℕ) (row : List (List ℤ))
+    → sum_over width (λ kw. get_or (get_or row (left + kw) []) channel (pos 0)) ≡ row_sum channel (drop left (take (left + width) row))
+row_window_from zero width channel row = row_window_zero width channel row
+row_window_from (suc left) width channel [] = nothing width ∙ sym (no_pixels width)
+  where
+    no_pixels : (width : ℕ) → row_sum channel (drop (suc left) (take (suc left + width) [])) ≡ pos 0
+    no_pixels width = ap (λ r. row_sum channel (drop (suc left) r)) (none_taken (suc left + width))
+      where
+        none_taken : (n : ℕ) → take {A = List ℤ} n [] ≡ []
+        none_taken zero = refl
+        none_taken (suc n) = refl
+    nothing : (width : ℕ) → sum_over width (λ kw. pos 0) ≡ pos 0
+    nothing zero = refl
+    nothing (suc width) = ap (λ s. s +ℤ pos 0) (nothing width) ∙ grind integers
+row_window_from (suc left) width channel (pixel ∷ row) =
+    same_terms width (λ kw. get_or (get_or (pixel ∷ row) (suc left + kw) []) channel (pos 0)) (λ kw. get_or (get_or row (left + kw) []) channel (pos 0))
+            (λ kw. ap (λ k. get_or (get_or (pixel ∷ row) k []) channel (pos 0)) (later left kw))
+        ∙ row_window_from left width channel row
+        ∙ ap (λ n. row_sum channel (drop (suc left) (take n (pixel ∷ row)))) (sym (later left width))
+
+rows_window : (height left width channel : ℕ) (rows : List (List (List ℤ)))
+    → sum_over height (λ kh. sum_over width (λ kw. value (pos 0) rows kh (left + kw) channel)) ≡ map_sum channel (map (λ row. drop left (take (left + width) row)) (take height rows))
+rows_window height left width channel [] = nothing height ∙ sym (no_rows height)
+  where
+    no_rows : (height : ℕ) → map_sum channel (map (λ row. drop left (take (left + width) row)) (take height [])) ≡ pos 0
+    no_rows zero = refl
+    no_rows (suc height) = refl
+    nothing : (height : ℕ) → sum_over height (λ kh. sum_over width (λ kw. pos 0)) ≡ pos 0
+    nothing zero = refl
+    nothing (suc height) = ap (λ s. s +ℤ sum_over width (λ kw. pos 0)) (nothing height) ∙ ap (λ s. pos 0 +ℤ s) (zeros width)
+      where
+        zeros : (width : ℕ) → sum_over width (λ kw. pos 0) ≡ pos 0
+        zeros zero = refl
+        zeros (suc width) = ap (λ s. s +ℤ pos 0) (zeros width) ∙ grind integers
+rows_window zero left width channel (row ∷ rows) = refl
+rows_window (suc height) left width channel (row ∷ rows) =
+    first_term height (λ kh. sum_over width (λ kw. value (pos 0) (row ∷ rows) kh (left + kw) channel))
+        ∙ ap (λ a. a +ℤ sum_over height (λ kh. sum_over width (λ kw. value (pos 0) rows kh (left + kw) channel))) (row_window_from left width channel row)
+        ∙ ap (λ b. row_sum channel (drop left (take (left + width) row)) +ℤ b) (rows_window height left width channel rows)
+
+pub window_sum : (top height left width channel : ℕ) (rows : List (List (List ℤ)))
+    → sum_over height (λ kh. sum_over width (λ kw. value (pos 0) rows (top + kh) (left + kw) channel)) ≡ map_sum channel (cut top (top + height) left (left + width) rows)
+window_sum zero height left width channel rows =
+    same_terms height (λ kh. sum_over width (λ kw. value (pos 0) rows (0 + kh) (left + kw) channel)) (λ kh. sum_over width (λ kw. value (pos 0) rows kh (left + kw) channel))
+            (λ kh. ap (λ k. sum_over width (λ kw. value (pos 0) rows k (left + kw) channel)) (none_more kh))
+        ∙ rows_window height left width channel rows ∙ ap (λ n. map_sum channel (map (λ row. drop left (take (left + width) row)) (take n rows))) (sym (none_more height))
+  where
+    none_more : (n : ℕ) → 0 + n ≡ n
+    none_more n = omega
+window_sum (suc top) height left width channel [] = rows_window height left width channel [] ∙ nothing height ∙ ap (λ r. map_sum channel (map (λ row. drop left (take (left + width) row)) (drop (suc top) r))) (sym (none_taken (suc top + height)))
+  where
+    none_taken : (n : ℕ) → take {A = List (List ℤ)} n [] ≡ []
+    none_taken zero = refl
+    none_taken (suc n) = refl
+    nothing : (height : ℕ) → map_sum channel (map (λ row. drop left (take (left + width) row)) (take height [])) ≡ pos 0
+    nothing zero = refl
+    nothing (suc height) = refl
+window_sum (suc top) height left width channel (row ∷ rows) =
+    same_terms height (λ kh. sum_over width (λ kw. value (pos 0) (row ∷ rows) (suc top + kh) (left + kw) channel)) (λ kh. sum_over width (λ kw. value (pos 0) rows (top + kh) (left + kw) channel))
+            (λ kh. ap (λ k. sum_over width (λ kw. value (pos 0) (row ∷ rows) k (left + kw) channel)) (later top kh))
+        ∙ window_sum top height left width channel rows
+        ∙ ap (λ n. map_sum channel (map (λ row. drop left (take (left + width) row)) (drop (suc top) (take n (row ∷ rows))))) (sym (later top height))
+
+-- What `wide_mean` promises for numbers, once its channel and its columns are inside.
+abbrev pub Promises : (made : ℤ) (channel left right : ℕ) (rows : List (List (List ℤ))) → Type 0
+Promises made channel left right rows =
+    length rows * (right - left) < 18446744073709551616 → Fits64 (map_sum_by (λ x. x) channel (columns left right rows))
+        → made ≡ wrapped 32 (symmetric (length rows * (right - left) / 2) (length rows * (right - left)) (map_sum_by (λ x. x) channel (columns left right rows)))
+
+-- The mean of a window that is cut from the input.
+pub cut_mean : (made : ℤ) (channel top bottom left right height : ℕ) (rows input : List (List (List ℤ)))
+    → rows ≡ drop top (take bottom input) → length input ≡ height → bottom ≤ height → (bottom - top) * (right - left) < 281474976710656
+    → pos 0 -ℤ pos 32768 *ℤ pos (length (cut top bottom left right input) * (right - left)) ≤ℤ map_sum channel (cut top bottom left right input)
+    → map_sum channel (cut top bottom left right input) ≤ℤ pos 32768 *ℤ pos (length (cut top bottom left right input) * (right - left))
+    → Promises made channel left right rows
+    → made ≡ symmetric ((bottom - top) * (right - left) / 2) ((bottom - top) * (right - left)) (map_sum channel (cut top bottom left right input))
+cut_mean made channel top bottom left right height rows input rows_are tall inside few low high makes =
+    let part : List (List (List ℤ)) = drop top (take bottom input) in
+    let part_long : length part ≡ bottom - top =
+            length-drop top (take bottom input) ∙ ap (λ n. n - top) (length-take bottom input ∙ ap (min bottom) tall ∙ omega inside) in
+    let taps_is : length part * (right - left) ≡ (bottom - top) * (right - left) = ap (λ n. n * (right - left)) part_long in
+    let cut_long : length (cut top bottom left right input) * (right - left) ≡ (bottom - top) * (right - left) =
+            ap (λ n. n * (right - left)) (columns_long (λ row. drop left (take right row)) part) ∙ taps_is in
+    window_mean made channel left right ((bottom - top) * (right - left)) part taps_is few
+        (subst (λ n. pos 0 -ℤ pos 32768 *ℤ pos n ≤ℤ map_sum channel (cut top bottom left right input)) cut_long low)
+        (subst (λ n. map_sum channel (cut top bottom left right input) ≤ℤ pos 32768 *ℤ pos n) cut_long high)
+        (subst (Promises made channel left right) rows_are makes)
+
+-- The mean of the whole map.
+pub whole_mean : (made : ℤ) (channel height width : ℕ) (input : List (List (List ℤ))) → length input ≡ height
+    → Items (λ row. length row ≡ width) input → height * width < 281474976710656
+    → pos 0 -ℤ pos 32768 *ℤ pos (length input * width) ≤ℤ map_sum channel input → map_sum channel input ≤ℤ pos 32768 *ℤ pos (length input * width)
+    → Promises made channel 0 width input → made ≡ symmetric (height * width / 2) (height * width) (map_sum channel input)
+whole_mean made channel height width input tall wide few low high makes =
+    let same : map (λ row. drop 0 (take width row)) input ≡ input = as_they_are input wide in
+    let taps_is : length input * width ≡ height * width = ap (λ n. n * width) tall in
+    window_mean made channel 0 width (height * width) input (ap (λ n. length input * n) (less_none width) ∙ taps_is) few
+            (subst (λ r. pos 0 -ℤ pos 32768 *ℤ pos (height * width) ≤ℤ map_sum channel r) (sym same) (subst (λ n. pos 0 -ℤ pos 32768 *ℤ pos n ≤ℤ map_sum channel input) taps_is low))
+            (subst (λ r. map_sum channel r ≤ℤ pos 32768 *ℤ pos (height * width)) (sym same) (subst (λ n. map_sum channel input ≤ℤ pos 32768 *ℤ pos n) taps_is high)) makes
+        ∙ ap (λ r. symmetric (height * width / 2) (height * width) (map_sum channel r)) same
+  where
+    less_none : (n : ℕ) → n - 0 ≡ n
+    less_none n = omega
+    all_taken : (width : ℕ) (row : List (List ℤ)) → length row ≡ width → take width row ≡ row
+    all_taken zero [] long = refl
+    all_taken (suc width) [] long = refl
+    all_taken zero (pixel ∷ row) long = absurd (grind only (long))
+    all_taken (suc width) (pixel ∷ row) long = ap (λ r. pixel ∷ r) (all_taken width row (grind only (long)))
+    as_they_are : (rows : List (List (List ℤ))) → Items (λ row. length row ≡ width) rows → map (λ row. drop 0 (take width row)) rows ≡ rows
+    as_they_are [] wide = refl
+    as_they_are (row ∷ rows) wide =
+        ap (λ r. r ∷ map (λ row. drop 0 (take width row)) rows) (all_taken width row (wide 0 row refl)) ∙ ap (λ rs. row ∷ rs) (as_they_are rows (λ i item at. wide (suc i) item at))
+
+-- Bytes are 16-bit values too.
+pub wider_bounds : (count : ℕ) (total : ℤ) → (pos 0 -ℤ pos 128 *ℤ pos count ≤ℤ total) × (total ≤ℤ pos 128 *ℤ pos count)
+    → (pos 0 -ℤ pos 32768 *ℤ pos count ≤ℤ total) × (total ≤ℤ pos 32768 *ℤ pos count)
+wider_bounds count total (low , high) = (grind only (integers, low) , grind only (integers, high))
+
+-- A window that lies in the input is no taller than it.
+pub kernel_fits : (at stride extent count : ℕ) → at * stride + extent ≤ count → min extent count ≡ extent
+kernel_fits at stride extent count fits = omega
+
+-- Without padding, the mean over the cut window is the mean over the kernel.
+pub whole_cell : (input : List (List (List ℤ))) (oh sh pt ph h ow sw pl pw w channel : ℕ) → pt ≡ 0 → pl ≡ 0 → oh * sh + ph ≤ h → ow * sw + pw ≤ w
+    → symmetric ((pool_last oh sh pt ph h - pool_first oh sh pt) * (pool_last ow sw pl pw w - pool_first ow sw pl) / 2)
+            ((pool_last oh sh pt ph h - pool_first oh sh pt) * (pool_last ow sw pl pw w - pool_first ow sw pl))
+            (map_sum channel (cut (pool_first oh sh pt) (pool_last oh sh pt ph h) (pool_first ow sw pl) (pool_last ow sw pl pw w) input))
+        ≡ symmetric (ph * pw / 2) (ph * pw) (sum_over ph (λ kh. sum_over pw (λ kw. value (pos 0) input (oh * sh + kh) (ow * sw + kw) channel)))
+whole_cell input oh sh pt ph h ow sw pl pw w channel no_top no_left tall broad =
+    let top : pool_first oh sh pt ≡ oh * sh = omega no_top in
+    let bottom : pool_last oh sh pt ph h ≡ oh * sh + ph = omega (no_top, tall) in
+    let left : pool_first ow sw pl ≡ ow * sw = omega no_left in
+    let right : pool_last ow sw pl pw w ≡ ow * sw + pw = omega (no_left, broad) in
+    let high : pool_last oh sh pt ph h - pool_first oh sh pt ≡ ph = omega (top, bottom) in
+    let wide : pool_last ow sw pl pw w - pool_first ow sw pl ≡ pw = omega (left, right) in
+    let taps : (pool_last oh sh pt ph h - pool_first oh sh pt) * (pool_last ow sw pl pw w - pool_first ow sw pl) ≡ ph * pw =
+            ap (λ n. n * (pool_last ow sw pl pw w - pool_first ow sw pl)) high ∙ ap (λ n. ph * n) wide in
+    let window : cut (pool_first oh sh pt) (pool_last oh sh pt ph h) (pool_first ow sw pl) (pool_last ow sw pl pw w) input ≡ cut (oh * sh) (oh * sh + ph) (ow * sw) (ow * sw + pw) input =
+            ap (λ n. cut n (pool_last oh sh pt ph h) (pool_first ow sw pl) (pool_last ow sw pl pw w) input) top
+                ∙ ap (λ n. cut (oh * sh) n (pool_first ow sw pl) (pool_last ow sw pl pw w) input) bottom
+                ∙ ap (λ n. cut (oh * sh) (oh * sh + ph) n (pool_last ow sw pl pw w) input) left
+                ∙ ap (λ n. cut (oh * sh) (oh * sh + ph) (ow * sw) n input) right in
+    ap (λ n. symmetric (n / 2) n (map_sum channel (cut (pool_first oh sh pt) (pool_last oh sh pt ph h) (pool_first ow sw pl) (pool_last ow sw pl pw w) input))) taps
+        ∙ ap (λ w. symmetric (ph * pw / 2) (ph * pw) (map_sum channel w)) window
+        ∙ ap (symmetric (ph * pw / 2) (ph * pw)) (sym (window_sum (oh * sh) ph (ow * sw) pw channel input))
+
+-- An OR of nothing is 0.
+pub all_none : (a b c d : ℕ) → a + b + c + d ≡ 0 → bit_or (bit_or (bit_or a b) c) d ≡ 0
+all_none a b c d none_ =
+    let a_ : a ≡ 0 = omega none_ in
+    let b_ : b ≡ 0 = omega none_ in
+    let c_ : c ≡ 0 = omega none_ in
+    let d_ : d ≡ 0 = omega none_ in
+    ap (λ n. bit_or (bit_or (bit_or n b) c) d) a_ ∙ ap (λ n. bit_or (bit_or (bit_or 0 n) c) d) b_ ∙ ap (λ n. bit_or (bit_or (bit_or 0 0) n) d) c_ ∙ ap (λ n. bit_or (bit_or (bit_or 0 0) 0) n) d_
