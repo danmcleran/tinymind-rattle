@@ -27,7 +27,7 @@ git clone https://github.com/danmcleran/tinymind-rs.git
 git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
-This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `v0.4.9`. Rattle isn't maintained, so check out that commit if a later one breaks something.
+This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `v0.4.10`. Rattle isn't maintained, so check out that commit if a later one breaks something.
 
 ## Build Rattle's compiler
 

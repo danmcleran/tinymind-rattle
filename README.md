@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.4.9`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.4.10`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,7 +84,7 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.9`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).

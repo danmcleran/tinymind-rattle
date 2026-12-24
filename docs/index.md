@@ -25,7 +25,7 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.9`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on x86-64 Linux:
 
 | | |
 |---|---|
