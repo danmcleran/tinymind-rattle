@@ -1,0 +1,232 @@
+--- a/recurrent.rt
++++ b/recurrent.rt
+@@ -89,6 +89,9 @@
+ //! the fixed-point sigmoid table is flat beyond ±6, so confident outputs tie.
+ //! ([`InferenceElman`] returns only the activated outputs.)
+ 
++ghost { from native.List use length };
++ghost { from std.List use List };
++
+ use core::marker::PhantomData;
+ 
+ use crate::activation::{Activation, Sigmoid, Tanh};
+@@ -780,7 +783,12 @@
+     /// connections, the input bias's, each hidden neuron's connections to the
+     /// outputs, the hidden bias's, the output neurons' (one unused each), and
+     /// last each recurrent connection.
+-    pub fn new(random_weight: impl FnMut() -> V) -> Self {
++    pub fn new(random_weight: impl FnMut() -> V) -> Self
++        ensures {
++            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
++                × specs.AllAre V-Scalar.is_zero (specs.layer_outputs result.hidden)
++        }
++    {
+         Self::with_optimizer(random_weight, Sgd)
+     }
+ }
+@@ -795,7 +803,12 @@
+ {
+     /// As [`new`](ElmanNetwork::new), trained with `optimizer`, for example
+     /// [`Adam`](crate::Adam).
+-    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
++    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
++        ensures {
++            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
++                × specs.AllAre V-Scalar.is_zero (specs.layer_outputs result.hidden)
++        }
++    {
+         let mut nn = Self {
+             input: [Neuron::default(); IN],
+             input_bias: Neuron::default(),
+@@ -865,7 +878,14 @@
+     /// Clear the recurrent state: every hidden output h becomes 0, so the next
+     /// [`feed_forward`](Self::feed_forward) starts a new sequence (C++
+     /// `resetState`). Weights and optimizer state are kept.
+-    pub fn reset_state(&mut self) {
++    pub fn reset_state(&mut self)
++        ensures { specs.AllAre V-Scalar.is_zero (specs.layer_outputs self.new.hidden) }
++        ensures weights {
++            (self.new.input ≡ self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
++                × (specs.layer_weights self.new.recurrent ≡ specs.layer_weights self.old.recurrent)
++                × (specs.layer_weights self.new.hidden ≡ specs.layer_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
++        }
++    {
+         for n in &mut self.hidden {
+             n.output = V::zero();
+         }
+@@ -877,7 +897,20 @@
+     /// One time step: load `inputs`, latch the previous step's hidden outputs
+     /// as h[t-1], update the hidden layer and compute the outputs. Read them
+     /// with [`learned_values`](Self::learned_values).
+-    pub fn feed_forward(&mut self, inputs: &[V; IN]) {
++    pub fn feed_forward(&mut self, inputs: &[V; IN])
++        ensures {
++            V-Scalar.is_one self.old.input_bias.output → V-Scalar.is_one self.old.hidden_bias.output
++                → specs.ElmanGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates
++                    (specs.layer_weights self.old.input) (specs.weights_from self.old.input_bias) (specs.layer_weights self.old.recurrent)
++                    (specs.layer_weights self.old.hidden) (specs.weights_from self.old.hidden_bias)
++                    inputs.now (specs.layer_outputs self.old.hidden) (specs.layer_outputs self.new.hidden) (specs.layer_outputs self.new.output)
++        }
++        ensures weights {
++            (specs.layer_weights self.new.input ≡ specs.layer_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
++                × (specs.layer_weights self.new.recurrent ≡ specs.layer_weights self.old.recurrent)
++                × (specs.layer_weights self.new.hidden ≡ specs.layer_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
++        }
++    {
+         for (neuron, &value) in self.input.iter_mut().zip(inputs) {
+             neuron.output = value;
+         }
+@@ -916,7 +949,9 @@
+ 
+     /// The output-layer activations from the latest
+     /// [`feed_forward`](Self::feed_forward).
+-    pub fn learned_values(&self) -> [V; OUT] {
++    pub fn learned_values(&self) -> [V; OUT]
++        ensures { result ≡ specs.layer_outputs self.now.output }
++    {
+         self.output.map(|n| n.output)
+     }
+ 
+@@ -927,7 +962,13 @@
+     ///
+     /// Call it before [`train`](Self::train): training changes the weights it
+     /// is recomputed from.
+-    pub fn output_pre_activations(&self) -> [V; OUT] {
++    pub fn output_pre_activations(&self) -> [V; OUT]
++        ensures {
++            (target : ℕ) (sum : V) → specs.At result target sum
++                → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target self.now.hidden_bias.output (specs.layer_outputs self.now.hidden)
++                    (specs.layer_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) sum
++        }
++    {
+         let mut layer_sums = { let z = V::zero(); [z; OUT] };
+         for h in &self.hidden {
+             for (sum, c) in layer_sums.iter_mut().zip(&h.connections) {
+@@ -955,7 +996,9 @@
+ 
+     /// The hidden outputs h from the latest
+     /// [`feed_forward`](Self::feed_forward).
+-    pub fn hidden_outputs(&self) -> [V; HID] {
++    pub fn hidden_outputs(&self) -> [V; HID]
++        ensures { result ≡ specs.layer_outputs self.now.hidden }
++    {
+         self.hidden.map(|n| n.output)
+     }
+ 
+@@ -1069,7 +1112,13 @@
+     /// The trained network as an [`InferenceElman`]: the same weights and the
+     /// same outputs, bit for bit, without the training state. The hidden state
+     /// is not part of it: its sequences start from zeros.
+-    pub fn to_inference(&self) -> InferenceElman<V, H, O, IN, HID, OUT> {
++    pub fn to_inference(&self) -> InferenceElman<V, H, O, IN, HID, OUT>
++        ensures {
++            (result.input_weights ≡ specs.layer_weights self.now.input) × (result.input_bias_weights ≡ specs.weights_from self.now.input_bias)
++                × (result.recurrent_weights ≡ specs.layer_weights self.now.recurrent)
++                × (result.hidden_weights ≡ specs.layer_weights self.now.hidden) × (result.hidden_bias_weights ≡ specs.weights_from self.now.hidden_bias)
++        }
++    {
+         InferenceElman::new(
+             self.input_weights(),
+             self.input_bias_weights(),
+@@ -1080,28 +1129,38 @@
+     }
+ 
+     /// `[input][hidden]`: the weights from each input to each hidden neuron.
+-    pub fn input_weights(&self) -> [[V; HID]; IN] {
++    pub fn input_weights(&self) -> [[V; HID]; IN]
++        ensures { result ≡ specs.layer_weights self.now.input }
++    {
+         self.input.map(|n| n.connections.map(|c| c.weight))
+     }
+ 
+     /// `[hidden]`: the input bias weights.
+-    pub fn input_bias_weights(&self) -> [V; HID] {
++    pub fn input_bias_weights(&self) -> [V; HID]
++        ensures { result ≡ specs.weights_from self.now.input_bias }
++    {
+         self.input_bias.connections.map(|c| c.weight)
+     }
+ 
+     /// `[from hidden][to hidden]`: the weights from each hidden neuron's
+     /// previous output h[t-1] to each hidden neuron.
+-    pub fn recurrent_weights(&self) -> [[V; HID]; HID] {
++    pub fn recurrent_weights(&self) -> [[V; HID]; HID]
++        ensures { result ≡ specs.layer_weights self.now.recurrent }
++    {
+         self.recurrent.map(|n| n.connections.map(|c| c.weight))
+     }
+ 
+     /// `[hidden][output]`: the weights from the hidden neurons to the outputs.
+-    pub fn hidden_weights(&self) -> [[V; OUT]; HID] {
++    pub fn hidden_weights(&self) -> [[V; OUT]; HID]
++        ensures { result ≡ specs.layer_weights self.now.hidden }
++    {
+         self.hidden.map(|n| n.connections.map(|c| c.weight))
+     }
+ 
+     /// `[output]`: the hidden bias weights.
+-    pub fn hidden_bias_weights(&self) -> [V; OUT] {
++    pub fn hidden_bias_weights(&self) -> [V; OUT]
++        ensures { result ≡ specs.weights_from self.now.hidden_bias }
++    {
+         self.hidden_bias.connections.map(|c| c.weight)
+     }
+ 
+@@ -1205,7 +1264,13 @@
+         recurrent_weights: [[V; HID]; HID],
+         hidden_weights: [[V; OUT]; HID],
+         hidden_bias_weights: [V; OUT],
+-    ) -> Self {
++    ) -> Self
++        ensures {
++            (result.input_weights ≡ input_weights) × (result.input_bias_weights ≡ input_bias_weights)
++                × (result.recurrent_weights ≡ recurrent_weights)
++                × (result.hidden_weights ≡ hidden_weights) × (result.hidden_bias_weights ≡ hidden_bias_weights)
++        }
++    {
+         Self {
+             input_weights,
+             input_bias_weights,
+@@ -1227,7 +1292,13 @@
+     /// One time step: reads the previous step's hidden outputs from `state`,
+     /// leaves this step's there, and returns the output-layer activations.
+     /// Start a new sequence with a `state` of zeros.
+-    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT] {
++    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT]
++        ensures {
++            specs.ElmanGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates
++                self.now.input_weights self.now.input_bias_weights self.now.recurrent_weights self.now.hidden_weights self.now.hidden_bias_weights
++                inputs.now state.old state.new result
++        }
++    {
+         // The same sums, in the same order, as the trainable network: the bias
+         // neuron's output (1) times its weight, plus each layer's sum from zero.
+         let mut input_sums = { let z = V::zero(); [z; HID] };
+@@ -1307,7 +1378,12 @@
+     sources: &[V],
+     weights: &[[V; N]],
+     sums: &mut [V; N],
+-) {
++)
++    ensures {
++        (target : ℕ) (start total : V) → specs.At sums.old target start → specs.At sums.new target total
++            → specs.SumsTo V-Mul.gives V-AddAssign.gives target sources.now weights.now start total
++    }
++{
+     for (&x, row) in sources.iter().zip(weights) {
+         for (sum, &w) in sums.iter_mut().zip(row) {
+             *sum += x * w;
+@@ -1870,7 +1946,12 @@
+ }
+ 
+ /// Adds every source's `output * weight` to each target's sum.
+-fn accumulate<V: Scalar, const N: usize>(sources: &[Neuron<V, N>], sums: &mut [V; N]) {
++fn accumulate<V: Scalar, const N: usize>(sources: &[Neuron<V, N>], sums: &mut [V; N])
++    ensures {
++        (target : ℕ) (start total : V) → specs.At sums.old target start → specs.At sums.new target total
++            → specs.SumsTo V-Mul.gives V-AddAssign.gives target (specs.layer_outputs sources.now) (specs.layer_weights sources.now) start total
++    }
++{
+     for n in sources {
+         for (sum, c) in sums.iter_mut().zip(&n.connections) {
+             *sum += n.output * c.weight;

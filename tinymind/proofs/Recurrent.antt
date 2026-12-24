@@ -1,0 +1,257 @@
+-- The Elman networks, for recurrent.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ⊤, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌⊎◌
+from Rattle.tinymind.types use neuralnet-Connection, neuralnet-Neuron
+from Rattle.tinymind.specs use AllAre, At, ElmanGives, ElmanNeuronGives, LayerGives, SumsTo, Weighted, layer_outputs, layer_weights, weights_from
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Networks use IsFunction, IsMap, IsUnique, SoFar, all_same, input_added, inputs_added, neuron_same, one_at, sums_same
+from native.List use get_elem?, length, replicate
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists that a loop goes through together, changing one of them
+
+-- `R` holds of each value before the loop, what it is paired with, and the value after the loop.
+abbrev pub Along : {A B C : Type 0} (R : A → B → C → Type 0) (olds : List A) (mids : List B) (news : List C) → Type 0
+Along R [] mids [] = ⊤
+Along R [] mids (n ∷ news) = ⊥
+Along R (o ∷ olds) [] news = ⊥
+Along R (o ∷ olds) (m ∷ mids) [] = ⊥
+Along R (o ∷ olds) (m ∷ mids) (n ∷ news) = R o m n × Along R olds mids news
+
+-- Two lists as one of pairs.
+abbrev pub both : {A B : Type 0} → List A → List B → List (A × B)
+both [] ys = []
+both (a ∷ xs) [] = []
+both (a ∷ xs) (b ∷ ys) = (a , b) ∷ both xs ys
+
+pub along_put : {A B C : Type 0} (R : A → B → C → Type 0) (olds olds' : List A) (mids mids' : List B) (news news' : List C) (o : A) (m : B) (n : C)
+    → olds ≡ o ∷ olds' → mids ≡ m ∷ mids' → news ≡ n ∷ news' → R o m n → Along R olds' mids' news' → Along R olds mids news
+along_put R olds olds' mids mids' news news' o m n one two three is rest =
+    subst (λ l. Along R l mids news) (sym one) (subst (λ l. Along R (o ∷ olds') l news) (sym two) (subst (λ l. Along R (o ∷ olds') (m ∷ mids') l) (sym three) (is , rest)))
+
+pub along_none : {A B C : Type 0} (R : A → B → C → Type 0) (olds : List A) (mids : List B) (news : List C) → olds ≡ [] → news ≡ [] → Along R olds mids news
+along_none R olds mids news one three = subst (λ l. Along R l mids news) (sym one) (subst (λ l. Along R [] mids l) (sym three) (record {}))
+
+pub along_at : {A B C : Type 0} (R : A → B → C → Type 0) (olds : List A) (mids : List B) (news : List C) → Along R olds mids news
+    → (index : ℕ) (n : C) → At news index n → (o : A) × (m : B) × At olds index o × At mids index m × R o m n
+along_at R [] mids [] all index n at = absurd (grind only (at))
+along_at R [] mids (n' ∷ news) all index n at = absurd all
+along_at R (o ∷ olds) [] news all index n at = absurd all
+along_at R (o ∷ olds) (m ∷ mids) [] all index n at = absurd all
+along_at R (o ∷ olds) (m ∷ mids) (n' ∷ news) (is , all) zero n at = (o , m , refl , refl , subst (R o m) (some_is at) is)
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+along_at R (o ∷ olds) (m ∷ mids) (n' ∷ news) (is , all) (suc index) n at = along_at R olds mids news all index n at
+
+pub along_map : {A B C D : Type 0} (R : A → B → C → Type 0) (f : A → D) (g : C → D) (olds : List A) (mids : List B) (news : List C)
+    → ((o : A) (m : B) (n : C) → R o m n → g n ≡ f o) → Along R olds mids news → map g news ≡ map f olds
+along_map R f g [] mids [] is all = refl
+along_map R f g [] mids (n ∷ news) is all = absurd all
+along_map R f g (o ∷ olds) [] news is all = absurd all
+along_map R f g (o ∷ olds) (m ∷ mids) [] is all = absurd all
+along_map R f g (o ∷ olds) (m ∷ mids) (n ∷ news) is (one , all) = ap (λ x. x ∷ map g news) (is o m n one) ∙ ap (λ l. f o ∷ l) (along_map R f g olds mids news is all)
+
+-- The same for what the values are paired with, when none is left over.
+pub along_mids : {A B C D : Type 0} (R : A → B → C → Type 0) (f : B → D) (g : C → D) (olds : List A) (mids : List B) (news : List C) → length olds ≡ length mids
+    → ((o : A) (m : B) (n : C) → R o m n → g n ≡ f m) → Along R olds mids news → map g news ≡ map f mids
+along_mids R f g [] [] [] long is all = refl
+along_mids R f g [] (m ∷ mids) news long is all = absurd (grind only (long))
+along_mids R f g [] [] (n ∷ news) long is all = absurd all
+along_mids R f g (o ∷ olds) [] news long is all = absurd all
+along_mids R f g (o ∷ olds) (m ∷ mids) [] long is all = absurd all
+along_mids R f g (o ∷ olds) (m ∷ mids) (n ∷ news) long is (one , all) =
+    ap (λ x. x ∷ map g news) (is o m n one) ∙ ap (λ l. f m ∷ l) (along_mids R f g olds mids news (omega long) is all)
+
+pub both_at : {A B : Type 0} (xs : List A) (ys : List B) (index : ℕ) (m : A × B) → At (both xs ys) index m → At xs index m.0 × At ys index m.1
+both_at [] ys index m at = absurd (grind only (at))
+both_at (a ∷ xs) [] index m at = absurd (grind only (at))
+both_at (a ∷ xs) (b ∷ ys) zero m at = (ap (λ p. some p.0) (some_is at) , ap (λ p. some p.1) (some_is at))
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+both_at (a ∷ xs) (b ∷ ys) (suc index) m at = both_at xs ys index m at
+
+pub both_put : {A B : Type 0} (xs xs' : List A) (ys ys' : List B) (a : A) (b : B) → xs ≡ a ∷ xs' → ys ≡ b ∷ ys' → both xs ys ≡ (a , b) ∷ both xs' ys'
+both_put xs xs' ys ys' a b one two = ap (λ l. both l ys) one ∙ ap (both (a ∷ xs')) two
+
+pub mapped_at : {A B : Type 0} (f : A → B) (items : List A) (index : ℕ) (item : A) → At items index item → At (map f items) index (f item)
+mapped_at f [] index item at = absurd (grind only (at))
+mapped_at f (x ∷ items) zero item at = grind only (at)
+mapped_at f (x ∷ items) (suc index) item at = mapped_at f items index item at
+
+pub unmapped_at : {A B : Type 0} (f : A → B) (items : List A) (index : ℕ) (result : B) → At (map f items) index result → (item : A) × At items index item × (f item ≡ result)
+unmapped_at f [] index result at = absurd (grind only (at))
+unmapped_at f (x ∷ items) zero result at = (x , refl , grind only (at))
+unmapped_at f (x ∷ items) (suc index) result at = unmapped_at f items index result at
+
+pub at_replicate : {A : Type 0} (count : ℕ) (value : A) (index : ℕ) → index < count → At (replicate count value) index value
+unfolding replicate
+at_replicate zero value index less = absurd (omega less)
+at_replicate (suc count) value zero less = refl
+at_replicate (suc count) value (suc index) less = at_replicate count value index (omega less)
+
+pub replicate_at : {A : Type 0} (count : ℕ) (value : A) (index : ℕ) (item : A) → At (replicate count value) index item → item ≡ value
+unfolding replicate
+replicate_at zero value index item at = absurd (grind only (at))
+replicate_at (suc count) value zero item at = grind only (at)
+replicate_at (suc count) value (suc index) item at = replicate_at count value index item at
+
+-- Three lists as one.
+pub both_same : {A B C : Type 0} (xs xs' : List A) (ys ys' : List B) (zs zs' : List C) → xs ≡ xs' → ys ≡ ys' → zs ≡ zs' → both xs (both ys zs) ≡ both xs' (both ys' zs')
+both_same xs xs' ys ys' zs zs' one two three = ap (λ l. both l (both ys zs)) one ∙ ap (λ l. both xs' (both l zs)) two ∙ ap (λ l. both xs' (both ys' l)) three
+
+-- ---- What one pass of each loop does
+
+-- `x` times the weight is added.
+abbrev pub Added : {A : Type 0} (Times Adds : A → A → A → Type 0) (x o w n : A) → Type 0
+Added {A} Times Adds x o w n = (product : A) × Times x w product × Adds o product n
+
+-- The bias's term is added in front, and the activation is applied.
+abbrev pub Finished : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsOne : A → Type 0) (Activates : A → A → Type 0) (o b n : A) → Type 0
+Finished {A} Times Adds IsOne Activates o b n = (one first sum : A) × IsOne one × Times one b first × Adds first o sum × Activates sum n
+
+abbrev pub HiddenFrom : {A : Type 0} (Times Adds : A → A → A → Type 0) (Activates : A → A → Type 0) (one b i r n : A) → Type 0
+HiddenFrom {A} Times Adds Activates one b i r n = (first now sum : A) × Times one b first × Adds first i now × Adds now r sum × Activates sum n
+
+-- One hidden neuron of the trainable network: its new output, and its weights as they were.
+abbrev pub NeuronFrom : {A : Type 0} (Times Adds : A → A → A → Type 0) (Activates : A → A → Type 0) (one : A)
+    (o : neuralnet-Neuron A) (m : neuralnet-Connection A × (A × A)) (n : neuralnet-Neuron A) → Type 0
+NeuronFrom {A} Times Adds Activates one o m n = HiddenFrom Times Adds Activates one m.0.weight m.1.0 m.1.1 n.output × (weights_from n ≡ weights_from o)
+
+-- A neuron that takes an output from elsewhere, and keeps its weights.
+abbrev pub Loaded : {A : Type 0} (o : neuralnet-Neuron A) (output : A) (n : neuralnet-Neuron A) → Type 0
+Loaded o output n = (n.output ≡ output) × (weights_from n ≡ weights_from o)
+
+-- Every target's sum so far.
+abbrev pub SumsSoFar : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List A)) (starts : List A)
+    (left : List A) (rows : List (List A)) (now : List A) → Type 0
+SumsSoFar {A} Times Adds inputs weights starts left rows now =
+    (target : ℕ) (start total : A) → At starts target start → At now target total → SoFar Times Adds target inputs weights start left rows total
+
+pub sums_started : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List A)) (starts : List A) → SumsSoFar Times Adds inputs weights starts inputs weights starts
+sums_started Times Adds inputs weights starts target start total at at' result sums = subst (λ s. SumsTo Times Adds target inputs weights s result) (one_at starts target total start at' at) sums
+
+pub sums_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List A)) (starts : List A)
+    (left : List A) (rows : List (List A)) (now : List A) (x : A) (row : List A) (xs : List A) (rest : List (List A)) (next : List A)
+    → SumsSoFar Times Adds inputs weights starts left rows now → left ≡ x ∷ xs → rows ≡ row ∷ rest → Along (Added Times Adds x) now row next
+    → SumsSoFar Times Adds inputs weights starts xs rest next
+sums_added Times Adds inputs weights starts left rows now x row xs rest next so_far one two added target start total at at' =
+    let (o , w , o_at , w_at , made) = along_at (Added Times Adds x) now row next added target total at' in
+    input_added Times Adds target inputs weights start left rows o x row xs rest w made.0 total (so_far target start o at o_at) one two w_at made.1 made.2
+
+-- A row of connections, by their weights.
+pub along_mapped : {A : Type 0} (Times Adds : A → A → A → Type 0) (x : A) (olds : List A) (row : List (neuralnet-Connection A)) (news : List A)
+    → Along (λ o connection n. Added Times Adds x o connection.weight n) olds row news → Along (Added Times Adds x) olds (map (λ connection. connection.weight) row) news
+along_mapped Times Adds x [] row [] all = record {}
+along_mapped Times Adds x [] row (n ∷ news) all = absurd all
+along_mapped Times Adds x (o ∷ olds) [] news all = absurd all
+along_mapped Times Adds x (o ∷ olds) (c ∷ row) [] all = absurd all
+along_mapped Times Adds x (o ∷ olds) (c ∷ row) (n ∷ news) (is , all) = (is , along_mapped Times Adds x olds row news all)
+
+pub sums_ended : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List A)) (starts : List A)
+    (left : List A) (rows : List (List A)) (now : List A) → SumsSoFar Times Adds inputs weights starts left rows now → (left ≡ []) ⊎ (rows ≡ [])
+    → (target : ℕ) (start total : A) → At starts target start → At now target total → SumsTo Times Adds target inputs weights start total
+sums_ended Times Adds inputs weights starts left rows now so_far ended target start total at at' =
+    inputs_added Times Adds target inputs weights start left rows total (so_far target start total at at') ended
+
+-- ---- What the loops come to
+
+pub along_same : {A B C : Type 0} (R : A → B → C → Type 0) (olds olds' : List A) (mids mids' : List B) (news news' : List C)
+    → olds ≡ olds' → mids ≡ mids' → news ≡ news' → Along R olds mids news → Along R olds' mids' news'
+along_same R olds olds' mids mids' news news' one two three all =
+    subst (λ l. Along R l mids' news') one (subst (λ l. Along R olds l news') two (subst (λ l. Along R olds mids l) three all))
+
+pub map_itself : {A : Type 0} (items : List A) → map (λ x. x) items ≡ items
+map_itself [] = refl
+map_itself (x ∷ items) = ap (λ l. x ∷ l) (map_itself items)
+
+pub hidden_gives : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0)
+    (target : ℕ) (inputs : List A) (weights : List (List A)) (before : List A) (recurrent_weights : List (List A)) (biases : List A) (one b i r z z' out : A)
+    → HiddenFrom Times Adds Activates one b i r out → IsOne one → At biases target b
+    → IsZero z → SumsTo Times Adds target inputs weights z i → IsZero z' → SumsTo Times Adds target before recurrent_weights z' r
+    → ElmanNeuronGives Times Adds IsZero IsOne Activates target inputs weights before recurrent_weights biases out
+hidden_gives Times Adds IsZero IsOne Activates target inputs weights before recurrent_weights biases one b i r z z' out
+    (first , now , sum , times , adds , adds' , activates) is_one b_at zero_ sums zero' sums' =
+    (r , z' , sum , zero' , sums' , (one , now , is_one , (b , first , z , i , b_at , times , zero_ , sums , adds) , adds') , activates)
+
+pub all_from : {A : Type 0} (Is : A → Type 0) (count : ℕ) (value : neuralnet-Neuron A) (news : List (neuralnet-Neuron A)) → Is value.output
+    → Along (λ (o _ n : neuralnet-Neuron A). n.output ≡ o.output) (replicate count value) (replicate count value) news → AllAre Is (layer_outputs news)
+all_from Is count value news is all index item at =
+    let (n , n_at , n_is) = unmapped_at (λ neuron. neuron.output) news index item at in
+    let (o , m , o_at , m_at , same) = along_at (λ (o _ n : neuralnet-Neuron _). n.output ≡ o.output) (replicate count value) (replicate count value) news all index n n_at in
+    subst Is (sym (ap (λ neuron. neuron.output) (replicate_at count value index o o_at)) ∙ sym same ∙ n_is) is
+
+pub all_zero : {A : Type 0} (Is : A → Type 0) (olds news : List (neuralnet-Neuron A))
+    → Along (λ (o _ n : neuralnet-Neuron A). Is n.output × (weights_from n ≡ weights_from o)) olds olds news → AllAre Is (layer_outputs news)
+all_zero Is olds news all index item at =
+    let (n , n_at , n_is) = unmapped_at (λ neuron. neuron.output) news index item at in
+    let (o , m , o_at , m_at , made) = along_at (λ (o _ n : neuralnet-Neuron _). Is n.output × (weights_from n ≡ weights_from o)) olds olds news all index n n_at in
+    subst Is n_is made.0
+
+-- ---- Two Elman networks with the same weights
+
+elman_neuron_same : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsUnique IsZero → IsUnique IsOne → IsMap Activates
+    → (target : ℕ) (inputs : List A) (weights : List (List A)) (before : List A) (recurrent_weights : List (List A)) (biases : List A) (out out' : A)
+    → ElmanNeuronGives Times Adds IsZero IsOne Activates target inputs weights before recurrent_weights biases out
+    → ElmanNeuronGives Times Adds IsZero IsOne Activates target inputs weights before recurrent_weights biases out' → out ≡ out'
+elman_neuron_same Times Adds IsZero IsOne Activates times adds zeros ones activates target inputs weights before recurrent_weights biases out out'
+    (r , z , s , z_is , r_is , (o , n , o_is , n_is , s_is) , out_is) (r' , z' , s' , z_is' , r_is' , (o' , n' , o_is' , n_is' , s_is') , out_is') =
+    let same_z : z' ≡ z = zeros z' z z_is' z_is in
+    let same_r : r' ≡ r = sums_same Times Adds times adds target before recurrent_weights z r' r (subst (λ v. SumsTo Times Adds target before recurrent_weights v r') same_z r_is') r_is in
+    -- The sum before the previous step's part is a neuron's own, whose activation is the sum itself.
+    let same_n : n' ≡ n = neuron_same Times Adds IsZero IsOne (λ x y. y ≡ x) times adds zeros ones (λ _ _ _ one other. one ∙ sym other) target inputs weights biases n' n
+            (o' , n' , o_is' , n_is' , refl) (o , n , o_is , n_is , refl) in
+    let same_s : s' ≡ s = adds n r s' s (subst (λ v. Adds n v s') same_r (subst (λ v. Adds v r' s') same_n s_is')) s_is in
+    activates s out out' out_is (subst (λ v. Activates v out') same_s out_is')
+
+-- One step gives one result: the same weights, inputs and hidden outputs before it give the same hidden outputs and the same outputs.
+pub same_elman_step : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Output : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsUnique IsZero → IsUnique IsOne → IsMap Hidden → IsMap Output
+    → (iw : List (List A)) (ib : List A) (rw hw : List (List A)) (hb : List A) (inputs before after after' outs outs' : List A)
+    → length after ≡ length after' → length outs ≡ length outs'
+    → ElmanGives Times Adds IsZero IsOne Hidden Output iw ib rw hw hb inputs before after outs
+    → ElmanGives Times Adds IsZero IsOne Hidden Output iw ib rw hw hb inputs before after' outs' → (after ≡ after') × (outs ≡ outs')
+same_elman_step Times Adds IsZero IsOne Hidden Output times adds zeros ones hiddens outputs iw ib rw hw hb inputs before after after' outs outs' long long' (h_is , o_is) (h_is' , o_is') =
+    let same_h : after ≡ after' = all_same after after' long (λ i a b at at'.
+            elman_neuron_same Times Adds IsZero IsOne Hidden times adds zeros ones hiddens i inputs iw before rw ib a b (h_is i a at) (h_is' i b at')) in
+    (same_h , all_same outs outs' long' (λ i a b at at'.
+        neuron_same Times Adds IsZero IsOne Output times adds zeros ones outputs i after hw hb a b (o_is i a at) (subst (λ l. LayerGives Times Adds IsZero IsOne Output l hw hb outs') (sym same_h) o_is' i b at')))
+
+-- A sequence: each step's inputs, and its outputs. Each step starts from the hidden outputs that the one before it left.
+abbrev pub ElmanRuns : {A : Type 0} (Step : List A → List A → List A → List A → Type 0) (hidden outputs : ℕ) (before : List A) (sequence outs : List (List A)) → Type 0
+ElmanRuns Step hidden outputs before [] [] = ⊤
+ElmanRuns Step hidden outputs before [] (out ∷ outs) = ⊥
+ElmanRuns Step hidden outputs before (inputs ∷ sequence) [] = ⊥
+ElmanRuns {A} Step hidden outputs before (inputs ∷ sequence) (out ∷ outs) =
+    (after : List A) × (length after ≡ hidden) × (length out ≡ outputs) × Step inputs before after out × ElmanRuns Step hidden outputs after sequence outs
+
+same_runs : {A : Type 0} (Step : List A → List A → List A → List A → Type 0) (hidden outputs : ℕ)
+    → ((inputs before after after' out out' : List A) → length after ≡ length after' → length out ≡ length out' → Step inputs before after out → Step inputs before after' out' → (after ≡ after') × (out ≡ out'))
+    → (before : List A) (sequence outs outs' : List (List A)) → ElmanRuns Step hidden outputs before sequence outs → ElmanRuns Step hidden outputs before sequence outs' → outs ≡ outs'
+same_runs Step hidden outputs one before [] [] [] first second = refl
+same_runs Step hidden outputs one before [] (out ∷ outs) outs' first second = absurd first
+same_runs Step hidden outputs one before [] [] (out' ∷ outs') first second = absurd second
+same_runs Step hidden outputs one before (inputs ∷ sequence) [] outs' first second = absurd first
+same_runs Step hidden outputs one before (inputs ∷ sequence) (out ∷ outs) [] first second = absurd second
+same_runs Step hidden outputs one before (inputs ∷ sequence) (out ∷ outs) (out' ∷ outs') (after , long , wide , step , rest) (after' , long' , wide' , step' , rest') =
+    let (same_h , same_o) = one inputs before after after' out out' (long ∙ sym long') (wide ∙ sym wide') step step' in
+    ap (λ x. x ∷ outs) same_o ∙ ap (λ l. out' ∷ l) (same_runs Step hidden outputs one after sequence outs outs' rest (subst (λ h. ElmanRuns Step hidden outputs h sequence outs') (sym same_h) rest'))
+
+-- Two Elman networks with the same weights that both start from zeros give the same outputs at every step of any sequence,
+-- for any number type and activations whose operations give the same results for the same operands.
+pub same_elman : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Output : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsUnique IsZero → IsUnique IsOne → IsMap Hidden → IsMap Output
+    → (iw : List (List A)) (ib : List A) (rw hw : List (List A)) (hb : List A) (hidden outputs : ℕ) (start start' : List A) (sequence outs outs' : List (List A))
+    → length start ≡ hidden → length start' ≡ hidden → AllAre IsZero start → AllAre IsZero start'
+    → ElmanRuns (ElmanGives Times Adds IsZero IsOne Hidden Output iw ib rw hw hb) hidden outputs start sequence outs
+    → ElmanRuns (ElmanGives Times Adds IsZero IsOne Hidden Output iw ib rw hw hb) hidden outputs start' sequence outs' → outs ≡ outs'
+same_elman Times Adds IsZero IsOne Hidden Output times adds zeros ones hiddens outputs_ iw ib rw hw hb hidden outputs start start' sequence outs outs' long long' zero_ zero' first second =
+    let Step = ElmanGives Times Adds IsZero IsOne Hidden Output iw ib rw hw hb in
+    let same_start : start' ≡ start = all_same start' start (long' ∙ sym long) (λ i a b at at'. zeros a b (zero' i a at) (zero_ i b at')) in
+    same_runs Step hidden outputs (λ inputs before after after' out out'. same_elman_step Times Adds IsZero IsOne Hidden Output times adds zeros ones hiddens outputs_ iw ib rw hw hb inputs before after after' out out')
+        start sequence outs outs' first (subst (λ s. ElmanRuns Step hidden outputs s sequence outs') same_start second)

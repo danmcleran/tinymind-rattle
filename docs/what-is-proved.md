@@ -960,6 +960,24 @@ Twenty breaks were refused, among them a weight that is always the first neuron'
 
 Not proved: training, that is `train` and the optimizers. That no other code changes a bias neuron's output can be read off the source, but no contract says it.
 
+## The recurrent network and its inference copy
+
+An Elman network remembers: its hidden layer also reads its own outputs from the step before. `recurrent.rs` has one that trains, `ElmanNetwork`, and an `InferenceElman` that `to_inference` makes from it, which keeps only the weights and leaves the hidden outputs to its caller, in `state`. Both have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
+
+One definition, `ElmanGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), says what a step gives. A hidden neuron's sum is its bias's weight times one, plus the sum over the inputs, plus the sum over the previous step's hidden outputs, in that order, and each of the two sums starts from zero. Its output is the activation of that. The output layer is as in the [network above](#the-trainable-network-and-its-inference-copy).
+
+- `InferenceElman::feed_forward` returns those outputs, and leaves the new hidden outputs in `state`.
+- `ElmanNetwork::feed_forward` stores both, and leaves every weight as it was. `learned_values` and `hidden_outputs` read them.
+- `to_inference` copies exactly the weights. A new network and one after `reset_state` have hidden outputs of zero, which is where a sequence starts, and a new one has bias outputs of one.
+
+**They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so. For the activations it is assumed, except for `Linear`, and for `f32` and `f64` it is assumed throughout.
+
+The code goes through its lists with nested loops that write through borrowed slices, up to four lists side by side. The invariants say what must hold of the entries that are left for the whole list to come out right, so nothing has to be said about positions until the end.
+
+Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
+
+Not proved: training, the methods that set weights, `predicted_class`, and the LSTM and GRU networks, which have no contracts.
+
 ## Layers that copy and pick
 
 Some int8 layers do no arithmetic, or none but a comparison. What can go wrong there is the place that a value is taken from.
