@@ -221,15 +221,22 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on a 16-core machine:
   first and reading them from the packed stream give the same results.
 - **A network's inference copy is proved to match it.** `InferencePerceptron`
   gives the outputs of the `MultilayerPerceptron` that it was made from, bit for
-  bit, for any size. In fixed point with `Tanh`, `Sigmoid` or `Linear`, nothing is
-  assumed. `Relu` and floats are assumed to give the same result for the same
-  input.
+  bit, for any size. In fixed point nothing is assumed about the arithmetic or
+  the crate's activations. Floats are assumed to give the same result for the same input.
 - **The same holds for a recurrent network.** `InferenceElman` gives the outputs
   of the `ElmanNetwork` that it was made from, bit for bit, for any size and at
   every step of a sequence that starts from zeros, on the same terms.
+- **The LSTM and GRU networks' steps are proved.** Every step of `LstmNetwork`
+  and `GruNetwork`, of any size, gives what the written equations say, gate by
+  gate and in their order, and changes no weight.
 - **The tables of tanh and sigmoid are proved.** In every Q format that has them,
   `Tanh` and `Sigmoid` give the exact interpolation between two entries of their
   table, for every input. A larger input never gives a smaller output.
+- **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
+  `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
+  -6 down. Writing that contract turned up a bug in tinymind-rs: for logits very
+  far apart, the softmax that calls it gives wrong probabilities.
+  [`upstream/`](upstream/README.md) proposes a fix.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,

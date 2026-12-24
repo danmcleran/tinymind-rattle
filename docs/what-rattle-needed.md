@@ -112,6 +112,8 @@ The patch of `int8/fft.rs` settles one build choice, as on x86-64: `SKIP_SATURAT
 
 The patch of `activation.rs` settles build choices as well. It keeps the `f32` and `f64` activations that use the standard library, and drops those for the `libm` crate. The traits `Activation` and `Scalar` have ghost members too, and the patch of `neuralnet.rs` adds contracts, and drops a build switch on one test.
 
+`Scalar` has one method more than in tinymind-rs, `at_most_zero`, for [the proof of `Relu`]({{ site.baseurl }}/what-is-proved#relu). It gives `self <= Self::zero()`, which is what `Relu` had there, and the Q formats give the same answer by comparing raw values, as their derived `<=` does. The patch of `head.rs` settles the same build choices as that of `activation.rs`, and compares raw values too, where `softmax_exp` compares with -6. The patch of `recurrent.rs` adds contracts.
+
 The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
 
 The patch of `int8/layernorm.rs` puts the output first in two zips, and adds up the mean and the variance with `for` loops in place of `map` and `sum`.

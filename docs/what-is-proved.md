@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -956,7 +956,7 @@ Each forward pass is proved to give what one definition says, `NetworkGives` in 
 
 **They agree.** The theorem `same_network`, in [`Networks.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Networks.antt), says that outputs that meet this definition for the same weights and inputs are equal. So the inference copy gives the trainable network's outputs, bit for bit. It asks one thing of the number type and of the activations: the same operands always give the same result.
 
-That holds for the Q formats' addition, multiplication, zero and one, whose contracts now say exactly what they give. It also holds for `Linear` and, in the Q formats, for `Tanh` and `Sigmoid`, whose [tables](#the-tables-of-tanh-and-sigmoid) are proved too. So for a fixed-point network with these activations nothing is assumed. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) says so for `Tanh` and for `Sigmoid` in each of the six formats, with the very contracts that the code's impls have. For `Relu` it is assumed: it compares values of any type, and Rattle assumes nothing about such a comparison. For `f32` and `f64` it is assumed throughout.
+That holds for the Q formats' addition, multiplication, zero and one, whose contracts now say exactly what they give. It also holds for `Linear` and, in the Q formats, for `Tanh` and `Sigmoid`, whose [tables](#the-tables-of-tanh-and-sigmoid) are proved too. And it holds for [`Relu`](#relu) in the Q formats. So for a fixed-point network with these activations nothing is assumed. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) says so for `Tanh` and for `Sigmoid` in each of the six formats, with the very contracts that the code's impls have. For `f32` and `f64` it is assumed throughout, `Relu` included.
 
 Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
 
@@ -990,7 +990,27 @@ Fifteen breaks were refused, among them a table that starts at -5, knots 1/4 apa
 
 Besides contracts, two things in the copy differ from tinymind-rs here. The number of fractional bits, a constant of a private trait, is a function, because a trait's constant can't be used in a contract. And `linear_interpolation` compares two inputs by their raw values rather than with `==`, about which Rattle assumes nothing in generic code. The formats derive `==`, so it does the same.
 
-Not proved: that the tables hold the right values of tanh and the sigmoid, how close the interpolation comes to them, and the derivatives. The softmax of the classification head reads a table of `exp` through the same `lookup`, but has no contract.
+Not proved: that the tables hold the right values of tanh and the sigmoid, how close the interpolation comes to them, and the derivatives.
+
+### Relu
+
+`Relu` works for every number type, and compares its input with zero. Rust lets a type define that comparison as it likes, so Rattle assumes nothing about it in generic code, and for a while the theorems above had to assume that `Relu` gives the same result for the same input.
+
+Now the comparison is a method of its own in this repository's copy, `Scalar::at_most_zero`, and each Q format says what it answers: whether the raw value is at most 0. From that, `Relu` is proved to give `max(0, x)` on the raw value, in Q formats of 16 and 32 bits, plain, rounding up or saturating, with any number of fractional bits. The theorems are in [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt).
+
+For `f32` and `f64`, `at_most_zero` says nothing, since Rattle has no contract for comparing floats here.
+
+Six breaks were refused, among them the two branches swapped, 1 in place of 0, and a comparison with 1.
+
+### The softmax's exp
+
+The classification head's softmax takes `exp` of each logit less the largest one, so of values that are at most 0. In Q16.16 and Q8.8, `softmax_exp` reads a third pair of tables through the same `lookup`, except that from -6 down the result is 0. Its contract gives the exact result for every input. In [`Tables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Tables.antt) it follows that a larger input never gives a smaller result, that the result at 0 is exactly 1, and that for inputs of at most 0 it is from 0 to 1.
+
+**That condition matters, and the caller doesn't always meet it.** Writing the contract turned up a bug in tinymind-rs, which 0.4.10 still has. `SoftmaxCrossEntropyLoss::probabilities` subtracts in the format itself. If two logits are further apart than half the format's range, 128 in Q8.8, the difference wraps to a value above 0, and `exp` of that is large. For the logits 70 and -70 in Q8.8, the probabilities come out as -0.008 and -1.004, where they should be 1 and 0. The predicted class isn't affected, since `predict` compares the logits. Training is, since it uses the probabilities. A fix is proposed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
+
+Four breaks were refused: a cutoff at -5, one that leaves out -6 itself, 1 below the cutoff, and the two branches swapped.
+
+Not proved: `probabilities` itself, that is the subtraction, the sum and the division.
 
 ## The recurrent network and its inference copy
 
@@ -1002,13 +1022,46 @@ One definition, `ElmanGives` in [`Lib.antt`](https://github.com/danmcleran/tinym
 - `ElmanNetwork::feed_forward` stores both, and leaves every weight as it was. `learned_values` and `hidden_outputs` read them.
 - `to_inference` copies exactly the weights. A new network and one after `reset_state` have hidden outputs of zero, which is where a sequence starts, and a new one has bias outputs of one.
 
-**They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so, and so are `Linear`, `Tanh` and `Sigmoid` in those formats, so there nothing is assumed (`same_fixed_elman`). For `Relu` it is assumed, and for `f32` and `f64` it is assumed throughout.
+**They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so, and so are `Linear`, `Relu`, `Tanh` and `Sigmoid` in those formats, so there nothing is assumed (`same_fixed_elman`). For `f32` and `f64` it is assumed throughout.
 
 The code goes through its lists with nested loops that write through borrowed slices, up to four lists side by side. The invariants say what must hold of the entries that are left for the whole list to come out right, so nothing has to be said about positions until the end.
 
 Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
 
-Not proved: training, the methods that set weights, `predicted_class`, and the LSTM and GRU networks, which have no contracts.
+Not proved: training, the methods that set weights, and `predicted_class`.
+
+## Networks with gates: LSTM and GRU
+
+`LstmNetwork` and `GruNetwork` are recurrent networks whose hidden cells decide with gates what to keep and what to replace. tinymind-rs has no inference copy of them to compare with. So the proof compares each step with a written definition, `LstmGives` and `GruGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), for any number of inputs, cells and outputs, and for any number type.
+
+Every gate has a sum: its bias's weight times one, plus the sum over the inputs, plus the sum over the cells' outputs of the previous step, in that order, and each of the two sums starts from zero. Then, for each cell of an LSTM:
+
+```
+candidate = hidden activation of gate 0's sum
+input, forget, output = sigmoid of the sums of gates 1, 2 and 3
+state = forget * state before + candidate * input
+out = tanh(state) * output
+```
+
+And for each cell of a GRU, whose third gate has its past sum scaled before it is added:
+
+```
+update, reset = sigmoid of the sums of gates 0 and 1
+candidate = tanh(bias and inputs of gate 2 + reset * past of gate 2)
+out = out before + update * (candidate - out before)
+```
+
+The operations are the number type's own, with their rounding, and the definition fixes their order. The output layer is as in the [network above](#the-trainable-network-and-its-inference-copy).
+
+- `feed_forward` stores exactly that for every cell and every output, and leaves every weight as it was. `learned_values`, `hidden_outputs`, `output_pre_activations`, the LSTM's `cell_states` and the methods that return weights read what they say.
+- A new network and one after `reset_state` have outputs of zero, and an LSTM states of zero too. A reset keeps the weights.
+- **The definition leaves no choice.** The theorems `same_lstm` and `same_gru`, in [`Gates.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Gates.antt), say that two runs with the same weights, from the same state, whose steps meet the definition, have the same outputs at every step, however long the sequence is. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) applies them to the code's own operations and tables in the six formats that have tables, where nothing is assumed about those.
+
+The step's contract asks that the bias neurons' outputs are one, as those of the other networks do. A new network has that, and a step keeps it.
+
+Twenty-three breaks were refused, among them an input's or the previous step's part left out of a gate's sum, two gates swapped, the candidate through the wrong activation, an output made from the state before the step, a state that isn't stored, the update gate used for the reset gate, a difference taken the other way round, and a reset that keeps the state.
+
+Not proved: that the definition is the right one, beyond reading it against the equations. Nor training, the methods that set weights, and `predicted_class`.
 
 ## Layers that copy and pick
 
@@ -1074,5 +1127,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Attention, training, the activation tables and the FFT's butterflies have none.
+- **More contracts.** Most of attention, training, the softmax of the classification head and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

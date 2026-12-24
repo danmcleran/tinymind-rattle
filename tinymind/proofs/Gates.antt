@@ -1,0 +1,374 @@
+-- The LSTM and GRU networks, whose hidden cells have gates, for recurrent.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ⊤, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌⊎◌, ◌↔◌
+from Rattle.tinymind.types use neuralnet-Connection, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell
+from Rattle.tinymind.specs use AllAre, At, AtGate, GateGives, GateInputs, GatePast, GateSumsTo, GruCellGives, GruGives, LayerGives, LstmCellGives, LstmGives, gated_outputs, gated_weights, gates_from
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Networks use IsFunction, IsMap, IsUnique, all_same, neuron_same, one_at
+from Rattle.tinymind.crate.proofs.Recurrent use Added, Along, along_at, both, both_at, mapped_at, replicate_at, unmapped_at
+from RattleIntegers.Integer use leb_ℤ, pos, ℤ, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use length, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Adding up the sums of every gate
+
+-- One cell's sums, with `x` times each gate's weight added.
+abbrev pub CellAdded : {A : Type 0} (Times Adds : A → A → A → Type 0) (x : A) (olds : List A) (row : List (neuralnet-Connection A)) (news : List A) → Type 0
+CellAdded {A} Times Adds x olds row news = Along (λ o connection n. Added Times Adds x o connection.weight n) olds row news
+
+-- The same for all cells, as the contract of `accumulate` says it.
+abbrev pub GatesAdded : {A : Type 0} (Times Adds : A → A → A → Type 0) (x : A) (olds weights news : List (List A)) → Type 0
+GatesAdded {A} Times Adds x olds weights news = (cell gate : ℕ) (total : A) → AtGate news cell gate total
+    → (start weight product : A) × AtGate olds cell gate start × AtGate weights cell gate weight × Times x weight product × Adds start product total
+
+pub cells_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (neuron : recurrent-GatedNeuron A) (olds news : List (List A))
+    → Along (CellAdded Times Adds neuron.output) olds neuron.connections news → GatesAdded Times Adds neuron.output olds (gates_from neuron) news
+cells_added Times Adds neuron olds news all cell gate total (gates , cell_at , gate_at) =
+    let (o , row , o_at , row_at , one) = along_at (CellAdded Times Adds neuron.output) olds neuron.connections news all cell gates cell_at in
+    let (start , connection , start_at , c_at , (product , times , adds)) = along_at _ o row gates one gate total gate_at in
+    (start , connection.weight , product , (o , o_at , start_at)
+        , (map (λ connection. connection.weight) row , mapped_at _ neuron.connections cell row row_at , mapped_at _ row gate connection c_at) , times , adds)
+
+-- Whatever the inputs that are left add up to from here, all of them add up to from the start, for every gate.
+abbrev pub GatesSoFar : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List (List A))) (starts : List (List A))
+    (left : List A) (rows : List (List (List A))) (now : List (List A)) → Type 0
+GatesSoFar {A} Times Adds inputs weights starts left rows now =
+    (cell gate : ℕ) (item : A) → AtGate now cell gate item → (total : A) → GateSumsTo Times Adds cell gate left rows item total
+        → (start : A) × AtGate starts cell gate start × GateSumsTo Times Adds cell gate inputs weights start total
+
+pub gates_started : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List (List A))) (starts : List (List A))
+    → GatesSoFar Times Adds inputs weights starts inputs weights starts
+gates_started Times Adds inputs weights starts cell gate item at total sums = (item , at , sums)
+
+pub gates_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List (List A))) (starts : List (List A))
+    (left : List A) (rows : List (List (List A))) (now : List (List A)) (x : A) (cells : List (List A)) (xs : List A) (rest : List (List (List A))) (next : List (List A))
+    → GatesSoFar Times Adds inputs weights starts left rows now → left ≡ x ∷ xs → rows ≡ cells ∷ rest → GatesAdded Times Adds x now cells next
+    → GatesSoFar Times Adds inputs weights starts xs rest next
+gates_added Times Adds inputs weights starts left rows now x cells xs rest next so_far one two added cell gate item at total later =
+    let (start , weight , product , s_at , w_at , times , adds) = added cell gate item at in
+    so_far cell gate start s_at total (subst (λ l. GateSumsTo Times Adds cell gate l rows start total) (sym one) (subst (λ r. GateSumsTo Times Adds cell gate (x ∷ xs) r start total) (sym two)
+        (weight , product , item , w_at , times , adds , later)))
+
+-- When none is left, each gate has its sum from the one value that all sums start from.
+pub gates_ended : {A : Type 0} (Times Adds : A → A → A → Type 0) (inputs : List A) (weights : List (List (List A))) (cells gates : ℕ) (none_ : A)
+    (left : List A) (rows : List (List (List A))) (now : List (List A)) → GatesSoFar Times Adds inputs weights (replicate cells (replicate gates none_)) left rows now → left ≡ []
+    → (cell gate : ℕ) (item : A) → AtGate now cell gate item → GateSumsTo Times Adds cell gate inputs weights none_ item
+gates_ended Times Adds inputs weights cells gates none_ left rows now so_far ended cell gate item at =
+    let (start , (row , row_at , start_at) , sums) = so_far cell gate item at item (subst (λ l. GateSumsTo Times Adds cell gate l rows item item) (sym ended) refl) in
+    let same = replicate_at cells (replicate gates none_) cell row row_at in
+    let is : start ≡ none_ = replicate_at gates none_ gate start (subst (λ l. At l gate start) same start_at) in
+    subst (λ s. GateSumsTo Times Adds cell gate inputs weights s item) is sums
+
+-- ---- New and reset cells
+
+-- What each new cell was made to satisfy holds of a field of every cell.
+pub cells_made : {A : Type 0} {C : Type 0} (Is : A → Type 0) (field : C → A) (R : C → C → C → Type 0) → ((o m n : C) → R o m n → Is (field n))
+    → (olds mids news : List C) → Along R olds mids news → AllAre Is (map field news)
+cells_made Is field R gives olds mids news all index item at =
+    let (n , n_at , n_is) = unmapped_at field news index item at in
+    let (o , m , _ , _ , made) = along_at R olds mids news all index n n_at in
+    subst Is n_is (gives o m n made)
+
+-- Cells that are copies of one, and then keep a field, all have what holds of that one's.
+pub cells_kept : {A : Type 0} {C : Type 0} (Is : A → Type 0) (field : C → A) (R : C → C → C → Type 0) → ((o m n : C) → R o m n → field n ≡ field o)
+    → (count : ℕ) (value : C) (mids news : List C) → Is (field value) → Along R (replicate count value) mids news → AllAre Is (map field news)
+cells_kept Is field R same count value mids news is all index item at =
+    let (n , n_at , n_is) = unmapped_at field news index item at in
+    let (o , m , o_at , _ , made) = along_at R (replicate count value) mids news all index n n_at in
+    subst Is (sym (ap field (replicate_at count value index o o_at)) ∙ sym (same o m n made) ∙ n_is) is
+
+-- ---- One cell
+
+-- A gate's sum: the bias's term, then the inputs' sum, then the previous step's.
+abbrev pub SumFrom : {A : Type 0} (Times Adds : A → A → A → Type 0) (one : A) (o : A) (m : neuralnet-Connection A × (A × A)) (sum : A) → Type 0
+SumFrom {A} Times Adds one o m sum = (first now : A) × Times one m.0.weight first × Adds first m.1.0 now × Adds now m.1.1 sum
+
+-- The same, at a gate of a cell's lists.
+abbrev pub GateSum : {A : Type 0} (Times Adds : A → A → A → Type 0) (one : A) (gate : ℕ) (m : List (neuralnet-Connection A) × (List A × List A)) (sum : A) → Type 0
+GateSum {A} Times Adds one gate m sum =
+    (connection : neuralnet-Connection A) × (i r : A) × At m.0 gate connection × At m.1.0 gate i × At m.1.1 gate r × SumFrom Times Adds one i (connection , (i , r)) sum
+
+pub gate_sum : {A : Type 0} (Times Adds : A → A → A → Type 0) (one : A) (olds : List A) (m : List (neuralnet-Connection A) × (List A × List A)) (sums : List A)
+    → Along (SumFrom Times Adds one) olds (both m.0 (both m.1.0 m.1.1)) sums → (gate : ℕ) (sum : A) → At sums gate sum → GateSum Times Adds one gate m sum
+gate_sum Times Adds one olds m sums all gate sum at =
+    let (o , mid , o_at , mid_at , made) = along_at (SumFrom Times Adds one) olds (both m.0 (both m.1.0 m.1.1)) sums all gate sum at in
+    let (c_at , rest) = both_at m.0 (both m.1.0 m.1.1) gate mid mid_at in
+    let (i_at , r_at) = both_at m.1.0 m.1.1 gate mid.1 rest in
+    (mid.0 , mid.1.0 , mid.1.1 , c_at , i_at , r_at , made)
+
+row_weights : {A : Type 0} → List (neuralnet-Connection A) → List A
+row_weights row = map (λ connection. connection.weight) row
+
+-- One LSTM cell: its new state and output, and its weights as they were.
+abbrev pub LstmFrom : {A : Type 0} (Times Adds Plus : A → A → A → Type 0) (Hidden Sigmoid Tanh : A → A → Type 0) (one : A)
+    (o : recurrent-LstmCell A) (m : List (neuralnet-Connection A) × (List A × List A)) (n : recurrent-LstmCell A) → Type 0
+LstmFrom {A} Times Adds Plus Hidden Sigmoid Tanh one o m n =
+    ((s0 s1 s2 s3 candidate input forget output kept new squashed : A)
+        × GateSum Times Adds one 0 m s0 × GateSum Times Adds one 1 m s1 × GateSum Times Adds one 2 m s2 × GateSum Times Adds one 3 m s3
+        × Hidden s0 candidate × Sigmoid s1 input × Sigmoid s2 forget × Sigmoid s3 output
+        × Times forget o.state kept × Times candidate input new × Plus kept new n.state × Tanh n.state squashed × Times squashed output n.output)
+    × (map (λ connection. connection.weight) n.connections ≡ map (λ connection. connection.weight) o.connections)
+
+-- One GRU cell.
+abbrev pub GruFrom : {A : Type 0} (Times Adds Plus Minus : A → A → A → Type 0) (Sigmoid Tanh : A → A → Type 0) (one : A)
+    (o : recurrent-GruCell A) (m : List (neuralnet-Connection A) × (List A × List A)) (n : recurrent-GruCell A) → Type 0
+GruFrom {A} Times Adds Plus Minus Sigmoid Tanh one o m n =
+    ((s0 s1 update reset : A) × GateSum Times Adds one 0 m s0 × GateSum Times Adds one 1 m s1 × Sigmoid s0 update × Sigmoid s1 reset
+        × ((connection : neuralnet-Connection A) × (i r first now scaled sum candidate change step : A)
+            × At m.0 2 connection × At m.1.0 2 i × At m.1.1 2 r × Times one connection.weight first × Adds first i now
+            × Times reset r scaled × Adds now scaled sum × Tanh sum candidate
+            × Minus candidate o.output change × Times update change step × Plus o.output step n.output))
+    × (map (λ connection. connection.weight) n.connections ≡ map (λ connection. connection.weight) o.connections)
+
+-- A gated neuron that takes an output from elsewhere, and keeps its weights.
+abbrev pub GatedLoaded : {A : Type 0} (o : recurrent-GatedNeuron A) (output : A) (n : recurrent-GatedNeuron A) → Type 0
+GatedLoaded o output n = (n.output ≡ output) × (gates_from n ≡ gates_from o)
+
+-- What a cell reads: its bias's weights, and its sums of the inputs and of the previous step's outputs.
+mod _ {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A)))
+    (bias : recurrent-GatedNeuron A) (i_sums r_sums : List (List A)) (one z z' : A) (is_one : IsOne one) (zero_ : IsZero z) (zero' : IsZero z') (cell : ℕ)
+    (i_is : (gate : ℕ) (item : A) → AtGate i_sums cell gate item → GateSumsTo Times Adds cell gate inputs weights z item)
+    (r_is : (gate : ℕ) (item : A) → AtGate r_sums cell gate item → GateSumsTo Times Adds cell gate before recurrent_weights z' item)
+    (m : List (neuralnet-Connection A) × (List A × List A)) (b_at : At bias.connections cell m.0) (i_at : At i_sums cell m.1.0) (r_at : At r_sums cell m.1.1) where
+
+  inputs_made : (gate : ℕ) (connection : neuralnet-Connection A) (i first now : A) → At m.0 gate connection → At m.1.0 gate i → Times one connection.weight first → Adds first i now
+      → GateInputs Times Adds IsZero IsOne cell gate inputs weights (gates_from bias) now
+  inputs_made gate connection i first now c_at at times adds =
+      (one , connection.weight , first , z , i , is_one
+          , (map (λ connection. connection.weight) m.0 , mapped_at _ bias.connections cell m.0 b_at , mapped_at _ m.0 gate connection c_at)
+          , times , zero_ , i_is gate i (m.1.0 , i_at , at) , adds)
+
+  past_made : (gate : ℕ) (r : A) → At m.1.1 gate r → GatePast Times Adds IsZero cell gate before recurrent_weights r
+  past_made gate r at = (z' , zero' , r_is gate r (m.1.1 , r_at , at))
+
+  pub gate_made : (Activates : A → A → Type 0) (gate : ℕ) (sum out : A) → GateSum Times Adds one gate m sum → Activates sum out
+      → GateGives Times Adds IsZero IsOne Activates cell gate inputs weights before recurrent_weights (gates_from bias) out
+  gate_made Activates gate sum out (connection , i , r , c_at , at , at' , (first , now , times , adds , adds')) activates =
+      (now , r , sum , inputs_made gate connection i first now c_at at times adds , past_made gate r at' , adds' , activates)
+
+  pub lstm_made : (Plus : A → A → A → Type 0) (Hidden Sigmoid Tanh : A → A → Type 0) (o n : recurrent-LstmCell A) → LstmFrom Times Adds Plus Hidden Sigmoid Tanh one o m n
+      → LstmCellGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh cell inputs weights before recurrent_weights (gates_from bias) o.state n.state n.output
+  lstm_made Plus Hidden Sigmoid Tanh o n ((s0 , s1 , s2 , s3 , candidate , input , forget , output , kept , new , squashed
+          , g0 , g1 , g2 , g3 , a0 , a1 , a2 , a3 , keeps , adds_ , sums , squashes , gives) , _) =
+      (candidate , input , forget , output , kept , new , squashed
+          , gate_made Hidden 0 s0 candidate g0 a0 , gate_made Sigmoid 1 s1 input g1 a1 , gate_made Sigmoid 2 s2 forget g2 a2 , gate_made Sigmoid 3 s3 output g3 a3 , keeps , adds_ , sums , squashes , gives)
+
+  pub gru_made : (Plus Minus : A → A → A → Type 0) (Sigmoid Tanh : A → A → Type 0) (o n : recurrent-GruCell A) → GruFrom Times Adds Plus Minus Sigmoid Tanh one o m n
+      → GruCellGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh cell inputs weights before recurrent_weights (gates_from bias) o.output n.output
+  gru_made Plus Minus Sigmoid Tanh o n ((s0 , s1 , update , reset , g0 , g1 , a0 , a1
+          , (connection , i , r , first , now , scaled , sum , candidate , change , step , c_at , at , at' , times , adds , scales , adds' , activates , takes , steps , gives)) , _) =
+      (update , reset , now , r , scaled , sum , candidate , change , step
+          , gate_made Sigmoid 0 s0 update g0 a0 , gate_made Sigmoid 1 s1 reset g1 a1
+          , inputs_made 2 connection i first now c_at at times adds , past_made 2 r at' , scales , adds' , activates , takes , steps , gives)
+
+-- ---- Two networks with the same weights
+
+gate_at : {A : Type 0} (rows : List (List A)) (cell gate : ℕ) (one other : A) → AtGate rows cell gate one → AtGate rows cell gate other → one ≡ other
+gate_at rows cell gate one other (row , row_at , at) (row' , row_at' , at') =
+    one_at row gate one other at (subst (λ r. At r gate other) (one_at rows cell row' row row_at' row_at) at')
+
+mod _ {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (times : IsFunction Times) (adds : IsFunction Adds) (zeros : IsUnique IsZero) (ones : IsUnique IsOne) where
+
+  gate_sums_same : (cell gate : ℕ) (inputs : List A) (weights : List (List (List A))) (start one other : A)
+      → GateSumsTo Times Adds cell gate inputs weights start one → GateSumsTo Times Adds cell gate inputs weights start other → one ≡ other
+  gate_sums_same cell gate [] weights start one other first second = first ∙ sym second
+  gate_sums_same cell gate (x ∷ inputs) [] start one other first second = first ∙ sym second
+  gate_sums_same cell gate (x ∷ inputs) (cells ∷ weights) start one other (w , p , n , at , product , sum , rest) (w' , p' , n' , at' , product' , sum' , rest') =
+      let w_is : w' ≡ w = gate_at cells cell gate w' w at' at in
+      let p_is : p' ≡ p = times x w p' p (subst (λ v. Times x v p') w_is product') product in
+      let n_is : n' ≡ n = adds start p n' n (subst (λ v. Adds start v n') p_is sum') sum in
+      gate_sums_same cell gate inputs weights n one other rest (subst (λ v. GateSumsTo Times Adds cell gate inputs weights v other) n_is rest')
+
+  gate_inputs_same : (cell gate : ℕ) (inputs : List A) (weights : List (List (List A))) (biases : List (List A)) (one other : A)
+      → GateInputs Times Adds IsZero IsOne cell gate inputs weights biases one → GateInputs Times Adds IsZero IsOne cell gate inputs weights biases other → one ≡ other
+  gate_inputs_same cell gate inputs weights biases one other (o , b , f , z , l , o_is , b_at , f_is , z_is , l_is , s_is) (o' , b' , f' , z' , l' , o_is' , b_at' , f_is' , z_is' , l_is' , s_is') =
+      let same_o : o' ≡ o = ones o' o o_is' o_is in
+      let same_b : b' ≡ b = gate_at biases cell gate b' b b_at' b_at in
+      let same_f : f' ≡ f = times o b f' f (subst (λ v. Times o v f') same_b (subst (λ v. Times v b' f') same_o f_is')) f_is in
+      let same_z : z' ≡ z = zeros z' z z_is' z_is in
+      let same_l : l' ≡ l = gate_sums_same cell gate inputs weights z l' l (subst (λ v. GateSumsTo Times Adds cell gate inputs weights v l') same_z l_is') l_is in
+      adds f l one other s_is (subst (λ v. Adds f v other) same_l (subst (λ v. Adds v l' other) same_f s_is'))
+
+  gate_past_same : (cell gate : ℕ) (before : List A) (weights : List (List (List A))) (one other : A)
+      → GatePast Times Adds IsZero cell gate before weights one → GatePast Times Adds IsZero cell gate before weights other → one ≡ other
+  gate_past_same cell gate before weights one other (z , z_is , is) (z' , z_is' , is') =
+      gate_sums_same cell gate before weights z one other is (subst (λ v. GateSumsTo Times Adds cell gate before weights v other) (zeros z' z z_is' z_is) is')
+
+  -- An operation, or an activation, on operands that are the same.
+  two_same : (Gives : A → A → A → Type 0) → IsFunction Gives → (a a' b b' r r' : A) → a' ≡ a → b' ≡ b → Gives a b r → Gives a' b' r' → r' ≡ r
+  two_same Gives gives a a' b b' r r' a_is b_is is is' = gives a b r' r (subst (λ v. Gives v b r') a_is (subst (λ v. Gives a' v r') b_is is')) is
+
+  one_same : (Gives : A → A → Type 0) → IsMap Gives → (a a' r r' : A) → a' ≡ a → Gives a r → Gives a' r' → r' ≡ r
+  one_same Gives gives a a' r r' a_is is is' = gives a r' r (subst (λ v. Gives v r') a_is is') is
+
+  gate_same : (Activates : A → A → Type 0) → IsMap Activates → (cell gate : ℕ) (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (out out' : A)
+      → GateGives Times Adds IsZero IsOne Activates cell gate inputs weights before recurrent_weights biases out
+      → GateGives Times Adds IsZero IsOne Activates cell gate inputs weights before recurrent_weights biases out' → out' ≡ out
+  gate_same Activates activates cell gate inputs weights before recurrent_weights biases out out' (n , p , s , n_is , p_is , s_is , o_is) (n' , p' , s' , n_is' , p_is' , s_is' , o_is') =
+      one_same Activates activates s s' out out'
+          (two_same Adds adds n n' p p' s s' (gate_inputs_same cell gate inputs weights biases n' n n_is' n_is) (gate_past_same cell gate before recurrent_weights p' p p_is' p_is) s_is s_is') o_is o_is'
+
+  lstm_cell_same : (Plus : A → A → A → Type 0) (Hidden Sigmoid Tanh : A → A → Type 0) → IsFunction Plus → IsMap Hidden → IsMap Sigmoid → IsMap Tanh
+      → (cell : ℕ) (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (state_before state state' out out' : A)
+      → LstmCellGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh cell inputs weights before recurrent_weights biases state_before state out
+      → LstmCellGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh cell inputs weights before recurrent_weights biases state_before state' out' → (state' ≡ state) × (out' ≡ out)
+  lstm_cell_same Plus Hidden Sigmoid Tanh plus hiddens sigmoids tanhs cell inputs weights before recurrent_weights biases state_before state state' out out'
+      (c , i , f , o , k , n , q , c_is , i_is , f_is , o_is , k_is , n_is , s_is , q_is , out_is) (c' , i' , f' , o' , k' , n' , q' , c_is' , i_is' , f_is' , o_is' , k_is' , n_is' , s_is' , q_is' , out_is') =
+      let same_c = gate_same Hidden hiddens cell 0 inputs weights before recurrent_weights biases c c' c_is c_is' in
+      let same_i = gate_same Sigmoid sigmoids cell 1 inputs weights before recurrent_weights biases i i' i_is i_is' in
+      let same_f = gate_same Sigmoid sigmoids cell 2 inputs weights before recurrent_weights biases f f' f_is f_is' in
+      let same_o = gate_same Sigmoid sigmoids cell 3 inputs weights before recurrent_weights biases o o' o_is o_is' in
+      let same_k = two_same Times times f f' state_before state_before k k' same_f refl k_is k_is' in
+      let same_n = two_same Times times c c' i i' n n' same_c same_i n_is n_is' in
+      let same_s = two_same Plus plus k k' n n' state state' same_k same_n s_is s_is' in
+      let same_q = one_same Tanh tanhs state state' q q' same_s q_is q_is' in
+      (same_s , two_same Times times q q' o o' out out' same_q same_o out_is out_is')
+
+  gru_cell_same : (Plus Minus : A → A → A → Type 0) (Sigmoid Tanh : A → A → Type 0) → IsFunction Plus → IsFunction Minus → IsMap Sigmoid → IsMap Tanh
+      → (cell : ℕ) (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (out_before out out' : A)
+      → GruCellGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh cell inputs weights before recurrent_weights biases out_before out
+      → GruCellGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh cell inputs weights before recurrent_weights biases out_before out' → out' ≡ out
+  gru_cell_same Plus Minus Sigmoid Tanh plus minus sigmoids tanhs cell inputs weights before recurrent_weights biases out_before out out'
+      (u , r , n , p , c , s , d , g , t , u_is , r_is , n_is , p_is , c_is , s_is , d_is , g_is , t_is , out_is) (u' , r' , n' , p' , c' , s' , d' , g' , t' , u_is' , r_is' , n_is' , p_is' , c_is' , s_is' , d_is' , g_is' , t_is' , out_is') =
+      let same_u = gate_same Sigmoid sigmoids cell 0 inputs weights before recurrent_weights biases u u' u_is u_is' in
+      let same_r = gate_same Sigmoid sigmoids cell 1 inputs weights before recurrent_weights biases r r' r_is r_is' in
+      let same_n = gate_inputs_same cell 2 inputs weights biases n' n n_is' n_is in
+      let same_p = gate_past_same cell 2 before recurrent_weights p' p p_is' p_is in
+      let same_c = two_same Times times r r' p p' c c' same_r same_p c_is c_is' in
+      let same_s = two_same Adds adds n n' c c' s s' same_n same_c s_is s_is' in
+      let same_d = one_same Tanh tanhs s s' d d' same_s d_is d_is' in
+      let same_g = two_same Minus minus d d' out_before out_before g g' same_d refl g_is g_is' in
+      let same_t = two_same Times times u u' g g' t t' same_u same_g t_is t_is' in
+      two_same Plus plus out_before out_before t t' out out' refl same_t out_is out_is'
+
+  layer_same : (Output : A → A → Type 0) → IsMap Output → (after after' : List A) (hw : List (List A)) (hb outs outs' : List A) → length outs ≡ length outs' → after ≡ after'
+      → LayerGives Times Adds IsZero IsOne Output after hw hb outs → LayerGives Times Adds IsZero IsOne Output after' hw hb outs' → outs ≡ outs'
+  layer_same Output outputs after after' hw hb outs outs' long same is is' = all_same outs outs' long (λ i a b at at'.
+      neuron_same Times Adds IsZero IsOne Output times adds zeros ones outputs i after hw hb a b (is i a at) (subst (λ l. LayerGives Times Adds IsZero IsOne Output l hw hb outs') (sym same) is' i b at'))
+
+  -- One step gives one result: the same weights, inputs, and states and outputs before it, give the same ones after it.
+  pub same_lstm_step : (Plus : A → A → A → Type 0) (Hidden Sigmoid Tanh Output : A → A → Type 0) → IsFunction Plus → IsMap Hidden → IsMap Sigmoid → IsMap Tanh → IsMap Output
+      → (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (inputs before states_before after after' states states' outs outs' : List A)
+      → length after ≡ length after' → length states ≡ length states' → length after ≡ length states → length outs ≡ length outs'
+      → LstmGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb inputs before states_before after states outs
+      → LstmGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb inputs before states_before after' states' outs'
+      → (after ≡ after') × (states ≡ states') × (outs ≡ outs')
+  same_lstm_step Plus Hidden Sigmoid Tanh Output plus hiddens sigmoids tanhs outputs iw ib rw hw hb inputs before states_before after after' states states' outs outs' long long' even wide (is , o_is) (is' , o_is') =
+      let cells : (i : ℕ) (a a' s s' : A) → At after i a → At after' i a' → At states i s → At states' i s' → (s' ≡ s) × (a' ≡ a) = λ i a a' s s' a_at a_at' s_at s_at'.
+              let (b , b_at , made) = is i a s a_at s_at in
+              let (b' , b_at' , made') = is' i a' s' a_at' s_at' in
+              lstm_cell_same Plus Hidden Sigmoid Tanh plus hiddens sigmoids tanhs i inputs iw before rw ib b s s' a a' made
+                  (subst (λ v. LstmCellGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh i inputs iw before rw ib v s' a') (one_at states_before i b' b b_at' b_at) made') in
+      let same_h : after ≡ after' = all_same after after' long (λ i a a' at at'.
+              let (s , s_at) = beside after states i a even at in
+              let (s' , s_at') = beside after' states' i a' (sym long ∙ even ∙ long') at' in
+              sym (cells i a a' s s' at at' s_at s_at').1) in
+      let same_s : states ≡ states' = all_same states states' long' (λ i s s' at at'.
+              let (a , a_at) = beside states after i s (sym even) at in
+              let (a' , a_at') = beside states' after' i s' (sym (sym long ∙ even ∙ long')) at' in
+              sym (cells i a a' s s' a_at a_at' at at').0) in
+      (same_h , same_s , layer_same Output outputs after after' hw hb outs outs' wide same_h o_is o_is')
+    where
+      -- A list as long as another has a value wherever that one has.
+      beside : {B C : Type 0} (xs : List B) (ys : List C) (index : ℕ) (x : B) → length xs ≡ length ys → At xs index x → (y : C) × At ys index y
+      beside [] ys index x long at = absurd (grind only (at))
+      beside (x' ∷ xs) [] index x long at = absurd (grind only (long))
+      beside (x' ∷ xs) (y ∷ ys) zero x long at = (y , refl)
+      beside (x' ∷ xs) (y ∷ ys) (suc index) x long at = beside xs ys index x (omega long) at
+
+  pub same_gru_step : (Plus Minus : A → A → A → Type 0) (Sigmoid Tanh Output : A → A → Type 0) → IsFunction Plus → IsFunction Minus → IsMap Sigmoid → IsMap Tanh → IsMap Output
+      → (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (inputs before after after' outs outs' : List A)
+      → length after ≡ length after' → length outs ≡ length outs'
+      → GruGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb inputs before after outs
+      → GruGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb inputs before after' outs' → (after ≡ after') × (outs ≡ outs')
+  same_gru_step Plus Minus Sigmoid Tanh Output plus minus sigmoids tanhs outputs iw ib rw hw hb inputs before after after' outs outs' long wide (is , o_is) (is' , o_is') =
+      let same_h : after ≡ after' = all_same after after' long (λ i a a' at at'.
+              let (b , b_at , made) = is i a at in
+              let (b' , b_at' , made') = is' i a' at' in
+              sym (gru_cell_same Plus Minus Sigmoid Tanh plus minus sigmoids tanhs i inputs iw before rw ib b a a' made
+                  (subst (λ v. GruCellGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh i inputs iw before rw ib v a') (one_at before i b' b b_at' b_at) made'))) in
+      (same_h , layer_same Output outputs after after' hw hb outs outs' wide same_h o_is o_is')
+
+-- A sequence: each step's inputs and its outputs. Each step starts from the state that the one before it left.
+abbrev pub Runs : {A S : Type 0} (Step : List A → S → S → List A → Type 0) (before : S) (sequence outs : List (List A)) → Type 0
+Runs Step before [] [] = ⊤
+Runs Step before [] (out ∷ outs) = ⊥
+Runs Step before (inputs ∷ sequence) [] = ⊥
+Runs {A} {S} Step before (inputs ∷ sequence) (out ∷ outs) = (after : S) × Step inputs before after out × Runs Step after sequence outs
+
+pub steps_same : {A S : Type 0} (Step : List A → S → S → List A → Type 0)
+    → ((inputs : List A) (before after after' : S) (out out' : List A) → Step inputs before after out → Step inputs before after' out' → (after ≡ after') × (out ≡ out'))
+    → (before : S) (sequence outs outs' : List (List A)) → Runs Step before sequence outs → Runs Step before sequence outs' → outs ≡ outs'
+steps_same Step one before [] [] [] first second = refl
+steps_same Step one before [] (out ∷ outs) outs' first second = absurd first
+steps_same Step one before [] [] (out' ∷ outs') first second = absurd second
+steps_same Step one before (inputs ∷ sequence) [] outs' first second = absurd first
+steps_same Step one before (inputs ∷ sequence) (out ∷ outs) [] first second = absurd second
+steps_same Step one before (inputs ∷ sequence) (out ∷ outs) (out' ∷ outs') (after , step , rest) (after' , step' , rest') =
+    let (same_s , same_o) = one inputs before after after' out out' step step' in
+    ap (λ x. x ∷ outs) same_o ∙ ap (λ l. out' ∷ l) (steps_same Step one after sequence outs outs' rest (subst (λ b. Runs Step b sequence outs') (sym same_s) rest'))
+
+-- One step of an LSTM network of `hidden` cells and `outputs` outputs, whose state is its cells' outputs and states.
+abbrev pub LstmStep : {A : Type 0} (Times Adds Plus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Sigmoid Tanh Output : A → A → Type 0)
+    (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (hidden outputs : ℕ)
+    (inputs : List A) (before after : List A × List A) (outs : List A) → Type 0
+LstmStep Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb hidden outputs inputs before after outs =
+    (length after.0 ≡ hidden) × (length after.1 ≡ hidden) × (length outs ≡ outputs)
+        × LstmGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb inputs before.0 before.1 after.0 after.1 outs
+
+abbrev pub GruStep : {A : Type 0} (Times Adds Plus Minus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Sigmoid Tanh Output : A → A → Type 0)
+    (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (hidden outputs : ℕ)
+    (inputs before after outs : List A) → Type 0
+GruStep Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb hidden outputs inputs before after outs =
+    (length after ≡ hidden) × (length outs ≡ outputs) × GruGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb inputs before after outs
+
+-- With the same weights, from the same state, an LSTM network gives the same outputs at every step of any sequence.
+pub same_lstm : {A : Type 0} (Times Adds Plus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Sigmoid Tanh Output : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsFunction Plus → IsUnique IsZero → IsUnique IsOne → IsMap Hidden → IsMap Sigmoid → IsMap Tanh → IsMap Output
+    → (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (hidden outputs : ℕ) (start : List A × List A) (sequence outs outs' : List (List A))
+    → Runs (LstmStep Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb hidden outputs) start sequence outs
+    → Runs (LstmStep Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb hidden outputs) start sequence outs' → outs ≡ outs'
+same_lstm Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output times adds plus zeros ones hiddens sigmoids tanhs outputs_ iw ib rw hw hb hidden outputs start sequence =
+    steps_same (LstmStep Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output iw ib rw hw hb hidden outputs)
+        (λ inputs before after after' out out' (long , even , wide , step) (long' , even' , wide' , step').
+            let (same_h , same_s , same_o) = same_lstm_step Times Adds IsZero IsOne times adds zeros ones Plus Hidden Sigmoid Tanh Output plus hiddens sigmoids tanhs outputs_
+                    iw ib rw hw hb inputs before.0 before.1 after.0 after'.0 after.1 after'.1 out out' (long ∙ sym long') (even ∙ sym even') (long ∙ sym even) (wide ∙ sym wide') step step' in
+            (ap (λ a. (a , after.1)) same_h ∙ ap (λ s. (after'.0 , s)) same_s , same_o))
+        start sequence
+
+pub same_gru : {A : Type 0} (Times Adds Plus Minus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Sigmoid Tanh Output : A → A → Type 0)
+    → IsFunction Times → IsFunction Adds → IsFunction Plus → IsFunction Minus → IsUnique IsZero → IsUnique IsOne → IsMap Sigmoid → IsMap Tanh → IsMap Output
+    → (iw : List (List (List A))) (ib : List (List A)) (rw : List (List (List A))) (hw : List (List A)) (hb : List A) (hidden outputs : ℕ) (start : List A) (sequence outs outs' : List (List A))
+    → Runs (GruStep Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb hidden outputs) start sequence outs
+    → Runs (GruStep Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb hidden outputs) start sequence outs' → outs ≡ outs'
+same_gru Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output times adds plus minus zeros ones sigmoids tanhs outputs_ iw ib rw hw hb hidden outputs start sequence =
+    steps_same (GruStep Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output iw ib rw hw hb hidden outputs)
+        (λ inputs before after after' out out' (long , wide , step) (long' , wide' , step').
+            same_gru_step Times Adds IsZero IsOne times adds zeros ones Plus Minus Sigmoid Tanh Output plus minus sigmoids tanhs outputs_
+                iw ib rw hw hb inputs before after after' out out' (long ∙ sym long') (wide ∙ sym wide') step step')
+        start sequence
+
+-- ---- `Relu`
+
+-- The larger of a raw value and 0.
+abbrev pub relu_of : ℤ → ℤ
+relu_of x = cond (leb_ℤ x (pos 0)) (pos 0) x
+
+-- What `Relu` says, of a format that compares its raw value with 0.
+pub relu_raw : {A : Type 0} (raw : A → ℤ) (Compares : A → Bool → Type 0) (IsZero : A → Type 0)
+    → ((x : A) (answer : Bool) → Compares x answer → (answer ≡ true) ↔ (raw x ≤ℤ pos 0)) → ((x : A) → IsZero x → raw x ≡ pos 0)
+    → (x result : A) → (Compares x true × IsZero result) ⊎ (Compares x false × (result ≡ x)) → raw result ≡ relu_of (raw x)
+relu_raw raw Compares IsZero compares zeros x result (inl (low , none_)) = zeros result none_ ∙ relu_low (raw x) ((compares x true low).0 refl)
+  where
+    relu_low : (n : ℤ) → n ≤ℤ pos 0 → pos 0 ≡ relu_of n
+    relu_low n low = grind (low)
+relu_raw raw Compares IsZero compares zeros x result (inr (high , same)) = ap raw same ∙ relu_high (raw x) (λ low. true_not_false ((compares x false high).1 low))
+  where
+    true_not_false : false ≡ true → ⊥
+    true_not_false same = grind only (same)
+    relu_high : (n : ℤ) → (n ≤ℤ pos 0 → ⊥) → n ≡ relu_of n
+    relu_high n high = grind (high)

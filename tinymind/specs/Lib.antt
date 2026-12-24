@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
+from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -964,6 +964,110 @@ ElmanGives {A} Times Adds IsZero IsOne Hidden Output input_weights input_biases 
             → ElmanNeuronGives Times Adds IsZero IsOne Hidden target inputs input_weights before recurrent_weights input_biases out)
         × LayerGives Times Adds IsZero IsOne Output after hidden_weights hidden_biases outs
 
+-- ---- Networks with gates
+
+-- What each cell has for each of its gates.
+abbrev pub AtGate : {A : Type 0} (rows : List (List A)) (cell gate : ℕ) (item : A) → Type 0
+AtGate {A} rows cell gate item = (gates : List A) × At rows cell gates × At gates gate item
+
+-- `start` plus each input times its weight for one gate of one cell, in order.
+abbrev pub GateSumsTo : {A : Type 0} (Times Adds : A → A → A → Type 0) (cell gate : ℕ) (inputs : List A) (weights : List (List (List A))) (start total : A) → Type 0
+GateSumsTo {A} Times Adds cell gate [] weights start total = total ≡ start
+GateSumsTo {A} Times Adds cell gate (x ∷ inputs) [] start total = total ≡ start
+GateSumsTo {A} Times Adds cell gate (x ∷ inputs) (cells ∷ weights) start total =
+    (weight product next : A) × AtGate cells cell gate weight × Times x weight product × Adds start product next
+        × GateSumsTo Times Adds cell gate inputs weights next total
+
+-- A gate's sum before its previous step's part: the bias's 1 times its weight, plus the inputs' sum from zero.
+abbrev pub GateInputs : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (cell gate : ℕ)
+    (inputs : List A) (weights : List (List (List A))) (biases : List (List A)) (sum : A) → Type 0
+GateInputs {A} Times Adds IsZero IsOne cell gate inputs weights biases sum =
+    (one bias first none_ layer : A) × IsOne one × AtGate biases cell gate bias × Times one bias first
+        × IsZero none_ × GateSumsTo Times Adds cell gate inputs weights none_ layer × Adds first layer sum
+
+-- The sum of the previous step's hidden outputs, from zero.
+abbrev pub GatePast : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (cell gate : ℕ)
+    (before : List A) (recurrent_weights : List (List (List A))) (past : A) → Type 0
+GatePast {A} Times Adds IsZero cell gate before recurrent_weights past =
+    (none_ : A) × IsZero none_ × GateSumsTo Times Adds cell gate before recurrent_weights none_ past
+
+-- A gate: the activation of the two added.
+abbrev pub GateGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0) (cell gate : ℕ)
+    (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (out : A) → Type 0
+GateGives {A} Times Adds IsZero IsOne Activates cell gate inputs weights before recurrent_weights biases out =
+    (now past sum : A) × GateInputs Times Adds IsZero IsOne cell gate inputs weights biases now
+        × GatePast Times Adds IsZero cell gate before recurrent_weights past × Adds now past sum × Activates sum out
+
+-- An LSTM cell: `state = forget * state before + candidate * input`, and its output is `tanh(state) * output gate`.
+-- Gate 0 is the candidate, 1 the input gate, 2 the forget gate and 3 the output gate.
+abbrev pub LstmCellGives : {A : Type 0} (Times Adds Plus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Sigmoid Tanh : A → A → Type 0) (cell : ℕ)
+    (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (state_before state out : A) → Type 0
+LstmCellGives {A} Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh cell inputs weights before recurrent_weights biases state_before state out =
+    (candidate input forget output kept new squashed : A)
+        × GateGives Times Adds IsZero IsOne Hidden cell 0 inputs weights before recurrent_weights biases candidate
+        × GateGives Times Adds IsZero IsOne Sigmoid cell 1 inputs weights before recurrent_weights biases input
+        × GateGives Times Adds IsZero IsOne Sigmoid cell 2 inputs weights before recurrent_weights biases forget
+        × GateGives Times Adds IsZero IsOne Sigmoid cell 3 inputs weights before recurrent_weights biases output
+        × Times forget state_before kept × Times candidate input new × Plus kept new state × Tanh state squashed × Times squashed output out
+
+-- A GRU cell: `out = before + update * (candidate - before)`, where the reset gate scales the candidate's previous part.
+-- Gate 0 is the update gate, 1 the reset gate and 2 the candidate.
+abbrev pub GruCellGives : {A : Type 0} (Times Adds Plus Minus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Sigmoid Tanh : A → A → Type 0) (cell : ℕ)
+    (inputs : List A) (weights : List (List (List A))) (before : List A) (recurrent_weights : List (List (List A))) (biases : List (List A)) (out_before out : A) → Type 0
+GruCellGives {A} Times Adds Plus Minus IsZero IsOne Sigmoid Tanh cell inputs weights before recurrent_weights biases out_before out =
+    (update reset now past scaled sum candidate change step : A)
+        × GateGives Times Adds IsZero IsOne Sigmoid cell 0 inputs weights before recurrent_weights biases update
+        × GateGives Times Adds IsZero IsOne Sigmoid cell 1 inputs weights before recurrent_weights biases reset
+        × GateInputs Times Adds IsZero IsOne cell 2 inputs weights biases now × GatePast Times Adds IsZero cell 2 before recurrent_weights past
+        × Times reset past scaled × Adds now scaled sum × Tanh sum candidate
+        × Minus candidate out_before change × Times update change step × Plus out_before step out
+
+-- The weights of a gated neuron's connections, for each cell and gate, and of a layer's.
+abbrev pub gates_from : {A : Type 0} → recurrent-GatedNeuron A → List (List A)
+gates_from neuron = map (λ cell. map (λ connection. connection.weight) cell) neuron.connections
+
+abbrev pub gated_weights : {A : Type 0} → List (recurrent-GatedNeuron A) → List (List (List A))
+gated_weights layer = map gates_from layer
+
+abbrev pub gated_outputs : {A : Type 0} → List (recurrent-GatedNeuron A) → List A
+gated_outputs layer = map (λ neuron. neuron.output) layer
+
+abbrev pub lstm_outputs : {A : Type 0} → List (recurrent-LstmCell A) → List A
+lstm_outputs cells = map (λ cell. cell.output) cells
+
+abbrev pub lstm_states : {A : Type 0} → List (recurrent-LstmCell A) → List A
+lstm_states cells = map (λ cell. cell.state) cells
+
+abbrev pub lstm_weights : {A : Type 0} → List (recurrent-LstmCell A) → List (List A)
+lstm_weights cells = map (λ cell. map (λ connection. connection.weight) cell.connections) cells
+
+abbrev pub gru_outputs : {A : Type 0} → List (recurrent-GruCell A) → List A
+gru_outputs cells = map (λ cell. cell.output) cells
+
+abbrev pub gru_weights : {A : Type 0} → List (recurrent-GruCell A) → List (List A)
+gru_weights cells = map (λ cell. map (λ connection. connection.weight) cell.connections) cells
+
+-- One step of an LSTM network: each cell's state and output after it, from the inputs and from the states and outputs
+-- before it, and the network's outputs, from the cells' outputs after it.
+abbrev pub LstmGives : {A : Type 0} (Times Adds Plus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Hidden Sigmoid Tanh Output : A → A → Type 0)
+    (input_weights : List (List (List A))) (input_biases : List (List A)) (recurrent_weights : List (List (List A))) (hidden_weights : List (List A)) (hidden_biases : List A)
+    (inputs before states_before after states outs : List A) → Type 0
+LstmGives {A} Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh Output input_weights input_biases recurrent_weights hidden_weights hidden_biases inputs before states_before after states outs =
+    ((cell : ℕ) (out state : A) → At after cell out → At states cell state
+            → (state_before : A) × At states_before cell state_before
+                × LstmCellGives Times Adds Plus IsZero IsOne Hidden Sigmoid Tanh cell inputs input_weights before recurrent_weights input_biases state_before state out)
+        × LayerGives Times Adds IsZero IsOne Output after hidden_weights hidden_biases outs
+
+-- One step of a GRU network, whose cells keep nothing but their outputs.
+abbrev pub GruGives : {A : Type 0} (Times Adds Plus Minus : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Sigmoid Tanh Output : A → A → Type 0)
+    (input_weights : List (List (List A))) (input_biases : List (List A)) (recurrent_weights : List (List (List A))) (hidden_weights : List (List A)) (hidden_biases : List A)
+    (inputs before after outs : List A) → Type 0
+GruGives {A} Times Adds Plus Minus IsZero IsOne Sigmoid Tanh Output input_weights input_biases recurrent_weights hidden_weights hidden_biases inputs before after outs =
+    ((cell : ℕ) (out : A) → At after cell out
+            → (out_before : A) × At before cell out_before
+                × GruCellGives Times Adds Plus Minus IsZero IsOne Sigmoid Tanh cell inputs input_weights before recurrent_weights input_biases out_before out)
+        × LayerGives Times Adds IsZero IsOne Output after hidden_weights hidden_biases outs
+
 -- ---- Activations from tables
 
 abbrev pub raw_down : qformat-QValue ℤ → ℤ
@@ -1061,6 +1165,13 @@ tanh_q8_8 up = on_table 16 up 8 lut-TANH_Q8_8
 
 abbrev pub sigmoid_q8_8 : (up : Bool) → ℤ → ℤ
 sigmoid_q8_8 up = on_table 16 up 8 lut-SIGMOID_Q8_8
+
+-- `exp` for the softmax, whose inputs are at most 0: from its table, but 0 from -6 down.
+abbrev pub exp_q16_16 : ℤ → ℤ
+exp_q16_16 x = cond (leb_ℤ x (negsuc 393215)) (pos 0) (on_table 32 false 16 lut-EXP_Q16_16 x)
+
+abbrev pub exp_q8_8 : ℤ → ℤ
+exp_q8_8 x = cond (leb_ℤ x (negsuc 1535)) (pos 0) (on_table 16 false 8 lut-EXP_Q8_8 x)
 
 -- ---- Products of two columns
 

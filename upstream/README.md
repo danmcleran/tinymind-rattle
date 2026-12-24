@@ -1,8 +1,33 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. Each entry had a patch that proposed a fix. **All four are settled in tinymind-rs 0.4.9**, and nothing is open.
+What the proofs turned up in tinymind-rs itself. Each entry has a patch that proposes a fix. **One is open. The first four are settled in tinymind-rs 0.4.9.**
 
-**One of them was a bug: average pooling silently gave a wrong result for a very large window or map.** The other three were corrections to text.
+## Open
+
+| Patch | File | What |
+|---|---|---|
+| `0005-softmax-far-apart-logits` | `src/head.rs` | **A wrong result.** `SoftmaxCrossEntropyLoss::probabilities` takes `exp` of `z - largest`, which should be at most 0. If the two are further apart than half the format's range, the difference wraps to a value above 0, and its `exp` is large. |
+
+In 0.4.10, whose results these are:
+
+| Format | Logits | Probabilities | Should be |
+|---|---|---|---|
+| Q8.8 | 50, -50 | 1, 0 | 1, 0 |
+| Q8.8 | 70, -70 | -0.0078, -1.0039 | 1, 0 |
+| Q8.8 | 100, -60, 0 | -0.0078, -1.0039, 0 | 1, 0, 0 |
+| Q16.16 | 20000, -20000 | 0.0028, 0.9972 | 1, 0 |
+
+`predict` compares the logits, so the predicted class is right. Training uses the probabilities, so its deltas are wrong. The documentation says that no format overflows however large the logits grow.
+
+No logit is above the largest one, so the difference can be above 0 only when it wrapped, and then the class is far more than 6 behind. The patch gives such a class the probability 0, as `softmax_exp` does from -6 down. Every other result stays the same bit for bit, and `f32` and `f64` aren't affected. It adds a test, which fails without the change, and tinymind-rs's comparison of the heads with tinymind (C++) still passes. It is against `0efbf6c` (v0.4.10).
+
+tinymind (C++) computes the same difference in the same way, in `cpp/densehead.hpp`, and says the same of large logits. Run at `f0a4cba`, it gives the same wrong probabilities for 70 and -70, and for 100 and -60.
+
+The proof of [`softmax_exp`](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-softmaxs-exp) covers every input, and says that the result is at most 1 for inputs of at most 0. The bug is that `probabilities` doesn't keep to that.
+
+## Settled
+
+**One of these was a bug: average pooling silently gave a wrong result for a very large window or map.** The other three were corrections to text.
 
 | Patch | File | What | In 0.4.9 |
 |---|---|---|---|
@@ -15,7 +40,7 @@ The fixes went in as [#235](https://github.com/danmcleran/tinymind-rs/pull/235),
 
 tinymind (C++) had the same bug in its average pools, up to version 28.0. It is fixed there by [#399](https://github.com/danmcleran/tinymind/pull/399).
 
-The patches are kept as a record. All are against `1c8d28e` (v0.4.8-1), and don't apply to later versions.
+These four patches are kept as a record. All are against `1c8d28e` (v0.4.8-1), and don't apply to later versions.
 
 ## Not proposed
 
