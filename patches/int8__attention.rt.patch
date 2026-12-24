@@ -1,16 +1,19 @@
 --- a/int8/attention.rt
 +++ b/int8/attention.rt
-@@ -12,6 +12,9 @@
+@@ -12,6 +12,12 @@
  //! the others wrap where the C++ would overflow (undefined behaviour there).
  //! Within the C++ contract the results are identical.
  
 +ghost { from native.List use drop, get_or, length, set, take };
 +ghost { from RattleIntegers.Integer use negsuc };
-+ghost { from std.List use [], ◌++◌ };
++ghost { from std.List use List, [], ◌++◌ };
++ghost { from Rattle.core.specs.Traits.Iterator use Drains, Zips };
++ghost { from Rattle.core.specs.Numbers.Int use saturated, wrapped };
++ghost { from RattleOwnership.References use RefValue };
  use super::Requantizer;
  
  /// Number of entries in a softmax exp table (C++ `kQSoftmaxExpLUTSize`).
-@@ -19,7 +22,12 @@
+@@ -19,7 +25,12 @@
  
  /// Index of `q_in - q_max` in a softmax exp table (C++ `qSoftmaxLUTIndex`):
  /// the difference clamped to `[-255, 0]`, plus 255.
@@ -24,7 +27,44 @@
      // `max`/`min`, not `clamp`: at opt-level z `clamp` stays out of line
      // with its `min <= max` assertion, a reachable panic.
      #[allow(clippy::manual_clamp)]
-@@ -662,7 +670,15 @@
+@@ -92,7 +103,16 @@
+     a_zp: i32,
+     b: impl IntoIterator<Item = &'x i8>,
+     b_zp: i32,
+-) -> i32 {
++) -> i32
++    ensures {
++        (left : _) × impl-IntoIterator-IntoIterator.into_iter_gives a left
++            × (right : _) × impl-IntoIterator-2-IntoIterator.into_iter_gives b right
++            × (pairs : List (RefValue ℤ × RefValue ℤ))
++            × Drains (Zips impl-IntoIterator-IntoIter-Iterator.next_gives impl-IntoIterator-2-IntoIter-Iterator.next_gives)
++                (record { left = left; right = right }) pairs
++            × (result ≡ wrapped 32 (specs.centered_sum a_zp b_zp pairs))
++    }
++{
+     a.into_iter().zip(b).fold(0i32, |acc, (&x, &y)| {
+         let x = i32::from(x).wrapping_sub(a_zp);
+         let y = i32::from(y).wrapping_sub(b_zp);
+@@ -109,7 +129,17 @@
+     k_zp: i32,
+     v: impl IntoIterator<Item = &'x i8>,
+     v_zp: i32,
+-) -> i32 {
++) -> i32
++    ensures {
++        (left : _) × impl-IntoIterator-IntoIterator.into_iter_gives k left
++            × (right : _) × impl-IntoIterator-2-IntoIterator.into_iter_gives v right
++            × (pairs : List (RefValue ℤ × RefValue ℤ))
++            × Drains (Zips impl-IntoIterator-IntoIter-Iterator.next_gives impl-IntoIterator-2-IntoIter-Iterator.next_gives)
++                (record { left = left; right = right }) pairs
++            × (specs.IsInt8 k_zp → specs.IsInt8 v_zp → specs.PairsInt8 pairs → length pairs ≤ N → N ≤ 2 ^ 47
++                → result ≡ saturated 32 (specs.centered_sum k_zp v_zp pairs))
++    }
++{
+     if N <= 33_025 {
+         return dot_centered(k, k_zp, v, v_zp);
+     }
+@@ -662,7 +692,15 @@
  
      /// Append one key and value row and return its slot, or `None` when the
      /// cache is full (the C++ returns `MaxSeq`).
@@ -41,7 +81,7 @@
          let slot = self.length;
          let (k_slot, v_slot) = (self.k.get_mut(slot)?, self.v.get_mut(slot)?);
          *k_slot = *k;
-@@ -672,7 +688,12 @@
+@@ -672,7 +710,12 @@
      }
  
      /// The valid key and value rows.

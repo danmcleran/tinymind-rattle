@@ -221,12 +221,17 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on a 16-core machine:
   first and reading them from the packed stream give the same results.
 - **A network's inference copy is proved to match it.** `InferencePerceptron`
   gives the outputs of the `MultilayerPerceptron` that it was made from, bit for
-  bit, for any size. The activations are assumed to give the same result for the
-  same input.
+  bit, for any size. In fixed point with `Tanh`, `Sigmoid` or `Linear`, nothing is
+  assumed. `Relu` and floats are assumed to give the same result for the same
+  input.
 - **The same holds for a recurrent network.** `InferenceElman` gives the outputs
   of the `ElmanNetwork` that it was made from, bit for bit, for any size and at
-  every step of a sequence that starts from zeros. The activations are assumed to
-  give the same result for the same input.
+  every step of a sequence that starts from zeros, on the same terms.
+- **The tables of tanh and sigmoid are proved.** In every Q format that has them,
+  `Tanh` and `Sigmoid` give the exact interpolation between two entries of their
+  table, for every input. A larger input never gives a smaller output.
+- **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
+  to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,
   the packing of palette indices and the softmax table's index. The FFT's
   butterflies have no contract.

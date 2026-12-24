@@ -938,6 +938,8 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
+**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the sum wrapped to 32 bits. Both hold for whatever the two iterators yield. That the layers pass the right columns is not proved. Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
+
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
 `best_action`, `argmax` and `clip_gradient` have no contract. They compare values of any type that has Rust's `PartialOrd`, which may define `<` as it likes. So Rattle assumes nothing about it, and there is nothing useful to state.
@@ -954,11 +956,41 @@ Each forward pass is proved to give what one definition says, `NetworkGives` in 
 
 **They agree.** The theorem `same_network`, in [`Networks.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Networks.antt), says that outputs that meet this definition for the same weights and inputs are equal. So the inference copy gives the trainable network's outputs, bit for bit. It asks one thing of the number type and of the activations: the same operands always give the same result.
 
-That holds for the Q formats' addition, multiplication, zero and one, whose contracts now say exactly what they give. For the activations it is assumed, except for `Linear`, which has a contract. `Relu` compares values of any type, and Rattle assumes nothing about such a comparison. `Tanh` and `Sigmoid` read a table, and that code has no contract yet. For `f32` and `f64` it is assumed throughout.
+That holds for the Q formats' addition, multiplication, zero and one, whose contracts now say exactly what they give. It also holds for `Linear` and, in the Q formats, for `Tanh` and `Sigmoid`, whose [tables](#the-tables-of-tanh-and-sigmoid) are proved too. So for a fixed-point network with these activations nothing is assumed. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) says so for `Tanh` and for `Sigmoid` in each of the six formats, with the very contracts that the code's impls have. For `Relu` it is assumed: it compares values of any type, and Rattle assumes nothing about such a comparison. For `f32` and `f64` it is assumed throughout.
 
 Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
 
 Not proved: training, that is `train` and the optimizers. That no other code changes a bias neuron's output can be read off the source, but no contract says it.
+
+## The tables of Tanh and Sigmoid
+
+In a Q format, `Tanh` and `Sigmoid` read a table of 96 values, for the inputs from -6 to 5.875 in steps of 1/8, and interpolate between them. One function, `lookup`, does it for every format and table. Its contract gives the exact result for every input:
+
+```
+on_table bits up frac table x =
+    let step = 2 ^ (frac - 3) in
+    let at = positive_part (x +ℤ pos (6 * 2 ^ frac)) in
+    let low = table_entry bits table (at / step) in
+    let high = table_entry bits table (at / step + 1) in
+    cond (leb 95 (at / step)) (table_entry bits table 95)
+        (low +ℤ floor_div ((high -ℤ low) *ℤ pos (at % step) +ℤ pos (cond up (step / 2) 0)) step)
+```
+
+Here `x` is the raw input, and `at` counts from -6. Below that the result is the first entry, and from 5.875 on the last. In between it is as far from one entry to the next as the input is, rounded down, or in the formats that round up, to nearest with ties up.
+
+The code computes `y0 + (y1 - y0) * ((x - x0) / (x1 - x0))` in the format itself, which rounds after the division and after the product, and could wrap or saturate at each step. The proof shows that none of that happens: the division is always exact, and nothing leaves the format. For that it asks that no entry is less than the one before, and that neighbors aren't too far apart, which is checked for each table.
+
+`Tanh::activate` and `Sigmoid::activate` have this as their contract for all six formats that have tables: Q16.16 and Q8.8, each wrapping, saturating, or rounding up. Three things follow, in [`Tables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Tables.antt):
+
+- The same input always gives the same result, which is what the network theorems above and below ask for.
+- A larger input never gives a smaller output.
+- `Tanh` stays between -1 and 1, and `Sigmoid` between 0 and 1.
+
+Fifteen breaks were refused, among them a table that starts at -5, knots 1/4 apart, the last stretch one entry early, the next entry for an input on a knot, the two entries swapped, a distance taken from the wrong end, the product taken before the quotient, and a sigmoid that reads the tanh table.
+
+Besides contracts, two things in the copy differ from tinymind-rs here. The number of fractional bits, a constant of a private trait, is a function, because a trait's constant can't be used in a contract. And `linear_interpolation` compares two inputs by their raw values rather than with `==`, about which Rattle assumes nothing in generic code. The formats derive `==`, so it does the same.
+
+Not proved: that the tables hold the right values of tanh and the sigmoid, how close the interpolation comes to them, and the derivatives. The softmax of the classification head reads a table of `exp` through the same `lookup`, but has no contract.
 
 ## The recurrent network and its inference copy
 
@@ -970,7 +1002,7 @@ One definition, `ElmanGives` in [`Lib.antt`](https://github.com/danmcleran/tinym
 - `ElmanNetwork::feed_forward` stores both, and leaves every weight as it was. `learned_values` and `hidden_outputs` read them.
 - `to_inference` copies exactly the weights. A new network and one after `reset_state` have hidden outputs of zero, which is where a sequence starts, and a new one has bias outputs of one.
 
-**They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so. For the activations it is assumed, except for `Linear`, and for `f32` and `f64` it is assumed throughout.
+**They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so, and so are `Linear`, `Tanh` and `Sigmoid` in those formats, so there nothing is assumed (`same_fixed_elman`). For `Relu` it is assumed, and for `f32` and `f64` it is assumed throughout.
 
 The code goes through its lists with nested loops that write through borrowed slices, up to four lists side by side. The invariants say what must hold of the entries that are left for the whole list to come out right, so nothing has to be said about positions until the end.
 

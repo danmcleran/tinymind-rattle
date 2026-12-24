@@ -1,0 +1,91 @@
+-- Sums of products of two columns, for int8/attention.rt.
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌<◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.tinymind.specs use IsInt8, PairsInt8, centered_sum
+from Rattle.tinymind.crate.proofs.Gather use product_in
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_comm
+from native.List use length
+from std.List use List, [], foldl, ◌∷◌
+from std.Path use ap, ◌∙◌
+
+-- One product more, each step of it wrapped to 32 bits, in a sum that wraps to `bits`.
+abbrev pub product_32 : (a b : ℤ) → RefValue ℤ × RefValue ℤ → ℤ
+product_32 a b pair = wrapped 32 (wrapped 32 (pair.0.now -ℤ a) *ℤ wrapped 32 (pair.1.now -ℤ b))
+
+abbrev pub product_more : (bits : ℕ) (a b : ℤ) → ℤ → RefValue ℤ × RefValue ℤ → ℤ
+product_more bits a b kept pair = wrapped bits (kept +ℤ product_32 a b pair)
+
+-- ---- In 32 bits
+
+product_wraps : (x y : ℤ) → wrapped 32 (wrapped 32 x *ℤ wrapped 32 y) ≡ wrapped 32 (x *ℤ y)
+product_wraps x y =
+    product_in (wrapped 32 x) y ∙ ap (wrapped 32) (*ℤ_comm (wrapped 32 x) y) ∙ product_in y x ∙ ap (wrapped 32) (*ℤ_comm y x)
+
+sum_wraps : (k x y rest : ℤ) → wrapped 32 (wrapped 32 (k +ℤ wrapped 32 (wrapped 32 x *ℤ wrapped 32 y)) +ℤ rest) ≡ wrapped 32 (k +ℤ (x *ℤ y +ℤ rest))
+sum_wraps k x y rest = ap (λ p. wrapped 32 (wrapped 32 (k +ℤ p) +ℤ rest)) (product_wraps x y) ∙ adds k (x *ℤ y) rest
+  where
+    adds : (k p rest : ℤ) → wrapped 32 (wrapped 32 (k +ℤ wrapped 32 p) +ℤ rest) ≡ wrapped 32 (k +ℤ (p +ℤ rest))
+    adds k p rest = grind integers
+
+pub folded_32 : (a b kept : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) → wrapped 32 kept ≡ kept
+    → foldl (product_more 32 a b) kept pairs ≡ wrapped 32 (kept +ℤ centered_sum a b pairs)
+folded_32 a b kept [] fits = grind (integers, fits)
+folded_32 a b kept (pair ∷ pairs) fits =
+    folded_32 a b (product_more 32 a b kept pair) pairs (grind integers) ∙ sum_wraps kept (pair.0.now -ℤ a) (pair.1.now -ℤ b) (centered_sum a b pairs)
+
+-- ---- How large the sum can be
+
+term_small : (x y a b : ℤ) → IsInt8 x → IsInt8 y → IsInt8 a → IsInt8 b
+    → (negative 65025 ≤ℤ (x -ℤ a) *ℤ (y -ℤ b)) × ((x -ℤ a) *ℤ (y -ℤ b) ≤ℤ pos 65025)
+term_small x y a b in_x in_y in_a in_b = grind integers
+
+pub sum_small : (a b : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) → IsInt8 a → IsInt8 b → PairsInt8 pairs
+    → (negative (65025 * length pairs) ≤ℤ centered_sum a b pairs) × (centered_sum a b pairs ≤ℤ pos (65025 * length pairs))
+sum_small a b [] in_a in_b small = grind integers
+sum_small a b (pair ∷ pairs) in_a in_b (in_x , in_y , small) =
+    let term = term_small pair.0.now pair.1.now a b in_x in_y in_a in_b in
+    let rest = sum_small a b pairs in_a in_b small in
+    grind (integers, term, rest)
+
+-- ---- In 64 bits, where nothing wraps
+
+product_is : (x y a b : ℤ) → IsInt8 x → IsInt8 y → IsInt8 a → IsInt8 b
+    → wrapped 32 (wrapped 32 (x -ℤ a) *ℤ wrapped 32 (y -ℤ b)) ≡ (x -ℤ a) *ℤ (y -ℤ b)
+product_is x y a b in_x in_y in_a in_b =
+    let term = term_small x y a b in_x in_y in_a in_b in
+    product_wraps (x -ℤ a) (y -ℤ b) ∙ inside ((x -ℤ a) *ℤ (y -ℤ b)) term.0 term.1
+  where
+    inside : (p : ℤ) → negative 65025 ≤ℤ p → p ≤ℤ pos 65025 → wrapped 32 p ≡ p
+    inside p low high = grind integers
+
+wraps_64 : (k p rest : ℤ) → wrapped 64 (wrapped 64 (k +ℤ p) +ℤ rest) ≡ wrapped 64 (k +ℤ (p +ℤ rest))
+wraps_64 k p rest = grind integers
+
+pub folded_64 : (a b kept : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) → IsInt8 a → IsInt8 b → PairsInt8 pairs → wrapped 64 kept ≡ kept
+    → foldl (product_more 64 a b) kept pairs ≡ wrapped 64 (kept +ℤ centered_sum a b pairs)
+folded_64 a b kept [] in_a in_b small fits = grind (integers, fits)
+folded_64 a b kept (pair ∷ pairs) in_a in_b (in_x , in_y , small) fits =
+    folded_64 a b (product_more 64 a b kept pair) pairs in_a in_b small (grind integers)
+        ∙ ap (λ p. wrapped 64 (wrapped 64 (kept +ℤ p) +ℤ centered_sum a b pairs)) (product_is pair.0.now pair.1.now a b in_x in_y in_a in_b)
+        ∙ wraps_64 kept ((pair.0.now -ℤ a) *ℤ (pair.1.now -ℤ b)) (centered_sum a b pairs)
+
+-- ---- So the sum is exact, or clamped if there are too many terms for 32 bits
+
+pub few_fit : (a b : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) (count : ℕ) → IsInt8 a → IsInt8 b → PairsInt8 pairs → length pairs ≤ count → count ≤ 33025
+    → wrapped 32 (centered_sum a b pairs) ≡ saturated 32 (centered_sum a b pairs)
+few_fit a b pairs count in_a in_b small most few =
+    let bounds = sum_small a b pairs in_a in_b small in
+    grind (integers, bounds, most, few)
+
+pub many_fit : (a b : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) (count : ℕ) → IsInt8 a → IsInt8 b → PairsInt8 pairs → length pairs ≤ count → count ≤ 2 ^ 47
+    → wrapped 64 (centered_sum a b pairs) ≡ centered_sum a b pairs
+many_fit a b pairs count in_a in_b small most few =
+    let bounds = sum_small a b pairs in_a in_b small in
+    grind (integers, bounds, most, few)
+
+pub none_first : (sum : ℤ) → pos 0 +ℤ sum ≡ sum
+none_first sum = grind integers

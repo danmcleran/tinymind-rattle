@@ -1,6 +1,13 @@
 --- a/activation.rt
 +++ b/activation.rt
-@@ -22,8 +22,11 @@
+@@ -1,4 +1,6 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use quotient, saturated, wrapped };
++ghost { from std.List use map };
+ //! Activation policies, ported from tinymind (C++) `cpp/activationFunctions.hpp`,
+ //! `cpp/lookupTable.hpp` and `cpp/interpolate.hpp`.
+ //!
+@@ -22,8 +24,11 @@
  
  /// A neuron activation function and its derivative.
  pub trait Activation<V> {
@@ -13,7 +20,7 @@
      /// Derivative expressed in terms of the activation's *output* `y`, the way
      /// tinymind (C++) computes it during back-propagation.
      fn derivative(y: V) -> V;
-@@ -57,6 +60,8 @@
+@@ -57,6 +62,8 @@
  }
  
  impl<V: Scalar> Activation<V> for Linear {
@@ -22,7 +29,46 @@
      fn activate(x: V) -> V {
          x
      }
-@@ -104,7 +109,6 @@
+@@ -69,8 +76,10 @@
+ 
+ /// `Tanh` and `Sigmoid` for one format, given its two tables.
+ macro_rules! impl_table_activations {
+-    ($v:ty, $tanh:expr, $sigmoid:expr) => {
++    ($v:ty, $tanh:expr, $sigmoid:expr, $raw:path, $tanh_is:path, $sigmoid_is:path, $up:literal) => {
+         impl Activation<$v> for Tanh {
++            ghost activates = { λ x result. $raw result ≡ $tanh_is $up ($raw x) };
++
+             fn activate(x: $v) -> $v {
+                 lookup(x, &$tanh)
+             }
+@@ -81,6 +90,8 @@
+         }
+ 
+         impl Activation<$v> for Sigmoid {
++            ghost activates = { λ x result. $raw result ≡ $sigmoid_is $up ($raw x) };
++
+             fn activate(x: $v) -> $v {
+                 lookup(x, &$sigmoid)
+             }
+@@ -92,19 +103,18 @@
+     };
+ }
+ 
+-impl_table_activations!(Q16_16, TANH_Q16_16, SIGMOID_Q16_16);
+-impl_table_activations!(Q8_8, TANH_Q8_8, SIGMOID_Q8_8);
+-impl_table_activations!(Saturating<Q16_16>, TANH_Q16_16, SIGMOID_Q16_16);
+-impl_table_activations!(Saturating<Q8_8>, TANH_Q8_8, SIGMOID_Q8_8);
++impl_table_activations!(Q16_16, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_down, specs::tanh_q16_16, specs::sigmoid_q16_16, false);
++impl_table_activations!(Q8_8, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_down, specs::tanh_q8_8, specs::sigmoid_q8_8, false);
++impl_table_activations!(Saturating<Q16_16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_saturating, specs::tanh_q16_16, specs::sigmoid_q16_16, false);
++impl_table_activations!(Saturating<Q8_8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_saturating, specs::tanh_q8_8, specs::sigmoid_q8_8, false);
+ // tinymind (C++)'s round-up Q formats (`QValue<.., RoundUpPolicy>`) use the same
+ // tables; their interpolation and derivatives round each product up.
+-impl_table_activations!(QValueRoundUp<i32, 16>, TANH_Q16_16, SIGMOID_Q16_16);
+-impl_table_activations!(QValueRoundUp<i16, 8>, TANH_Q8_8, SIGMOID_Q8_8);
++impl_table_activations!(QValueRoundUp<i32, 16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_up, specs::tanh_q16_16, specs::sigmoid_q16_16, true);
++impl_table_activations!(QValueRoundUp<i16, 8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_up, specs::tanh_q8_8, specs::sigmoid_q8_8, true);
+ 
  /// `Tanh` and `Sigmoid` for a float type, as tinymind (C++)'s floating-point
  /// activation policies write them: `tanh(x)` and `1 / (1 + exp(-x))`, with the
  /// derivatives taken from the output, `1 - y * y` and `y * (1 - y)`.
@@ -30,7 +76,7 @@
  macro_rules! impl_float_activations {
      ($t:ty, $tanh:path, $exp:path) => {
          impl Activation<$t> for Tanh {
-@@ -129,19 +133,8 @@
+@@ -129,19 +139,8 @@
      };
  }
  
@@ -50,3 +96,170 @@
  
  /// Table domain is [-6, 6] with knots 1/8 apart (`cpp/activation.hpp`).
  const MIN_X_TABLE_VALUE: i32 = -6;
+@@ -153,13 +152,32 @@
+ /// to `i32` (exact for both storage types; every intermediate stays far inside
+ /// `i32`), and the reverse for values known to fit.
+ pub(crate) trait TableFormat: Scalar {
+-    const FRAC: u32;
+-    fn raw_i32(self) -> i32;
+-    fn from_raw_i32(raw: i32) -> Self;
++    ghost bits: { ℕ };
++    ghost frac: { ℕ };
++    /// The number of fractional bits, a constant upstream.
++    fn frac_bits() -> u32
++        ensures { result ≡ frac };
++    ghost up: { Bool };
++    ghost raw_of: { Self → ℤ };
++    ghost fit: { ℤ → ℤ };
++    ghost laws: { specs.IsTableFormat bits up frac raw_of fit Self-Add.gives Self-Sub.gives Self-Mul.gives Self-Div.gives };
++
++    fn raw_i32(self) -> i32
++        ensures { result ≡ raw_of self };
++    fn from_raw_i32(raw: i32) -> Self
++        ensures { raw_of result ≡ wrapped bits raw };
+ }
+ 
+ impl<const FRAC: u32> TableFormat for QValue<i32, FRAC> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 32 };
++    ghost frac = { FRAC };
++    ghost up = { false };
++    ghost raw_of = { specs.raw_down };
++    ghost fit = { wrapped 32 };
++    ghost laws = { specs.wrapping_32 specs.raw_down false FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         self.raw()
+     }
+@@ -169,7 +187,15 @@
+ }
+ 
+ impl<const FRAC: u32> TableFormat for QValue<i16, FRAC> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 16 };
++    ghost frac = { FRAC };
++    ghost up = { false };
++    ghost raw_of = { specs.raw_down };
++    ghost fit = { wrapped 16 };
++    ghost laws = { specs.wrapping_16 specs.raw_down false FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         i32::from(self.raw())
+     }
+@@ -179,7 +205,15 @@
+ }
+ 
+ impl<const FRAC: u32> TableFormat for QValueRoundUp<i32, FRAC> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 32 };
++    ghost frac = { FRAC };
++    ghost up = { true };
++    ghost raw_of = { specs.raw_up };
++    ghost fit = { wrapped 32 };
++    ghost laws = { specs.wrapping_32 specs.raw_up true FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         self.raw()
+     }
+@@ -189,7 +223,15 @@
+ }
+ 
+ impl<const FRAC: u32> TableFormat for QValueRoundUp<i16, FRAC> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 16 };
++    ghost frac = { FRAC };
++    ghost up = { true };
++    ghost raw_of = { specs.raw_up };
++    ghost fit = { wrapped 16 };
++    ghost laws = { specs.wrapping_16 specs.raw_up true FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         i32::from(self.raw())
+     }
+@@ -199,7 +241,15 @@
+ }
+ 
+ impl<const FRAC: u32> TableFormat for Saturating<QValue<i32, FRAC>> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 32 };
++    ghost frac = { FRAC };
++    ghost up = { false };
++    ghost raw_of = { specs.raw_saturating };
++    ghost fit = { saturated 32 };
++    ghost laws = { specs.saturating_32 specs.raw_saturating false FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         self.0.raw()
+     }
+@@ -209,7 +259,15 @@
+ }
+ 
+ impl<const FRAC: u32> TableFormat for Saturating<QValue<i16, FRAC>> {
+-    const FRAC: u32 = FRAC;
++    ghost bits = { 16 };
++    ghost frac = { FRAC };
++    ghost up = { false };
++    ghost raw_of = { specs.raw_saturating };
++    ghost fit = { saturated 16 };
++    ghost laws = { specs.saturating_16 specs.raw_saturating false FRAC };
++    fn frac_bits() -> u32 {
++        FRAC
++    }
+     fn raw_i32(self) -> i32 {
+         i32::from(self.0.raw())
+     }
+@@ -224,12 +282,20 @@
+ pub(crate) fn lookup<V: TableFormat, T: Copy + Into<u32>>(
+     x: V,
+     table: &[T; NUMBER_OF_ACTIVATION_TABLE_VALUES],
+-) -> V {
++) -> V
++    ensures {
++        (read : T → ℕ) → ((it : T) (number : ℕ) → T-Into.into_gives it number → number ≡ read it)
++            → 3 ≤ V-TableFormat.frac → V-TableFormat.frac + 4 ≤ V-TableFormat.bits
++            → specs.IsTame V-TableFormat.bits (map read table.now)
++            → V-TableFormat.raw_of result
++                ≡ specs.on_table V-TableFormat.bits V-TableFormat.up V-TableFormat.frac (map read table.now) (V-TableFormat.raw_of x)
++    }
++{
+     let entry = |i: usize| V::from_raw_i32(table[i].into() as i32);
+ 
+-    let min_x = MIN_X_TABLE_VALUE << V::FRAC;
+-    let max_x = MAX_X_TABLE_VALUE << V::FRAC;
+-    let delta_x = 1i32 << (V::FRAC - ACTIVATION_DELTA_SHIFT);
++    let min_x = MIN_X_TABLE_VALUE << V::frac_bits();
++    let max_x = MAX_X_TABLE_VALUE << V::frac_bits();
++    let delta_x = 1i32 << (V::frac_bits() - ACTIVATION_DELTA_SHIFT);
+     let v = x.raw_i32();
+ 
+     if v <= min_x {
+@@ -265,8 +331,17 @@
+ 
+ /// C++ `linearInterpolation`: `y0 + (y1 - y0) * ((x - x0) / (x1 - x0))`, in
+ /// fixed point, with the same operation order (it matters for truncation).
+-fn linear_interpolation<V: Scalar>(x: V, x0: V, x1: V, y0: V, y1: V) -> V {
+-    if x1 == x0 {
++fn linear_interpolation<V: TableFormat>(x: V, x0: V, x1: V, y0: V, y1: V) -> V
++    ensures {
++        ¬ (V-TableFormat.fit (V-TableFormat.raw_of x1 -ℤ V-TableFormat.raw_of x0) ≡ pos 0)
++            → V-TableFormat.raw_of result
++                ≡ specs.stepwise V-TableFormat.fit V-TableFormat.up V-TableFormat.frac (V-TableFormat.raw_of x)
++                    (V-TableFormat.raw_of x0) (V-TableFormat.raw_of x1) (V-TableFormat.raw_of y0) (V-TableFormat.raw_of y1)
++    }
++{
++    // Rattle assumes nothing about `==` on a type parameter. The formats derive
++    // it, so it compares the raw values, as this does.
++    if x1.raw_i32() == x0.raw_i32() {
+         return y0;
+     }
+     y0 + ((y1 - y0) * ((x - x0) / (x1 - x0)))

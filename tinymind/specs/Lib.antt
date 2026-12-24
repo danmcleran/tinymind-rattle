@@ -1,10 +1,11 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
+from Rattle.tinymind.types use lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped
+from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
@@ -962,3 +963,116 @@ ElmanGives {A} Times Adds IsZero IsOne Hidden Output input_weights input_biases 
     ((target : ℕ) (out : A) → At after target out
             → ElmanNeuronGives Times Adds IsZero IsOne Hidden target inputs input_weights before recurrent_weights input_biases out)
         × LayerGives Times Adds IsZero IsOne Output after hidden_weights hidden_biases outs
+
+-- ---- Activations from tables
+
+abbrev pub raw_down : qformat-QValue ℤ → ℤ
+raw_down it = it.field-0
+
+abbrev pub raw_up : qformat-QValueRoundUp ℤ → ℤ
+raw_up it = it.field-0
+
+abbrev pub raw_saturating : qformat-Saturating (qformat-QValue ℤ) → ℤ
+raw_saturating it = it.field-0.field-0
+
+-- What a table's lookup needs of a format: its operations give the exact result, rounded and then made to fit, and
+-- making a value fit changes nothing if it does.
+abbrev pub IsTableFormat : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) (fit : ℤ → ℤ) (Adds Subtracts Times Divides : A → A → A → Type 0) → Type 0
+IsTableFormat {A} bits up frac raw fit Adds Subtracts Times Divides =
+    ((n : ℤ) → least bits ≤ℤ n → n ≤ℤ greatest bits → fit n ≡ n)
+        × ((n : ℤ) → wrapped bits (wrapped 32 n) ≡ wrapped bits n)
+        × ((n : ℤ) → least bits ≤ℤ n → n ≤ℤ greatest bits → wrapped bits n ≡ n)
+        × ((n : ℤ) → (least bits ≤ℤ wrapped bits n) × (wrapped bits n ≤ℤ greatest bits))
+        × (bits ≤ 32)
+        × ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+        × ((a b r : A) → Subtracts a b r → raw r ≡ fit (raw a -ℤ raw b))
+        × ((a b r : A) → Times a b r → raw r ≡ fit (rounded up frac (raw a *ℤ raw b)))
+        × ((a b r : A) → Divides a b r → ¬ (raw b ≡ pos 0) → raw r ≡ fit (quotient (raw a *ℤ pos (2 ^ frac)) (raw b)))
+
+-- The formats that wrap, and those that saturate, are such.
+pub wrapping_32 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ)
+    → IsTableFormat 32 up frac raw (wrapped 32) (λ a b r. raw r ≡ wrapped 32 (raw a +ℤ raw b)) (λ a b r. raw r ≡ wrapped 32 (raw a -ℤ raw b))
+        (λ a b r. raw r ≡ wrapped 32 (rounded up frac (raw a *ℤ raw b)))
+        (λ a b r. ¬ (raw b ≡ pos 0) → raw r ≡ wrapped 32 (quotient (raw a *ℤ pos (2 ^ frac)) (raw b)))
+wrapping_32 raw up frac =
+    ((λ n low high. grind integers) , (λ n. grind integers) , (λ n low high. grind integers) , (λ n. (grind integers , grind integers)) , omega
+        , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is some. is some))
+
+pub wrapping_16 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ)
+    → IsTableFormat 16 up frac raw (wrapped 16) (λ a b r. raw r ≡ wrapped 16 (raw a +ℤ raw b)) (λ a b r. raw r ≡ wrapped 16 (raw a -ℤ raw b))
+        (λ a b r. raw r ≡ wrapped 16 (rounded up frac (raw a *ℤ raw b)))
+        (λ a b r. ¬ (raw b ≡ pos 0) → raw r ≡ wrapped 16 (quotient (raw a *ℤ pos (2 ^ frac)) (raw b)))
+wrapping_16 raw up frac =
+    ((λ n low high. grind integers) , (λ n. grind integers) , (λ n low high. grind integers) , (λ n. (grind integers , grind integers)) , omega
+        , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is some. is some))
+
+pub saturating_32 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ)
+    → IsTableFormat 32 up frac raw (saturated 32) (λ a b r. raw r ≡ saturated 32 (raw a +ℤ raw b)) (λ a b r. raw r ≡ saturated 32 (raw a -ℤ raw b))
+        (λ a b r. raw r ≡ saturated 32 (rounded up frac (raw a *ℤ raw b)))
+        (λ a b r. ¬ (raw b ≡ pos 0) → raw r ≡ saturated 32 (quotient (raw a *ℤ pos (2 ^ frac)) (raw b)))
+saturating_32 raw up frac =
+    ((λ n low high. grind integers) , (λ n. grind integers) , (λ n low high. grind integers) , (λ n. (grind integers , grind integers)) , omega
+        , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is some. is some))
+
+pub saturating_16 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ)
+    → IsTableFormat 16 up frac raw (saturated 16) (λ a b r. raw r ≡ saturated 16 (raw a +ℤ raw b)) (λ a b r. raw r ≡ saturated 16 (raw a -ℤ raw b))
+        (λ a b r. raw r ≡ saturated 16 (rounded up frac (raw a *ℤ raw b)))
+        (λ a b r. ¬ (raw b ≡ pos 0) → raw r ≡ saturated 16 (quotient (raw a *ℤ pos (2 ^ frac)) (raw b)))
+saturating_16 raw up frac =
+    ((λ n low high. grind integers) , (λ n. grind integers) , (λ n low high. grind integers) , (λ n. (grind integers , grind integers)) , omega
+        , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is some. is some))
+
+-- `y0 + (y1 - y0) * ((x - x0) / (x1 - x0))`, with each step rounded and made to fit.
+abbrev pub stepwise : (fit : ℤ → ℤ) (up : Bool) (frac : ℕ) (x x0 x1 y0 y1 : ℤ) → ℤ
+stepwise fit up frac x x0 x1 y0 y1 =
+    fit (y0 +ℤ fit (rounded up frac (fit (y1 -ℤ y0) *ℤ fit (quotient (fit (x -ℤ x0) *ℤ pos (2 ^ frac)) (fit (x1 -ℤ x0))))))
+
+-- An entry of a table, whose bits are a signed number's.
+abbrev pub table_entry : (bits : ℕ) (table : List ℕ) (index : ℕ) → ℤ
+table_entry bits table index = wrapped bits (pos (get_or table index 0))
+
+-- No entry is less than the one before it, and the two are not too far apart for the format.
+abbrev pub IsTame : (bits : ℕ) (table : List ℕ) → Type 0
+IsTame bits table =
+    (index : ℕ) → index < 95
+        → (table_entry bits table index ≤ℤ table_entry bits table (index + 1))
+            × (table_entry bits table (index + 1) -ℤ table_entry bits table index ≤ℤ greatest bits)
+
+-- The value at a raw input, from the values at -6, -5.875 and so on up to 5.875. Below -6 it is the first and from 5.875
+-- on the last. Between two entries it is as far from one to the other as the input is, rounded down, or if `up`, to
+-- nearest with ties up.
+abbrev pub on_table : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) → ℤ
+on_table bits up frac table x =
+    let step = 2 ^ (frac - 3) in
+    let at = positive_part (x +ℤ pos (6 * 2 ^ frac)) in
+    let low = table_entry bits table (at / step) in
+    let high = table_entry bits table (at / step + 1) in
+    cond (leb 95 (at / step)) (table_entry bits table 95)
+        (low +ℤ floor_div ((high -ℤ low) *ℤ pos (at % step) +ℤ pos (cond up (step / 2) 0)) step)
+
+abbrev pub tanh_q16_16 : (up : Bool) → ℤ → ℤ
+tanh_q16_16 up = on_table 32 up 16 lut-TANH_Q16_16
+
+abbrev pub sigmoid_q16_16 : (up : Bool) → ℤ → ℤ
+sigmoid_q16_16 up = on_table 32 up 16 lut-SIGMOID_Q16_16
+
+abbrev pub tanh_q8_8 : (up : Bool) → ℤ → ℤ
+tanh_q8_8 up = on_table 16 up 8 lut-TANH_Q8_8
+
+abbrev pub sigmoid_q8_8 : (up : Bool) → ℤ → ℤ
+sigmoid_q8_8 up = on_table 16 up 8 lut-SIGMOID_Q8_8
+
+-- ---- Products of two columns
+
+abbrev pub IsInt8 : ℤ → Type 0
+IsInt8 n = (negsuc 127 ≤ℤ n) × (n ≤ℤ pos 127)
+
+abbrev pub PairsInt8 : (pairs : List (RefValue ℤ × RefValue ℤ)) → Type 0
+PairsInt8 [] = ⊤
+PairsInt8 (pair ∷ pairs) = IsInt8 pair.0.now × IsInt8 pair.1.now × PairsInt8 pairs
+
+-- The sum of the products of each pair, each value less its zero point.
+abbrev pub centered_sum : (left_zero right_zero : ℤ) (pairs : List (RefValue ℤ × RefValue ℤ)) → ℤ
+centered_sum left_zero right_zero [] = pos 0
+centered_sum left_zero right_zero (pair ∷ pairs) =
+    (pair.0.now -ℤ left_zero) *ℤ (pair.1.now -ℤ right_zero) +ℤ centered_sum left_zero right_zero pairs

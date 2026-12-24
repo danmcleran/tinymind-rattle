@@ -1,0 +1,538 @@
+-- The activations' tables, for activation.rt.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, wrapped
+from Rattle.tinymind.types use qformat-QValue, qformat-QValueRoundUp, qformat-Saturating
+from Rattle.tinymind.specs use IsTame, on_table, raw_down, raw_saturating, raw_up, sigmoid_q16_16, sigmoid_q8_8, tanh_q16_16, tanh_q8_8, rounded, stepwise, table_entry
+from Rattle.tinymind.types use lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8
+from RattleGenerated.Prelude use Some
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i32
+from Rattle.tinymind.crate.proofs.Networks use code_wraps_32
+from native.List use get_elem?, get_or, length
+from native.Bool use leb
+from native.Nat use div-add-mod, div-add-mod', mod-lt, mul-div-mul_left, div-lt_iff_lt-mul, le-div_iff_mul-le, div-eq_of_lt, mul-div_cancel, mul-le-mul_left, mul-zero, zero-div, zero-mod, zero-mul
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The four tables
+
+checked : (bits : ℕ) (table : List ℕ) (count : ℕ) → Bool
+checked bits table zero = true
+checked bits table (suc n) =
+    cond (leb_ℤ (table_entry bits table n) (table_entry bits table (n + 1)))
+        (cond (leb_ℤ (table_entry bits table (n + 1) -ℤ table_entry bits table n) (greatest bits)) (checked bits table n) false) false
+
+all_checked : (bits : ℕ) (table : List ℕ) (count : ℕ) → checked bits table count ≡ true → (index : ℕ) → index < count
+    → (table_entry bits table index ≤ℤ table_entry bits table (index + 1)) × (table_entry bits table (index + 1) -ℤ table_entry bits table index ≤ℤ greatest bits)
+unfolding checked
+all_checked bits table zero is index inside = absurd (omega inside)
+all_checked bits table (suc n) is index inside =
+    let either : (index ≡ n) ⊎ (index < n) = grind only (inside) in
+    elim either [
+        inl same ↦ subst (λ i. (table_entry bits table i ≤ℤ table_entry bits table (i + 1)) × (table_entry bits table (i + 1) -ℤ table_entry bits table i ≤ℤ greatest bits))
+            (sym same) (grind (integers, is))
+        | inr before ↦ all_checked bits table n (grind only (is)) index before
+        ]
+
+pub tanh_32_tame : IsTame 32 lut-TANH_Q16_16
+unfolding checked
+tanh_32_tame = all_checked 32 lut-TANH_Q16_16 95 refl
+
+pub sigmoid_32_tame : IsTame 32 lut-SIGMOID_Q16_16
+unfolding checked
+sigmoid_32_tame = all_checked 32 lut-SIGMOID_Q16_16 95 refl
+
+pub tanh_16_tame : IsTame 16 lut-TANH_Q8_8
+unfolding checked
+tanh_16_tame = all_checked 16 lut-TANH_Q8_8 95 refl
+
+pub sigmoid_16_tame : IsTame 16 lut-SIGMOID_Q8_8
+unfolding checked
+sigmoid_16_tame = all_checked 16 lut-SIGMOID_Q8_8 95 refl
+
+-- ---- Between two entries
+
+eight : 0 < 8
+eight = omega
+
+-- Rounding a product with three more fractional bits is rounding it with the step's.
+rounds_down : (n off step : ℕ) → 0 < step → (n * (8 * off)) / (8 * step) ≡ (n * off) / step
+rounds_down n off step some = ap (λ it. it / (8 * step)) moved ∙ mul-div-mul_left (n * off) step eight
+  where
+    moved : n * (8 * off) ≡ 8 * (n * off)
+    moved = grind
+
+rounds_up : (n off half : ℕ) → 0 < half → (n * (8 * off) + 8 * half) / (8 * (2 * half)) ≡ (n * off + half) / (2 * half)
+rounds_up n off half some = ap (λ it. it / (8 * (2 * half))) moved ∙ mul-div-mul_left (n * off + half) (2 * half) eight
+  where
+    moved : n * (8 * off) + 8 * half ≡ 8 * (n * off + half)
+    moved = grind
+
+pub no_further : (n off step half : ℕ) → off < step → half < step → (n * off + half) / step ≤ n
+no_further n off step half inside less =
+    let it : (n * off + half) / step < suc n = (div-lt_iff_lt-mul (omega less)).1 small in omega it
+  where
+    small : n * off + half < suc n * step
+    small =
+        let most : n * off ≤ n * step = mul-le-mul_left n (omega inside) in
+        let more : suc n * step ≡ n * step + step = grind in
+        omega (most, less, more)
+
+-- What the step is to a format's 1 and to half of the least bit of a product.
+pub steps_in_one : (frac : ℕ) → 3 ≤ frac → (2 ^ frac ≡ 8 * 2 ^ (frac - 3)) × (2 ^ (frac - 1) ≡ 4 * 2 ^ (frac - 3))
+steps_in_one frac enough =
+    let three : frac ≡ (frac - 3) + 3 = omega enough in
+    let two : frac - 1 ≡ (frac - 3) + 2 = omega enough in
+    (ap (λ it. 2 ^ it) three ∙ eightfold (frac - 3) , ap (λ it. 2 ^ it) two ∙ four (frac - 3))
+  where
+    eightfold : (k : ℕ) → 2 ^ (k + 3) ≡ 8 * 2 ^ k
+    eightfold k = grind
+    four : (k : ℕ) → 2 ^ (k + 2) ≡ 4 * 2 ^ k
+    four k = grind
+
+pub some_step : (k : ℕ) → 0 < 2 ^ k
+some_step k = two-pow-pos k
+
+-- The product of the difference and of how far the input is, rounded.
+rounded_there : (up : Bool) (k n off : ℕ) → off < 2 ^ k
+    → (n * (8 * off) + cond up (4 * 2 ^ k) 0) / (8 * 2 ^ k) ≡ (n * off + cond up (2 ^ k / 2) 0) / 2 ^ k
+rounded_there false k n off inside =
+    let more : n * (8 * off) + 0 ≡ n * (8 * off) = omega in
+    let less : n * off ≡ n * off + 0 = omega in
+    ap (λ it. it / (8 * 2 ^ k)) more ∙ rounds_down n off (2 ^ k) (some_step k) ∙ ap (λ it. it / 2 ^ k) less
+rounded_there true zero n zero inside = grind
+rounded_there true zero n (suc off) inside = absurd (omega inside)
+rounded_there true (suc j) n off inside =
+    let twice : 2 ^ suc j ≡ 2 * 2 ^ j = grind in
+    let half : 2 ^ suc j / 2 ≡ 2 ^ j = omega twice in
+    let whole : 4 * (2 * 2 ^ j) ≡ 8 * 2 ^ j = omega in
+    subst (λ s. (n * (8 * off) + 4 * s) / (8 * s) ≡ (n * off + 2 ^ suc j / 2) / s) (sym twice)
+        (subst (λ h. (n * (8 * off) + 4 * (2 * 2 ^ j)) / (8 * (2 * 2 ^ j)) ≡ (n * off + h) / (2 * 2 ^ j)) (sym half)
+            (ap (λ it. (n * (8 * off) + it) / (8 * (2 * 2 ^ j))) whole ∙ rounds_up n off (2 ^ j) (some_step j)))
+
+pub rounded_is : (up : Bool) (frac n off : ℕ) → 3 ≤ frac → off < 2 ^ (frac - 3)
+    → rounded up frac (pos n *ℤ pos (8 * off)) ≡ pos ((n * off + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))
+rounded_is up frac n off enough inside =
+    let (one , half) = steps_in_one frac enough in
+    ap (λ it. floor_div (pos n *ℤ pos (8 * off) +ℤ pos (cond up it 0)) (2 ^ frac)) half
+        ∙ ap (λ it. floor_div (pos n *ℤ pos (8 * off) +ℤ pos (cond up (4 * 2 ^ (frac - 3)) 0)) it) one
+        ∙ ap pos (rounded_there up (frac - 3) n off inside)
+
+less_half : (up : Bool) (step : ℕ) → 0 < step → cond up (step / 2) 0 < step
+less_half true step some = omega some
+less_half false step some = some
+
+nothing_rounded : (up : Bool) (frac : ℕ) → (0 + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3) ≡ 0
+nothing_rounded up frac =
+    let same : 0 + cond up (2 ^ (frac - 3) / 2) 0 ≡ cond up (2 ^ (frac - 3) / 2) 0 = omega in
+    ap (λ n. n / 2 ^ (frac - 3)) same ∙ div-eq_of_lt (less_half up (2 ^ (frac - 3)) (some_step (frac - 3)))
+
+-- The code's steps give the entry below, and the part of the difference that the input is past it.
+pub stepwise_is : (bits : ℕ) (fit : ℤ → ℤ) (up : Bool) (frac : ℕ) (x x0 x1 y0 y1 : ℤ) (n off : ℕ)
+    → ((v : ℤ) → least bits ≤ℤ v → v ≤ℤ greatest bits → fit v ≡ v) → 3 ≤ frac → pos (2 ^ frac) ≤ℤ greatest bits
+    → x -ℤ x0 ≡ pos off → x1 -ℤ x0 ≡ pos (2 ^ (frac - 3)) → y1 -ℤ y0 ≡ pos n → off < 2 ^ (frac - 3)
+    → pos n ≤ℤ greatest bits → least bits ≤ℤ y0 → y1 ≤ℤ greatest bits
+    → stepwise fit up frac x x0 x1 y0 y1 ≡ y0 +ℤ pos ((n * off + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))
+stepwise_is bits fit up frac x x0 x1 y0 y1 n off fits enough one_fits x_is x1_is y1_is inside n_fits low high =
+    ap (λ it. fit (y0 +ℤ fit (rounded up frac (fit (y1 -ℤ y0) *ℤ fit (quotient (it *ℤ pos (2 ^ frac)) (fit (x1 -ℤ x0))))))) (ap fit x_is ∙ natural off off_fits)
+        ∙ ap (λ it. fit (y0 +ℤ fit (rounded up frac (fit (y1 -ℤ y0) *ℤ fit (quotient (pos off *ℤ pos (2 ^ frac)) it))))) (ap fit x1_is ∙ natural (2 ^ (frac - 3)) step_fits)
+        ∙ ap (λ it. fit (y0 +ℤ fit (rounded up frac (fit (y1 -ℤ y0) *ℤ fit it)))) divides
+        ∙ ap (λ it. fit (y0 +ℤ fit (rounded up frac (fit (y1 -ℤ y0) *ℤ it)))) (natural (8 * off) ratio_fits)
+        ∙ ap (λ it. fit (y0 +ℤ fit (rounded up frac (it *ℤ pos (8 * off))))) (ap fit y1_is ∙ natural n n_fits)
+        ∙ ap (λ it. fit (y0 +ℤ fit it)) (rounded_is up frac n off enough inside)
+        ∙ ap (λ it. fit (y0 +ℤ it)) (natural part part_fits)
+        ∙ fits (y0 +ℤ pos part) (grind only (integers, low)) (grind only (integers, high, y1_is, part_less))
+  where
+    step : ℕ
+    step = 2 ^ (frac - 3)
+    part : ℕ
+    part = (n * off + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3)
+    one : 2 ^ frac ≡ 8 * 2 ^ (frac - 3)
+    one = (steps_in_one frac enough).0
+    natural : (m : ℕ) → pos m ≤ℤ greatest bits → fit (pos m) ≡ pos m
+    natural m less = fits (pos m) (grind only (integers)) less
+    off_fits : pos off ≤ℤ greatest bits
+    off_fits = grind only (integers, one_fits, one, inside)
+    step_fits : pos (2 ^ (frac - 3)) ≤ℤ greatest bits
+    step_fits = grind only (integers, one_fits, one)
+    ratio_fits : pos (8 * off) ≤ℤ greatest bits
+    ratio_fits = grind only (integers, one_fits, one, inside)
+    part_less : part ≤ n
+    part_less = no_further n off (2 ^ (frac - 3)) (cond up (2 ^ (frac - 3) / 2) 0) inside (less_half up (2 ^ (frac - 3)) (some_step (frac - 3)))
+    part_fits : pos part ≤ℤ greatest bits
+    part_fits = grind only (integers, n_fits, part_less)
+    turned : (s : ℕ) → off * (8 * s) ≡ (8 * off) * s
+    turned s = grind
+    divides : quotient (pos off *ℤ pos (2 ^ frac)) (pos (2 ^ (frac - 3))) ≡ pos (8 * off)
+    divides = ap (λ it. pos (it / 2 ^ (frac - 3))) (ap (λ it. off * it) one ∙ turned (2 ^ (frac - 3)))
+        ∙ ap pos (mul-div_cancel (8 * off) (some_step (frac - 3)))
+
+-- ---- The value that the table gives
+
+pub place : (frac : ℕ) (x : ℤ) → ℕ
+place frac x = positive_part (x +ℤ pos (6 * 2 ^ frac))
+
+pub below_all : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) → x ≤ℤ pos 0 -ℤ pos (6 * 2 ^ frac)
+    → on_table bits up frac table x ≡ table_entry bits table 0
+below_all bits up frac table x below =
+    ap at_place least_place ∙ first
+  where
+    least_place : positive_part (x +ℤ pos (6 * 2 ^ frac)) ≡ 0
+    least_place = grind only (integers, below)
+    at_place : ℕ → ℤ
+    at_place at = cond (leb 95 (at / 2 ^ (frac - 3))) (table_entry bits table 95)
+        (table_entry bits table (at / 2 ^ (frac - 3))
+            +ℤ floor_div ((table_entry bits table (at / 2 ^ (frac - 3) + 1) -ℤ table_entry bits table (at / 2 ^ (frac - 3))) *ℤ pos (at % 2 ^ (frac - 3)) +ℤ pos (cond up (2 ^ (frac - 3) / 2) 0)) (2 ^ (frac - 3)))
+    none : cond up (2 ^ (frac - 3) / 2) 0 / 2 ^ (frac - 3) ≡ 0
+    none = div-eq_of_lt (less_half up (2 ^ (frac - 3)) (some_step (frac - 3)))
+    nothing : (d : ℤ) (h : ℕ) → d *ℤ pos 0 +ℤ pos h ≡ pos h
+    nothing d h = grind integers
+    first : at_place 0 ≡ table_entry bits table 0
+    first =
+        let a : 0 / 2 ^ (frac - 3) ≡ 0 = zero-div (2 ^ (frac - 3)) in
+        let b : 0 % 2 ^ (frac - 3) ≡ 0 = zero-mod (2 ^ (frac - 3)) in
+        ap (λ i. cond (leb 95 i) (table_entry bits table 95) (table_entry bits table i +ℤ floor_div ((table_entry bits table (i + 1) -ℤ table_entry bits table i) *ℤ pos (0 % 2 ^ (frac - 3)) +ℤ pos (cond up (2 ^ (frac - 3) / 2) 0)) (2 ^ (frac - 3)))) a
+            ∙ ap (λ i. table_entry bits table 0 +ℤ floor_div ((table_entry bits table 1 -ℤ table_entry bits table 0) *ℤ pos i +ℤ pos (cond up (2 ^ (frac - 3) / 2) 0)) (2 ^ (frac - 3))) b
+            ∙ ap (λ i. table_entry bits table 0 +ℤ floor_div i (2 ^ (frac - 3))) (nothing (table_entry bits table 1 -ℤ table_entry bits table 0) (cond up (2 ^ (frac - 3) / 2) 0))
+            ∙ ap (λ i. table_entry bits table 0 +ℤ pos i) none ∙ grind integers
+
+pub past_all : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) → 95 ≤ place frac x / 2 ^ (frac - 3)
+    → on_table bits up frac table x ≡ table_entry bits table 95
+unfolding place
+past_all bits up frac table x past = grind only (past)
+
+pub between : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) (n : ℕ) → place frac x / 2 ^ (frac - 3) < 95
+    → table_entry bits table (place frac x / 2 ^ (frac - 3) + 1) -ℤ table_entry bits table (place frac x / 2 ^ (frac - 3)) ≡ pos n
+    → on_table bits up frac table x
+        ≡ table_entry bits table (place frac x / 2 ^ (frac - 3)) +ℤ pos ((n * (place frac x % 2 ^ (frac - 3)) + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))
+unfolding place
+between bits up frac table x n inside is =
+    not_past ∙ ap (λ it. low +ℤ floor_div (it *ℤ pos off +ℤ pos half) step) is
+  where
+    step : ℕ
+    step = 2 ^ (frac - 3)
+    off : ℕ
+    off = positive_part (x +ℤ pos (6 * 2 ^ frac)) % 2 ^ (frac - 3)
+    half : ℕ
+    half = cond up (2 ^ (frac - 3) / 2) 0
+    low : ℤ
+    low = table_entry bits table (positive_part (x +ℤ pos (6 * 2 ^ frac)) / 2 ^ (frac - 3))
+    high : ℤ
+    high = table_entry bits table (positive_part (x +ℤ pos (6 * 2 ^ frac)) / 2 ^ (frac - 3) + 1)
+    not_past : on_table bits up frac table x ≡ low +ℤ floor_div ((high -ℤ low) *ℤ pos off +ℤ pos half) step
+    not_past = grind only (inside)
+
+-- ---- What the code computes
+
+read_at : {T : Type 0} (read : T → ℕ) (table : List T) (index : ℕ) (it : T) → get_elem? table index ≡ Some it → get_or (map read table) index 0 ≡ read it
+read_at read [] index it at = absurd (grind only (at))
+read_at read (x ∷ xs) zero it at = grind only (at)
+read_at read (x ∷ xs) (suc index) it at = read_at read xs index it (grind only (at))
+
+pub read_there : {T : Type 0} (read : T → ℕ) (table : List T) (index number : ℕ) (it : T) → get_elem? table index ≡ Some it → number ≡ read it → get_or (map read table) index 0 ≡ number
+read_there read table index number it at is = read_at read table index it at ∙ sym is
+
+-- An entry, as the code reads it.
+pub entry_made : {T : Type 0} (bits : ℕ) (read : T → ℕ) (table : List T) (index number : ℕ) (it : T) (raw : ℤ)
+    → ((n : ℤ) → wrapped bits (wrapped 32 n) ≡ wrapped bits n) → get_elem? table index ≡ Some it → number ≡ read it → raw ≡ wrapped bits (wrap i32 (pos number))
+    → raw ≡ table_entry bits (map read table) index
+entry_made bits read table index number it raw again at number_is raw_is =
+    raw_is ∙ ap (wrapped bits) (code_wraps_32 (pos number)) ∙ again (pos number) ∙ ap (λ n. wrapped bits (pos n)) (number_is ∙ sym (read_at read table index it at))
+
+-- The bounds, which 32 bits hold.
+pub powers_fit : (frac bits : ℕ) → frac + 4 ≤ bits → bits ≤ 32 → (2 ^ frac ≤ 268435456) × (pos (8 * 2 ^ frac) ≤ℤ greatest bits +ℤ pos 1)
+powers_fit frac bits room most = (two-pow-le-two-pow frac 28 (omega (room, most)) , grind only (integers, eight_fit, some_step (bits - 1)))
+  where
+    eight_fit : 8 * 2 ^ frac ≤ 2 ^ (bits - 1)
+    eight_fit =
+        let it : 2 ^ (frac + 3) ≤ 2 ^ (bits - 1) = two-pow-le-two-pow (frac + 3) (bits - 1) (omega room) in
+        let is : 2 ^ (frac + 3) ≡ 8 * 2 ^ frac = grind in
+        omega (it, is)
+
+pub least_is : (frac given : ℕ) (min_x : ℤ) → given ≡ frac → 2 ^ frac ≤ 268435456 → min_x ≡ wrap i32 (neg_ℤ (pos 6) *ℤ pos (2 ^ given)) → min_x ≡ pos 0 -ℤ pos (6 * 2 ^ frac)
+least_is frac given min_x same small is = is ∙ ap (λ f. wrap i32 (neg_ℤ (pos 6) *ℤ pos (2 ^ f))) same ∙ fits (2 ^ frac) small
+  where
+    fits : (p : ℕ) → p ≤ 268435456 → wrap i32 (neg_ℤ (pos 6) *ℤ pos p) ≡ pos 0 -ℤ pos (6 * p)
+    fits p small = grind (integers, small)
+
+pub greatest_is : (frac given : ℕ) (max_x : ℤ) → given ≡ frac → 2 ^ frac ≤ 268435456 → max_x ≡ wrap i32 (pos 6 *ℤ pos (2 ^ given)) → max_x ≡ pos (6 * 2 ^ frac)
+greatest_is frac given max_x same small is = is ∙ ap (λ f. wrap i32 (pos 6 *ℤ pos (2 ^ f))) same ∙ fits (2 ^ frac) small
+  where
+    fits : (p : ℕ) → p ≤ 268435456 → wrap i32 (pos 6 *ℤ pos p) ≡ pos (6 * p)
+    fits p small = grind (integers, small)
+
+pub step_is : (frac given : ℕ) (delta_x : ℤ) → given ≡ frac → 3 ≤ frac → 2 ^ frac ≤ 268435456 → delta_x ≡ wrap i32 (pos 1 *ℤ pos (2 ^ (given - 3))) → delta_x ≡ pos (2 ^ (frac - 3))
+step_is frac given delta_x same enough small is =
+    is ∙ ap (λ f. wrap i32 (pos 1 *ℤ pos (2 ^ (f - 3)))) same ∙ fits (2 ^ (frac - 3)) (omega ((steps_in_one frac enough).0, small))
+  where
+    fits : (p : ℕ) → p ≤ 268435456 → wrap i32 (pos 1 *ℤ pos p) ≡ pos p
+    fits p small = grind (integers, small)
+
+-- An input above the least and below the greatest has a place.
+pub place_is : (frac : ℕ) (x : ℤ) → pos 0 -ℤ pos (6 * 2 ^ frac) <ℤ x → pos (place frac x) ≡ x +ℤ pos (6 * 2 ^ frac)
+unfolding place
+place_is frac x above = grind only (integers, above)
+
+pub past_end : (frac : ℕ) (x : ℤ) → 3 ≤ frac → pos (6 * 2 ^ frac) ≤ℤ x → 95 ≤ place frac x / 2 ^ (frac - 3)
+unfolding place
+past_end frac x enough above = (le-div_iff_mul-le (some_step (frac - 3))).1 (grind only (integers, above, (steps_in_one frac enough).0))
+
+-- Where the input is past the entry below it.
+pub offset : (frac : ℕ) (x : ℤ) → place frac x ≡ place frac x / 2 ^ (frac - 3) * 2 ^ (frac - 3) + place frac x % 2 ^ (frac - 3)
+offset frac x = grind only (div-add-mod (place frac x) (2 ^ (frac - 3)))
+
+-- The three ways to a value between two entries.
+pub same_entries : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x raw : ℤ) (lower : ℕ) → place frac x / 2 ^ (frac - 3) ≡ lower → lower < 95
+    → table_entry bits table lower ≡ table_entry bits table (lower + 1) → raw ≡ table_entry bits table (lower + 1) → raw ≡ on_table bits up frac table x
+same_entries bits up frac table x raw lower at inside same raw_is =
+    raw_is ∙ sym (subst (λ i. on_table bits up frac table x ≡ table_entry bits table i +ℤ pos (part i)) at (between bits up frac table x 0 (subst (λ i. i < 95) (sym at) inside)
+            (subst (λ i. table_entry bits table (i + 1) -ℤ table_entry bits table i ≡ pos 0) (sym at) none))
+        ∙ ap (λ p. table_entry bits table lower +ℤ pos p) no_part ∙ no_more (table_entry bits table lower) ∙ same)
+  where
+    part : ℕ → ℕ
+    part i = (0 * (place frac x % 2 ^ (frac - 3)) + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3)
+    no_part : part lower ≡ 0
+    no_part = ap (λ n. (n + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3)) (zero-mul (place frac x % 2 ^ (frac - 3))) ∙ nothing_rounded up frac
+    no_more : (v : ℤ) → v +ℤ pos 0 ≡ v
+    no_more v = grind integers
+    none : table_entry bits table (lower + 1) -ℤ table_entry bits table lower ≡ pos 0
+    none = grind only (integers, same)
+
+pub on_entry : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x raw : ℤ) (lower n : ℕ) → place frac x / 2 ^ (frac - 3) ≡ lower → lower < 95
+    → table_entry bits table (lower + 1) -ℤ table_entry bits table lower ≡ pos n → place frac x % 2 ^ (frac - 3) ≡ 0
+    → raw ≡ table_entry bits table lower → raw ≡ on_table bits up frac table x
+on_entry bits up frac table x raw lower n at inside apart none raw_is =
+    raw_is ∙ sym (subst (λ i. on_table bits up frac table x ≡ table_entry bits table i +ℤ pos ((n * (place frac x % 2 ^ (frac - 3)) + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))) at
+            (between bits up frac table x n (subst (λ i. i < 95) (sym at) inside) (subst (λ i. table_entry bits table (i + 1) -ℤ table_entry bits table i ≡ pos n) (sym at) apart))
+        ∙ ap (λ o. table_entry bits table lower +ℤ pos ((n * o + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))) none
+        ∙ ap (λ o. table_entry bits table lower +ℤ pos ((o + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))) (mul-zero n)
+        ∙ ap (λ p. table_entry bits table lower +ℤ pos p) (nothing_rounded up frac) ∙ no_more (table_entry bits table lower))
+  where
+    no_more : (v : ℤ) → v +ℤ pos 0 ≡ v
+    no_more v = grind integers
+
+pub past_entry : (bits : ℕ) (fit : ℤ → ℤ) (up : Bool) (frac : ℕ) (table : List ℕ) (x x0 x1 y0 y1 raw : ℤ) (lower n : ℕ)
+    → ((v : ℤ) → least bits ≤ℤ v → v ≤ℤ greatest bits → fit v ≡ v) → 3 ≤ frac → pos (2 ^ frac) ≤ℤ greatest bits
+    → place frac x / 2 ^ (frac - 3) ≡ lower → lower < 95
+    → table_entry bits table (lower + 1) -ℤ table_entry bits table lower ≡ pos n → pos n ≤ℤ greatest bits
+    → least bits ≤ℤ table_entry bits table lower → table_entry bits table (lower + 1) ≤ℤ greatest bits
+    → x -ℤ x0 ≡ pos (place frac x % 2 ^ (frac - 3)) → x1 -ℤ x0 ≡ pos (2 ^ (frac - 3))
+    → y0 ≡ table_entry bits table lower → y1 ≡ table_entry bits table (lower + 1)
+    → raw ≡ stepwise fit up frac x x0 x1 y0 y1 → raw ≡ on_table bits up frac table x
+past_entry bits fit up frac table x x0 x1 y0 y1 raw lower n fits enough one_fits at inside apart n_fits low high x_is x1_is y0_is y1_is raw_is =
+    raw_is ∙ ap (λ y. stepwise fit up frac x x0 x1 y y1) y0_is ∙ ap (λ y. stepwise fit up frac x x0 x1 (table_entry bits table lower) y) y1_is
+        ∙ stepwise_is bits fit up frac x x0 x1 (table_entry bits table lower) (table_entry bits table (lower + 1)) n (place frac x % 2 ^ (frac - 3)) fits enough one_fits x_is x1_is apart
+            (mod-lt (place frac x) (some_step (frac - 3))) n_fits low high
+        ∙ sym (subst (λ i. on_table bits up frac table x ≡ table_entry bits table i +ℤ pos ((n * (place frac x % 2 ^ (frac - 3)) + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3))) at
+            (between bits up frac table x n (subst (λ i. i < 95) (sym at) inside) (subst (λ i. table_entry bits table (i + 1) -ℤ table_entry bits table i ≡ pos n) (sym at) apart)))
+
+-- The index that the code divides out.
+pub index_is : (frac : ℕ) (x v min_x delta_x : ℤ) → v ≡ x → min_x ≡ pos 0 -ℤ pos (6 * 2 ^ frac) → delta_x ≡ pos (2 ^ (frac - 3))
+    → pos 0 -ℤ pos (6 * 2 ^ frac) <ℤ x → (v -ℤ min_x) /ℤ delta_x ≡ pos (place frac x / 2 ^ (frac - 3))
+index_is frac x v min_x delta_x v_is min_is delta_is above =
+    let counted : v -ℤ min_x ≡ pos (place frac x) = grind only (integers, v_is, min_is, place_is frac x above) in
+    ap (λ it. it /ℤ delta_x) counted ∙ ap (λ it. pos (place frac x) /ℤ it) delta_is
+
+pub index_small : (frac : ℕ) (x : ℤ) → 3 ≤ frac → pos 0 -ℤ pos (6 * 2 ^ frac) <ℤ x → x <ℤ pos (6 * 2 ^ frac) → place frac x / 2 ^ (frac - 3) < 96
+index_small frac x enough above under = (div-lt_iff_lt-mul (some_step (frac - 3))).1 (grind only (integers, place_is frac x above, under, (steps_in_one frac enough).0))
+
+-- The inputs of the entries on either side.
+pub knot_is : (frac : ℕ) (x min_x delta_x : ℤ) (lower : ℕ) (lower_x : ℤ) → pos 0 -ℤ pos (6 * 2 ^ frac) <ℤ x → min_x ≡ pos 0 -ℤ pos (6 * 2 ^ frac) → delta_x ≡ pos (2 ^ (frac - 3))
+    → place frac x / 2 ^ (frac - 3) ≡ lower → lower_x ≡ min_x +ℤ pos lower *ℤ delta_x → lower_x ≡ x -ℤ pos (place frac x % 2 ^ (frac - 3))
+knot_is frac x min_x delta_x lower lower_x above min_is delta_is at is =
+    let whole : place frac x ≡ lower * 2 ^ (frac - 3) + place frac x % 2 ^ (frac - 3) = subst (λ i. place frac x ≡ i * 2 ^ (frac - 3) + place frac x % 2 ^ (frac - 3)) at (offset frac x) in
+    let there : lower_x ≡ (pos 0 -ℤ pos (6 * 2 ^ frac)) +ℤ pos (lower * 2 ^ (frac - 3)) = is ∙ ap (λ m. m +ℤ pos lower *ℤ delta_x) min_is ∙ ap (λ d. (pos 0 -ℤ pos (6 * 2 ^ frac)) +ℤ pos lower *ℤ d) delta_is in
+    grind only (integers, there, whole, place_is frac x above)
+
+pub next_knot : (frac : ℕ) (x min_x delta_x : ℤ) (lower : ℕ) (lower_x upper_x : ℤ) → delta_x ≡ pos (2 ^ (frac - 3))
+    → lower_x ≡ min_x +ℤ pos lower *ℤ delta_x → upper_x ≡ min_x +ℤ pos (lower + 1) *ℤ delta_x → upper_x ≡ lower_x +ℤ pos (2 ^ (frac - 3))
+next_knot frac x min_x delta_x lower lower_x upper_x delta_is is is' =
+    is' ∙ ap (λ d. min_x +ℤ pos (lower + 1) *ℤ d) delta_is ∙ more min_x lower (2 ^ (frac - 3)) ∙ ap (λ d. (min_x +ℤ pos lower *ℤ d) +ℤ pos (2 ^ (frac - 3))) (sym delta_is)
+        ∙ ap (λ it. it +ℤ pos (2 ^ (frac - 3))) (sym is)
+  where
+    more : (m : ℤ) (l s : ℕ) → m +ℤ pos (l + 1) *ℤ pos s ≡ (m +ℤ pos l *ℤ pos s) +ℤ pos s
+    more m l s =
+        let it : (l + 1) * s ≡ l * s + s = grind in
+        ap (λ n. m +ℤ pos n) it ∙ moved m (l * s) s
+      where
+        moved : (m : ℤ) (a b : ℕ) → m +ℤ pos (a + b) ≡ (m +ℤ pos a) +ℤ pos b
+        moved m a b = grind integers
+
+pub bounds_even : (bits : ℕ) → least bits ≡ pos 0 -ℤ (greatest bits +ℤ pos 1)
+bounds_even bits = grind integers
+
+pub step_not_none : (k : ℕ) → pos (2 ^ k) ≡ pos 0 → ⊥
+step_not_none k none = grind only (integers, none, some_step k)
+
+pub index_cast : (index : ℕ) → index < 96 → wrap i32 (pos index) ≡ pos index
+index_cast index small = grind (integers, small)
+
+-- ---- A larger input never gives a smaller output
+
+chain : (bits : ℕ) (table : List ℕ) → IsTame bits table → (i d : ℕ) → i + d ≤ 95 → table_entry bits table i ≤ℤ table_entry bits table (i + d)
+chain bits table tame i zero inside = grind integers
+chain bits table tame i (suc d) inside =
+    let before = chain bits table tame i d (omega inside) in
+    let last = (tame (i + d) (omega inside)).0 in
+    grind only (integers, before, last)
+
+pub climbs : (bits : ℕ) (table : List ℕ) → IsTame bits table → (i j : ℕ) → i ≤ j → j ≤ 95 → table_entry bits table i ≤ℤ table_entry bits table j
+climbs bits table tame i j before inside =
+    let there : i + (j - i) ≡ j = omega before in
+    subst (λ k. table_entry bits table i ≤ℤ table_entry bits table k) there (chain bits table tame i (j - i) (omega (before, inside)))
+
+part_of : (up : Bool) (frac n off : ℕ) → ℕ
+part_of up frac n off = (n * off + cond up (2 ^ (frac - 3) / 2) 0) / 2 ^ (frac - 3)
+
+-- What is known of a value between two entries.
+Between : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) (i n : ℕ) → Type 0
+Between bits up frac table x i n =
+    (table_entry bits table (i + 1) -ℤ table_entry bits table i ≡ pos n)
+        × (on_table bits up frac table x ≡ table_entry bits table i +ℤ pos (part_of up frac n (place frac x % 2 ^ (frac - 3))))
+        × (part_of up frac n (place frac x % 2 ^ (frac - 3)) ≤ n)
+
+there : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) → IsTame bits table → place frac x / 2 ^ (frac - 3) < 95
+    → (n : ℕ) × Between bits up frac table x (place frac x / 2 ^ (frac - 3)) n
+unfolding part_of Between
+there bits up frac table x tame inside =
+    let i = place frac x / 2 ^ (frac - 3) in
+    let n = positive_part (table_entry bits table (i + 1) -ℤ table_entry bits table i) in
+    let apart : table_entry bits table (i + 1) -ℤ table_entry bits table i ≡ pos n = grind only (integers, (tame i inside).0) in
+    (n , (apart , between bits up frac table x n inside apart
+        , no_further n (place frac x % 2 ^ (frac - 3)) (2 ^ (frac - 3)) (cond up (2 ^ (frac - 3) / 2) 0) (mod-lt (place frac x) (some_step (frac - 3))) (less_half up (2 ^ (frac - 3)) (some_step (frac - 3)))))
+
+split : (i : ℕ) → (i < 95) ⊎ (95 ≤ i)
+split i = grind
+
+-- So a value is no less than the first entry and no greater than the last.
+pub on_table_within : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x : ℤ) → IsTame bits table
+    → (table_entry bits table 0 ≤ℤ on_table bits up frac table x) × (on_table bits up frac table x ≤ℤ table_entry bits table 95)
+unfolding Between
+on_table_within bits up frac table x tame =
+    elim (split (place frac x / 2 ^ (frac - 3))) [
+        inl inside ↦
+            let (n , (apart , is , less)) = there bits up frac table x tame inside in
+            let first = climbs bits table tame 0 (place frac x / 2 ^ (frac - 3)) omega (omega inside) in
+            let last = climbs bits table tame (place frac x / 2 ^ (frac - 3) + 1) 95 (omega inside) omega in
+            (grind only (integers, is, first) , grind only (integers, is, less, apart, last))
+        | inr past ↦
+            let is = past_all bits up frac table x past in
+            (subst (λ v. table_entry bits table 0 ≤ℤ v) (sym is) (climbs bits table tame 0 95 omega omega) , subst (λ v. v ≤ℤ table_entry bits table 95) (sym is) (climbs bits table tame 95 95 omega omega))
+        ]
+
+div_rises : (a b k : ℕ) → 0 < k → a ≤ b → a / k ≤ b / k
+div_rises a b k some less =
+    let whole : a / k * k + a % k ≡ a = div-add-mod' a k in
+    (le-div_iff_mul-le some).1 (omega (whole, less))
+
+place_rises : (frac : ℕ) (x y : ℤ) → x ≤ℤ y → place frac x ≤ place frac y
+unfolding place
+place_rises frac x y before = grind only (integers, before)
+
+part_rises : (up : Bool) (frac m a b : ℕ) → a ≤ b → part_of up frac m a ≤ part_of up frac m b
+unfolding part_of
+part_rises up frac m a b less =
+    let it : m * a ≤ m * b = mul-le-mul_left m less in
+    let more : m * a + cond up (2 ^ (frac - 3) / 2) 0 ≤ m * b + cond up (2 ^ (frac - 3) / 2) 0 = omega it in
+    div_rises (m * a + cond up (2 ^ (frac - 3) / 2) 0) (m * b + cond up (2 ^ (frac - 3) / 2) 0) (2 ^ (frac - 3)) (some_step (frac - 3)) more
+
+pub on_table_rises : (bits : ℕ) (up : Bool) (frac : ℕ) (table : List ℕ) (x y : ℤ) → IsTame bits table → x ≤ℤ y
+    → on_table bits up frac table x ≤ℤ on_table bits up frac table y
+unfolding Between
+on_table_rises bits up frac table x y tame before =
+    elim (split i) [
+        inr past ↦
+            let past' : 95 ≤ j = omega (past, places) in
+            subst (λ v. v ≤ℤ on_table bits up frac table y) (sym (past_all bits up frac table x past)) (subst (λ v. table_entry bits table 95 ≤ℤ v) (sym (past_all bits up frac table y past')) (climbs bits table tame 95 95 omega omega))
+        | inl inside ↦
+            let (n , (apart , is , less)) = there bits up frac table x tame inside in
+            let next : on_table bits up frac table x ≤ℤ table_entry bits table (i + 1) = grind only (integers, is, less, apart) in
+            elim (split j) [
+                inr past ↦
+                    let last = climbs bits table tame (i + 1) 95 (omega inside) omega in
+                    subst (λ v. on_table bits up frac table x ≤ℤ v) (sym (past_all bits up frac table y past)) (grind only (integers, next, last))
+                | inl inside' ↦
+                    let (n' , (apart' , is' , _)) = there bits up frac table y tame inside' in
+                    elim (same_or_less i j places) [
+                        inr later ↦
+                            let more = climbs bits table tame (i + 1) j (omega later) (omega inside') in
+                            grind only (integers, next, more, is')
+                        | inl same ↦
+                            let entries : table_entry bits table j ≡ table_entry bits table i = ap (table_entry bits table) (sym same) in
+                            let entries' : table_entry bits table (j + 1) ≡ table_entry bits table (i + 1) = ap (λ k. table_entry bits table (k + 1)) (sym same) in
+                            let widths : n' ≡ n = grind only (integers, apart, apart', entries, entries') in
+                            let offs : place frac x % step ≤ place frac y % step = offsets same in
+                            let parts : part_of up frac n (place frac x % step) ≤ part_of up frac n' (place frac y % step) =
+                                    subst (λ m. part_of up frac n (place frac x % step) ≤ part_of up frac m (place frac y % step)) (sym widths) (part_rises up frac n (place frac x % step) (place frac y % step) offs) in
+                            grind only (integers, is, is', entries, parts)
+                        ]
+                ]
+        ]
+  where
+    step : ℕ
+    step = 2 ^ (frac - 3)
+    i : ℕ
+    i = place frac x / 2 ^ (frac - 3)
+    j : ℕ
+    j = place frac y / 2 ^ (frac - 3)
+    ordered : place frac x ≤ place frac y
+    ordered = place_rises frac x y before
+    places : i ≤ j
+    places = div_rises (place frac x) (place frac y) step (some_step (frac - 3)) ordered
+    same_or_less : (a b : ℕ) → a ≤ b → (a ≡ b) ⊎ (a < b)
+    same_or_less a b less = grind only (less)
+    offsets : i ≡ j → place frac x % step ≤ place frac y % step
+    offsets same =
+        let first : i * step + place frac x % step ≡ place frac x = div-add-mod' (place frac x) step in
+        let second : j * step + place frac y % step ≡ place frac y = div-add-mod' (place frac y) step in
+        let again : i * step ≡ j * step = ap (λ k. k * step) same in
+        omega (first, second, again, ordered)
+
+-- ---- The formats, by their raw values
+
+pub down_same : (one other : qformat-QValue ℤ) → raw_down one ≡ raw_down other → one ≡ other
+down_same one other is = ap (λ x. record { field-0 = x }) is
+
+pub up_same : (one other : qformat-QValueRoundUp ℤ) → raw_up one ≡ raw_up other → one ≡ other
+up_same one other is = ap (λ x. record { field-0 = x }) is
+
+pub saturating_same : (one other : qformat-Saturating (qformat-QValue ℤ)) → raw_saturating one ≡ raw_saturating other → one ≡ other
+saturating_same one other is = ap (λ x. record { field-0 = record { field-0 = x } }) is
+
+-- ---- What that says of each table
+
+pub tanh_q16_16_rises : (up : Bool) (x y : ℤ) → x ≤ℤ y → tanh_q16_16 up x ≤ℤ tanh_q16_16 up y
+tanh_q16_16_rises up x y = on_table_rises 32 up 16 lut-TANH_Q16_16 x y tanh_32_tame
+
+pub tanh_q16_16_within : (up : Bool) (x : ℤ) → (negsuc 65534 ≤ℤ tanh_q16_16 up x) × (tanh_q16_16 up x ≤ℤ pos 65534)
+tanh_q16_16_within up x = on_table_within 32 up 16 lut-TANH_Q16_16 x tanh_32_tame
+
+pub sigmoid_q16_16_rises : (up : Bool) (x y : ℤ) → x ≤ℤ y → sigmoid_q16_16 up x ≤ℤ sigmoid_q16_16 up y
+sigmoid_q16_16_rises up x y = on_table_rises 32 up 16 lut-SIGMOID_Q16_16 x y sigmoid_32_tame
+
+pub sigmoid_q16_16_within : (up : Bool) (x : ℤ) → (pos 162 ≤ℤ sigmoid_q16_16 up x) × (sigmoid_q16_16 up x ≤ℤ pos 65352)
+sigmoid_q16_16_within up x = on_table_within 32 up 16 lut-SIGMOID_Q16_16 x sigmoid_32_tame
+
+pub tanh_q8_8_rises : (up : Bool) (x y : ℤ) → x ≤ℤ y → tanh_q8_8 up x ≤ℤ tanh_q8_8 up y
+tanh_q8_8_rises up x y = on_table_rises 16 up 8 lut-TANH_Q8_8 x y tanh_16_tame
+
+pub tanh_q8_8_within : (up : Bool) (x : ℤ) → (negsuc 254 ≤ℤ tanh_q8_8 up x) × (tanh_q8_8 up x ≤ℤ pos 255)
+tanh_q8_8_within up x = on_table_within 16 up 8 lut-TANH_Q8_8 x tanh_16_tame
+
+pub sigmoid_q8_8_rises : (up : Bool) (x y : ℤ) → x ≤ℤ y → sigmoid_q8_8 up x ≤ℤ sigmoid_q8_8 up y
+sigmoid_q8_8_rises up x y = on_table_rises 16 up 8 lut-SIGMOID_Q8_8 x y sigmoid_16_tame
+
+pub sigmoid_q8_8_within : (up : Bool) (x : ℤ) → (pos 0 ≤ℤ sigmoid_q8_8 up x) × (sigmoid_q8_8 up x ≤ℤ pos 255)
+sigmoid_q8_8_within up x = on_table_within 16 up 8 lut-SIGMOID_Q8_8 x sigmoid_16_tame
+
+-- At 0, tanh is 0 and the sigmoid a half.
+tanh_at_0 : tanh_q16_16 false (pos 0) ≡ pos 0
+tanh_at_0 = refl
+
+sigmoid_at_0 : sigmoid_q8_8 false (pos 0) ≡ pos 128
+sigmoid_at_0 = refl
