@@ -1,0 +1,540 @@
+-- Attention, for int8/attention.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Lift, Some, min, ⊤
+from native.List use drop, get_elem?, get_or, length, length-take_of_le, replicate, take
+from Rattle.core.specs.Numbers.Int use quotient, wrapped
+from Rattle.tinymind.crate.proofs.Columns use product_is
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Dots use Fits, Running, ended, turned
+from Rattle.tinymind.crate.proofs.Recurrent use at_replicate
+from Rattle.tinymind.crate.proofs.Sums use ReMade, Turned
+from Rattle.tinymind.crate.proofs.Training use reach
+from Rattle.core.specs.Sequences.Slice use GetsOr, IsRange, LendsBetween
+from Rattle.core.specs.Traits.Iterator use Answers, Drains, Lifted, Mapping, Runs, SeeksMapped, Steps, YieldsFirstRef, Zips, begins, turns
+from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QAttentionScratch
+from Rattle.tinymind.specs use key_values, linear_attention, requantized, times_columns
+from Rattle.tinymind.specs use IsInt8, PairsInt8, Walks, beside, remembered, biases_of, centered_sum, products
+from Rattle.tinymind.specs use At, bias_at, clipped, column, dot, larger, lut_entry, lut_weights, paired, projected, sum_of, tabled, top_of, total
+from RattleIntegers.Integer use floor_div, leb_ℤ, negsuc, pos, positive_part, ◌<ℤ◌, ◌≤ℤ◌, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i8, i16, i32, i64
+from RattleOwnership.References use MutValue, RefValue
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists by their places
+
+pub tabled_is : {A : Type 0} (f : ℕ → A) (default : A) (first count : ℕ) (xs : List A) → length xs ≡ count → ((p : ℕ) → p < count → get_or xs p default ≡ f (first + p)) → xs ≡ tabled f first count
+tabled_is f default first zero [] long each = refl
+tabled_is f default first zero (x ∷ xs) long each = absurd (grind only (long))
+tabled_is f default first (suc count) [] long each = absurd (grind only (long))
+tabled_is f default first (suc count) (x ∷ xs) long each =
+    let head_ : x ≡ f first = each 0 (omega) ∙ ap f (omega) in
+    let rest_ : xs ≡ tabled f (suc first) count = tabled_is f default (suc first) count xs (grind only (long)) (λ p inside. each (suc p) (omega inside) ∙ ap f (omega)) in
+    ap (◌∷ xs) head_ ∙ ap (f first ∷◌) rest_
+
+pub mapped_or : {A B : Type 0} (f : A → B) (xs : List A) (p : ℕ) (a : A) (b : B) → p < length xs → get_or (map f xs) p b ≡ f (get_or xs p a)
+mapped_or f [] p a b inside = absurd (grind only (inside))
+mapped_or f (x ∷ xs) zero a b inside = refl
+mapped_or f (x ∷ xs) (suc p) a b inside = mapped_or f xs p a b (omega inside)
+
+pub map_long : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+map_long f [] = refl
+map_long f (x ∷ xs) = ap suc (map_long f xs)
+
+pub paired_or : {A B C : Type 0} (f : A → B → C) (xs : List A) (ys : List B) (p : ℕ) (a : A) (b : B) (c : C) → p < length xs → p < length ys
+    → get_or (paired f xs ys) p c ≡ f (get_or xs p a) (get_or ys p b)
+paired_or f [] ys p a b c in_x in_y = absurd (grind only (in_x))
+paired_or f (x ∷ xs) [] p a b c in_x in_y = absurd (grind only (in_y))
+paired_or f (x ∷ xs) (y ∷ ys) zero a b c in_x in_y = refl
+paired_or f (x ∷ xs) (y ∷ ys) (suc p) a b c in_x in_y = paired_or f xs ys p a b c (omega in_x) (omega in_y)
+
+pub paired_long : {A B C : Type 0} (f : A → B → C) (xs : List A) (ys : List B) → length xs ≡ length ys → length (paired f xs ys) ≡ length xs
+paired_long f [] ys same = refl
+paired_long f (x ∷ xs) [] same = absurd (grind only (same))
+paired_long f (x ∷ xs) (y ∷ ys) same = ap suc (paired_long f xs ys (grind only (same)))
+
+-- ---- The projection
+
+-- One sum after one more term, as the loop adds it: both steps wrap.
+abbrev pub term_added : (x_less : ℤ) (weight kept : ℤ) → ℤ
+term_added x_less weight kept = wrapped 32 (kept +ℤ wrapped 32 (weight *ℤ x_less))
+
+-- Each output's sum so far: with what the inputs and the rows of weights have left, it is the whole.
+abbrev pub SumsRunning : (size : ℕ) (zero_point : ℤ) (weights : List (List ℤ)) (bias : Option (RefValue (List ℤ))) (inputs : List ℤ) (sums : List ℤ) (inputs_left : List ℤ) (weights_left : List (List ℤ)) → Type 0
+SumsRunning size zero_point weights bias inputs sums inputs_left weights_left =
+    (length sums ≡ size) × (length weights_left ≡ length inputs_left) × ((p : ℕ) → p < size → Running zero_point inputs (column weights p) (bias_at bias p) (get_or sums p (pos 0)) inputs_left (column weights_left p))
+
+pub sums_start : (size : ℕ) (zero_point : ℤ) (weights : List (List ℤ)) (bias : Option (RefValue (List ℤ))) (copied : Option (List ℤ)) (inputs sums : List ℤ) → length weights ≡ length inputs → length sums ≡ size
+    → copied ≡ elim bias [ some it ↦ some it.now | none ↦ none ] → sums ≡ elim copied [ some it ↦ it | none ↦ replicate size (pos 0) ]
+    → SumsRunning size zero_point weights bias inputs sums inputs weights
+sums_start size zero_point weights (some it) copied inputs sums many long copied_is sums_is =
+    let is : sums ≡ it.now = subst (λ (c : Option (List ℤ)). sums ≡ elim c [ some it ↦ it | none ↦ replicate size (pos 0) ]) copied_is sums_is in
+    (long , many , λ p inside. (map_long (λ row. get_or row p (pos 0)) weights ∙ many , ap (λ l. wrapped 32 (get_or l p (pos 0) +ℤ dot zero_point inputs (column weights p))) is))
+sums_start size zero_point weights none copied inputs sums many long copied_is sums_is =
+    let is : sums ≡ replicate size (pos 0) = subst (λ (c : Option (List ℤ)). sums ≡ elim c [ some it ↦ it | none ↦ replicate size (pos 0) ]) copied_is sums_is in
+    (long , many , λ p inside. (map_long (λ row. get_or row p (pos 0)) weights ∙ many
+        , ap (λ v. wrapped 32 (v +ℤ dot zero_point inputs (column weights p))) (ap (λ l. get_or l p (pos 0)) is ∙ (found (replicate size (pos 0)) p (pos 0) (at_replicate size (pos 0) p inside)).1 (pos 0))))
+
+pub less_zero_fits : (x zero_point x_less : ℤ) → Fits i8 x → Fits i8 zero_point → x_less ≡ wrapped 32 (x -ℤ zero_point) → x_less ≡ x -ℤ zero_point
+less_zero_fits x zero_point x_less x_in z_in is = grind (integers, x_in, z_in, is)
+
+pub inner_wrap : (kept t : ℤ) → wrapped 32 (kept +ℤ wrapped 32 t) ≡ wrapped 32 (kept +ℤ t)
+inner_wrap kept t = grind integers
+
+pub sums_step : (size : ℕ) (zero_point : ℤ) (weights : List (List ℤ)) (bias : Option (RefValue (List ℤ))) (inputs sums after : List ℤ) (x x_less : ℤ) (row : List ℤ) (xs xs_left : List ℤ) (rows rows_left : List (List ℤ))
+    → xs ≡ x ∷ xs_left → rows ≡ row ∷ rows_left → length row ≡ size → x_less ≡ x -ℤ zero_point → after ≡ paired (term_added x_less) row sums
+    → SumsRunning size zero_point weights bias inputs sums xs rows → SumsRunning size zero_point weights bias inputs after xs_left rows_left
+sums_step size zero_point weights bias inputs sums after x x_less row xs xs_left rows rows_left xs_is rows_is row_long less_is after_is (long , same , so_far) =
+    (ap length after_is ∙ paired_long (term_added x_less) row sums (row_long ∙ sym long) ∙ row_long , grind only (same, xs_is, rows_is)
+        , λ p inside. turned zero_point inputs (column weights p) (bias_at bias p) (get_or sums p (pos 0)) (get_or after p (pos 0)) x (get_or row p (pos 0)) xs (column rows p) xs_left (column rows_left p)
+            (so_far p inside) xs_is (ap (λ r. column r p) rows_is)
+            (ap (λ l. get_or l p (pos 0)) after_is ∙ paired_or (term_added x_less) row sums p (pos 0) (pos 0) (pos 0) (omega (inside, row_long)) (omega (inside, long))
+                ∙ inner_wrap (get_or sums p (pos 0)) (get_or row p (pos 0) *ℤ x_less) ∙ ap (λ v. wrapped 32 (get_or sums p (pos 0) +ℤ get_or row p (pos 0) *ℤ v)) less_is))
+
+pub sums_end : (size : ℕ) (zero_point : ℤ) (weights : List (List ℤ)) (bias : Option (RefValue (List ℤ))) (rescale : ℤ → ℤ) (inputs sums out xs : List ℤ) (rows : List (List ℤ))
+    → length xs ≡ 0 → ((index : ℕ) (item : ℤ) → At sums index item → Fits i32 item) → SumsRunning size zero_point weights bias inputs sums xs rows → out ≡ map rescale sums
+    → out ≡ projected size zero_point weights bias rescale inputs
+sums_end size zero_point weights bias rescale inputs sums out xs rows none_ fit (long , same , all_) out_is =
+    tabled_is (λ p. rescale (total zero_point inputs bias p (column weights p))) (pos 0) 0 size out (ap length out_is ∙ map_long rescale sums ∙ long)
+        (λ p inside.
+            let (item , at_) = reach sums p (omega (inside, long)) in
+            let fits : Fits i32 (get_or sums p (pos 0)) = subst (Fits i32) (sym ((found sums p item at_).1 (pos 0))) (fit p item at_) in
+            ap (λ l. get_or l p (pos 0)) out_is ∙ mapped_or rescale sums p (pos 0) (pos 0) (omega (inside, long))
+                ∙ ap rescale (ended zero_point inputs (column weights p) (bias_at bias p) (get_or sums p (pos 0)) xs (column rows p) (all_ p inside) none_ fits)
+                ∙ ap (λ q. rescale (total zero_point inputs bias q (column weights q))) (omega))
+
+-- ---- Loops that write a row
+
+pub remade_none : {A B : Type 0} (f : A → B → B) (left : MutValue (List B)) (items : List A) → left.old ≡ [] → left.new ≡ [] → length left.old ≡ length items → ReMade f left items
+remade_none f left [] old_none new_none same long long' = new_none
+remade_none f left (x ∷ items) old_none new_none same long long' = absurd (grind only (old_none, same))
+
+pub turned_none : {A B : Type 0} (f : A → B) (left : MutValue (List B)) (items : List A) → left.old ≡ [] → left.new ≡ [] → length left.old ≡ length items → Turned f left items
+turned_none f left [] old_none new_none same long = new_none
+turned_none f left (x ∷ items) old_none new_none same long = absurd (grind only (old_none, same))
+
+-- ---- The softmax by a table
+
+-- One output of the softmax, from its score and the sum of all entries.
+abbrev pub weigh : (table : List ℤ) (zero_point low high top sum : ℤ) (score : ℤ) → ℤ
+weigh table zero_point low high top sum score =
+    clipped low high (wrapped 32 (wrapped 32 (quotient (lut_entry table top score *ℤ pos 256 +ℤ floor_div sum 2) sum) +ℤ zero_point))
+
+-- If there is a slot for each item, the first slots end as `f` of the items.
+abbrev pub FirstFilled : {A B : Type 0} (f : A → B) (left : MutValue (List B)) (items : List A) → Type 0
+FirstFilled f left items = length items ≤ length left.old → take (length items) left.new ≡ map f items
+
+pub first_filled : {A B : Type 0} (f : A → B) (left after : MutValue (List B)) (items items_after : List A) (item : A) (old new : B)
+    → items ≡ item ∷ items_after → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → new ≡ f item → FirstFilled f after items_after → FirstFilled f left items
+first_filled f left after items items_after item old new items_is old_is new_is is rest room =
+    let made : take (length items_after) after.new ≡ map f items_after = rest (grind only (items_is, old_is, room)) in
+    ap (λ l. take (length l) left.new) items_is ∙ ap (take (suc (length items_after))) new_is ∙ ap (◌∷ take (length items_after) after.new) is ∙ ap (f item ∷◌) made ∙ sym (ap (map f) items_is)
+
+pub first_filled_none : {A B : Type 0} (f : A → B) (left : MutValue (List B)) (items : List A) → (length left.old ≡ 0) ⊎ (length items ≡ 0) → FirstFilled f left items
+first_filled_none f left [] ended room = refl
+first_filled_none f left (item ∷ items) ended room = absurd (grind only (ended, room))
+
+-- The same if all slots get one value.
+abbrev pub Topped : {B : Type 0} (value : B) (left : MutValue (List B)) (count : ℕ) → Type 0
+Topped value left count = count ≤ length left.old → take count left.new ≡ replicate count value
+
+pub topped_one : {B : Type 0} (value : B) (left after : MutValue (List B)) (count count_after : ℕ) (old new : B)
+    → count_after + 1 ≡ count → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → new ≡ value → Topped value after count_after → Topped value left count
+unfolding replicate
+topped_one value left after count count_after old new count_is old_is new_is is rest room =
+    let next : suc count_after ≡ count = omega count_is in
+    let made : take count_after after.new ≡ replicate count_after value = rest (grind only (count_is, old_is, room)) in
+    subst (λ n. take n left.new ≡ replicate n value) next
+        (ap (take (suc count_after)) new_is ∙ ap (◌∷ take count_after after.new) is ∙ ap (value ∷◌) made)
+
+pub topped_none : {B : Type 0} (value : B) (left : MutValue (List B)) (count : ℕ) → (length left.old ≡ 0) ⊎ (count ≡ 0) → Topped value left count
+unfolding replicate
+topped_none value left zero ended room = refl
+topped_none value left (suc count) ended room = absurd (grind only (ended, room))
+
+pub map_constant : {A B : Type 0} (value : B) (items : List A) → replicate (length items) value ≡ map (λ _. value) items
+unfolding replicate
+map_constant value [] = refl
+map_constant value (item ∷ items) = ap (value ∷◌) (map_constant value items)
+
+pub sum_next : (f : ℤ → ℤ) (kept x after : ℤ) (xs rest : List ℤ) → xs ≡ x ∷ rest → after ≡ kept +ℤ f x → kept +ℤ sum_of (map f xs) ≡ after +ℤ sum_of (map f rest)
+sum_next f kept x after xs rest xs_is after_is =
+    ap (λ l. kept +ℤ sum_of (map f l)) xs_is ∙ again kept (f x) (sum_of (map f rest)) ∙ ap (λ s. s +ℤ sum_of (map f rest)) (sym after_is)
+  where
+    again : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ (a +ℤ b) +ℤ c
+    again a b c = grind integers
+
+-- The index that the code clamps in 32 bits is the definition's.
+pub entry_index : (score top : ℤ) (index : ℕ) → (index < 256) × (top ≤ℤ score → index ≡ 255) × (score -ℤ top ≤ℤ negsuc 254 → index ≡ 0) × (negsuc 254 ≤ℤ score -ℤ top → score ≤ℤ top → pos index ≡ (score -ℤ top) +ℤ pos 255)
+    → index ≡ min 255 (positive_part ((score -ℤ top) +ℤ pos 255))
+entry_index score top index (small , above , below , among) = grind (integers, small, above, below, among)
+
+chosen : (table : List ℤ) (zero_point low high top sum : ℤ) (scores : List ℤ) → top ≡ top_of (negsuc 127) scores → sum ≡ sum_of (map (lut_entry table top) scores)
+    → map (λ score. clipped low high (cond (leb_ℤ sum (pos 0)) zero_point (wrapped 32 (wrapped 32 (quotient (lut_entry table top score *ℤ pos 256 +ℤ floor_div sum 2) sum) +ℤ zero_point)))) scores
+        ≡ lut_weights table zero_point low high scores
+chosen table zero_point low high top sum scores top_is sum_is =
+    let form : ℤ → ℤ → List ℤ = λ t s. map (λ score. clipped low high (cond (leb_ℤ s (pos 0)) zero_point (wrapped 32 (wrapped 32 (quotient (lut_entry table t score *ℤ pos 256 +ℤ floor_div s 2) s) +ℤ zero_point)))) scores in
+    ap (form top) sum_is ∙ ap (λ t. form t (sum_of (map (lut_entry table t) scores))) top_is
+
+-- With the greatest score and the sum that the code found, the definition is `weigh` of each score, or the zero point.
+pub top_weights : (table : List ℤ) (zero_point low high top sum : ℤ) (scores : List ℤ) → top ≡ top_of (negsuc 127) scores → sum ≡ sum_of (map (lut_entry table top) scores) → pos 0 <ℤ sum
+    → map (weigh table zero_point low high top sum) scores ≡ lut_weights table zero_point low high scores
+top_weights table zero_point low high top sum scores top_is sum_is above =
+    ap (λ c. map (λ score. clipped low high (cond c zero_point (wrapped 32 (wrapped 32 (quotient (lut_entry table top score *ℤ pos 256 +ℤ floor_div sum 2) sum) +ℤ zero_point)))) scores) (sym (not_below sum above))
+    ∙ chosen table zero_point low high top sum scores top_is sum_is
+  where
+    not_below : (n : ℤ) → pos 0 <ℤ n → leb_ℤ n (pos 0) ≡ false
+    not_below n above = grind (integers, above)
+
+pub flat_weights : (table : List ℤ) (zero_point low high top sum : ℤ) (scores : List ℤ) → top ≡ top_of (negsuc 127) scores → sum ≡ sum_of (map (lut_entry table top) scores) → sum ≤ℤ pos 0
+    → map (λ _. clipped low high zero_point) scores ≡ lut_weights table zero_point low high scores
+flat_weights table zero_point low high top sum scores top_is sum_is below =
+    ap (λ c. map (λ score. clipped low high (cond c zero_point (wrapped 32 (wrapped 32 (quotient (lut_entry table top score *ℤ pos 256 +ℤ floor_div sum 2) sum) +ℤ zero_point)))) scores) (sym (under sum below))
+    ∙ chosen table zero_point low high top sum scores top_is sum_is
+  where
+    under : (n : ℤ) → n ≤ℤ pos 0 → leb_ℤ n (pos 0) ≡ true
+    under n below = grind (integers, below)
+
+pub item_fits : (table : List ℤ) (index : ℕ) → ((i : ℕ) (item : ℤ) → get_elem? table i ≡ some item → Fits i32 item) → Fits i32 (get_or table index (pos 0))
+item_fits [] index fits = (grind integers , grind integers)
+item_fits (x ∷ table) zero fits = fits 0 x refl
+item_fits (x ∷ table) (suc index) fits = item_fits table index (λ i item at. fits (suc i) item at)
+
+-- An entry shifted left by 8 bits in 64 is 256 times the entry.
+pub shifted_8 : (e : ℤ) → Fits i32 e → wrap i64 (e *ℤ pos (2 ^ 8)) ≡ e *ℤ pos 256
+shifted_8 e (low , high) = grind only (integers, low, high)
+
+-- ---- Iterators that walk over the items of a list
+
+pub filter_walks {ℓ} : {R F : Type 0} (steps : Steps {ℓ} R (RefValue (List ℤ))) (post : F → RefValue (List ℤ) → Option (RefValue ℤ) → F → Type ℓ) (function : F) (size j : ℕ)
+    → ((r : RefValue (List ℤ)) (it : Option (RefValue ℤ)) (g : F) → post function r it g → length r.now ≡ size → (it ≡ some (record { now = get_or r.now j (pos 0) })) × (g ≡ function))
+    → (rows : List (List ℤ)) (source : R) → ((index : ℕ) (row : List ℤ) → At rows index row → length row ≡ size) → Walks steps source rows
+    → Walks (SeeksMapped steps post) (record { source = source; function = function }) (column rows j)
+filter_walks {R} {F} steps post function size j gives rows source long walks = go rows source long walks
+  where
+    stays : (rows : List (List ℤ)) (source : R) → ((index : ℕ) (row : List ℤ) → At rows index row → length row ≡ size) → Walks steps source rows
+        → (rest : R) (f : F) (kept : Unit {0}) → Runs steps (Answers post none) source function tt rest f kept → (rest ≡ source) × (f ≡ function)
+    stays rows source long walks _ _ _ begins = (refl , refl)
+    stays [] source long walks _ _ _ (turns rest f kept x after g next runs step turned) =
+        let (same , _) = stays [] source long walks rest f kept runs in
+        absurd (grind only ((walks (some x) after (subst (λ s. steps s (some x) after) same step)).lower))
+    stays (row ∷ rows) source long walks _ _ _ (turns rest f kept x after g next runs step turned) =
+        let (same , alike) = stays (row ∷ rows) source long walks rest f kept runs in
+        let there : some x ≡ some (record { now = row }) = (walks (some x) after (subst (λ s. steps s (some x) after) same step)).0.lower in
+        let wide : length x.now ≡ size = grind only (there, long 0 row refl) in
+        absurd (grind only ((gives x none g (subst (λ h. post h x none g) alike turned) wide).0))
+
+    empty : (source : R) (it : Option (RefValue ℤ)) (after : Mapping R F) → Walks steps source [] → SeeksMapped steps post (record { source = source; function = function }) it after → Lift {0, ℓ} (it ≡ none)
+    empty source it after walks (rest , f , kept , runs , inl (step , ended)) = record { lower = ended.lower.0 }
+    empty source it after walks (rest , f , kept , runs , inr (x , step , (given , turned))) =
+        let (same , _) = stays [] source (λ index r at. absurd (grind only (at))) walks rest f kept runs in
+        absurd (grind only ((walks (some x) after.source (subst (λ s. steps s (some x) after.source) same step)).lower))
+
+    more : (row : List ℤ) (rows : List (List ℤ)) (source : R) (it : Option (RefValue ℤ)) (after : Mapping R F)
+        → ((index : ℕ) (r : List ℤ) → At (row ∷ rows) index r → length r ≡ size) → Walks steps source (row ∷ rows) → SeeksMapped steps post (record { source = source; function = function }) it after
+        → Lift {0, ℓ} ((it ≡ some (record { now = get_or row j (pos 0) })) × (after.function ≡ function)) × Walks steps after.source rows
+    more row rows source it after long walks (rest , f , kept , runs , inl (step , ended)) =
+        let (same , _) = stays (row ∷ rows) source long walks rest f kept runs in
+        absurd (grind only ((walks none after.source (subst (λ s. steps s none after.source) same step)).0.lower))
+    more row rows source it after long walks (rest , f , kept , runs , inr (x , step , (given , turned))) =
+        let (same , alike) = stays (row ∷ rows) source long walks rest f kept runs in
+        let (first , later) = walks (some x) after.source (subst (λ s. steps s (some x) after.source) same step) in
+        let x_is : x ≡ record { now = row } = grind only (first.lower) in
+        let wide : length x.now ≡ size = ap (λ (r : RefValue (List ℤ)). length r.now) x_is ∙ long 0 row refl in
+        let (it_is , g_is) = gives x it after.function (subst (λ h. post h x it after.function) alike turned) wide in
+        (record { lower = (it_is ∙ ap (λ (r : RefValue (List ℤ)). some (record { now = get_or r.now j (pos 0) })) x_is , g_is) } , later)
+
+    go : (rows : List (List ℤ)) (source : R) → ((index : ℕ) (row : List ℤ) → At rows index row → length row ≡ size) → Walks steps source rows
+        → Walks (SeeksMapped steps post) (record { source = source; function = function }) (column rows j)
+    go [] source long walks = λ it after ran. empty source it after walks ran
+    go (row ∷ rows) source long walks = λ it after ran.
+        let (is , later) = more row rows source it after long walks ran in
+        (record { lower = is.lower.0 }
+            , subst (λ h. Walks (SeeksMapped steps post) (record { source = after.source; function = h }) (column rows j)) (sym is.lower.1)
+                (go rows after.source (λ index r at. long (suc index) r at) later))
+
+-- A walk over two lists side by side gives the pairs whose products the definition adds up.
+pub pairs_walked {ℓ} : {L R : Type 0} (left_steps : Steps {ℓ} L (RefValue ℤ)) (right_steps : Steps {ℓ} R (RefValue ℤ)) (left_zero right_zero : ℤ)
+    (xs ys : List ℤ) (left : L) (right : R) (pairs : List (RefValue ℤ × RefValue ℤ))
+    → Walks left_steps left xs → Walks right_steps right ys → Drains (Zips left_steps right_steps) (record { left = left; right = right }) pairs
+    → centered_sum left_zero right_zero pairs ≡ products left_zero right_zero xs ys
+pairs_walked left_steps right_steps a b [] ys left right [] lefts rights drained = refl
+pairs_walked left_steps right_steps a b (x ∷ xs) [] left right [] lefts rights drained = refl
+pairs_walked left_steps right_steps a b (x ∷ xs) (y ∷ ys) left right [] lefts rights (after , inl (step , _)) = absurd (grind only ((lefts none after.left step).0.lower))
+pairs_walked left_steps right_steps a b (x ∷ xs) (y ∷ ys) left right [] lefts rights (after , inr (_ , _ , step)) = absurd (grind only ((rights none after.right step).0.lower))
+pairs_walked left_steps right_steps a b [] ys left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) = absurd (grind only ((lefts (some pair.0) next.left one).lower))
+pairs_walked left_steps right_steps a b (x ∷ xs) [] left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) = absurd (grind only ((rights (some pair.1) next.right two).lower))
+pairs_walked left_steps right_steps a b (x ∷ xs) (y ∷ ys) left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) =
+    let (x_is , xs_walk) = lefts (some pair.0) next.left one in
+    let (y_is , ys_walk) = rights (some pair.1) next.right two in
+    let first : pair.0.now ≡ x = grind only (x_is.lower) in
+    let second : pair.1.now ≡ y = grind only (y_is.lower) in
+    ap (λ p. (p -ℤ a) *ℤ (pair.1.now -ℤ b) +ℤ centered_sum a b pairs) first ∙ ap (λ q. (x -ℤ a) *ℤ (q -ℤ b) +ℤ centered_sum a b pairs) second
+        ∙ ap (λ s. (x -ℤ a) *ℤ (y -ℤ b) +ℤ s) (pairs_walked left_steps right_steps a b xs ys next.left next.right pairs xs_walk ys_walk drained)
+
+-- ---- The projections of a row
+
+-- Each of these slots ends as the projection of the row by its own weights, biases and requantizer.
+abbrev pub AllProjected : {A : Type 0} (rescale : A → ℤ → ℤ) (size : ℕ) (zero_point : ℤ) (biases : Option (RefValue (List (List ℤ)))) (x : List ℤ)
+    (outs : List (MutValue (List ℤ))) (weights : List (List (List ℤ))) (requantizers : List (RefValue A)) (index : ℕ) → Type 0
+AllProjected rescale size zero_point biases x (out ∷ outs) (w ∷ weights) (it ∷ requantizers) index =
+    (out.new ≡ projected size zero_point w (biases_of biases index) (rescale it.now) x) × AllProjected rescale size zero_point biases x outs weights requantizers (index + 1)
+AllProjected _ _ _ _ _ _ _ _ _ = ⊤
+
+pub projected_one : {A : Type 0} (rescale : A → ℤ → ℤ) (size : ℕ) (zero_point : ℤ) (biases : Option (RefValue (List (List ℤ)))) (x : List ℤ)
+    (outs outs_after : List (MutValue (List ℤ))) (weights weights_after : List (List (List ℤ))) (requantizers requantizers_after : List (RefValue A)) (index index_after : ℕ)
+    (out : MutValue (List ℤ)) (w : List (List ℤ)) (it : RefValue A)
+    → outs ≡ out ∷ outs_after → weights ≡ w ∷ weights_after → requantizers ≡ it ∷ requantizers_after → index_after ≡ index + 1
+    → out.new ≡ projected size zero_point w (biases_of biases index) (rescale it.now) x
+    → AllProjected rescale size zero_point biases x outs_after weights_after requantizers_after index_after → AllProjected rescale size zero_point biases x outs weights requantizers index
+projected_one rescale size zero_point biases x outs outs_after weights weights_after requantizers requantizers_after index index_after out w it outs_is weights_is requantizers_is index_is out_is rest =
+    subst (λ o. AllProjected rescale size zero_point biases x o weights requantizers index) (sym outs_is)
+        (subst (λ l. AllProjected rescale size zero_point biases x (out ∷ outs_after) l requantizers index) (sym weights_is)
+            (subst (λ r. AllProjected rescale size zero_point biases x (out ∷ outs_after) (w ∷ weights_after) r index) (sym requantizers_is)
+                (out_is , subst (AllProjected rescale size zero_point biases x outs_after weights_after requantizers_after) index_is rest)))
+
+abbrev pub three_refs : (rows : List (List ℤ)) → List (RefValue (List ℤ))
+three_refs rows = record { now = get_or rows 0 [] } ∷ (record { now = get_or rows 1 [] } ∷ (record { now = get_or rows 2 [] } ∷ []))
+
+-- What the code picks by `map` and `and_then` is the row of biases for this projection.
+pub bias_picked : (biases : Option (RefValue (List (List ℤ)))) (mapped : Option (List (RefValue (List ℤ)))) (b : Option (RefValue (List ℤ))) (index : ℕ) → index < 3
+    → elim biases [ some rows ↦ mapped ≡ some (three_refs rows.now) | none ↦ mapped ≡ none ]
+    → elim mapped [ some rows ↦ b ≡ get_elem? rows index | none ↦ b ≡ none ] → b ≡ biases_of biases index
+bias_picked none mapped b index inside mapped_is b_is = subst (λ (m : Option (List (RefValue (List ℤ)))). elim m [ some rows ↦ b ≡ get_elem? rows index | none ↦ b ≡ none ]) mapped_is b_is
+bias_picked (some rows) mapped b index inside mapped_is b_is =
+    subst (λ (m : Option (List (RefValue (List ℤ)))). elim m [ some l ↦ b ≡ get_elem? l index | none ↦ b ≡ none ]) mapped_is b_is ∙ picked index inside
+  where
+    picked : (index : ℕ) → index < 3 → get_elem? (three_refs rows.now) index ≡ some (record { now = get_or rows.now index [] })
+    picked zero inside = refl
+    picked (suc zero) inside = refl
+    picked (suc (suc zero)) inside = refl
+    picked (suc (suc (suc index))) inside = absurd (omega inside)
+
+-- ---- Whole layers
+
+-- A slice's iterator walks over its items.
+pub slice_walks {ℓ} : {A : Type 0} (xs : List A) → Walks {ℓ} (Lifted {ℓ} YieldsFirstRef) xs xs
+slice_walks [] = λ it after step. record { lower = ends it after step.lower }
+  where
+    ends : {A : Type 0} (it : Option (RefValue A)) (after : List A) → YieldsFirstRef [] it after → it ≡ none
+    ends (some x) after step = absurd (grind only (step))
+    ends none after step = refl
+slice_walks {A} (x ∷ xs) = λ it after step.
+    let (it_is , after_is) = gives it after step.lower in
+    (record { lower = it_is } , subst (λ l. Walks {ℓ} (Lifted {ℓ} YieldsFirstRef) l xs) (sym after_is) (slice_walks xs))
+  where
+    gives : (it : Option (RefValue A)) (after : List A) → YieldsFirstRef (x ∷ xs) it after → (it ≡ some (record { now = x })) × (after ≡ xs)
+    gives (some y) after step = grind only (step)
+    gives none after step = absurd (grind only (step))
+
+pub column_int8 : (rows : List (List ℤ)) (j : ℕ) → ((index : ℕ) (row : List ℤ) → At rows index row → (i : ℕ) (item : ℤ) → At row i item → IsInt8 item)
+    → (index : ℕ) (item : ℤ) → At (column rows j) index item → IsInt8 item
+column_int8 [] j fits index item at = absurd (grind only (at))
+column_int8 (row ∷ rows) j fits zero item at = subst IsInt8 (one is at) (or_zero row j (fits 0 row refl))
+  where
+    is : some (get_or row j (pos 0)) ≡ some (get_or row j (pos 0))
+    is = refl
+    one : {a b : ℤ} → some a ≡ some a → some a ≡ some b → a ≡ b
+    one _ same = grind only (same)
+    or_zero : (row : List ℤ) (j : ℕ) → ((i : ℕ) (item : ℤ) → At row i item → IsInt8 item) → IsInt8 (get_or row j (pos 0))
+    or_zero [] j fits = (grind integers , grind integers)
+    or_zero (x ∷ row) zero fits = fits 0 x refl
+    or_zero (x ∷ row) (suc j) fits = or_zero row j (λ i item at. fits (suc i) item at)
+column_int8 (row ∷ rows) j fits (suc index) item at = column_int8 rows j (λ index row at. fits (suc index) row at) index item at
+
+pub pairs_int8 {ℓ} : {L R : Type 0} (left_steps : Steps {ℓ} L (RefValue ℤ)) (right_steps : Steps {ℓ} R (RefValue ℤ)) (xs ys : List ℤ) (left : L) (right : R) (pairs : List (RefValue ℤ × RefValue ℤ))
+    → Walks left_steps left xs → Walks right_steps right ys → Drains (Zips left_steps right_steps) (record { left = left; right = right }) pairs
+    → ((index : ℕ) (item : ℤ) → At xs index item → IsInt8 item) → ((index : ℕ) (item : ℤ) → At ys index item → IsInt8 item) → PairsInt8 pairs × (length pairs ≤ length xs)
+pairs_int8 left_steps right_steps xs ys left right [] lefts rights drained xs_fit ys_fit = (tt , omega)
+pairs_int8 left_steps right_steps [] ys left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) xs_fit ys_fit = absurd (grind only ((lefts (some pair.0) next.left one).lower))
+pairs_int8 left_steps right_steps (x ∷ xs) [] left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) xs_fit ys_fit = absurd (grind only ((rights (some pair.1) next.right two).lower))
+pairs_int8 left_steps right_steps (x ∷ xs) (y ∷ ys) left right (pair ∷ pairs) lefts rights (next , (one , two) , drained) xs_fit ys_fit =
+    let (x_is , xs_walk) = lefts (some pair.0) next.left one in
+    let (y_is , ys_walk) = rights (some pair.1) next.right two in
+    let first : x ≡ pair.0.now = grind only (x_is.lower) in
+    let second : y ≡ pair.1.now = grind only (y_is.lower) in
+    let (rest , short) = pairs_int8 left_steps right_steps xs ys next.left next.right pairs xs_walk ys_walk drained (λ i item at. xs_fit (suc i) item at) (λ i item at. ys_fit (suc i) item at) in
+    ((subst IsInt8 first (xs_fit 0 x refl) , subst IsInt8 second (ys_fit 0 y refl) , rest) , omega (short))
+
+-- The slots end as `f` of each place.
+abbrev pub Placed : {A : Type 0} (f : ℕ → A) (left : MutValue (List A)) (first : ℕ) → Type 0
+Placed f left first = left.new ≡ tabled f first (length left.old)
+
+pub placed_none : {A : Type 0} (f : ℕ → A) (left : MutValue (List A)) (first : ℕ) → left.old ≡ [] → left.new ≡ [] → Placed f left first
+placed_none f left first old_is new_is = new_is ∙ ap (λ (l : List _). tabled f first (length l)) (sym old_is)
+
+pub placed_one : {A : Type 0} (f : ℕ → A) (left after : MutValue (List A)) (first next : ℕ) (old new : A) → left.old ≡ old ∷ after.old → left.new ≡ new ∷ after.new → next ≡ first + 1 → new ≡ f first → Placed f after next → Placed f left first
+placed_one f left after first next old new old_is new_is next_is is rest =
+    new_is ∙ ap (◌∷ after.new) is ∙ ap (f first ∷◌) (rest ∙ ap (λ n. tabled f n (length after.old)) (next_is ∙ omega)) ∙ ap (λ (l : List _). tabled f first (length l)) (sym old_is)
+
+pub take_all : {A : Type 0} (items : List A) (count : ℕ) → length items ≡ count → take count items ≡ items
+take_all [] zero long = refl
+take_all [] (suc count) long = absurd (grind only (long))
+take_all (x ∷ items) zero long = absurd (grind only (long))
+take_all (x ∷ items) (suc count) long = ap (x ∷◌) (take_all items count (grind only (long)))
+
+-- ---- Heads side by side
+
+pub tabled_same : {A : Type 0} (f g : ℕ → A) (first count : ℕ) → ((p : ℕ) → p < count → f (first + p) ≡ g (first + p)) → tabled f first count ≡ tabled g first count
+tabled_same f g first zero each = refl
+tabled_same f g first (suc count) each =
+    let head_ : f first ≡ g first = ap f (omega) ∙ each 0 (omega) ∙ ap g (omega) in
+    let rest_ : tabled f (suc first) count ≡ tabled g (suc first) count = tabled_same f g (suc first) count (λ p inside. ap f (omega) ∙ each (suc p) (omega inside) ∙ ap g (omega)) in
+    ap (◌∷ tabled f (suc first) count) head_ ∙ ap (g first ∷◌) rest_
+
+-- A row with some of its places taken by another row.
+abbrev pub splice : (start : ℕ) (part row : List ℤ) → List ℤ
+splice start part row = take start row ++ (part ++ drop (start + length part) row)
+
+pub take_front : (part rest : List ℤ) → take (length part) (part ++ rest) ≡ part
+take_front [] rest = refl
+take_front (x ∷ part) rest = ap (x ∷◌) (take_front part rest)
+
+pub take_splice : (start : ℕ) (part row : List ℤ) → start + length part ≤ length row → take (start + length part) (splice start part row) ≡ take start row ++ part
+take_splice zero part row room = ap (λ n. take n (part ++ drop n row)) (omega) ∙ take_front part (drop (length part) row)
+take_splice (suc start) part [] room = absurd (grind only (room))
+take_splice (suc start) part (x ∷ row) room =
+    let moved : suc start + length part ≡ suc (start + length part) = omega in
+    ap (λ n. take n (splice (suc start) part (x ∷ row))) moved ∙ ap (λ n. x ∷ take (start + length part) (take start row ++ (part ++ drop n (x ∷ row)))) moved ∙ ap (x ∷◌) (take_splice start part row (grind only (room)))
+
+pub joined_again : {A : Type 0} (a b c : List A) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined_again [] b c = refl
+joined_again (x ∷ a) b c = ap (x ∷◌) (joined_again a b c)
+
+pub empty_after : {A : Type 0} (a : List A) → a ++ [] ≡ a
+empty_after [] = refl
+empty_after (x ∷ a) = ap (x ∷◌) (empty_after a)
+
+pub row_long : (rows : List (List ℤ)) (index size : ℕ) → ((i : ℕ) (row : List ℤ) → At rows i row → length row ≡ size) → index < length rows → length (get_or rows index []) ≡ size
+row_long rows index size long inside =
+    let (row , at_) = reach rows index inside in
+    ap length ((found rows index row at_).1 []) ∙ long index row at_
+
+-- What the rows hold so far, with what the heads still to come give.
+abbrev pub HeadsLeft : (size width count : ℕ) (rows : List (List ℤ)) (later : List (List (List ℤ))) → List (List ℤ)
+HeadsLeft size width count rows later = tabled (λ s. take (count * width) (get_or rows s []) ++ beside later s) 0 size
+
+pub so_far_step : (size width total count next : ℕ) (rows after parts : List (List ℤ)) (later all : List (List (List ℤ)))
+    → length rows ≡ size → length parts ≡ size → ((i : ℕ) (row : List ℤ) → At rows i row → length row ≡ total) → ((i : ℕ) (row : List ℤ) → At parts i row → length row ≡ width)
+    → count * width + width ≤ total → next ≡ count + 1 → all ≡ parts ∷ later → after ≡ paired (splice (count * width)) parts rows
+    → HeadsLeft size width next after later ≡ HeadsLeft size width count rows all
+so_far_step size width total count next rows after parts later all many as_many wide narrow room next_is all_is after_is =
+    ap (λ a. HeadsLeft size width next a later) after_is ∙ tabled_same (λ s. take (next * width) (get_or (paired (splice (count * width)) parts rows) s []) ++ beside later s) (λ s. take (count * width) (get_or rows s []) ++ beside (parts ∷ later) s) 0 size
+        (λ s inside. one (0 + s) (omega inside)) ∙ ap (HeadsLeft size width count rows) (sym all_is)
+  where
+    stretch : next * width ≡ count * width + width
+    stretch = ap (◌* width) next_is ∙ grind
+    one : (s : ℕ) → s < size → take (next * width) (get_or (paired (splice (count * width)) parts rows) s []) ++ beside later s ≡ take (count * width) (get_or rows s []) ++ (get_or parts s [] ++ beside later s)
+    one s inside =
+        let row = get_or rows s [] in
+        let part = get_or parts s [] in
+        let part_long : length part ≡ width = row_long parts s width narrow (omega (inside, as_many)) in
+        let row_wide : length row ≡ total = row_long rows s total wide (omega (inside, many)) in
+        let fits : count * width + length part ≤ length row = omega (part_long, row_wide, room) in
+        ap (λ r. take (next * width) r ++ beside later s) (paired_or (splice (count * width)) parts rows s [] [] [] (omega (inside, as_many)) (omega (inside, many)))
+            ∙ ap (λ n. take n (splice (count * width) part row) ++ beside later s) (stretch ∙ ap (count * width +◌) (sym part_long))
+            ∙ ap (◌++ beside later s) (take_splice (count * width) part row fits)
+            ∙ joined_again (take (count * width) row) part (beside later s)
+
+pub so_far_end : (size width total count : ℕ) (rows : List (List ℤ)) → length rows ≡ size → ((i : ℕ) (row : List ℤ) → At rows i row → length row ≡ total) → count * width ≡ total → rows ≡ HeadsLeft size width count rows []
+so_far_end size width total count rows many wide full =
+    tabled_is (λ s. take (count * width) (get_or rows s []) ++ []) [] 0 size rows many
+        (λ s inside.
+            let at_ : s ≡ 0 + s = omega in
+            ap (λ i. get_or rows i []) at_ ∙ sym (empty_after (take (count * width) (get_or rows (0 + s) [])) ∙ take_all (get_or rows (0 + s) []) (count * width) (row_long rows (0 + s) total wide (omega (inside, many)) ∙ sym full)))
+
+pub head_fits : (h heads width total : ℕ) → h < heads → width * heads ≡ total → h * width + width ≤ total
+head_fits h heads width total inside full =
+    let more : (h + 1) * width ≤ heads * width = scaled_up (h + 1) heads width (omega inside) in
+    let stretch : (h + 1) * width ≡ h * width + width = grind in
+    let turn : heads * width ≡ width * heads = grind in
+    omega (more, stretch, turn, full)
+  where
+    scaled_up : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+    scaled_up a b c less = grind only (integers, less)
+
+pub head_input : (h heads width total : ℕ) → width * heads ≡ total → h ≡ heads → h * width ≡ total
+head_input h heads width total full is = ap (◌* width) is ∙ grind only (full)
+
+pub take_less : {A : Type 0} (start more : ℕ) (items : List A) → take start (take (start + more) items) ≡ take start items
+take_less zero more items = refl
+take_less {A} (suc start) more [] = ap (take (suc start)) (none_ (suc start + more))
+  where
+    none_ : (n : ℕ) → take {A = A} n [] ≡ []
+    none_ zero = refl
+    none_ (suc n) = refl
+take_less (suc start) more (x ∷ items) =
+    let moved : suc start + more ≡ suc (start + more) = omega in
+    ap (λ n. take (suc start) (take n (x ∷ items))) moved ∙ ap (x ∷◌) (take_less start more items)
+
+-- What the range that a head's row is copied to leaves of the output row.
+pub spliced_in : (row : MutValue (List ℤ)) (start width : ℕ) (part : List ℤ) (got : Option (MutValue (List ℤ)))
+    → GetsOr (IsRange row.old start (start + width)) (LendsBetween row start (start + width)) (row.new ≡ row.old) got
+    → start + width ≤ length row.old → length part ≡ width → ((it : MutValue (List ℤ)) → got ≡ some it → it.new ≡ part) → row.new ≡ splice start part row.old
+spliced_in row start width part none (outside , _) room long copied = absurd (outside (omega , room))
+spliced_in row start width part (some it) (inside , (part_is , back)) room long copied =
+    back ∙ ap (λ f. (f ++ it.new) ++ drop (start + width) row.old) (take_less start width row.old) ∙ joined_again (take start row.old) it.new (drop (start + width) row.old)
+        ∙ ap (λ p. take start row.old ++ (p ++ drop (start + width) row.old)) (copied it refl) ∙ ap (λ n. take start row.old ++ (part ++ drop (start + n) row.old)) (sym long)
+
+abbrev pub rescale_by : (r : int8-Requantizer) → ℤ → ℤ
+rescale_by r = requantized r.multiplier r.shift r.zero_point r.qmin r.qmax
+
+-- The layer's clauses together say what its output is, from its input alone.
+pub linear_whole : (head : int8-attention-QAttention1D) (size : ℕ) (input : List (List ℤ)) (scratch : int8-attention-QAttentionScratch) (output : List (List ℤ))
+    → scratch.q ≡ map (projected size head.input_zero_point (get_or head.weights.now 0 []) (biases_of head.biases 0) (rescale_by head.q_requantizer)) input
+    → scratch.k ≡ map (projected size head.input_zero_point (get_or head.weights.now 1 []) (biases_of head.biases 1) (rescale_by head.k_requantizer)) input
+    → scratch.v ≡ map (projected size head.input_zero_point (get_or head.weights.now 2 []) (biases_of head.biases 2) (rescale_by head.v_requantizer)) input
+    → scratch.kv ≡ key_values (rescale_by head.kv_requantizer) head.k_zero_point head.v_zero_point size scratch.k scratch.v
+    → output ≡ map (times_columns (rescale_by head.output_requantizer) head.q_zero_point head.kv_zero_point size scratch.kv) scratch.q
+    → output ≡ linear_attention head size input
+linear_whole head size input scratch output q_is k_is v_is kv_is output_is =
+    let made = λ (index : ℕ) (r : int8-Requantizer). map (projected size head.input_zero_point (get_or head.weights.now index []) (biases_of head.biases index) (rescale_by r)) input in
+    let table = key_values (rescale_by head.kv_requantizer) head.k_zero_point head.v_zero_point size in
+    let out = λ (t rows : List (List ℤ)). map (times_columns (rescale_by head.output_requantizer) head.q_zero_point head.kv_zero_point size t) rows in
+    let whole : scratch.kv ≡ table (made 1 head.k_requantizer) (made 2 head.v_requantizer) = kv_is ∙ ap (λ k. table k scratch.v) k_is ∙ ap (table (made 1 head.k_requantizer)) v_is in
+    output_is ∙ ap (λ t. out t scratch.q) whole ∙ ap (out (table (made 1 head.k_requantizer) (made 2 head.v_requantizer))) q_is
+
+-- ---- One token at a time
+
+-- Two bytes less their zero points multiply without leaving 32 bits.
+pub less_zeros_product : (k kz v vz ki vj product : ℤ) → Fits i8 k → Fits i8 kz → Fits i8 v → Fits i8 vz → ki ≡ k -ℤ kz → vj ≡ v -ℤ vz → product ≡ wrapped 32 (ki *ℤ vj) → product ≡ ki *ℤ (v -ℤ vz)
+less_zeros_product k kz v vz ki vj product k_in kz_in v_in vz_in ki_is vj_is is =
+    let ki_wraps : ki ≡ wrapped 32 (k -ℤ kz) = grind (integers, k_in, kz_in, ki_is) in
+    let vj_wraps : vj ≡ wrapped 32 (v -ℤ vz) = grind (integers, v_in, vz_in, vj_is) in
+    is ∙ ap (λ a. wrapped 32 (a *ℤ vj)) ki_wraps ∙ ap (λ b. wrapped 32 (wrapped 32 (k -ℤ kz) *ℤ b)) vj_wraps
+        ∙ product_is k v kz vz k_in v_in kz_in vz_in ∙ ap (◌*ℤ (v -ℤ vz)) (sym ki_is)
+
+-- ---- The rows a decoder remembers
+
+pub remembered_less : (most : ℕ) (rows : List (List ℤ)) (row : List ℤ) → length rows < most → remembered most rows row ≡ rows ++ [ row ]
+remembered_less most rows row less = grind (less)
+
+pub remembered_full : (most : ℕ) (rows : List (List ℤ)) (row : List ℤ) → most ≤ length rows → remembered most rows row ≡ rows
+remembered_full most rows row full = grind (full)
+
+pub take_long : {A : Type 0} (count : ℕ) (items : List A) → count ≤ length items → length (take count items) ≡ count
+take_long count items room = length-take_of_le count items room
+
+pub remembered_one : (most count after : ℕ) (old new : List (List ℤ)) (row : List ℤ) → length old ≡ most → count ≤ most
+    → (most ≤ count → take after new ≡ take count old) → (count < most → take after new ≡ take count old ++ [ row ]) → take after new ≡ remembered most (take count old) row
+remembered_one most count after old new row long room full more = by_case (split count most)
+  where
+    held : length (take count old) ≡ count
+    held = take_long count old (omega (room, long))
+    split : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+    split a b = omega
+    by_case : (count < most) ⊎ (most ≤ count) → take after new ≡ remembered most (take count old) row
+    by_case (inl less) = more less ∙ sym (remembered_less most (take count old) row (omega (less, held)))
+    by_case (inr most_) = full most_ ∙ sym (remembered_full most (take count old) row (omega (most_, held)))
+
+-- The rows remembered so far, with those of the tokens still to come, are those of every token.
+pub one_remembered : {A B : Type 0} (f : A → B) (held after : List B) (item : A) (items rest : List A) → items ≡ item ∷ rest → after ≡ held ++ [ f item ]
+    → after ++ map f rest ≡ held ++ map f items
+one_remembered f held after item items rest items_is after_is =
+    ap (◌++ map f rest) after_is ∙ joined_again held [ f item ] (map f rest) ∙ ap (λ l. held ++ map f l) (sym items_is)

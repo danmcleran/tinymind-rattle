@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
+from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
@@ -1914,3 +1914,131 @@ StepsBy {A} Above Adds Steps clip old new =
     (gradient step : A) × ClippedTo Above clip old.gradient gradient
         × Steps gradient old.delta_weight old.previous_delta_weight new.delta_weight new.previous_delta_weight step
         × Adds old.weight step new.weight × (new.gradient ≡ old.gradient)
+
+-- ---- Attention
+
+-- `f` of each place, counting from `first`.
+abbrev pub tabled : {A : Type 0} (f : ℕ → A) (first count : ℕ) → List A
+tabled f first zero = []
+tabled f first (suc count) = f first ∷ tabled f (suc first) count
+
+-- What each row has at a column.
+abbrev pub column : (rows : List (List ℤ)) (index : ℕ) → List ℤ
+column rows index = map (λ row. get_or row index (pos 0)) rows
+
+-- A row of the queries, keys or values: a dense layer, whose weights lie in columns.
+abbrev pub projected : (size : ℕ) (input_zero_point : ℤ) (weights : List (List ℤ)) (bias : Option (RefValue (List ℤ))) (rescale : ℤ → ℤ) (x : List ℤ) → List ℤ
+projected size input_zero_point weights bias rescale x =
+    tabled (λ p. rescale (total input_zero_point x bias p (column weights p))) 0 size
+
+-- A score's entry in the table of exponentials, whose last entry is the greatest score's.
+abbrev pub lut_entry : (table : List ℤ) (top score : ℤ) → ℤ
+lut_entry table top score = get_or table (min 255 (positive_part ((score -ℤ top) +ℤ pos 255))) (pos 0)
+
+-- A row of int8 scores as weights in 256ths: each entry's share of the sum of all, rounded, or all of them zero if the sum isn't above zero.
+abbrev pub lut_weights : (table : List ℤ) (zero_point low high : ℤ) (scores : List ℤ) → List ℤ
+lut_weights table zero_point low high scores =
+    let entry = lut_entry table (top_of (negsuc 127) scores) in
+    let sum = sum_of (map entry scores) in
+    map (λ score. clipped low high (cond (leb_ℤ sum (pos 0)) zero_point (wrapped 32 (wrapped 32 (quotient (entry score *ℤ pos 256 +ℤ floor_div sum 2) sum) +ℤ zero_point)))) scores
+
+-- The iterator gives these items one by one, and then ends.
+abbrev pub Walks {ℓ} : {R A : Type 0} (steps : Steps {ℓ} R (RefValue A)) (source : R) (items : List A) → Type ℓ
+Walks {R} {A} steps source [] = (it : Option (RefValue A)) (after : R) → steps source it after → Lift {0, ℓ} (it ≡ none)
+Walks {R} {A} steps source (item ∷ items) =
+    (it : Option (RefValue A)) (after : R) → steps source it after → (Lift {0, ℓ} (it ≡ some (record { now = item }))) × Walks steps after items
+
+-- The sum of the products of two rows, each value less its row's zero point, as far as both rows go.
+abbrev pub products : (left_zero right_zero : ℤ) (xs ys : List ℤ) → ℤ
+products left_zero right_zero (x ∷ xs) (y ∷ ys) = (x -ℤ left_zero) *ℤ (y -ℤ right_zero) +ℤ products left_zero right_zero xs ys
+products left_zero right_zero _ _ = pos 0
+
+-- The biases of one of the projections, if there are any.
+abbrev pub biases_of : (biases : Option (RefValue (List (List ℤ)))) (index : ℕ) → Option (RefValue (List ℤ))
+biases_of (some rows) index = some (record { now = get_or rows.now index [] })
+biases_of none index = none
+
+-- `out` is the projection of the row `x` by the weights, biases and requantizer at this index.
+abbrev pub ProjectedBy : {A : Type 0} (rescale : A → ℤ → ℤ) (size : ℕ) (zero_point : ℤ) (weights : List (List (List ℤ))) (biases : Option (RefValue (List (List ℤ)))) (requantizers : List (RefValue A))
+    (x : List ℤ) (index : ℕ) (out : List ℤ) → Type 0
+ProjectedBy {A} rescale size zero_point weights biases requantizers x index out =
+    (it : RefValue A) → At requantizers index it → out ≡ projected size zero_point (get_or weights index []) (biases_of biases index) (rescale it.now) x
+
+-- The keys' columns times the values' columns, each sum clamped to 32 bits and rescaled: the table that linear attention keeps.
+abbrev pub key_values : (rescale : ℤ → ℤ) (key_zero value_zero : ℤ) (size : ℕ) (keys values : List (List ℤ)) → List (List ℤ)
+key_values rescale key_zero value_zero size keys values =
+    tabled (λ i. tabled (λ j. rescale (saturated 32 (products key_zero value_zero (column keys i) (column values j)))) 0 size) 0 size
+
+-- One row times each column of a table, each sum rescaled.
+abbrev pub times_columns : (rescale : ℤ → ℤ) (row_zero table_zero : ℤ) (size : ℕ) (table : List (List ℤ)) (row : List ℤ) → List ℤ
+times_columns rescale row_zero table_zero size table row = tabled (λ j. rescale (wrapped 32 (products row_zero table_zero row (column table j)))) 0 size
+
+-- One query row against every key row, each sum rescaled.
+abbrev pub scores_of : (rescale : ℤ → ℤ) (query_zero key_zero : ℤ) (keys : List (List ℤ)) (row : List ℤ) → List ℤ
+scores_of rescale query_zero key_zero keys row = map (λ key. rescale (wrapped 32 (products query_zero key_zero row key))) keys
+
+-- One head of linear attention, from its input rows to its output rows.
+abbrev pub linear_attention : (head : int8-attention-QAttention1D) (size : ℕ) (input : List (List ℤ)) → List (List ℤ)
+linear_attention head size input =
+    let rescale = λ (r : int8-Requantizer). requantized r.multiplier r.shift r.zero_point r.qmin r.qmax in
+    let project = λ (index : ℕ) (r : int8-Requantizer). map (projected size head.input_zero_point (get_or head.weights.now index []) (biases_of head.biases index) (rescale r)) input in
+    let table = key_values (rescale head.kv_requantizer) head.k_zero_point head.v_zero_point size (project 1 head.k_requantizer) (project 2 head.v_requantizer) in
+    map (times_columns (rescale head.output_requantizer) head.q_zero_point head.kv_zero_point size table) (project 0 head.q_requantizer)
+
+-- The rows at one place of several outputs, one after another.
+abbrev pub beside : (outputs : List (List (List ℤ))) (index : ℕ) → List ℤ
+beside [] index = []
+beside (rows ∷ outputs) index = get_or rows index [] ++ beside outputs index
+
+-- One token's key and value rows folded into the running table, each entry staying within 32 bits.
+abbrev pub grown : (key_zero value_zero : ℤ) (key value : List ℤ) (table : List (List ℤ)) → List (List ℤ)
+grown key_zero value_zero key value table =
+    paired (λ (k : ℤ) (row : List ℤ). paired (λ (v sum : ℤ). saturated 32 (sum +ℤ (k -ℤ key_zero) *ℤ (v -ℤ value_zero))) value row) key table
+
+-- What a token makes of the running table, and the row that the layer then gives for it.
+abbrev pub causal_state : (layer : int8-attention-QCausalAttention1D) (size : ℕ) (state : List (List ℤ)) (x : List ℤ) → List (List ℤ)
+causal_state layer size state x =
+    let rescale = λ (r : int8-Requantizer). requantized r.multiplier r.shift r.zero_point r.qmin r.qmax in
+    let project = λ (index : ℕ) (r : int8-Requantizer). projected size layer.input_zero_point (get_or layer.weights.now index []) (biases_of layer.biases index) (rescale r) x in
+    grown layer.k_zero_point layer.v_zero_point (project 1 layer.k_requantizer) (project 2 layer.v_requantizer) state
+
+abbrev pub causal_row : (layer : int8-attention-QCausalAttention1D) (size : ℕ) (state : List (List ℤ)) (x : List ℤ) → List ℤ
+causal_row layer size state x =
+    let rescale = λ (r : int8-Requantizer). requantized r.multiplier r.shift r.zero_point r.qmin r.qmax in
+    times_columns (rescale layer.output_requantizer) layer.q_zero_point layer.kv_zero_point size (map (map (rescale layer.kv_requantizer)) state)
+        (projected size layer.input_zero_point (get_or layer.weights.now 0 []) (biases_of layer.biases 0) (rescale layer.q_requantizer) x)
+
+-- The layer over a sequence: each token's row comes from the table that holds it and the tokens before it.
+abbrev pub causal_rows : (layer : int8-attention-QCausalAttention1D) (size : ℕ) (state : List (List ℤ)) (input : List (List ℤ)) → List (List ℤ)
+causal_rows layer size state [] = []
+causal_rows layer size state (x ∷ input) = causal_row layer size (causal_state layer size state x) x ∷ causal_rows layer size (causal_state layer size state x) input
+
+-- The rows that a cache of `most` rows holds after one more: once full, it stays as it is.
+abbrev pub remembered : (most : ℕ) (rows : List (List ℤ)) (row : List ℤ) → List (List ℤ)
+remembered most rows row = cond (ltb (length rows) most) (rows ++ [ row ]) rows
+
+-- A token's key, value and output rows in the softmax decoder; the last is from the keys and values remembered so far.
+abbrev pub decoder_key : (layer : int8-attention-QCausalAttentionSoftmax1D) (size : ℕ) (x : List ℤ) → List ℤ
+decoder_key layer size x =
+    let r = layer.k_requantizer in
+    projected size layer.input_zero_point (get_or layer.weights.now 1 []) (biases_of layer.biases 1) (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) x
+
+abbrev pub decoder_value : (layer : int8-attention-QCausalAttentionSoftmax1D) (size : ℕ) (x : List ℤ) → List ℤ
+decoder_value layer size x =
+    let r = layer.v_requantizer in
+    projected size layer.input_zero_point (get_or layer.weights.now 2 []) (biases_of layer.biases 2) (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) x
+
+abbrev pub decoder_row : (layer : int8-attention-QCausalAttentionSoftmax1D) (size : ℕ) (keys values : List (List ℤ)) (x : List ℤ) → List ℤ
+decoder_row layer size keys values x =
+    let rescale = λ (r : int8-Requantizer). requantized r.multiplier r.shift r.zero_point r.qmin r.qmax in
+    let query = projected size layer.input_zero_point (get_or layer.weights.now 0 []) (biases_of layer.biases 0) (rescale layer.q_requantizer) x in
+    let scores = scores_of (rescale layer.score_requantizer) layer.q_zero_point layer.k_zero_point keys query in
+    times_columns (rescale layer.output_requantizer) layer.attn_zero_point layer.v_zero_point size values
+        (lut_weights layer.softmax_exp_lut.now layer.attn_zero_point layer.attn_qmin layer.attn_qmax scores)
+
+-- The decoder over a sequence: each token attends to itself and to the tokens before it.
+abbrev pub decoder_rows : (layer : int8-attention-QCausalAttentionSoftmax1D) (size : ℕ) (keys values : List (List ℤ)) (input : List (List ℤ)) → List (List ℤ)
+decoder_rows layer size keys values [] = []
+decoder_rows layer size keys values (x ∷ input) =
+    decoder_row layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) x
+        ∷ decoder_rows layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) input

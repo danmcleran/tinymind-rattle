@@ -1,19 +1,20 @@
 --- a/int8/attention.rt
 +++ b/int8/attention.rt
-@@ -12,6 +12,12 @@
+@@ -12,6 +12,13 @@
  //! the others wrap where the C++ would overflow (undefined behaviour there).
  //! Within the C++ contract the results are identical.
  
-+ghost { from native.List use drop, get_or, length, set, take };
++ghost { from native.List use drop, get_elem?, get_or, length, replicate, set, take };
++ghost { from RattleGenerated.Prelude use eqb, leb };
 +ghost { from RattleIntegers.Integer use negsuc };
-+ghost { from std.List use List, [], ◌++◌ };
++ghost { from std.List use List, [], foldl, map, ◌++◌, ◌∷◌ };
 +ghost { from Rattle.core.specs.Traits.Iterator use Drains, Zips };
 +ghost { from Rattle.core.specs.Numbers.Int use saturated, wrapped };
 +ghost { from RattleOwnership.References use RefValue };
  use super::Requantizer;
  
  /// Number of entries in a softmax exp table (C++ `kQSoftmaxExpLUTSize`).
-@@ -19,7 +25,12 @@
+@@ -19,7 +26,12 @@
  
  /// Index of `q_in - q_max` in a softmax exp table (C++ `qSoftmaxLUTIndex`):
  /// the difference clamped to `[-255, 0]`, plus 255.
@@ -27,7 +28,72 @@
      // `max`/`min`, not `clamp`: at opt-level z `clamp` stays out of line
      // with its `min <= max` assertion, a reachable panic.
      #[allow(clippy::manual_clamp)]
-@@ -92,7 +103,16 @@
+@@ -38,15 +50,29 @@
+ 
+ impl<const E: usize, const P: usize> Projection<'_, E, P> {
+     /// Project one input row into `q`, `k` and `v` (C++ `project`).
+-    fn row(&self, x: &[i8; E], q: &mut [i8; P], k: &mut [i8; P], v: &mut [i8; P]) {
+-        let biases = self.biases.map(|b| [&b[0], &b[1], &b[2]]);
++    fn row(&self, x: &[i8; E], q: &mut [i8; P], k: &mut [i8; P], v: &mut [i8; P])
++        ensures q_row { specs.ProjectedBy (λ it. (specs.requantized it.multiplier it.shift it.zero_point it.qmin it.qmax)) P self.now.input_zero_point self.now.weights.now self.now.biases self.now.requantizers x.now 0 q.new }
++        ensures k_row { specs.ProjectedBy (λ it. (specs.requantized it.multiplier it.shift it.zero_point it.qmin it.qmax)) P self.now.input_zero_point self.now.weights.now self.now.biases self.now.requantizers x.now 1 k.new }
++        ensures v_row { specs.ProjectedBy (λ it. (specs.requantized it.multiplier it.shift it.zero_point it.qmin it.qmax)) P self.now.input_zero_point self.now.weights.now self.now.biases self.now.requantizers x.now 2 v.new }
++    {
++        let biases = self.biases.map(|b| -> [&[i32; P]; 3]
++            ensures {
++                result ≡ record { now = get_or b.now 0 [] } ∷ (record { now = get_or b.now 1 [] } ∷ (record { now = get_or b.now 2 [] } ∷ []))
++            }
++        {
++            [&b[0], &b[1], &b[2]]
++        });
+         for (g, ((out, w), rq)) in [q, k, v]
+             .into_iter()
+             .zip(self.weights)
+             .zip(self.requantizers)
+             .enumerate()
+         {
+-            let b = biases.and_then(|b| b.get(g).copied());
++            let b = biases.and_then(|b| -> Option<&[i32; P]>
++                ensures { result ≡ get_elem? b g.now }
++            {
++                b.get(g).copied()
++            });
+             project(x, self.input_zero_point, w, b, rq, out);
+         }
+     }
+@@ -61,7 +87,9 @@
+     bias: Option<&[i32; P]>,
+     requantizer: &Requantizer,
+     out: &mut [i8; P],
+-) {
++)
++    ensures { out.new ≡ specs.projected P zero_point weights.now bias (specs.requantized requantizer.now.multiplier requantizer.now.shift requantizer.now.zero_point requantizer.now.qmin requantizer.now.qmax) x.now }
++{
+     let zp = i32::from(zero_point);
+     let mut acc = bias.copied().unwrap_or([0; P]);
+     // Wrapping sums, so the order of the terms does not matter; zips rather
+@@ -82,8 +110,18 @@
+ pub(super) fn column<'x, const P: usize>(
+     rows: impl IntoIterator<Item = &'x [i8; P]>,
+     j: usize,
+-) -> impl Iterator<Item = &'x i8> {
+-    rows.into_iter().filter_map(move |r| r.get(j))
++) -> impl Iterator<Item = &'x i8>
++    ensures {
++        (rest : _) × impl-IntoIterator-IntoIterator.into_iter_gives rows rest
++            × ((items : List (List ℤ)) → j < P → ((index : ℕ) (row : List ℤ) → specs.At items index row → length row ≡ P)
++                → specs.Walks impl-IntoIterator-IntoIter-Iterator.next_gives rest items → specs.Walks result-Iterator.next_gives result (specs.column items j))
++    }
++{
++    rows.into_iter().filter_map(move |r| -> Option<&'x i8>
++        ensures { (j < length r.now → result ≡ Some (record { now = get_or r.now j (pos 0) })) × (after.j ≡ j) }
++    {
++        r.get(j)
++    })
+ }
+ 
+ /// `sum_i (a[i] - a_zp) * (b[i] - b_zp)`, wrapping.
+@@ -92,7 +130,16 @@
      a_zp: i32,
      b: impl IntoIterator<Item = &'x i8>,
      b_zp: i32,
@@ -45,7 +111,7 @@
      a.into_iter().zip(b).fold(0i32, |acc, (&x, &y)| {
          let x = i32::from(x).wrapping_sub(a_zp);
          let y = i32::from(y).wrapping_sub(b_zp);
-@@ -109,7 +129,17 @@
+@@ -109,7 +156,17 @@
      k_zp: i32,
      v: impl IntoIterator<Item = &'x i8>,
      v_zp: i32,
@@ -64,7 +130,255 @@
      if N <= 33_025 {
          return dot_centered(k, k_zp, v, v_zp);
      }
-@@ -662,7 +692,15 @@
+@@ -133,8 +190,15 @@
+     lo: i32,
+     hi: i32,
+     out: &mut [i8],
+-) {
+-    let clamp = |q: i32| {
++)
++    ensures {
++        specs.IsInt8 lo → specs.IsInt8 hi → length scores.now ≤ length out.old
++            → (take (length scores.now) out.new ≡ specs.lut_weights lut.now zero_point lo hi scores.now) × (length out.new ≡ length out.old)
++    }
++{
++    let clamp = |q: i32| -> i8
++        ensures { specs.IsInt8 lo.now → specs.IsInt8 hi.now → result ≡ specs.clipped lo.now hi.now q }
++    {
+         let mut q = q;
+         if q < lo {
+             q = lo;
+@@ -144,14 +208,22 @@
+         }
+         q as i8
+     };
+-    let max_q = scores.iter().map(|&s| i32::from(s)).max().unwrap_or(0);
++    let mut max_q = i32::from(i8::MIN);
++    for &s in scores {
++        max_q = max_q.max(i32::from(s));
++    }
+     // `get`: the index is always in range, but at opt-level z the index
+     // function may stay out of line, and a plain index kept a panic path.
+-    let entry = |s: i8| {
++    let entry = |s: i8| -> i64
++        ensures { result ≡ specs.lut_entry lut.now max_q.now s }
++    {
+         lut.get(softmax_lut_index(i32::from(s), max_q))
+             .map_or(0, |&v| i64::from(v))
+     };
+-    let sum: i64 = scores.iter().map(|&s| entry(s)).sum();
++    let mut sum = 0i64;
++    for &s in scores {
++        sum += entry(s);
++    }
+     if sum <= 0 {
+         for o in out.iter_mut().take(scores.len()) {
+             *o = clamp(zero_point);
+@@ -243,7 +315,12 @@
+ }
+ 
+ impl<const S: usize, const E: usize, const P: usize> QAttention1D<'_, S, E, P> {
+-    fn projection(&self) -> Projection<'_, E, P> {
++    fn projection(&self) -> Projection<'_, E, P>
++        ensures {
++            (result.weights ≡ self.now.weights) × (result.biases ≡ self.now.biases) × (result.input_zero_point ≡ self.now.input_zero_point)
++                × (result.requantizers ≡ record { now = self.now.q_requantizer } ∷ (record { now = self.now.k_requantizer } ∷ (record { now = self.now.v_requantizer } ∷ [])))
++        }
++    {
+         Projection {
+             weights: self.weights,
+             biases: self.biases,
+@@ -263,7 +340,17 @@
+         input: &[[i8; E]; S],
+         scratch: &mut QAttentionScratch<S, P>,
+         output: &mut [[i8; P]; S],
+-    ) {
++    )
++        ensures queries { scratch.new.q ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 0 []) (specs.biases_of self.now.biases 0) (specs.requantized self.now.q_requantizer.multiplier self.now.q_requantizer.shift self.now.q_requantizer.zero_point self.now.q_requantizer.qmin self.now.q_requantizer.qmax)) input.now }
++        ensures keys { scratch.new.k ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 1 []) (specs.biases_of self.now.biases 1) (specs.requantized self.now.k_requantizer.multiplier self.now.k_requantizer.shift self.now.k_requantizer.zero_point self.now.k_requantizer.qmin self.now.k_requantizer.qmax)) input.now }
++        ensures values { scratch.new.v ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 2 []) (specs.biases_of self.now.biases 2) (specs.requantized self.now.v_requantizer.multiplier self.now.v_requantizer.shift self.now.v_requantizer.zero_point self.now.v_requantizer.qmin self.now.v_requantizer.qmax)) input.now }
++        ensures table {
++            S ≤ 2 ^ 47 → scratch.new.kv ≡ specs.key_values (specs.requantized self.now.kv_requantizer.multiplier self.now.kv_requantizer.shift self.now.kv_requantizer.zero_point self.now.kv_requantizer.qmin self.now.kv_requantizer.qmax) self.now.k_zero_point self.now.v_zero_point P scratch.new.k scratch.new.v
++        }
++        ensures output {
++            output.new ≡ map (specs.times_columns (specs.requantized self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax) self.now.q_zero_point self.now.kv_zero_point P scratch.new.kv) scratch.new.q
++        }
++    {
+         let proj = self.projection();
+         let rows = scratch.q.iter_mut().zip(&mut scratch.k).zip(&mut scratch.v);
+         for (x, ((q, k), v)) in input.iter().zip(rows) {
+@@ -279,7 +366,7 @@
+         }
+         let q_zp = i32::from(self.q_zero_point);
+         let kv_zp = i32::from(self.kv_zero_point);
+-        for (q_row, o_row) in scratch.q.iter().zip(output.iter_mut()) {
++        for (o_row, q_row) in core::iter::zip(output, &scratch.q) {
+             for (j, o) in o_row.iter_mut().enumerate() {
+                 let acc = dot_centered(q_row, q_zp, column(&scratch.kv, j), kv_zp);
+                 *o = self.output_requantizer.apply(acc);
+@@ -309,7 +396,9 @@
+ impl<const S: usize, const E: usize, const HD: usize, const H: usize, const TOTAL: usize>
+     QMultiHeadLinearAttention1D<'_, S, E, HD, H, TOTAL>
+ {
+-    const fn check_const() -> () {
++    const fn check_const() -> ()
++        ensures { HD * H ≡ TOTAL }
++    {
+         assert!(
+         H > 0 && matches!(HD.checked_mul(H), Some(n) if n == TOTAL),
+         "QMultiHeadLinearAttention1D needs H > 0 and TOTAL == HD * H"
+@@ -324,7 +413,11 @@
+         scratch: &mut QAttentionScratch<S, HD>,
+         head_output: &mut [[i8; HD]; S],
+         output: &mut [[i8; TOTAL]; S],
+-    ) {
++    )
++        ensures {
++            S ≤ 2 ^ 47 → output.new ≡ specs.tabled (specs.beside (map (λ head. specs.linear_attention head HD input.now) self.now.heads)) 0 S
++        }
++    {
+         { Self::check_const() };
+         for (h, head) in self.heads.iter().enumerate() {
+             head.forward(input, scratch, head_output);
+@@ -426,7 +519,20 @@
+         input: &[[i8; E]; S],
+         scratch: &mut QAttentionSoftmaxScratch<S, P>,
+         output: &mut [[i8; P]; S],
+-    ) {
++    )
++        ensures queries { scratch.new.q ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 0 []) (specs.biases_of self.now.biases 0) (specs.requantized self.now.q_requantizer.multiplier self.now.q_requantizer.shift self.now.q_requantizer.zero_point self.now.q_requantizer.qmin self.now.q_requantizer.qmax)) input.now }
++        ensures keys { scratch.new.k ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 1 []) (specs.biases_of self.now.biases 1) (specs.requantized self.now.k_requantizer.multiplier self.now.k_requantizer.shift self.now.k_requantizer.zero_point self.now.k_requantizer.qmin self.now.k_requantizer.qmax)) input.now }
++        ensures values { scratch.new.v ≡ map (specs.projected P self.now.input_zero_point (get_or self.now.weights.now 2 []) (specs.biases_of self.now.biases 2) (specs.requantized self.now.v_requantizer.multiplier self.now.v_requantizer.shift self.now.v_requantizer.zero_point self.now.v_requantizer.qmin self.now.v_requantizer.qmax)) input.now }
++        ensures scores {
++            scratch.new.score ≡ map (specs.scores_of (specs.requantized self.now.score_requantizer.multiplier self.now.score_requantizer.shift self.now.score_requantizer.zero_point self.now.score_requantizer.qmin self.now.score_requantizer.qmax) self.now.q_zero_point self.now.k_zero_point scratch.new.k) scratch.new.q
++        }
++        ensures weights {
++            scratch.new.attn ≡ map (specs.lut_weights self.now.softmax_exp_lut.now self.now.attn_zero_point self.now.attn_qmin self.now.attn_qmax) scratch.new.score
++        }
++        ensures output {
++            output.new ≡ map (specs.times_columns (specs.requantized self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax) self.now.attn_zero_point self.now.v_zero_point P scratch.new.v) scratch.new.attn
++        }
++    {
+         let proj = Projection {
+             weights: self.weights,
+             biases: self.biases,
+@@ -462,7 +568,7 @@
+             );
+         }
+         let v_zp = i32::from(self.v_zero_point);
+-        for (a_row, o_row) in scratch.attn.iter().zip(output.iter_mut()) {
++        for (o_row, a_row) in core::iter::zip(output, &scratch.attn) {
+             for (p, o) in o_row.iter_mut().enumerate() {
+                 let acc = dot_centered(a_row, a_zp, column(&scratch.v, p), v_zp);
+                 *o = self.output_requantizer.apply(acc);
+@@ -489,12 +595,16 @@
+ 
+ impl<const P: usize> QLinearKvState<P> {
+     /// An empty state.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { result.kv ≡ replicate P (replicate P (pos 0)) }
++    {
+         Self { kv: [[0; P]; P] }
+     }
+ 
+     /// Zero the accumulator to start a new sequence.
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { self.new.kv ≡ replicate P (replicate P (pos 0)) }
++    {
+         self.kv = [[0; P]; P];
+     }
+ }
+@@ -551,7 +661,10 @@
+         v: &mut [i8; P],
+         kv: &mut [[i8; P]; P],
+         out: &mut [i8; P],
+-    ) {
++    )
++        ensures state { state.new.kv ≡ specs.causal_state self.now P state.old.kv x.now }
++        ensures output { out.new ≡ specs.causal_row self.now P state.new.kv x.now }
++    {
+         Projection {
+             weights: self.weights,
+             biases: self.biases,
+@@ -590,7 +703,10 @@
+         state: &mut QLinearKvState<P>,
+         scratch: &mut QAttentionScratch<1, P>,
+         out: &mut [i8; P],
+-    ) {
++    )
++        ensures state { state.new.kv ≡ specs.causal_state self.now P state.old.kv x.now }
++        ensures output { out.new ≡ specs.causal_row self.now P state.new.kv x.now }
++    {
+         let QAttentionScratch { q, k, v, kv } = scratch;
+         self.step_rows(x, state, &mut q[0], &mut k[0], &mut v[0], kv, out);
+     }
+@@ -602,12 +718,15 @@
+         state: &mut QLinearKvState<P>,
+         scratch: &mut QAttentionScratch<S, P>,
+         output: &mut [[i8; P]; S],
+-    ) {
++    )
++        ensures state { state.new.kv ≡ foldl (specs.causal_state self.now P) (replicate P (replicate P (pos 0))) input.now }
++        ensures output { output.new ≡ specs.causal_rows self.now P (replicate P (replicate P (pos 0))) input.now }
++    {
+         state.reset();
+         let QAttentionScratch { q, k, v, kv } = scratch;
+-        for ((((x, o), q), k), v) in input
+-            .iter()
+-            .zip(output.iter_mut())
++        for ((((o, x), q), k), v) in output
++            .iter_mut()
++            .zip(input.iter())
+             .zip(q.iter_mut())
+             .zip(k.iter_mut())
+             .zip(v.iter_mut())
+@@ -632,7 +751,9 @@
+ 
+ impl<const MAX: usize, const P: usize> QSoftmaxKvCache<MAX, P> {
+     /// An empty cache.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { result.length ≡ 0 }
++    {
+         Self {
+             k: [[0; P]; MAX],
+             v: [[0; P]; MAX],
+@@ -641,28 +762,44 @@
+     }
+ 
+     /// Forget every row (the rows themselves stay as they were).
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { self.new ≡ record { k = self.old.k; v = self.old.v; length = 0 } }
++    {
+         self.length = 0;
+     }
+ 
+     /// Number of valid rows.
+-    pub fn len(&self) -> usize {
++    pub fn len(&self) -> usize
++        ensures { result ≡ self.now.length }
++    {
+         self.length
+     }
+ 
+     /// Whether no row is cached.
+-    pub fn is_empty(&self) -> bool {
++    pub fn is_empty(&self) -> bool
++        ensures { result ≡ eqb self.now.length 0 }
++    {
+         self.length == 0
+     }
+ 
+     /// Whether `MAX` rows are cached.
+-    pub fn is_full(&self) -> bool {
++    pub fn is_full(&self) -> bool
++        ensures { result ≡ leb MAX self.now.length }
++    {
+         self.length >= MAX
+     }
  
      /// Append one key and value row and return its slot, or `None` when the
      /// cache is full (the C++ returns `MaxSeq`).
@@ -81,7 +395,7 @@
          let slot = self.length;
          let (k_slot, v_slot) = (self.k.get_mut(slot)?, self.v.get_mut(slot)?);
          *k_slot = *k;
-@@ -672,7 +710,12 @@
+@@ -672,7 +809,12 @@
      }
  
      /// The valid key and value rows.
@@ -95,3 +409,69 @@
          let n = self.length.min(MAX);
          (
              self.k.get(..n).unwrap_or(&[]),
+@@ -776,7 +918,9 @@
+ impl<const S: usize, const E: usize, const P: usize, const MAX: usize>
+     QCausalAttentionSoftmax1D<'_, S, E, P, MAX>
+ {
+-    const fn check_const() -> () {
++    const fn check_const() -> ()
++        ensures { S ≤ MAX }
++    {
+         assert!(
+         MAX >= S,
+         "QCausalAttentionSoftmax1D needs MAX >= S (the cache must hold a forward pass)"
+@@ -794,7 +938,12 @@
+         score: &mut [i8; MAX],
+         attn: &mut [i8; MAX],
+         out: &mut [i8; P],
+-    ) {
++    )
++        ensures size { cache.old.length ≤ MAX → cache.new.length ≡ min MAX (cache.old.length + 1) }
++        ensures keys { cache.old.length ≤ MAX → take cache.new.length cache.new.k ≡ specs.remembered MAX (take cache.old.length cache.old.k) (specs.decoder_key self.now P x.now) }
++        ensures values { cache.old.length ≤ MAX → take cache.new.length cache.new.v ≡ specs.remembered MAX (take cache.old.length cache.old.v) (specs.decoder_value self.now P x.now) }
++        ensures output { cache.old.length ≤ MAX → out.new ≡ specs.decoder_row self.now P (take cache.new.length cache.new.k) (take cache.new.length cache.new.v) x.now }
++    {
+         Projection {
+             weights: self.weights,
+             biases: self.biases,
+@@ -842,7 +991,12 @@
+         cache: &mut QSoftmaxKvCache<MAX, P>,
+         scratch: &mut QCausalSoftmaxScratch<1, P, MAX>,
+         out: &mut [i8; P],
+-    ) {
++    )
++        ensures size { cache.old.length ≤ MAX → cache.new.length ≡ min MAX (cache.old.length + 1) }
++        ensures keys { cache.old.length ≤ MAX → take cache.new.length cache.new.k ≡ specs.remembered MAX (take cache.old.length cache.old.k) (specs.decoder_key self.now P x.now) }
++        ensures values { cache.old.length ≤ MAX → take cache.new.length cache.new.v ≡ specs.remembered MAX (take cache.old.length cache.old.v) (specs.decoder_value self.now P x.now) }
++        ensures output { cache.old.length ≤ MAX → out.new ≡ specs.decoder_row self.now P (take cache.new.length cache.new.k) (take cache.new.length cache.new.v) x.now }
++    {
+         { Self::check_const() };
+         let QCausalSoftmaxScratch {
+             q,
+@@ -861,7 +1015,12 @@
+         cache: &mut QSoftmaxKvCache<MAX, P>,
+         scratch: &mut QCausalSoftmaxScratch<S, P, MAX>,
+         output: &mut [[i8; P]; S],
+-    ) {
++    )
++        ensures size { cache.new.length ≡ S }
++        ensures keys { take S cache.new.k ≡ map (specs.decoder_key self.now P) input.now }
++        ensures values { take S cache.new.v ≡ map (specs.decoder_value self.now P) input.now }
++        ensures output { output.new ≡ specs.decoder_rows self.now P [] [] input.now }
++    {
+         { Self::check_const() };
+         cache.reset();
+         let QCausalSoftmaxScratch {
+@@ -871,9 +1030,9 @@
+             score,
+             attn,
+         } = scratch;
+-        for ((((x, o), q), k), v) in input
+-            .iter()
+-            .zip(output.iter_mut())
++        for ((((o, x), q), k), v) in output
++            .iter_mut()
++            .zip(input.iter())
+             .zip(q.iter_mut())
+             .zip(k.iter_mut())
+             .zip(v.iter_mut())

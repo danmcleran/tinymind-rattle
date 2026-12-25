@@ -267,8 +267,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **The optimizers' steps are proved:** gradient descent with momentum, Adam and
   RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
 - **Q-learning's update is proved**, and so is its choice of the best action.
-- **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
-  to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
+- **Attention is proved.** The five int8 self-attention layers (linear, with
+  several heads, softmax, and the causal form of linear and softmax) give exactly
+  what short definitions give, with each rounding and clamp.
 - **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
   each bin exactly what the textbook's recursive FFT gives, with each rounding
   and saturation. `QRFft1D` does the same for real samples, by packing them in

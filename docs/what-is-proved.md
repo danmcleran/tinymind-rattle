@@ -938,7 +938,7 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
-**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the sum wrapped to 32 bits. Both hold for whatever the two iterators yield. That the layers pass the right columns is not proved. Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
+**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the sum wrapped to 32 bits. Both hold for whatever the two iterators yield. That the layers pass the right columns is proved in [the section on attention](#attention). Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
 
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
@@ -1018,6 +1018,40 @@ The definition was also written out in Python, next to a port of the code. The t
 Thirty-five breaks were refused, and so were eight false contracts. Among the breaks are a pair loaded from the wrong place, a quarter that is a half, a stage too many or too few, a middle bin left out, a mirror that gets the other's twiddle factor, and an edge that wraps.
 
 Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates.
+
+## Attention
+
+`int8/attention.rs` has five self-attention layers: linear attention, the same with several heads, softmax attention, and a causal form of each kind that takes one token at a time. Each is proved to give, to the last bit, what a short definition gives. The definitions are built from three kinds of sum. For linear attention, one head is:
+
+```
+linear_attention head size input =
+    let project = λ index requantizer. map (projected size head.input_zero_point (the weights and biases at index) requantizer) input in
+    let table = key_values head.kv_requantizer head.k_zero_point head.v_zero_point size (project 1 head.k_requantizer) (project 2 head.v_requantizer) in
+    map (times_columns head.output_requantizer head.q_zero_point head.kv_zero_point size table) (project 0 head.q_requantizer)
+```
+
+This leaves out how weights, biases and requantizers are looked up. `projected` multiplies one input row by a weight matrix and adds the bias. `key_values` multiplies the keys' columns by the values' columns. `times_columns` multiplies a query row by the columns of that table. Each entry is one sum of products, each factor less its zero point, passed through the layer's requantizer.
+
+- **Linear attention.** `QAttention1D` gives `linear_attention`, for up to 2⁴⁷ rows. The entries of the table are the exact sums, clamped to 32 bits.
+- **Several heads.** `QMultiHeadLinearAttention1D` gives the rows of its heads side by side, in order, each head being `linear_attention` of the same input. So no head writes over another's part.
+- **Softmax attention.** `QAttentionSoftmax1D` scores each query against each key, turns each row of scores into weights, and gives each row of weights times the values' columns. The weights come from `lut_softmax`: the table's entry for each score, counted down from the row's greatest, over the sum of these entries, in steps of 1/256 and rounded to nearest. If the sum isn't above 0, each weight is the zero point.
+- **Linear attention, causal.** `QCausalAttention1D` keeps a table of running sums. A step adds the products of the token's key and value to it, each sum clamped to 32 bits as it goes, and then gives the token's row from the rescaled table. `forward` is proved to start from zeros and to give, for each token, the row from the table that holds this token and those before it, however long the sequence is.
+- **Softmax attention, causal.** `QCausalAttentionSoftmax1D` keeps the keys and values in a cache of `MAX` rows. `forward` starts from an empty cache, and each token attends to itself and to the tokens before it:
+
+```
+decoder_rows layer size keys values [] = []
+decoder_rows layer size keys values (x ∷ input) =
+    decoder_row layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) x
+        ∷ decoder_rows layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) input
+```
+
+A single `step` is proved for a full cache too: the cache then stays as it is, and the token is scored against the `MAX` rows in it. The scores and weights that earlier tokens left further on in the scratch rows are never read.
+
+Because the later rows of `input` don't occur in a token's part of either causal definition, a token's row can't depend on what comes after it.
+
+Forty-seven breaks were refused, and so were ten false contracts. Among the breaks are keys and values swapped, a table that is transposed, a head that is placed one off or left out, a greatest score that starts at 0, a half that isn't added before the division, running sums that wrap or start again, a state or a cache that isn't reset, a token that isn't remembered, and scores of earlier tokens that are read again.
+
+Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The sums that make a row of scores or of the output wrap at 32 bits, as in the code. That takes more than 33,025 products in one sum.
 
 ## The trainable network and its inference copy
 
@@ -1417,5 +1451,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention has none.
+- **More contracts.** The optimizers for `f32` and `f64` and the methods that set or draw weights have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.
