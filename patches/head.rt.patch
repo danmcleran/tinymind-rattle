@@ -9,18 +9,17 @@
  use crate::activation::lookup;
  use crate::lut::{EXP_Q8_8, EXP_Q16_16};
  use crate::neuralnet::argmax;
-@@ -74,6 +76,10 @@
+@@ -74,6 +76,9 @@
  /// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
  /// `std` or `libm`).
  pub trait SoftmaxExp: Scalar {
 +    ghost exps: { Self → Self → Type 0 } = { λ _ _. ⊤ };
-+    ghost is_above: { Self → Self → Bool → Type 0 } = { λ _ _ _. ⊤ };
 +    ghost differs: { Self → Self → Bool → Type 0 } = { λ _ _ _. ⊤ };
 +
      /// The most classes whose `exp`s, up to 1 each, always add up without
      /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
      /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
-@@ -82,14 +88,45 @@
+@@ -82,14 +87,33 @@
      const MAX_CLASSES: usize = usize::MAX;
  
      /// `exp(self)` for `self <= 0`.
@@ -28,16 +27,9 @@
 +    fn softmax_exp(self) -> Self
 +        ensures { exps self result };
 +
-+    /// `self > other`. Not upstream: Rattle assumes nothing about `>` on a type
++    /// `self != other`. Not upstream: Rattle assumes nothing about `!=` on a type
 +    /// parameter. The Q formats derive it, so it compares the raw values, as
 +    /// theirs does here.
-+    fn above(self, other: Self) -> bool
-+        ensures { is_above self other result }
-+    {
-+        self > other
-+    }
-+
-+    /// `self != other`, for the same reason.
 +    fn differs_from(self, other: Self) -> bool
 +        ensures { differs self other result }
 +    {
@@ -49,12 +41,7 @@
 +// ones, as this does. Rattle has no contract for a derived one.
  impl SoftmaxExp for Q16_16 {
 +    ghost exps = { λ x result. specs.raw_down result ≡ specs.exp_q16_16 (specs.raw_down x) };
-+    ghost is_above = { λ a b answer. answer ≡ true ↔ specs.raw_down b <ℤ specs.raw_down a };
 +    ghost differs = { λ a b answer. answer ≡ true ↔ (specs.raw_down a ≡ specs.raw_down b → ⊥) };
-+
-+    fn above(self, other: Self) -> bool {
-+        self.raw() > other.raw()
-+    }
 +
 +    fn differs_from(self, other: Self) -> bool {
 +        self.raw() != other.raw()
@@ -68,17 +55,12 @@
              Q16_16::zero()
          } else {
              lookup(self, &EXP_Q16_16)
-@@ -98,10 +135,22 @@
+@@ -98,10 +122,17 @@
  }
  
  impl SoftmaxExp for Q8_8 {
 +    ghost exps = { λ x result. specs.raw_down result ≡ specs.exp_q8_8 (specs.raw_down x) };
-+    ghost is_above = { λ a b answer. answer ≡ true ↔ specs.raw_down b <ℤ specs.raw_down a };
 +    ghost differs = { λ a b answer. answer ≡ true ↔ (specs.raw_down a ≡ specs.raw_down b → ⊥) };
-+
-+    fn above(self, other: Self) -> bool {
-+        self.raw() > other.raw()
-+    }
 +
 +    fn differs_from(self, other: Self) -> bool {
 +        self.raw() != other.raw()
@@ -92,7 +74,7 @@
              Q8_8::zero()
          } else {
              lookup(self, &EXP_Q8_8)
-@@ -109,40 +158,27 @@
+@@ -109,40 +140,27 @@
      }
  }
  
@@ -137,21 +119,21 @@
  }
  
  /// Softmax over the logits with cross-entropy loss, the usual classifier head
-@@ -186,7 +222,12 @@
+@@ -186,7 +204,12 @@
      /// rounded by the format, so they need not sum to exactly 1.
      ///
      /// Does not compile for more than [`SoftmaxExp::MAX_CLASSES`] logits.
 -    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N] {
 +    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N]
 +        ensures {
-+            specs.SoftmaxGives V-Sub.gives V-AddAssign.gives V-Div.gives V-SoftmaxExp.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps
++            specs.SoftmaxGives V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps
 +                logits.now result
 +        }
 +    {
          {
              assert!(
                  N <= V::MAX_CLASSES,
-@@ -198,7 +239,7 @@
+@@ -198,7 +221,7 @@
              None => return *logits,
          };
          for &z in logits.iter().skip(1) {
@@ -160,7 +142,7 @@
                  largest = z;
              }
          }
-@@ -210,7 +251,7 @@
+@@ -210,7 +233,7 @@
              // `z <= largest`, so this is above 0 only when the difference is too
              // large for the format and wrapped. The class is then far more than
              // 6 behind.
@@ -169,7 +151,7 @@
                  V::zero()
              } else {
                  behind.softmax_exp()
-@@ -219,7 +260,7 @@
+@@ -219,7 +242,7 @@
          }
  
          // exp(0) = 1 is in the sum, so it is never 0.
@@ -178,16 +160,16 @@
              for p in &mut probabilities {
                  *p = *p / sum;
              }
-@@ -229,6 +270,8 @@
+@@ -229,6 +252,8 @@
  }
  
  impl<V: SoftmaxExp> HeadLoss<V> for SoftmaxCrossEntropyLoss {
-+    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-SoftmaxExp.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps };
++    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps };
 +
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = Self::probabilities(logits);
          for (d, &t) in deltas.iter_mut().zip(targets) {
-@@ -244,6 +287,8 @@
+@@ -244,6 +269,8 @@
  pub struct SquaredErrorLoss;
  
  impl<V: Scalar> HeadLoss<V> for SquaredErrorLoss {
@@ -196,3 +178,104 @@
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = *targets;
          for (d, &z) in deltas.iter_mut().zip(logits) {
+@@ -339,7 +366,9 @@
+     }
+ 
+     /// `logits[o] = bias[o] + sum_i weight[o][i] x input[i]`.
+-    pub fn forward(&self, input: &[V; IN]) -> [V; OUT] {
++    pub fn forward(&self, input: &[V; IN]) -> [V; OUT]
++        ensures { specs.HeadGives V-Mul.gives V-AddAssign.gives self.now.weights self.now.biases input.now result }
++    {
+         let mut logits = self.biases;
+         for (z, row) in logits.iter_mut().zip(&self.weights) {
+             let mut sum = *z;
+@@ -352,7 +381,12 @@
+     }
+ 
+     /// The index of the largest logit (the first one on a tie).
+-    pub fn predict(&self, input: &[V; IN]) -> usize {
++    pub fn predict(&self, input: &[V; IN]) -> usize
++        ensures {
++            (logits : List V) × specs.HeadGives V-Mul.gives V-AddAssign.gives self.now.weights self.now.biases input.now logits
++                × specs.ArgmaxGives V-Scalar.is_above logits result
++        }
++    {
+         argmax(&self.forward(input))
+     }
+ 
+@@ -360,7 +394,9 @@
+     /// weights as they are now: the gradient with respect to the embedding
+     /// (times -1, the same delta convention), for a caller that also adapts
+     /// what lies in front of the head. Call it before [`update`](Self::update).
+-    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN] {
++    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN]
++        ensures { specs.HeadReturns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero self.now.weights output_deltas.now result }
++    {
+         let mut input_deltas = { let z = V::zero(); [z; IN] };
+         for (row, &delta) in self.weights.iter().zip(output_deltas) {
+             for (d, &w) in input_deltas.iter_mut().zip(row) {
+@@ -373,7 +409,12 @@
+     /// One SGD step: `weight[o][i] += learning rate x (delta[o] x input[i])`
+     /// and `bias[o] += learning rate x delta[o]`, each product with the
+     /// learning rate rounded to nearest.
+-    pub fn update(&mut self, output_deltas: &[V; OUT], input: &[V; IN], learning_rate: V) {
++    pub fn update(&mut self, output_deltas: &[V; OUT], input: &[V; IN], learning_rate: V)
++        ensures {
++            specs.HeadMoves V-Mul.gives V-Scalar.steps V-AddAssign.gives learning_rate output_deltas.now input.now
++                self.old.weights self.old.biases self.new.weights self.new.biases
++        }
++    {
+         for ((row, b), &delta) in self
+             .weights
+             .iter_mut()
+@@ -389,7 +430,9 @@
+ impl<V: Scalar, const IN: usize, const OUT: usize, L: HeadLoss<V>> DenseHead<V, IN, OUT, L> {
+     /// The output deltas (`t - y` under the loss) for logits from
+     /// [`forward`](Self::forward).
+-    pub fn output_deltas(&self, logits: &[V; OUT], targets: &[V; OUT]) -> [V; OUT] {
++    pub fn output_deltas(&self, logits: &[V; OUT], targets: &[V; OUT]) -> [V; OUT]
++        ensures { L-HeadLoss.loses logits.now targets.now result }
++    {
+         L::output_deltas(logits, targets)
+     }
+ 
+@@ -403,7 +446,12 @@
+         targets: &[V; OUT],
+         learning_rate: V,
+         input_deltas: Option<&mut [V; IN]>,
+-    ) -> usize {
++    ) -> usize
++        ensures {
++            specs.HeadTrains V-Mul.gives V-Scalar.steps V-AddAssign.gives V-Scalar.is_above V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets.now
++                self.old.weights self.old.biases self.new.weights self.new.biases (specs.returned_to input_deltas) result
++        }
++    {
+         let logits = self.forward(input);
+         let predicted = argmax(&logits);
+         let deltas = L::output_deltas(&logits, targets);
+@@ -422,7 +470,13 @@
+         class: usize,
+         learning_rate: V,
+         input_deltas: Option<&mut [V; IN]>,
+-    ) -> usize {
++    ) -> usize
++        ensures {
++            (targets : List V) × specs.OneHot V-Scalar.is_zero V-Scalar.is_one OUT class targets
++                × specs.HeadTrains V-Mul.gives V-Scalar.steps V-AddAssign.gives V-Scalar.is_above V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets
++                    self.old.weights self.old.biases self.new.weights self.new.biases (specs.returned_to input_deltas) result
++        }
++    {
+         let targets = core::array::from_fn(|o| if o == class { V::one() } else { V::zero() });
+         self.train(input, &targets, learning_rate, input_deltas)
+     }
+@@ -437,7 +491,9 @@
+     input: &[V; IN],
+     delta: V,
+     learning_rate: V,
+-) {
++)
++    ensures { specs.Along (specs.WeightMoves V-Mul.gives V-Scalar.steps V-AddAssign.gives learning_rate delta) row.old input.now row.new }
++{
+     for (w, &x) in row.iter_mut().zip(input) {
+         *w += learning_rate.mul_round_nearest(delta * x);
+     }

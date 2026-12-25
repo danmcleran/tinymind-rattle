@@ -1,0 +1,219 @@
+-- The largest of a list, for `argmax` and what calls it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ThisTarget, usize_bits, refl, inl, inr, ℕ, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from Rattle.core.specs.Traits.Iterator use Counting, Enumerates, Enumerating, Lifted, Skips, Yields, YieldsFirstRef
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.specs use ArgmaxGives, At, ClipGives, FirstLargest, Winner, clip_of
+from native.List use drop, drop-drop, get_elem?, length, length-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- An enumeration of a list, of which some items are skipped
+
+-- What it has left.
+abbrev pub LeftOf : {A : Type 0} (items : List A) (it : Enumerating (List A)) → Type 0
+LeftOf items it = it.source ≡ drop it.count items
+
+mod _ {ℓ} ⦃this_target : ThisTarget⦄ {A : Type 0} (items : List A) (short : length items < 2 ^ usize_bits) where
+    abbrev Steps : Enumerating (List A) → Option (ℕ × RefValue A) → Enumerating (List A) → Type ℓ
+    Steps = Enumerates (Lifted {ℓ} YieldsFirstRef)
+
+    one_on : (before after : Enumerating (List A)) (x : ℕ × RefValue A) → LeftOf items before → Steps before (some x) after
+        → LeftOf items after × (after.count ≡ before.count + 1) × (x.0 ≡ before.count) × (drop before.count items ≡ x.1.now ∷ drop (before.count + 1) items)
+    one_on before after x left (yields , place , sum) =
+        let all : drop before.count items ≡ x.1.now ∷ after.source = sym left ∙ yields.lower in
+        let some_left : length items - before.count ≡ suc (length after.source) = sym (length-drop before.count items) ∙ ap length all in
+        let within : before.count < length items = omega some_left in
+        let one_more : after.count ≡ before.count + 1 = elim sum [ inl it ↦ it | inr far ↦ absurd (omega (far, within, short)) ] in
+        let next : after.source ≡ drop (before.count + 1) items = sym (ap (drop 1) all) ∙ drop-drop 1 before.count items in
+        (next ∙ ap (λ it. drop it items) (sym one_more) , one_more , place , all ∙ ap (λ l. x.1.now ∷ l) next)
+
+    passed : (before next : Enumerating (List A)) (xs : List (ℕ × RefValue A)) → LeftOf items before → Yields Steps before xs next
+        → LeftOf items next × (next.count ≡ before.count + length xs)
+    passed before next [] left same = subst (λ it. LeftOf items it × (it.count ≡ before.count + 0)) same.lower (left , omega)
+    passed before next (x ∷ xs) left (second , step , others) =
+        let (left_two , one_more , _ , _) = one_on before second x left step in
+        let (left_all , all_more) = passed second next xs left_two others in
+        (left_all , omega (one_more, all_more))
+
+    -- One turn of a loop: its item is the next one, with its place.
+    pub next_item : (before after : Counting (Enumerating (List A))) (x : ℕ × RefValue A) → LeftOf items before.source
+        → Skips Steps before (some x) after
+        → LeftOf items after.source × (after.source.count + after.count ≡ suc (before.source.count + before.count)) × (x.0 ≡ before.source.count + before.count)
+            × (drop (before.source.count + before.count) items ≡ x.1.now ∷ drop (suc (before.source.count + before.count)) items)
+    next_item before after x left ((xs , (next , yields , step) , many) , spent) =
+        let (left_two , more) = passed before.source next xs left yields in
+        let (left_all , one_more , place , all) = one_on next after.source x left_two step in
+        let here : next.count ≡ before.source.count + before.count = omega (more, many) in
+        let one_later : next.count + 1 ≡ suc next.count = omega in
+        (left_all , omega (more, one_more, many, spent) , omega (more, place, many)
+            , subst (λ k. drop k items ≡ x.1.now ∷ drop (suc k) items) here (all ∙ ap (λ k. x.1.now ∷ drop k items) one_later))
+
+    pub no_item : (before after : Counting (Enumerating (List A))) → LeftOf items before.source
+        → Skips Steps before none after → drop (before.source.count + before.count) items ≡ []
+    no_item before after left ((xs , (next , yields , step) , many) , spent) =
+        let (left_two , more) = passed before.source next xs left yields in
+        let over : drop next.count items ≡ [] = sym left_two ∙ step.0.lower.0 in
+        let gone : length items - next.count ≡ 0 = sym (length-drop next.count items) ∙ ap length over in
+        let none_left : length (drop (before.source.count + before.count) items) ≡ 0 = length-drop (before.source.count + before.count) items ∙ omega (gone, more, many) in
+        empty (drop (before.source.count + before.count) items) none_left
+      where
+        empty : (l : List A) → length l ≡ 0 → l ≡ []
+        empty [] none_ = refl
+        empty (y ∷ l) none_ = absurd (omega none_)
+
+-- ---- The loop of `argmax`
+
+-- `best` is the winner so far, and the items from `at` on are left: whatever wins from here wins in all.
+abbrev pub Winning : {A : Type 0} (Above : A → A → Bool → Type 0) (values : List A) (best at : ℕ) → Type 0
+Winning {A} Above values best at =
+    ((best ≡ 0) ⊎ (best < length values)) × ((most : A) (result : ℕ) → At values best most → Winner Above best most at (drop at values) result → ArgmaxGives Above values result)
+
+pub winning_first : {A : Type 0} (Above : A → A → Bool → Type 0) (values : List A) → Winning Above values 0 1
+winning_first Above [] = (inl refl , λ most result at wins. absurd (grind only (at)))
+winning_first Above (first ∷ rest) = (inl refl , λ most result at wins. subst (λ m. Winner Above 0 m 1 rest result) (some_is at) wins)
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → b ≡ a
+    some_is same = grind only (same)
+
+within_at : {A : Type 0} (items : List A) (index : ℕ) (item : A) → At items index item → index < length items
+within_at [] index item at = absurd (grind only (at))
+within_at (x ∷ items) zero item at = omega
+within_at (x ∷ items) (suc index) item at = omega (within_at items index item at)
+
+at_within : {A : Type 0} (items : List A) (index : ℕ) → index < length items → (item : A) × At items index item
+at_within [] index less = absurd (omega less)
+at_within (x ∷ items) zero less = (x , refl)
+at_within (x ∷ items) (suc index) less = at_within items index (omega less)
+
+from_drop : {A : Type 0} (items : List A) (k : ℕ) (x : A) (rest : List A) → drop k items ≡ x ∷ rest → At items k x
+from_drop [] zero x rest is = absurd (grind only (is))
+from_drop [] (suc k) x rest is = absurd (grind only (is))
+from_drop (y ∷ items) zero x rest is = grind only (is)
+from_drop (y ∷ items) (suc k) x rest is = from_drop items k x rest is
+
+later_drop : {A : Type 0} (items : List A) (k : ℕ) (x : A) (rest : List A) → drop k items ≡ x ∷ rest → drop (suc k) items ≡ rest
+later_drop [] zero x rest is = absurd (grind only (is))
+later_drop [] (suc k) x rest is = absurd (grind only (is))
+later_drop (y ∷ items) zero x rest is = grind only (is)
+later_drop (y ∷ items) (suc k) x rest is = later_drop items k x rest is
+
+one_item : {A : Type 0} (values : List A) (index : ℕ) (a b : A) → At values index a → At values index b → a ≡ b
+one_item values index a b x y = some_is (sym x ∙ y)
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+
+split : (index at : ℕ) → index < suc at → (index < at) ⊎ (index ≡ at)
+split index at less = omega
+
+-- One item: it takes over exactly if it is above the winner so far.
+pub winning_on : {A : Type 0} (Above : A → A → Bool → Type 0) (values : List A) (best after at : ℕ) (z : A) → Winning Above values best at
+    → drop at values ≡ z ∷ drop (suc at) values
+    → ((most : A) → At values best most → (Above z most true × (after ≡ at)) ⊎ (Above z most false × (after ≡ best)))
+    → Winning Above values after (suc at)
+winning_on {A} Above values best after at z (low , wins) is does =
+    let here : At values at z = from_drop values at z (drop (suc at) values) is in
+    let inside : at < length values = within_at values at z here in
+    let best_in : best < length values = elim low [ inl none_ ↦ omega (none_, inside) | inr it ↦ it ] in
+    let (most , most_at) = at_within values best best_in in
+    elim (does most most_at) [
+        inl (above , taken) ↦ subst (λ b. Winning Above values b (suc at)) (sym taken)
+            (inr inside , λ most' result at' later. wins most result most_at
+                (subst (λ l. Winner Above best most at l result) (sym is) (inl (above , subst (λ m. Winner Above at m (suc at) (drop (suc at) values) result) (one_item values at most' z at' here) later))))
+      | inr (not_above , kept) ↦ subst (λ b. Winning Above values b (suc at)) (sym kept)
+            (inr best_in , λ most' result at' later. wins most result most_at
+                (subst (λ l. Winner Above best most at l result) (sym is) (inr (not_above , subst (λ m. Winner Above best m (suc at) (drop (suc at) values) result) (one_item values best most' most at' most_at) later))))
+    ]
+
+pub winning_end : {A : Type 0} (Above : A → A → Bool → Type 0) (values : List A) (best at : ℕ) → Winning Above values best at → drop at values ≡ []
+    → ArgmaxGives Above values best
+winning_end Above [] best at (low , wins) none_ = elim low [ inl it ↦ it | inr less ↦ absurd (omega less) ]
+winning_end Above (first ∷ rest) best at (low , wins) none_ =
+    let best_in : best < length (first ∷ rest) = elim low [ inl it ↦ omega it | inr it ↦ it ] in
+    let (most , most_at) = at_within (first ∷ rest) best best_in in
+    wins most best most_at (subst (λ l. Winner Above best most at l best) (sym none_) refl)
+
+-- ---- What wins, for values that compare as whole numbers
+
+-- `best` is the first greatest of the values before `at`.
+abbrev pub FirstSoFar : {A : Type 0} (raw : A → ℤ) (values : List A) (at best : ℕ) (most : A) → Type 0
+FirstSoFar {A} raw values at best most =
+    (index : ℕ) (value : A) → index < at → At values index value → (raw value ≤ℤ raw most) × (index < best → raw value <ℤ raw most)
+
+winner_exact : {A : Type 0} (raw : A → ℤ) (Above : A → A → Bool → Type 0) → ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    → (values : List A) (best : ℕ) (most : A) (at : ℕ) (items : List A) (result : ℕ) → At values best most → drop at values ≡ items → best < at
+    → FirstSoFar raw values at best most → Winner Above best most at items result → FirstLargest raw values result
+winner_exact raw Above above values best most at [] result most_at is before so_far wins =
+    subst (FirstLargest raw values) (sym wins) (most , most_at , λ index value here. so_far index value (all_seen values at index value is here) here)
+  where
+    all_seen : {A : Type 0} (values : List A) (at index : ℕ) (value : A) → drop at values ≡ [] → At values index value → index < at
+    all_seen values at index value none_ here =
+        let gone : length values - at ≡ 0 = sym (length-drop at values) ∙ ap length none_ in
+        let inside = within_at values index value here in
+        omega (gone, inside)
+winner_exact raw Above above values best most at (z ∷ items) result most_at is before so_far (inl (up , wins)) =
+    let less : raw most <ℤ raw z = (above z most true up).0 refl in
+    let here = from_drop values at z items is in
+    winner_exact raw Above above values at z (suc at) items result here (later_drop values at z items is) omega
+        (λ index value earlier value_at. elim (split index at earlier) [
+            inl sooner ↦ let low = (so_far index value sooner value_at).0 in (grind only (integers, less, low) , λ _. grind only (integers, less, low))
+          | inr same ↦ let value_is : value ≡ z = one_item values at value z (subst (λ k. At values k value) same value_at) here in
+                (subst (λ v. raw v ≤ℤ raw z) (sym value_is) (grind integers) , λ sooner. absurd (omega (sooner, same)))
+        ]) wins
+winner_exact raw Above above values best most at (z ∷ items) result most_at is before so_far (inr (down , wins)) =
+    let not_less : raw most <ℤ raw z → ⊥ = λ less. not_both ((above z most false down).1 less) in
+    let here = from_drop values at z items is in
+    winner_exact raw Above above values best most (suc at) items result most_at (later_drop values at z items is) (omega before)
+        (λ index value earlier value_at. elim (split index at earlier) [
+            inl sooner ↦ so_far index value sooner value_at
+          | inr same ↦ let value_is : value ≡ z = one_item values at value z (subst (λ k. At values k value) same value_at) here in
+                (subst (λ v. raw v ≤ℤ raw most) (sym value_is) (grind (integers, not_less)) , λ sooner. absurd (omega (sooner, same, before)))
+        ]) wins
+  where
+    not_both : false ≡ true → ⊥
+    not_both same = grind only (same)
+
+pub argmax_exact : {A : Type 0} (raw : A → ℤ) (Above : A → A → Bool → Type 0) → ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    → (first : A) (rest : List A) (result : ℕ) → ArgmaxGives Above (first ∷ rest) result → FirstLargest raw (first ∷ rest) result
+argmax_exact raw Above above first rest result gives =
+    winner_exact raw Above above (first ∷ rest) 0 first 1 rest result refl refl omega
+        (λ index value earlier value_at. elim (split index 0 earlier) [
+            inl sooner ↦ absurd (omega sooner)
+          | inr same ↦ let value_is : value ≡ first = one_item (first ∷ rest) 0 value first (subst (λ k. At (first ∷ rest) k value) same value_at) refl in
+                (subst (λ v. raw v ≤ℤ raw first) (sym value_is) (grind integers) , λ sooner. absurd (omega sooner))
+        ]) gives
+
+pub clip_exact : {A : Type 0} (raw : A → ℤ) (Above : A → A → Bool → Type 0) → ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    → (gradient low high result : A) → ClipGives Above gradient low high result → raw result ≡ clip_of (raw low) (raw high) (raw gradient)
+clip_exact raw Above above gradient low high result (inl (over , is)) =
+    ap raw is ∙ is_high (raw low) (raw high) (raw gradient) ((above gradient high true over).0 refl)
+  where
+    is_high : (l h g : ℤ) → h <ℤ g → h ≡ clip_of l h g
+    is_high l h g less = grind (integers, less)
+clip_exact raw Above above gradient low high result (inr (not_over , inl (under , is))) =
+    ap raw is ∙ is_low (raw low) (raw high) (raw gradient) (λ less. not_both ((above gradient high false not_over).1 less)) ((above low gradient true under).0 refl)
+  where
+    not_both : false ≡ true → ⊥
+    not_both same = grind only (same)
+    is_low : (l h g : ℤ) → (h <ℤ g → ⊥) → g <ℤ l → l ≡ clip_of l h g
+    is_low l h g no_more less = grind (integers, no_more, less)
+clip_exact raw Above above gradient low high result (inr (not_over , inr (not_under , is))) =
+    ap raw is ∙ is_kept (raw low) (raw high) (raw gradient) (λ less. not_both ((above gradient high false not_over).1 less)) (λ less. not_both ((above low gradient false not_under).1 less))
+  where
+    not_both : false ≡ true → ⊥
+    not_both same = grind only (same)
+    is_kept : (l h g : ℤ) → (h <ℤ g → ⊥) → (g <ℤ l → ⊥) → g ≡ clip_of l h g
+    is_kept l h g no_more no_less = grind (integers, no_more, no_less)
+
+-- With the bounds in order, a clipped value lies between them, and one that lay there already is unchanged.
+pub clip_within : (low high n : ℤ) → low ≤ℤ high → (low ≤ℤ clip_of low high n) × (clip_of low high n ≤ℤ high)
+clip_within low high n ordered = (grind (integers, ordered) , grind (integers, ordered))
+
+pub clip_unchanged : (low high n : ℤ) → low ≤ℤ n → n ≤ℤ high → clip_of low high n ≡ n
+clip_unchanged low high n one two = grind (integers, one, two)

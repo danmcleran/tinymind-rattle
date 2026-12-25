@@ -240,6 +240,13 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp`
   over the sum of them all, however far apart the logits are. Each is from 0 to
   1, a larger logit never gets a smaller one, and together they are at most 1.
+- **The dense head is proved, training included.** For any size, `DenseHead`'s
+  `forward` gives each bias plus its weights times the inputs, `predict` the
+  first largest of those, and `train` moves every weight and bias as the
+  documentation says, by the deltas of the head as it was.
+- **`argmax` and `clip_gradient` are proved.** In every Q format, `argmax` gives
+  the place of the largest value, the first one on a tie, and `clip_gradient`
+  the gradient cut off at its two bounds.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,

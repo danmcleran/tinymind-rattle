@@ -1,0 +1,101 @@
+-- The dense head, for head.rt.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌↔◌
+from Rattle.core.specs.Sequences.Array use indices, Steps as ArraySteps
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.tinymind.specs use Along, At, DotTo, FirstLargest, HeadGives, ArgmaxGives, dot_of, logits_of
+from Rattle.tinymind.crate.proofs.Recurrent use mapped_at, unmapped_at
+from Rattle.tinymind.crate.proofs.Winners use argmax_exact
+from native.List use get_elem?, length
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What `from_fn` makes, when each call gives an item with a property of its place and leaves the state as it was.
+pub each_made {ℓ} : {S A : Type 0} (gives : S → ℕ → A → S → Type ℓ) (state : S) (Is : ℕ → A → Type 0) (count start : ℕ) (made : List A)
+    → ((at : ℕ) (one : A) (next : S) → gives state at one next → Is at one × (next ≡ state))
+    → ArraySteps gives state (indices start count) made → (index : ℕ) (item : A) → At made index item → Is (start + index) item
+each_made gives state Is zero start [] each steps index item at = absurd (grind only (at))
+each_made gives state Is zero start (one ∷ made) each steps index item at = absurd (steps.lower)
+each_made gives state Is (suc count) start [] each steps index item at = absurd (steps.lower)
+each_made gives state Is (suc count) start (one ∷ made) each (next , step , steps) zero item at =
+    subst (λ k. Is k item) (omega) (subst (Is start) (some_is at) (each start one next step).0)
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+each_made gives state Is (suc count) start (one ∷ made) each (next , step , steps) (suc index) item at =
+    subst (λ k. Is k item) (omega) (each_made gives state Is count (suc start) made each
+        (subst (λ s. ArraySteps gives s (indices (suc start) count) made) (each start one next step).1 steps) index item at)
+
+-- ---- The logits in exact numbers, for formats that wrap
+
+-- `fit` wraps a number to the format, and `times` is the format's product before it wraps. Wrapping each product and each
+-- sum on the way gives the same as wrapping once at the end.
+pub dot_exact : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (Times Adds : A → A → A → Type 0)
+    → ((n : ℤ) → fit (fit n) ≡ fit n) → ((a p s : ℤ) → fit (fit (a +ℤ fit p) +ℤ s) ≡ fit (a +ℤ (p +ℤ s)))
+    → ((a b r : A) → Times a b r → raw r ≡ fit (times (raw a) (raw b))) → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → (start : A) (row inputs : List A) (total : A) → fit (raw start) ≡ raw start → DotTo Times Adds start row inputs total
+    → raw total ≡ fit (raw start +ℤ dot_of times (map raw row) (map raw inputs))
+dot_exact raw fit times Times Adds again once_ product_ sum_ start [] inputs total fits is =
+    ap raw is ∙ sym fits ∙ ap fit (grind integers)
+dot_exact raw fit times Times Adds again once_ product_ sum_ start (w ∷ row) [] total fits is =
+    ap raw is ∙ sym fits ∙ ap fit (grind integers)
+dot_exact raw fit times Times Adds again once_ product_ sum_ start (w ∷ row) (x ∷ inputs) total fits (product , next , multiplied , added , rest) =
+    let next_is : raw next ≡ fit (raw start +ℤ fit (times (raw w) (raw x))) =
+            sum_ start product next added ∙ ap (λ p. fit (raw start +ℤ p)) (product_ w x product multiplied) in
+    let next_fits : fit (raw next) ≡ raw next = ap fit next_is ∙ again _ ∙ sym next_is in
+    dot_exact raw fit times Times Adds again once_ product_ sum_ next row inputs total next_fits rest
+        ∙ ap (λ n. fit (n +ℤ dot_of times (map raw row) (map raw inputs))) next_is
+        ∙ once_ (raw start) (times (raw w) (raw x)) (dot_of times (map raw row) (map raw inputs))
+
+pub head_exact : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (Times Adds : A → A → A → Type 0)
+    → ((n : ℤ) → fit (fit n) ≡ fit n) → ((a p s : ℤ) → fit (fit (a +ℤ fit p) +ℤ s) ≡ fit (a +ℤ (p +ℤ s)))
+    → ((a b r : A) → Times a b r → raw r ≡ fit (times (raw a) (raw b))) → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → (weights : List (List A)) (biases inputs logits : List A) → ((index : ℕ) (bias : A) → At biases index bias → fit (raw bias) ≡ raw bias)
+    → HeadGives Times Adds weights biases inputs logits → map raw logits ≡ logits_of fit times (map (map raw) weights) (map raw biases) (map raw inputs)
+head_exact raw fit times Times Adds again once_ product_ sum_ weights [] inputs [] fits gives = none_left (map (map raw) weights)
+  where
+    none_left : (rows : List (List ℤ)) → [] ≡ logits_of fit times rows [] (map raw inputs)
+    none_left [] = refl
+    none_left (row ∷ rows) = refl
+head_exact raw fit times Times Adds again once_ product_ sum_ weights [] inputs (z ∷ logits) fits gives = absurd gives
+head_exact raw fit times Times Adds again once_ product_ sum_ [] (b ∷ biases) inputs logits fits gives = absurd gives
+head_exact raw fit times Times Adds again once_ product_ sum_ (row ∷ weights) (b ∷ biases) inputs [] fits gives = absurd gives
+head_exact raw fit times Times Adds again once_ product_ sum_ (row ∷ weights) (b ∷ biases) inputs (z ∷ logits) fits (one , rest) =
+    ap (λ n. n ∷ map raw logits) (dot_exact raw fit times Times Adds again once_ product_ sum_ b row inputs z (fits 0 b refl) one)
+        ∙ ap (λ l. fit (raw b +ℤ dot_of times (map raw row) (map raw inputs)) ∷ l)
+            (head_exact raw fit times Times Adds again once_ product_ sum_ weights biases inputs logits (λ index bias at. fits (suc index) bias at) rest)
+
+-- The first largest of some values is that of their raw values.
+pub first_mapped : {A : Type 0} (raw : A → ℤ) (values : List A) (result : ℕ) → FirstLargest raw values result → FirstLargest (λ n. n) (map raw values) result
+first_mapped raw values result (most , at , all) =
+    (raw most , mapped_at raw values result most at , λ index value here.
+        let (item , item_at , is) = unmapped_at raw values index value here in
+        let known = all index item item_at in
+        (subst (λ n. n ≤ℤ raw most) is known.0 , λ sooner. subst (λ n. n <ℤ raw most) is (known.1 sooner)))
+
+-- `predict` gives the place of the first largest of the exact logits.
+pub head_picks : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (Times Adds : A → A → A → Type 0) (Above : A → A → Bool → Type 0)
+    → ((n : ℤ) → fit (fit n) ≡ fit n) → ((a p s : ℤ) → fit (fit (a +ℤ fit p) +ℤ s) ≡ fit (a +ℤ (p +ℤ s)))
+    → ((a b r : A) → Times a b r → raw r ≡ fit (times (raw a) (raw b))) → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    → (weights : List (List A)) (biases inputs logits : List A) (result : ℕ) → 0 < length biases → ((index : ℕ) (bias : A) → At biases index bias → fit (raw bias) ≡ raw bias)
+    → HeadGives Times Adds weights biases inputs logits → ArgmaxGives Above logits result
+    → FirstLargest (λ n. n) (logits_of fit times (map (map raw) weights) (map raw biases) (map raw inputs)) result
+head_picks raw fit times Times Adds Above again once_ product_ sum_ above weights biases inputs logits result some_ fits gives wins =
+    subst (λ l. FirstLargest (λ n. n) l result) (head_exact raw fit times Times Adds again once_ product_ sum_ weights biases inputs logits fits gives)
+        (first_mapped raw logits result (largest logits (as_many weights biases logits gives) wins))
+  where
+    as_many : (rows : List (List _)) (starts outs : List _) → HeadGives Times Adds rows starts inputs outs → length outs ≡ length starts
+    as_many rows [] [] all = refl
+    as_many rows [] (z ∷ outs) all = absurd all
+    as_many [] (b ∷ starts) outs all = absurd all
+    as_many (row ∷ rows) (b ∷ starts) [] all = absurd all
+    as_many (row ∷ rows) (b ∷ starts) (z ∷ outs) (one , all) = ap suc (as_many rows starts outs all)
+    largest : (outs : List _) → length outs ≡ length biases → ArgmaxGives Above outs result → FirstLargest raw outs result
+    largest [] long wins = absurd (omega (long, some_))
+    largest (first ∷ rest) long wins = argmax_exact raw Above above first rest result wins
+

@@ -942,7 +942,7 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
-`best_action`, `argmax` and `clip_gradient` have no contract. They compare values of any type that has Rust's `PartialOrd`, which may define `<` as it likes. So Rattle assumes nothing about it, and there is nothing useful to state.
+`best_action` has no contract. It compares values with `>` in generic code, where a type may define it as it likes, so Rattle assumes nothing about it. [`argmax` and `clip_gradient`](#the-largest-value-and-clipping) did too, and now have one.
 
 ## The trainable network and its inference copy
 
@@ -1033,7 +1033,45 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 
 Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
 
-Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, the contract says nothing about the values. The rest of the head has no contract: its sums, its training step and `predict`.
+Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, the contract says nothing about the values. The rest of the head is in the next section.
+
+### The dense head
+
+`DenseHead` is the classifier that these probabilities train. All of its arithmetic now has contracts, for any number of inputs and outputs and for every number type:
+
+- **`forward`** gives, for each output, the bias plus each of its weights times the input, added in order.
+- **`predict`** gives the place that `argmax` picks from those logits.
+- **`backward`** gives, for each input, the sum over the outputs of the weight times the output's delta.
+- **`update`** moves every weight by the learning rate times the product of its output's delta and its input, and every bias by the learning rate times the delta. The product with the learning rate is rounded to nearest.
+- **`train`** does all of it on one sample. The prediction, the deltas and what goes back to the input are those of the head as it was before the update.
+- **`train_class`** does the same with 1 as the target of the class and 0 for the others. For a class that doesn't exist, all are 0.
+
+In the Q formats that wrap, more follows. The code wraps after each product and each sum. The proof shows that this is the same as wrapping once at the end:
+
+```
+logits_of fit times (row ∷ weights) (b ∷ biases) inputs = fit (b +ℤ dot_of times row inputs) ∷ logits_of fit times weights biases inputs
+```
+
+So a sum that leaves the format on the way and comes back still gives the exact logit. `predict` gives the place of the first largest of exactly these numbers. The theorems are in [`Heads.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Heads.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for 16 and 32 bits, rounding down or up, with any number of fractional bits. The formats that saturate don't have this, since there the order of the sums matters.
+
+Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
+
+Not proved: that training makes the head any better, or that nothing wraps while it trains. The methods that load, clear or draw the weights have no contract, and neither has `PrototypeHead`. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
+
+### The largest value and clipping
+
+`argmax` picks the class in every network and in the head, and `clip_gradient` cuts off a gradient that is too large. Both compare values, so like `Relu` they needed a comparison that Rattle knows something about: `Scalar::above` in this repository's copy.
+
+In all eight kinds of Q format, 16 or 32 bits, rounding down or up, wrapping or saturating, it follows that:
+
+- `argmax` gives the place of a value that no other exceeds, and every value before it is less. So the first one wins a tie. For an empty list it gives 0.
+- `clip_gradient` gives the upper bound for a gradient above it, the lower bound for one below that, and otherwise the gradient itself. With the bounds in order, the result lies between them.
+
+The theorems are in [`Winners.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Winners.antt). Ten breaks were refused, among them the least value in place of the largest, a search that starts one place late, one that compares only with the first value, the two bounds swapped, and a comparison that counts equal values as larger.
+
+One change was accepted, and rightly: an `argmax` that also compares the first value with itself gives the same results.
+
+`predicted_class` of the networks calls `argmax` on sums that have no contract of their own yet, so it has none either.
 
 ## The recurrent network and its inference copy
 
@@ -1150,5 +1188,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention, training and the FFT's butterflies have none.
+- **More contracts.** Most of attention, the training of the networks and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

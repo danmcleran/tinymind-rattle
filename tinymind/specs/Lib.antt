@@ -1244,3 +1244,96 @@ abbrev pub SoftmaxLoses : {A : Type 0} (Minus Adds Over : A → A → A → Type
     (logits targets deltas : List A) → Type 0
 SoftmaxLoses {A} Minus Adds Over Above Differs IsZero Exps logits targets deltas =
     (probabilities : List A) × SoftmaxGives Minus Adds Over Above Differs IsZero Exps logits probabilities × DifferencesGive Minus targets probabilities deltas
+
+-- ---- The largest of a list, and clipping
+
+-- The index of the largest value, if `best` holds the largest so far, `most`, and the items start at index `at`: each item
+-- that is above the largest so far takes its place.
+abbrev pub Winner : {A : Type 0} (Above : A → A → Bool → Type 0) (best : ℕ) (most : A) (at : ℕ) (items : List A) (result : ℕ) → Type 0
+Winner Above best most at [] result = result ≡ best
+Winner Above best most at (z ∷ items) result = (Above z most true × Winner Above at z (suc at) items result) ⊎ (Above z most false × Winner Above best most (suc at) items result)
+
+-- `argmax`: 0 for no values.
+abbrev pub ArgmaxGives : {A : Type 0} (Above : A → A → Bool → Type 0) (values : List A) (result : ℕ) → Type 0
+ArgmaxGives Above [] result = result ≡ 0
+ArgmaxGives Above (first ∷ rest) result = Winner Above 0 first 1 rest result
+
+-- `clip_gradient`: the upper bound is tested first.
+abbrev pub ClipGives : {A : Type 0} (Above : A → A → Bool → Type 0) (gradient low high result : A) → Type 0
+ClipGives Above gradient low high result =
+    (Above gradient high true × (result ≡ high)) ⊎ (Above gradient high false × ((Above low gradient true × (result ≡ low)) ⊎ (Above low gradient false × (result ≡ gradient))))
+
+-- The result is the place of a greatest value, and every value before it is less.
+abbrev pub FirstLargest : {A : Type 0} (raw : A → ℤ) (values : List A) (result : ℕ) → Type 0
+FirstLargest {A} raw values result =
+    (most : A) × At values result most × ((index : ℕ) (value : A) → At values index value → (raw value ≤ℤ raw most) × (index < result → raw value <ℤ raw most))
+
+abbrev pub clip_of : (low high n : ℤ) → ℤ
+clip_of low high n = cond (ltb_ℤ high n) high (cond (ltb_ℤ n low) low n)
+
+-- ---- Three lists that go together
+
+-- `R` holds of each value before the loop, what it is paired with, and the value after the loop.
+abbrev pub Along : {A B C : Type 0} (R : A → B → C → Type 0) (olds : List A) (mids : List B) (news : List C) → Type 0
+Along R [] mids [] = ⊤
+Along R [] mids (n ∷ news) = ⊥
+Along R (o ∷ olds) [] news = ⊥
+Along R (o ∷ olds) (m ∷ mids) [] = ⊥
+Along R (o ∷ olds) (m ∷ mids) (n ∷ news) = R o m n × Along R olds mids news
+
+-- ---- The dense head
+
+-- `start` plus each weight times its input, in order.
+abbrev pub DotTo : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (row inputs : List A) (total : A) → Type 0
+DotTo {A} Times Adds start [] inputs total = total ≡ start
+DotTo {A} Times Adds start (w ∷ row) [] total = total ≡ start
+DotTo {A} Times Adds start (w ∷ row) (x ∷ inputs) total = (product next : A) × Times w x product × Adds start product next × DotTo Times Adds next row inputs total
+
+-- Its logits: for each output, the bias plus each of its weights times the input.
+abbrev pub HeadGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (weights : List (List A)) (biases inputs logits : List A) → Type 0
+HeadGives {A} Times Adds weights biases inputs logits = Along (λ bias row logit. DotTo Times Adds bias row inputs logit) biases weights logits
+
+-- What goes back to each input: the sum over the outputs, from zero, of its weight times the output's delta.
+abbrev pub HeadReturns : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (weights : List (List A)) (deltas results : List A) → Type 0
+HeadReturns {A} Times Adds IsZero weights deltas results =
+    (index : ℕ) (result : A) → At results index result → (none_ : A) × IsZero none_ × SumsTo (λ delta weight product. Times weight delta product) Adds index deltas weights none_ result
+
+-- One step of training. A weight moves by the rate times the product of its output's delta and its input, and a bias by the
+-- rate times the delta. `Steps` is the product that rounds to nearest.
+abbrev pub WeightMoves : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (rate delta weight input after : A) → Type 0
+WeightMoves {A} Times Steps Adds rate delta weight input after = (product step : A) × Times delta input product × Steps rate product step × Adds weight step after
+
+abbrev pub HeadMoves : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (rate : A) (deltas inputs : List A)
+    (weights : List (List A)) (biases : List A) (weights_after : List (List A)) (biases_after : List A) → Type 0
+HeadMoves {A} Times Steps Adds rate deltas inputs weights biases weights_after biases_after =
+    Along (λ row delta after. Along (WeightMoves Times Steps Adds rate delta) row inputs after) weights deltas weights_after
+        × Along (λ bias delta after. (step : A) × Steps rate delta step × Adds bias step after) biases deltas biases_after
+
+-- Training on one sample: the prediction and the deltas are those of the head as it was, and so is what goes back.
+abbrev pub HeadTrains : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (Above : A → A → Bool → Type 0) (IsZero : A → Type 0) (Loses : List A → List A → List A → Type 0)
+    (rate : A) (inputs targets : List A) (weights : List (List A)) (biases : List A) (weights_after : List (List A)) (biases_after : List A) (returned : Option (List A)) (predicted : ℕ) → Type 0
+HeadTrains {A} Times Steps Adds Above IsZero Loses rate inputs targets weights biases weights_after biases_after returned predicted =
+    (logits deltas : List A) × HeadGives Times Adds weights biases inputs logits × ArgmaxGives Above logits predicted × Loses logits targets deltas
+        × HeadMoves Times Steps Adds rate deltas inputs weights biases weights_after biases_after
+        × elim returned [ some results ↦ HeadReturns Times Adds IsZero weights deltas results | none ↦ ⊤ ]
+
+-- What a caller's list receives, if the caller gives one.
+abbrev pub returned_to : {A : Type 0} (target : Option (MutValue (List A))) → Option (List A)
+returned_to none = none
+returned_to (some it) = some it.new
+
+-- The targets of a class: 1 for it, and 0 for the others.
+abbrev pub OneHot : {A : Type 0} (IsZero IsOne : A → Type 0) (count class : ℕ) (targets : List A) → Type 0
+OneHot {A} IsZero IsOne count class targets =
+    (length targets ≡ count) × ((index : ℕ) (target : A) → At targets index target → ((index ≡ class) × IsOne target) ⊎ ((index ≡ class → ⊥) × IsZero target))
+
+-- The head's logits as whole numbers: `fit` wraps to the format once, at the end.
+abbrev pub dot_of : (times : ℤ → ℤ → ℤ) (row inputs : List ℤ) → ℤ
+dot_of times [] inputs = pos 0
+dot_of times (w ∷ row) [] = pos 0
+dot_of times (w ∷ row) (x ∷ inputs) = times w x +ℤ dot_of times row inputs
+
+abbrev pub logits_of : (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (weights : List (List ℤ)) (biases inputs : List ℤ) → List ℤ
+logits_of fit times [] biases inputs = []
+logits_of fit times (row ∷ weights) [] inputs = []
+logits_of fit times (row ∷ weights) (b ∷ biases) inputs = fit (b +ℤ dot_of times row inputs) ∷ logits_of fit times weights biases inputs
