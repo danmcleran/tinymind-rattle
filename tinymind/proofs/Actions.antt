@@ -1,12 +1,13 @@
 -- A table of Q values, for qlearn.rs.
 
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use refl, ℕ, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use min, refl, ℕ, ◌<◌, ◌≡◌, ◌≤◌
 from RattleOwnership.References use MutValue, RefValue
 from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
-from Rattle.tinymind.specs use At
+from Rattle.tinymind.specs use At, BestAction, FutureIs, chosen
+from std.Bool use Bool
 from Rattle.tinymind.crate.proofs.Dense use found, picked
-from native.List use get_or, length, set, set_of_length-le
+from native.List use drop, get_elem?, get_or, length, set, set_of_length-le, take
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, subst, sym, ◌∙◌
@@ -20,7 +21,7 @@ cell_read rows state action row kept got cell Mapped Default row_at kept_at gets
     let is : got ≡ some (record { now = row }) = picked rows state row got row_at gets in
     picked row action kept cell kept_at (inner (record { now = row }) (subst (λ it. elim it [ some it ↦ Mapped it | none ↦ Default ]) is made))
 
-row_written : {A : Type 0} (row : MutValue (List A)) (action : ℕ) (value : A) (cell : Option (MutValue A))
+pub row_written : {A : Type 0} (row : MutValue (List A)) (action : ℕ) (value : A) (cell : Option (MutValue A))
     → GetsOr (action < length row.old) (LendsAt row action) (row.new ≡ row.old) cell → ((x : MutValue A) → cell ≡ some x → x.new ≡ value)
     → row.new ≡ set row.old action value
 row_written row action value (some x) gets is = gets.1.1 ∙ ap (set row.old action) (is x refl)
@@ -36,3 +37,50 @@ cell_written table state action value (some row) cell Mapped Default gets inner 
     gets.1.1 ∙ ap (set table.old state) (row_written row action value cell (inner row made) is ∙ ap (λ r. set r action value) (sym ((found table.old state row.old gets.1.0).1 [])))
 cell_written table state action value none cell Mapped Default gets inner made is =
     gets.1 ∙ sym (set_of_length-le table.old state _ (grind only (gets.0)))
+
+-- Two lists of the same length, changed at the same place, if there is one.
+pub pair_written : {A B : Type 0} (xs : MutValue (List A)) (ys : MutValue (List B)) (index : ℕ) (one : A) (other : B) (gx : Option (MutValue A)) (gy : Option (MutValue B))
+    → length xs.old ≡ length ys.old → GetsOr (index < length xs.old) (LendsAt xs index) (xs.new ≡ xs.old) gx → GetsOr (index < length ys.old) (LendsAt ys index) (ys.new ≡ ys.old) gy
+    → ((x : MutValue A) (y : MutValue B) → gx ≡ some x → gy ≡ some y → (x.new ≡ one) × (y.new ≡ other))
+    → (xs.new ≡ set xs.old index one) × (ys.new ≡ set ys.old index other)
+pair_written xs ys index one other (some x) (some y) long gets gets' are =
+    (gets.1.1 ∙ ap (set xs.old index) (are x y refl refl).0 , gets'.1.1 ∙ ap (set ys.old index) (are x y refl refl).1)
+pair_written xs ys index one other none none long gets gets' are =
+    (gets.1 ∙ sym (set_of_length-le xs.old index one (grind only (gets.0))) , gets'.1 ∙ sym (set_of_length-le ys.old index other (grind only (gets'.0))))
+pair_written xs ys index one other (some x) none long gets gets' are = absurd (grind only (gets.0, gets'.0, long))
+pair_written xs ys index one other none (some y) long gets gets' are = absurd (grind only (gets.0, gets'.0, long))
+
+pub read_or : {A : Type 0} (items : List A) (index : ℕ) (default : A) (got : Option (RefValue A)) → Gets (index < length items) (λ it. HasAt items index it.now) got
+    → elim got [ some it ↦ it.now | none ↦ default ] ≡ get_or items index default
+read_or items index default (some it) gets = sym ((found items index it.now gets.1).1 default)
+read_or items index default none gets = sym (past items index (grind only (gets)))
+  where
+    past : {A : Type 0} {default : A} (items : List A) (index : ℕ) → length items ≤ index → get_or items index default ≡ default
+    past [] index over = refl
+    past (x ∷ items) zero over = absurd (omega over)
+    past (x ∷ items) (suc index) over = past items index (omega over)
+
+pub taken_all : {A : Type 0} (items : List A) (count : ℕ) → length items ≤ count → take count items ≡ items
+taken_all [] zero over = refl
+taken_all [] (suc count) over = refl
+taken_all (x ∷ items) zero over = absurd (omega over)
+taken_all (x ∷ items) (suc count) over = ap (λ l. x ∷ l) (taken_all items count (omega over))
+
+-- The cases of `future_q_value`, for its proof.
+pub no_future : {A Q : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Foresees : ℕ → A → Q → Type 0)
+    (before after : Q) (valid : List ℕ) (value : A) → length valid ≤ 0 → IsZero value → after ≡ before → FutureIs Shows Above Differs IsZero Foresees before valid value after
+no_future Shows Above Differs IsZero Foresees before after [] value none_ is_zero same = (is_zero , same)
+no_future Shows Above Differs IsZero Foresees before after (x ∷ valid) value none_ is_zero same = absurd (omega none_)
+
+pub best_future : {A Q : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Foresees : ℕ → A → Q → Type 0)
+    (before after : Q) (valid : List ℕ) (value : A) (first : ℕ) (picked : Option ℕ) (action : ℕ) → At valid 0 first → BestAction Shows Above Differs valid picked
+    → action ≡ elim picked [ some it ↦ it | none ↦ first ] → Foresees action value after → FutureIs Shows Above Differs IsZero Foresees before valid value after
+best_future Shows Above Differs IsZero Foresees before after [] value first picked action at best is foresees = absurd (grind only (at))
+best_future Shows Above Differs IsZero Foresees before after (x ∷ valid) value first picked action at best is foresees =
+    (picked , best , subst (λ a. Foresees a value after) (is ∙ same picked ∙ ap (λ f. chosen f picked) (some_is (sym at))) foresees)
+  where
+    some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+    some_is same = grind only (same)
+    same : (picked : Option ℕ) → elim picked [ some it ↦ it | none ↦ first ] ≡ chosen first picked
+    same (some it) = refl
+    same none = refl

@@ -1,0 +1,460 @@
+-- Loops that change a list, or a layer's connections, one item at a time, for training in neuralnet.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, ltb, ⊤, ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌≡◌, ◌⊎◌
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Traits.Iterator use Folds, LendsAll, Lending, Lifted, Runs, Turn, YieldsFirstMut, begins, turns
+from Rattle.tinymind.crate.proofs.Recurrent use along_none, along_put
+from Rattle.tinymind.types use neuralnet-Connection, neuralnet-Neuron
+from Rattle.tinymind.crate.proofs.Networks use at_mapped
+from Rattle.tinymind.specs use Along, At, Matched, DotTo, GradientOf, LayerMoves, NeuronMoves, NeuronTrains, Clipped, DecayedBy, DeltaBecomes, Trained, Updated, layer_deltas, weights_from
+from Rattle.tinymind.crate.proofs.Dense use found
+from native.List use drop, length, set
+from std.Bool use Bool
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some_is same = grind only (same)
+
+same_or_not : (a b : ℕ) → (a ≡ b) ⊎ ((a ≡ b) → ⊥)
+same_or_not zero zero = inl refl
+same_or_not zero (suc b) = inr (λ same. omega same)
+same_or_not (suc a) zero = inr (λ same. omega same)
+same_or_not (suc a) (suc b) = elim (same_or_not a b) [ | inl same ↦ inl (ap suc same) | inr other ↦ inr (λ same. other (omega same)) ]
+
+-- What a list has after one item is set: that item there, and what it had elsewhere.
+pub set_read : {A : Type 0} (items : List A) (at : ℕ) (made : A) (index : ℕ) (item : A) → At (set items at made) index item
+    → ((index ≡ at) × (item ≡ made)) ⊎ (((index ≡ at) → ⊥) × At items index item)
+set_read [] at made index item is = absurd (grind only (is))
+set_read (x ∷ items) zero made zero item is = inl (refl , some_is (sym is))
+set_read (x ∷ items) zero made (suc index) item is = inr ((λ same. omega same) , is)
+set_read (x ∷ items) (suc at) made zero item is = inr ((λ same. omega same) , is)
+set_read (x ∷ items) (suc at) made (suc index) item is = elim (set_read items at made index item is) [
+    | inl (same , made_) ↦ inl (ap suc same , made_)
+    | inr (other , there) ↦ inr ((λ same. other (omega same)) , there)
+  ]
+
+pub set_long : {A : Type 0} (items : List A) (at : ℕ) (made : A) → length (set items at made) ≡ length items
+set_long [] at made = refl
+set_long (x ∷ items) zero made = refl
+set_long (x ∷ items) (suc at) made = ap suc (set_long items at made)
+
+-- A list with an index has the item.
+pub reach : {A : Type 0} (items : List A) (index : ℕ) → index < length items → (item : A) × At items index item
+reach [] index inside = absurd (omega inside)
+reach (x ∷ items) zero inside = (x , refl)
+reach (x ∷ items) (suc index) inside = reach items index (omega inside)
+
+pub one_item : {A : Type 0} (items : List A) (index : ℕ) (a b : A) → At items index a → At items index b → a ≡ b
+one_item items index a b at_a at_b = some_is (sym at_a ∙ at_b)
+
+pub each_same : {A : Type 0} (R : ℕ → A → A → Type 0) (items : List A) → ((index : ℕ) (item : A) → At items index item → R index item item) → Matched R items items
+each_same R items each = (refl , λ index old new at_old at_new. subst (R index old) (one_item items index old new at_old at_new) (each index old at_old))
+
+pub both_map : {A B : Type 0} (R Q : ℕ → A → B → Type 0) (olds : List A) (news : List B)
+    → ((index : ℕ) (old : A) (new : B) → At olds index old → At news index new → R index old new → Q index old new) → Matched R olds news → Matched Q olds news
+both_map R Q olds news each (long , all) = (long , λ index old new at_old at_new. each index old new at_old at_new (all index old new at_old at_new))
+
+pub both_put : {A B : Type 0} (R Q : ℕ → A → B → Type 0) (olds : List A) (news : List B) (at : ℕ) (item made : B) → At news at item
+    → ((index : ℕ) (old : A) (new : B) → ((index ≡ at) → ⊥) → At olds index old → At news index new → R index old new → Q index old new)
+    → ((old : A) → At olds at old → R at old item → Q at old made)
+    → Matched R olds news → Matched Q olds (set news at made)
+both_put R Q olds news at item made there others this (long , all) =
+    (set_long news at made ∙ long , λ index old new at_old at_new. elim (set_read news at made index new at_new) [
+        | inl (same , made_) ↦
+            let at_old' : At olds at old = subst (λ i. At olds i old) same at_old in
+            subst (λ i. Q i old new) (sym same) (subst (Q at old) (sym made_) (this old at_old' (all at old item at_old' there)))
+        | inr (other , at_new') ↦ others index old new other at_old at_new' (all index old new at_old at_new')
+    ])
+
+-- One relation after another.
+pub both_then : {A B C : Type 0} (R : ℕ → A → B → Type 0) (Q : ℕ → B → C → Type 0) (T : ℕ → A → C → Type 0) (olds : List A) (mids : List B) (news : List C)
+    → ((index : ℕ) (old : A) (mid : B) (new : C) → At olds index old → At mids index mid → At news index new → R index old mid → Q index mid new → T index old new)
+    → Matched R olds mids → Matched Q mids news → Matched T olds news
+both_then R Q T olds mids news each (long , all) (long' , all') =
+    (long' ∙ long , λ index old new at_old at_new.
+        let (mid , at_mid) = reach mids index (grind only ((found olds index old at_old).0, long)) in
+        each index old mid new at_old at_mid at_new (all index old mid at_old at_mid) (all' index mid new at_mid at_new))
+
+pub along_both : {A B C : Type 0} (R : A → B → C → Type 0) (olds : List A) (mids : List B) (news : List C) → Along R olds mids news
+    → Matched (λ index old new. (mid : B) → At mids index mid → R old mid new) olds news
+along_both R [] mids [] all = (refl , λ index old new at_old at_new. absurd (grind only (at_old)))
+along_both R [] mids (n ∷ news) all = absurd all
+along_both R (o ∷ olds) [] news all = absurd all
+along_both R (o ∷ olds) (m ∷ mids) [] all = absurd all
+along_both R (o ∷ olds) (m ∷ mids) (n ∷ news) (one , all) =
+    let (long , rest) = along_both R olds mids news all in
+    (ap suc long , each rest)
+  where
+    each : ((index : ℕ) (old : _) (new : _) → At olds index old → At news index new → (mid : _) → At mids index mid → R old mid new)
+        → (index : ℕ) (old : _) (new : _) → At (o ∷ olds) index old → At (n ∷ news) index new → (mid : _) → At (m ∷ mids) index mid → R old mid new
+    each rest zero old new at_old at_new mid at_mid = subst (λ a. R a mid new) (some_is at_old) (subst (λ b. R o b new) (some_is at_mid) (subst (R o m) (some_is at_new) one))
+    each rest (suc index) old new at_old at_new mid at_mid = rest index old new at_old at_new mid at_mid
+
+-- ---- Items that a loop has changed, and items that it hasn't
+
+abbrev pub Turned : {A : Type 0} (Done Left Moved : Type 0) (old new : A) → Type 0
+Turned Done Left Moved old new = (Done × Moved) ⊎ (Left × (new ≡ old))
+
+-- The first `count` are changed.
+abbrev pub UpTo : {A : Type 0} (Moves : ℕ → A → A → Type 0) (count : ℕ) (olds news : List A) → Type 0
+UpTo {A} Moves count olds news = Matched (λ index old new. Turned (index < count) (count ≤ index) (Moves index old new) old new) olds news
+
+pub up_to_none : {A : Type 0} (Moves : ℕ → A → A → Type 0) (items : List A) → UpTo Moves 0 items items
+up_to_none Moves items = each_same _ items (λ index item at. inr (omega , refl))
+
+pub up_to_put : {A : Type 0} (Moves : ℕ → A → A → Type 0) (olds news : List A) (at : ℕ) (item made : A) → At news at item
+    → ((old : A) → At olds at old → item ≡ old → Moves at old made) → UpTo Moves at olds news → UpTo Moves (at + 1) olds (set news at made)
+up_to_put Moves olds news at item made there moves so_far =
+    both_put _ _ olds news at item made there
+        (λ index old new other at_old at_new was. elim was [
+            | inl (done , moved) ↦ inl (omega done , moved)
+            | inr (left , same) ↦ inr (grind only (left, other) , same)
+        ])
+        (λ old at_old was. elim was [
+            | inl (done , moved) ↦ absurd (omega done)
+            | inr (left , same) ↦ inl (omega , moves old at_old same)
+        ])
+        so_far
+
+pub up_to_all : {A : Type 0} (Moves : ℕ → A → A → Type 0) (count : ℕ) (olds news : List A) → length olds ≤ count → UpTo Moves count olds news → Matched Moves olds news
+up_to_all Moves count olds news enough so_far =
+    both_map _ _ olds news (λ index old new at_old at_new was. elim was [
+        | inl (done , moved) ↦ moved
+        | inr (left , same) ↦ absurd (grind only ((found olds index old at_old).0, left, enough))
+    ]) so_far
+
+-- ---- A layer's connections, changed one at a time
+
+-- Comes `(a , b)` before `(c , d)`, the first number first?
+abbrev pub Before : (a b c d : ℕ) → Type 0
+Before a b c d = (a < c) ⊎ ((a ≡ c) × (b < d))
+
+abbrev pub NotBefore : (a b c d : ℕ) → Type 0
+NotBefore a b c d = (c < a) ⊎ ((a ≡ c) × (d ≤ b))
+
+abbrev pub Cells : {A : Type 0} (Done Left : ℕ → ℕ → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → Type 0
+Cells {A} Done Left Moves olds news = Matched (λ i old new. (new.output ≡ old.output) × (new.node_delta ≡ old.node_delta)
+    × Matched (λ j c c'. Turned (Done i j) (Left i j) (Moves old.output j c c') c c') old.connections new.connections) olds news
+
+-- Neuron by neuron: those before neuron `i`'s connection `j`.
+abbrev pub ByNeuron : {A : Type 0} (i j : ℕ) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → Type 0
+ByNeuron i j Moves olds news = Cells (λ a b. Before a b i j) (λ a b. NotBefore a b i j) Moves olds news
+
+-- Target by target: those before connection `j` of neuron `i`.
+abbrev pub ByTarget : {A : Type 0} (j i : ℕ) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → Type 0
+ByTarget j i Moves olds news = Cells (λ a b. Before b a j i) (λ a b. NotBefore b a j i) Moves olds news
+
+pub cells_none : {A : Type 0} (Done Left : ℕ → ℕ → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (layer : List (neuralnet-Neuron A))
+    → ((i j : ℕ) → Left i j) → Cells Done Left Moves layer layer
+cells_none Done Left Moves layer left =
+    each_same _ layer (λ i neuron at. (refl , refl , each_same _ neuron.connections (λ j c at_c. inr (left i j , refl))))
+
+-- What counts as done changes, and no connection does.
+pub cells_shift : {A : Type 0} (Done Left Done' Left' : ℕ → ℕ → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (width : ℕ)
+    → ((i : ℕ) (neuron : neuralnet-Neuron A) → At news i neuron → length neuron.connections ≡ width)
+    → ((i j : ℕ) → i < length news → j < width → Done i j → Done' i j) → ((i j : ℕ) → i < length news → j < width → Left i j → Left' i j)
+    → Cells Done Left Moves olds news → Cells Done' Left' Moves olds news
+cells_shift Done Left Done' Left' Moves olds news width wide done left so_far =
+    both_map _ _ olds news (λ i old new at_old at_new (out , delta , row).
+        (out , delta , both_map _ _ old.connections new.connections (λ j c c' at_c at_c' was.
+            let i_in = (found news i new at_new).0 in
+            let j_in : j < width = grind only ((found new.connections j c' at_c').0, wide i new at_new) in
+            elim was [
+              | inl (is , moved) ↦ inl (done i j i_in j_in is , moved)
+              | inr (is , same) ↦ inr (left i j i_in j_in is , same)
+            ]) row)) so_far
+
+pub cells_put : {A : Type 0} (Done Left Done' Left' : ℕ → ℕ → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A))
+    (i0 j0 : ℕ) (neuron made : neuralnet-Neuron A) (c0 c1 : neuralnet-Connection A) → At news i0 neuron → At neuron.connections j0 c0
+    → made.output ≡ neuron.output → made.node_delta ≡ neuron.node_delta → made.connections ≡ set neuron.connections j0 c1
+    → (Done i0 j0 → ⊥) → Done' i0 j0
+    → ((i j : ℕ) → Done i j → Done' i j) → ((i j : ℕ) → (((i ≡ i0) × (j ≡ j0)) → ⊥) → Left i j → Left' i j)
+    → Moves neuron.output j0 c0 c1
+    → Cells Done Left Moves olds news → Cells Done' Left' Moves olds (set news i0 made)
+cells_put Done Left Done' Left' Moves olds news i0 j0 neuron made c0 c1 there there_c out delta conns not_done done keep left moves so_far =
+    both_put _ _ olds news i0 neuron made there
+        (λ i old new other at_old at_new (out_ , delta_ , row).
+            (out_ , delta_ , both_map _ _ old.connections new.connections (λ j c c' at_c at_c' was. elim was [
+                | inl (is , moved) ↦ inl (keep i j is , moved)
+                | inr (is , same) ↦ inr (left i j (λ both. other both.0) is , same)
+            ]) row))
+        (λ old at_old (out_ , delta_ , row).
+            (out ∙ out_ , delta ∙ delta_ , subst (λ cs. Matched (λ j c c'. Turned (Done' i0 j) (Left' i0 j) (Moves old.output j c c') c c') old.connections cs) (sym conns)
+                (both_put _ _ old.connections neuron.connections j0 c0 c1 there_c
+                    (λ j c c' other at_c at_c' was. elim was [
+                        | inl (is , moved) ↦ inl (keep i0 j is , moved)
+                        | inr (is , same) ↦ inr (left i0 j (λ both. other both.1) is , same)
+                    ])
+                    (λ c at_c was. elim was [
+                        | inl (is , moved) ↦ absurd (not_done is)
+                        | inr (is , same) ↦ inl (done , subst (λ o. Moves o j0 c c1) out_ (subst (λ k. Moves neuron.output j0 k c1) same moves))
+                    ]) row)))
+        so_far
+
+pub cells_all : {A : Type 0} (Done Left : ℕ → ℕ → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (width : ℕ)
+    → ((i : ℕ) (neuron : neuralnet-Neuron A) → At news i neuron → length neuron.connections ≡ width)
+    → ((i j : ℕ) → i < length news → j < width → Left i j → ⊥) → Cells Done Left Moves olds news → LayerMoves Moves olds news
+cells_all Done Left Moves olds news width wide none_left so_far =
+    both_map _ _ olds news (λ i old new at_old at_new (out , delta , row).
+        (out , delta , both_map _ _ old.connections new.connections (λ j c c' at_c at_c' was. elim was [
+            | inl (is , moved) ↦ moved
+            | inr (is , same) ↦ absurd (none_left i j (found news i new at_new).0 (grind only ((found new.connections j c' at_c').0, wide i new at_new)) is)
+        ]) row)) so_far
+
+-- ---- A dot product read by index
+
+abbrev pub DotLeft : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (row inputs : List A) (at : ℕ) (now : A) → Type 0
+DotLeft {A} Times Adds start row inputs at now = (total : A) → DotTo Times Adds now (drop at row) (drop at inputs) total → DotTo Times Adds start row inputs total
+
+drop_one : {A : Type 0} (items : List A) (at : ℕ) (item : A) → At items at item → drop at items ≡ item ∷ drop (at + 1) items
+drop_one [] at item there = absurd (grind only (there))
+drop_one (x ∷ items) zero item there = ap (λ y. y ∷ items) (some_is there)
+drop_one (x ∷ items) (suc at) item there = grind only (drop_one items at item there)
+
+drop_none : {A : Type 0} (items : List A) (at : ℕ) → length items ≤ at → drop at items ≡ []
+drop_none [] zero over = refl
+drop_none [] (suc at) over = refl
+drop_none (x ∷ items) zero over = absurd (omega over)
+drop_none (x ∷ items) (suc at) over = drop_none items at (omega over)
+
+pub dot_more : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (row inputs : List A) (at : ℕ) (now w x product next : A)
+    → At row at w → At inputs at x → Times w x product → Adds now product next → DotLeft Times Adds start row inputs at now → DotLeft Times Adds start row inputs (at + 1) next
+dot_more Times Adds start row inputs at now w x product next at_w at_x times adds so_far total rest =
+    so_far total (subst (λ r. DotTo Times Adds now r (drop at inputs) total) (sym (drop_one row at w at_w))
+        (subst (λ i. DotTo Times Adds now (w ∷ drop (at + 1) row) i total) (sym (drop_one inputs at x at_x)) (product , next , times , adds , rest)))
+
+pub dot_done : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (row inputs : List A) (at : ℕ) (now : A) → length row ≤ at
+    → DotLeft Times Adds start row inputs at now → DotTo Times Adds start row inputs now
+dot_done Times Adds start row inputs at now over so_far = so_far now (subst (λ r. DotTo Times Adds now r (drop at inputs) now) (sym (drop_none row at over)) refl)
+
+-- ---- The grid's steps, in either order
+
+not_before_itself : (a b : ℕ) → Before a b a b → ⊥
+not_before_itself a b (inl less) = omega less
+not_before_itself a b (inr (same , less)) = omega less
+
+before_more : (a b c d : ℕ) → Before a b c d → Before a b c (d + 1)
+before_more a b c d (inl less) = inl less
+before_more a b c d (inr (same , less)) = inr (same , omega less)
+
+left_less : (a b c d : ℕ) → (((a ≡ c) × (b ≡ d)) → ⊥) → NotBefore a b c d → NotBefore a b c (d + 1)
+left_less a b c d other (inl less) = inl less
+left_less a b c d other (inr (same , less)) = let not_same : (b ≡ d) → ⊥ = (λ is. other (same , is)) in inr (same , grind only (less, not_same))
+
+before_next : (a b c d width : ℕ) → Before a b c d → Before a b (c + 1) 0
+before_next a b c d width (inl less) = inl (omega less)
+before_next a b c d width (inr (same , less)) = inl (omega same)
+
+left_next : (a b c d width : ℕ) → width ≤ d → b < width → NotBefore a b c d → NotBefore a b (c + 1) 0
+left_next a b c d width over inside (inl less) = grind only (less)
+left_next a b c d width over inside (inr (same , less)) = absurd (omega (over, inside, less))
+
+left_none : (a b c : ℕ) → a < c → NotBefore a b c 0 → ⊥
+left_none a b c inside (inl less) = omega (inside, less)
+left_none a b c inside (inr (same , less)) = omega (inside, same)
+
+pub by_neuron_put : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (i j : ℕ)
+    (neuron made : neuralnet-Neuron A) (c0 c1 : neuralnet-Connection A) → At news i neuron → At neuron.connections j c0
+    → made.output ≡ neuron.output → made.node_delta ≡ neuron.node_delta → made.connections ≡ set neuron.connections j c1
+    → Moves neuron.output j c0 c1 → ByNeuron i j Moves olds news → ByNeuron i (j + 1) Moves olds (set news i made)
+by_neuron_put Moves olds news i j neuron made c0 c1 there there_c out delta conns moves so_far =
+    cells_put _ _ _ _ Moves olds news i j neuron made c0 c1 there there_c out delta conns (not_before_itself i j) (inr (refl , omega))
+        (λ a b is. before_more a b i j is) (λ a b other is. left_less a b i j other is) moves so_far
+
+pub by_neuron_next : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (i j width : ℕ)
+    → ((a : ℕ) (neuron : neuralnet-Neuron A) → At news a neuron → length neuron.connections ≡ width) → width ≤ j → ByNeuron i j Moves olds news → ByNeuron (i + 1) 0 Moves olds news
+by_neuron_next Moves olds news i j width wide over so_far =
+    cells_shift _ _ _ _ Moves olds news width wide (λ a b a_in b_in is. before_next a b i j width is) (λ a b a_in b_in is. left_next a b i j width over b_in is) so_far
+
+pub by_neuron_all : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (i width : ℕ)
+    → ((a : ℕ) (neuron : neuralnet-Neuron A) → At news a neuron → length neuron.connections ≡ width) → length news ≤ i → ByNeuron i 0 Moves olds news → LayerMoves Moves olds news
+by_neuron_all Moves olds news i width wide over so_far =
+    cells_all _ _ Moves olds news width wide (λ a b a_in b_in is. left_none a b i (omega (a_in, over)) is) so_far
+
+pub by_target_put : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (j i : ℕ)
+    (neuron made : neuralnet-Neuron A) (c0 c1 : neuralnet-Connection A) → At news i neuron → At neuron.connections j c0
+    → made.output ≡ neuron.output → made.node_delta ≡ neuron.node_delta → made.connections ≡ set neuron.connections j c1
+    → Moves neuron.output j c0 c1 → ByTarget j i Moves olds news → ByTarget j (i + 1) Moves olds (set news i made)
+by_target_put Moves olds news j i neuron made c0 c1 there there_c out delta conns moves so_far =
+    cells_put _ _ _ _ Moves olds news i j neuron made c0 c1 there there_c out delta conns (not_before_itself j i) (inr (refl , omega))
+        (λ a b is. before_more b a j i is) (λ a b other is. left_less b a j i (λ both. other (both.1 , both.0)) is) moves so_far
+
+pub by_target_next : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (j i width : ℕ)
+    → ((a : ℕ) (neuron : neuralnet-Neuron A) → At news a neuron → length neuron.connections ≡ width) → length news ≤ i → ByTarget j i Moves olds news → ByTarget (j + 1) 0 Moves olds news
+by_target_next Moves olds news j i width wide over so_far =
+    cells_shift _ _ _ _ Moves olds news width wide (λ a b a_in b_in is. before_next b a j i (length news) is) (λ a b a_in b_in is. left_next b a j i (length news) over a_in is) so_far
+
+pub by_target_all : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (j width : ℕ)
+    → ((a : ℕ) (neuron : neuralnet-Neuron A) → At news a neuron → length neuron.connections ≡ width) → width ≤ j → ByTarget j 0 Moves olds news → LayerMoves Moves olds news
+by_target_all Moves olds news j width wide over so_far =
+    cells_all _ _ Moves olds news width wide (λ a b a_in b_in is. left_none b a j (omega (b_in, over)) is) so_far
+
+-- The neurons' own deltas are what they were.
+pub delta_kept : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → LayerMoves Moves olds news
+    → (index : ℕ) (neuron : neuralnet-Neuron A) → At news index neuron → At (layer_deltas olds) index neuron.node_delta
+delta_kept Moves olds news (long , all) index neuron at =
+    let (old , at_old) = reach olds index (grind only ((found news index neuron at).0, long)) in
+    subst (At (layer_deltas olds) index) (sym (all index old neuron at_old at).1) (at_mapped (λ n. n.node_delta) olds index old at_old)
+
+-- What the code read of a neuron is still so after one of its connections changed.
+pub read_kept : {A : Type 0} (layer : List (neuralnet-Neuron A)) (i : ℕ) (neuron made : neuralnet-Neuron A) (out : A) → At layer i neuron → made.output ≡ neuron.output
+    → ((n : neuralnet-Neuron A) → At layer i n → out ≡ n.output) → (n : neuralnet-Neuron A) → At (set layer i made) i n → out ≡ n.output
+read_kept layer i neuron made out there same reads n at = elim (set_read layer i made i n at) [
+    | inl (is , made_) ↦ reads neuron there ∙ sym same ∙ ap (λ m. m.output) (sym made_)
+    | inr (other , at_) ↦ absurd (other refl)
+  ]
+
+pub gradient_made : {A : Type 0} (Times : A → A → A → Type 0) (sources : List (neuralnet-Neuron A)) (out read : A) (index : ℕ) (delta : A) (old new : neuralnet-Connection A)
+    → At (layer_deltas sources) index delta → out ≡ read → Times read delta new.gradient
+    → new.weight ≡ old.weight → new.delta_weight ≡ old.delta_weight → new.previous_delta_weight ≡ old.previous_delta_weight
+    → GradientOf Times (layer_deltas sources) out index old new
+gradient_made Times sources out read index delta old new at_delta same times weight first second =
+    (weight , first , second , λ d at_d. subst (λ o. Times o d new.gradient) (sym same) (subst (λ e. Times read e new.gradient) (one_item (layer_deltas sources) index delta d at_delta at_d) times))
+
+-- ---- The update's steps
+
+pub neuron_then : {A : Type 0} (P Q T : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    → ((out : A) (i : ℕ) (a b c : neuralnet-Connection A) → P out i a b → Q out i b c → T out i a c) → (x y z : neuralnet-Neuron A)
+    → NeuronMoves P x y → NeuronMoves Q y z → NeuronMoves T x z
+neuron_then P Q T each x y z (out , delta , row) (out' , delta' , row') =
+    (out' ∙ out , delta' ∙ delta , both_then _ _ _ x.connections y.connections z.connections
+        (λ i a b c at_a at_b at_c p q. each x.output i a b c p (subst (λ o. Q o i b c) out q)) row row')
+
+pub layer_then : {A : Type 0} (P Q T : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    → ((out : A) (i : ℕ) (a b c : neuralnet-Connection A) → P out i a b → Q out i b c → T out i a c) → (xs ys zs : List (neuralnet-Neuron A))
+    → LayerMoves P xs ys → LayerMoves Q ys zs → LayerMoves T xs zs
+layer_then P Q T each xs ys zs = both_then _ _ _ xs ys zs (λ i x y z at_x at_y at_z p q. neuron_then P Q T each x y z p q)
+
+pub neuron_same : {A : Type 0} (P : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) → ((out : A) (i : ℕ) (c : neuralnet-Connection A) → P out i c c)
+    → (x : neuralnet-Neuron A) → NeuronMoves P x x
+neuron_same P each x = (refl , refl , each_same _ x.connections (λ i c at. each x.output i c))
+
+pub layer_same : {A : Type 0} (P : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) → ((out : A) (i : ℕ) (c : neuralnet-Connection A) → P out i c c)
+    → (xs : List (neuralnet-Neuron A)) → LayerMoves P xs xs
+layer_same P each xs = each_same _ xs (λ i x at. neuron_same P each x)
+
+-- One connection of each neuron: the first `count` neurons have theirs changed.
+abbrev pub Column : {A : Type 0} (target count : ℕ) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → Type 0
+Column target count Moves olds news = Cells (λ i j. (j ≡ target) × (i < count)) (λ i j. ((j ≡ target) → ⊥) ⊎ (count ≤ i)) Moves olds news
+
+pub column_none : {A : Type 0} (target : ℕ) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (layer : List (neuralnet-Neuron A)) → Column target 0 Moves layer layer
+column_none target Moves layer = cells_none _ _ Moves layer (λ i j. inr omega)
+
+pub column_put : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) (target count : ℕ)
+    (neuron made : neuralnet-Neuron A) (c0 c1 : neuralnet-Connection A) → At news count neuron → At neuron.connections target c0
+    → made.output ≡ neuron.output → made.node_delta ≡ neuron.node_delta → made.connections ≡ set neuron.connections target c1
+    → Moves neuron.output target c0 c1 → Column target count Moves olds news → Column target (count + 1) Moves olds (set news count made)
+column_put Moves olds news target count neuron made c0 c1 there there_c out delta conns moves so_far =
+    cells_put _ _ _ _ Moves olds news count target neuron made c0 c1 there there_c out delta conns (λ (same , less). omega less) (refl , omega)
+        (λ i j (same , less). (same , omega less))
+        (λ i j other is. elim is [
+            | inl away ↦ inl away
+            | inr over ↦ further i j other over
+        ]) moves so_far
+  where
+    further : {target count : ℕ} (i j : ℕ) → (((i ≡ count) × (j ≡ target)) → ⊥) → count ≤ i → ((j ≡ target) → ⊥) ⊎ (count + 1 ≤ i)
+    further {target} {count} i j other over = elim (same_or_not i count) [
+        | inl same ↦ inl (λ is. other (same , is))
+        | inr away ↦ inr (grind only (over, away))
+      ]
+
+-- All of target `j`'s connections, after those of the targets before it.
+pub column_done : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds mids news : List (neuralnet-Neuron A)) (j count : ℕ) → length mids ≤ count
+    → ByTarget j 0 Moves olds mids → Column j count Moves mids news → ByTarget (j + 1) 0 Moves olds news
+column_done Moves olds mids news j count over before column =
+    both_then _ _ _ olds mids news (λ i x y z at_x at_y at_z (out , delta , row) (out' , delta' , row').
+        (out' ∙ out , delta' ∙ delta , both_then _ _ _ x.connections y.connections z.connections
+            (λ k a b c at_a at_b at_c was now.
+                elim was [
+                  | inl (is , moved) ↦ elim now [
+                        | inl (is' , moved') ↦ absurd (clash is is'.0)
+                        | inr (is' , same') ↦ inl (earlier is , subst (Moves x.output k a) (sym same') moved)
+                      ]
+                  | inr (is , same) ↦ elim now [
+                        | inl (is' , moved') ↦ inl (inl (omega (is'.0)) , subst (λ o. Moves o k a c) out (subst (λ d. Moves y.output k d c) same moved'))
+                        | inr (is' , same') ↦ inr (later (found mids i y at_y).0 is is' , same' ∙ same)
+                      ]
+                ]) row row')) before column
+  where
+    clash : {k i j : ℕ} → Before k i j 0 → k ≡ j → ⊥
+    clash (inl less) same = omega (less, same)
+    clash (inr (is , less)) same = omega less
+    earlier : {k i j : ℕ} → Before k i j 0 → Before k i (j + 1) 0
+    earlier (inl less) = inl (omega less)
+    earlier (inr (is , less)) = absurd (omega less)
+    later : {k i j : ℕ} → i < length mids → NotBefore k i j 0 → ((k ≡ j) → ⊥) ⊎ (count ≤ i) → NotBefore k i (j + 1) 0
+    later {k} {i} {j} inside is (inr far) = absurd (omega (inside, far, over))
+    later {k} {i} {j} inside (inl less) (inl away) = after less
+      where
+        after : {k j : ℕ} → j < k → (j + 1 < k) ⊎ ((k ≡ j + 1) × (0 ≤ i))
+        after {k} {j} less = elim (same_or_not k (j + 1)) [ | inl same ↦ inr (same , omega) | inr other ↦ inl (grind only (less, other)) ]
+    later {k} {i} {j} inside (inr (same , less)) (inl away) = absurd (away same)
+
+-- ---- `for_each` over the items of a list, each lent to a closure that changes it
+
+pub each_lent {ℓ} : {A F : Type 0} (turn : Turn {ℓ} F (Unit {0}) (MutValue A)) (R : A → A → Type 0) (source : Lending A) (function : F)
+    → ((x : MutValue A) (g : F) → turn function tt x tt g → (g ≡ function) × R x.old x.new)
+    → Folds (Lifted {ℓ} YieldsFirstMut) turn source function tt tt → Along (λ o _ n. R o n) source.rest.old source.rest.old source.rest.new
+each_lent {A} {F} turn R source function each (rest , f , runs , after , ended) =
+    (back rest f tt runs).1 (along_none _ rest.rest.old rest.rest.old rest.rest.new (grind (ended.lower)) (grind (ended.lower)))
+  where
+    back : (rest : Lending A) (f : F) (kept : Unit {0}) → Runs (Lifted {ℓ} YieldsFirstMut) turn source function tt rest f kept
+        → (f ≡ function) × (Along (λ o _ n. R o n) rest.rest.old rest.rest.old rest.rest.new → Along (λ o _ n. R o n) source.rest.old source.rest.old source.rest.new)
+    back _ _ _ begins = (refl , λ all. all)
+    back _ _ _ (turns rest f kept x after g next runs step turned) =
+        let (same , through) = back rest f kept runs in
+        let (still , moved) = each x g (subst (λ f. turn f tt x tt g) same turned) in
+        (still , λ all. through (along_put _ rest.rest.old after.rest.old rest.rest.old after.rest.old rest.rest.new after.rest.new x.old x.old x.new
+            (grind (step.lower)) (grind (step.lower)) (grind (step.lower)) moved all))
+
+pub along_matched : {A : Type 0} (R : A → A → Type 0) (olds news : List A) → Along (λ o _ n. R o n) olds olds news → Matched (λ _ old new. R old new) olds news
+along_matched R olds news all = both_map _ _ olds news (λ i old new at_old at_new each. each old at_old) (along_both (λ o _ n. R o n) olds olds news all)
+
+pub lent_all : {A : Type 0} (R : A → A → Type 0) (whole : MutValue (List A)) (it : Lending A) → LendsAll whole it
+    → Along (λ o _ n. R o n) it.rest.old it.rest.old it.rest.new → Matched (λ _ old new. R old new) whole.old whole.new
+lent_all R whole it lends all = subst (λ w. Matched (λ _ old new. R old new) w.old w.new) lends.0 (along_matched R it.rest.old it.rest.new all)
+
+-- ---- Clipping, decay and the optimizer's step, one after another
+
+pub layer_updated : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (lambda : Option A) (xs ys zs ws : List (neuralnet-Neuron A))
+    → LayerMoves (λ _ _. Clipped Above clip) xs ys → LayerMoves (λ _ _. DecayedBy Times Minus rate lambda) ys zs → LayerMoves (λ _ _. Steps) zs ws
+    → LayerMoves (λ _ _. Updated Above Times Minus Steps clip rate lambda) xs ws
+layer_updated Above Times Minus Steps clip rate lambda xs ys zs ws clipped decayed stepped =
+    layer_then (λ _ _ a c. (b : neuralnet-Connection _) × Clipped Above clip a b × DecayedBy Times Minus rate lambda b c) (λ _ _. Steps) _ (λ out i a c d (b , p , q) r. (b , c , p , q , r)) xs zs ws
+        (layer_then (λ _ _. Clipped Above clip) (λ _ _. DecayedBy Times Minus rate lambda) _ (λ out i a b c p q. (b , p , q)) xs ys zs clipped decayed) stepped
+
+pub bias_updated : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (x y z : neuralnet-Neuron A)
+    → NeuronMoves (λ _ _. Clipped Above clip) x y → NeuronMoves (λ _ _. Steps) y z → NeuronMoves (λ _ _. Updated Above Times Minus Steps clip rate none) x z
+bias_updated Above Times Minus Steps clip rate x y z clipped stepped =
+    neuron_then (λ _ _. Clipped Above clip) (λ _ _. Steps) _ (λ out i a b c p q. (b , b , p , refl , q)) x y z clipped stepped
+
+pub layer_trained : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (lambda : Option A) (deltas : List A) (xs ys zs : List (neuralnet-Neuron A))
+    → LayerMoves (GradientOf Times deltas) xs ys → LayerMoves (λ _ _. Updated Above Times Minus Steps clip rate lambda) ys zs
+    → LayerMoves (Trained Above Times Minus Steps clip rate lambda deltas) xs zs
+layer_trained Above Times Minus Steps clip rate lambda deltas xs ys zs = layer_then (GradientOf Times deltas) (λ _ _. Updated Above Times Minus Steps clip rate lambda) _ (λ out i a b c p q. (b , p , q)) xs ys zs
+
+pub bias_trained : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (lambda : Option A) (deltas : List A) (x y z : neuralnet-Neuron A)
+    → NeuronMoves (GradientOf Times deltas) x y → NeuronMoves (λ _ _. Updated Above Times Minus Steps clip rate lambda) y z
+    → NeuronMoves (Trained Above Times Minus Steps clip rate lambda deltas) x z
+bias_trained Above Times Minus Steps clip rate lambda deltas x y z = neuron_then (GradientOf Times deltas) (λ _ _. Updated Above Times Minus Steps clip rate lambda) (Trained Above Times Minus Steps clip rate lambda deltas) (λ out i a b c p q. (b , p , q)) x y z
+
+-- A layer whose deltas were set first.
+pub deltas_then : {A : Type 0} (Is : neuralnet-Neuron A → A → Type 0) (P : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (xs ys zs : List (neuralnet-Neuron A))
+    → Matched (DeltaBecomes (λ _. Is)) xs ys → LayerMoves P ys zs → Matched (λ _. NeuronTrains Is P) xs zs
+deltas_then Is P xs ys zs = both_then _ _ _ xs ys zs (λ i x y z at_x at_y at_z (out , conns , is) (out' , delta , row).
+    (out' ∙ out , subst (Is x) (sym delta) is , subst (λ o. Matched (P o) x.connections z.connections) out (subst (λ cs. Matched (P y.output) cs z.connections) conns row)))
+
+pub deltas_same : {A : Type 0} (P : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (xs ys : List (neuralnet-Neuron A)) → LayerMoves P xs ys → layer_deltas ys ≡ layer_deltas xs
+deltas_same P [] [] all = refl
+deltas_same P [] (y ∷ ys) (long , each) = absurd (grind only (long))
+deltas_same P (x ∷ xs) [] (long , each) = absurd (grind only (long))
+deltas_same P (x ∷ xs) (y ∷ ys) (long , each) =
+    let rest : LayerMoves P xs ys = (grind only (long) , λ i a b at_a at_b. each (suc i) a b at_a at_b) in
+    ap (λ d. d ∷ layer_deltas ys) (each zero x y refl refl).1 ∙ ap (λ l. x.node_delta ∷ l) (deltas_same P xs ys rest)

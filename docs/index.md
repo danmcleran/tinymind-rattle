@@ -72,8 +72,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
 | **`argmax` and `clip_gradient` are proved** | In every Q format, `argmax` gives the place of the largest value, the first one on a tie, and `clip_gradient` the gradient cut off at its two bounds. |
 | **Every network's predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks. |
 | **The prototype head is proved** | `PrototypeHead::predict` gives the learned class whose prototype is nearest, the first one on a tie. `learn` moves one prototype toward the input by the difference over the count, and changes nothing else. |
-| **A step of gradient descent is proved** | For one connection, with clipping, momentum and acceleration. In the formats that wrap, the new weight is the exact one, wrapped once. The rest of the networks' training has no contract. |
-| **The best action is proved** | Q-learning's `best_action` gives the first action with the largest Q value, or none if they all tie. |
+| **Training the feed-forward network is proved** | For any size, one call of `MultilayerPerceptron::train` gives every neuron the delta and every weight the gradient that back-propagation defines, then clips, decays and moves each weight once, by the optimizer's rule. How the recurrent networks train has no contract. |
+| **A step of gradient descent is proved** | For one connection, with clipping, momentum and acceleration. In the formats that wrap, the new weight is the exact one, wrapped once. |
+| **Adam's and RMSprop's steps are proved** | For the fixed-point versions, each operation in its order, with Adam's bias correction. So are weight decay and step decay of the learning rate. |
+| **Q-learning's update is proved** | `best_action` gives the first action with the largest Q value, or none if they all tie. `update_from_experience` stores the old value, faded by the learning rate, plus the rate times the reward and the discounted best future value. |
 | **The sums of linear attention are proved** | `kv_sum`, for int8 columns of up to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits. |
 | **The FFT's bit reversal is proved** | The counter that carries from the top bit down puts every sample in its place, for any power of two. The FFT's butterflies have no contract. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |

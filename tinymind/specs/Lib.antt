@@ -1,4 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
@@ -1459,3 +1460,187 @@ square_of up frac fit a b = rounded up frac (fit (a -ℤ b) *ℤ fit (a -ℤ b))
 
 abbrev pub magnitude_of : (fit : ℤ → ℤ) (a b : ℤ) → ℤ
 magnitude_of fit a b = cond (ltb_ℤ (fit (a -ℤ b)) (pos 0)) (pos 0 -ℤ fit (a -ℤ b)) (fit (a -ℤ b))
+
+-- ---- Reading a prototype
+
+abbrev pub ReadsAt : {A : Type 0} (items : List A) (index : ℕ) (result : Option (RefValue A)) → Type 0
+ReadsAt items index none = length items ≤ index
+ReadsAt items index (some it) = At items index it.now
+
+-- ---- Learning a Q value
+
+-- The action picked, or `first` if all tie.
+abbrev pub chosen : (first : ℕ) (picked : Option ℕ) → ℕ
+chosen first none = first
+chosen first (some best) = best
+
+-- The best future value: zero if no action is valid, and otherwise what `Foresees` gives for the best one.
+abbrev pub FutureIs : {A Q : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Foresees : ℕ → A → Q → Type 0)
+    (before : Q) (valid : List ℕ) (value : A) (after : Q) → Type 0
+FutureIs {A} {Q} Shows Above Differs IsZero Foresees before [] value after = IsZero value × (after ≡ before)
+FutureIs {A} {Q} Shows Above Differs IsZero Foresees before (first ∷ valid) value after =
+    (picked : Option ℕ) × BestAction Shows Above Differs (first ∷ valid) picked × Foresees (chosen first picked) value after
+
+-- One less the rate, times the old value, plus the rate times the target: the reward plus the discount times the future value.
+abbrev pub LearnsValue : {A : Type 0} (IsOne : A → Type 0) (Minus Times Plus : A → A → A → Type 0) (rate discount reward old future value : A) → Type 0
+LearnsValue {A} IsOne Minus Times Plus rate discount reward old future value =
+    (one left kept part target gain : A) × IsOne one × Minus one rate left × Times left old kept
+        × Times discount future part × Plus reward part target × Times rate target gain × Plus kept gain value
+
+-- ---- Training: how steep an activation is, from its output
+
+abbrev pub wrapped_16 : ℤ → ℤ
+wrapped_16 value = wrapped 16 value
+
+abbrev pub saturated_16 : ℤ → ℤ
+saturated_16 value = saturated 16 value
+
+abbrev pub saturated_32 : ℤ → ℤ
+saturated_32 value = saturated 32 value
+
+-- For tanh, 1 less the square of its output `y`. `fit` is what the format makes of a result that is too large.
+abbrev pub tanh_slope : (fit : ℤ → ℤ) (up : Bool) (frac : ℕ) (y : ℤ) → ℤ
+tanh_slope fit up frac y = fit (pos (2 ^ frac) -ℤ fit (rounded up frac (y *ℤ y)))
+
+-- For the sigmoid, its output times 1 less it.
+abbrev pub sigmoid_slope : (fit : ℤ → ℤ) (up : Bool) (frac : ℕ) (y : ℤ) → ℤ
+sigmoid_slope fit up frac y = fit (rounded up frac (y *ℤ fit (pos (2 ^ frac) -ℤ y)))
+
+-- ---- Training: what each neuron and each connection becomes
+
+abbrev pub layer_deltas : {A : Type 0} → List (neuralnet-Neuron A) → List A
+layer_deltas layer = map (λ neuron. neuron.node_delta) layer
+
+-- An output neuron's delta: its target less its output, times the slope.
+abbrev pub OutputDelta : {A : Type 0} (Minus Times : A → A → A → Type 0) (Slope : A → A → Type 0) (target out delta : A) → Type 0
+OutputDelta {A} Minus Times Slope target out delta = (error slope : A) × Minus target out error × Slope out slope × Times error slope delta
+
+-- A hidden neuron's: the sum of each of its weights times the delta of the neuron it leads to, times the slope.
+abbrev pub HiddenDelta : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (Slope : A → A → Type 0) (weights deltas : List A) (out delta : A) → Type 0
+HiddenDelta {A} Times Adds IsZero Slope weights deltas out delta =
+    (none_ sum slope : A) × IsZero none_ × DotTo Times Adds none_ weights deltas sum × Slope out slope × Times sum slope delta
+
+-- Two lists of the same length, whose items at each place are related.
+abbrev pub Matched : {A B : Type 0} (R : ℕ → A → B → Type 0) (olds : List A) (news : List B) → Type 0
+Matched {A} {B} R olds news = (length news ≡ length olds) × ((index : ℕ) (old : A) (new : B) → At olds index old → At news index new → R index old new)
+
+-- Only the delta of a neuron changed.
+abbrev pub DeltaBecomes : {A : Type 0} (Is : ℕ → neuralnet-Neuron A → A → Type 0) (index : ℕ) (old new : neuralnet-Neuron A) → Type 0
+DeltaBecomes Is index old new = (new.output ≡ old.output) × (new.connections ≡ old.connections) × Is index old new.node_delta
+
+-- Only the connections of a neuron changed, each as `Moves` says from the neuron's output, the connection's place, and the connection.
+abbrev pub NeuronMoves : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : neuralnet-Neuron A) → Type 0
+NeuronMoves Moves old new = (new.output ≡ old.output) × (new.node_delta ≡ old.node_delta) × Matched (Moves old.output) old.connections new.connections
+
+abbrev pub LayerMoves : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (neuralnet-Neuron A)) → Type 0
+LayerMoves Moves olds news = Matched (λ _ old new. NeuronMoves Moves old new) olds news
+
+-- Only a connection's gradient changed: it's the output it carries times the delta of the neuron it leads to.
+abbrev pub GradientOf : {A : Type 0} (Times : A → A → A → Type 0) (deltas : List A) (out : A) (index : ℕ) (old new : neuralnet-Connection A) → Type 0
+GradientOf {A} Times deltas out index old new =
+    (new.weight ≡ old.weight) × (new.delta_weight ≡ old.delta_weight) × (new.previous_delta_weight ≡ old.previous_delta_weight)
+        × ((delta : A) → At deltas index delta → Times out delta new.gradient)
+
+-- ---- Training: the updates of a network's weights
+
+-- Step decay: the step that completes an interval multiplies the rate by `factor`. The count stops at the largest u32.
+abbrev pub StepDecays : {A : Type 0} (Times : A → A → A → Type 0) (old : training-StepDecay A) (rate next : A) (new : training-StepDecay A) → Type 0
+StepDecays Times old rate next new =
+    let count = min (old.count + 1) 4294967295 in
+    (new.interval ≡ old.interval) × (new.factor ≡ old.factor)
+        × (((old.interval ≤ count) × Times rate old.factor next × (new.count ≡ 0)) ⊎ ((count < old.interval) × (next ≡ rate) × (new.count ≡ count)))
+
+-- Only a connection's gradient changed: it's cut off at the bounds, if there are any.
+abbrev pub Clipped : {A : Type 0} (Above : A → A → Bool → Type 0) (clip : Option (A × A)) (old new : neuralnet-Connection A) → Type 0
+Clipped Above clip old new =
+    (new.weight ≡ old.weight) × (new.delta_weight ≡ old.delta_weight) × (new.previous_delta_weight ≡ old.previous_delta_weight)
+        × ClippedTo Above clip old.gradient new.gradient
+
+-- Only a connection's weight changed: it lost `factor` times itself.
+abbrev pub Decayed : {A : Type 0} (Times Minus : A → A → A → Type 0) (factor : A) (old new : neuralnet-Connection A) → Type 0
+Decayed {A} Times Minus factor old new =
+    (new.delta_weight ≡ old.delta_weight) × (new.previous_delta_weight ≡ old.previous_delta_weight) × (new.gradient ≡ old.gradient)
+        × ((loss : A) × Times factor old.weight loss × Minus old.weight loss new.weight)
+
+-- Weight decay, if the optimizer has any: the factor is the learning rate times `lambda`.
+abbrev pub DecayedBy : {A : Type 0} (Times Minus : A → A → A → Type 0) (rate : A) (lambda : Option A) (old new : neuralnet-Connection A) → Type 0
+DecayedBy {A} Times Minus rate none old new = new ≡ old
+DecayedBy {A} Times Minus rate (some lambda) old new = (factor : A) × Times rate lambda factor × Decayed Times Minus factor old new
+
+-- One update of a connection: its gradient is clipped, its weight decays, and the optimizer takes its step.
+abbrev pub Updated : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (lambda : Option A) (old new : neuralnet-Connection A) → Type 0
+Updated {A} Above Times Minus Steps clip rate lambda old new =
+    (clipped decayed : neuralnet-Connection A) × Clipped Above clip old clipped × DecayedBy Times Minus rate lambda clipped decayed × Steps decayed new
+
+-- One training step of a connection: first it gets its gradient.
+abbrev pub Trained : {A : Type 0} (Above : A → A → Bool → Type 0) (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (clip : Option (A × A)) (rate : A) (lambda : Option A) (deltas : List A) (out : A) (index : ℕ) (old new : neuralnet-Connection A) → Type 0
+Trained {A} Above Times Minus Steps clip rate lambda deltas out index old new =
+    (ready : neuralnet-Connection A) × GradientOf Times deltas out index old ready × Updated Above Times Minus Steps clip rate lambda ready new
+
+-- A trained neuron: its output is what it was, its delta is `Is`, and each of its connections `Moves`.
+abbrev pub NeuronTrains : {A : Type 0} (Is : neuralnet-Neuron A → A → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : neuralnet-Neuron A) → Type 0
+NeuronTrains Is Moves old new = (new.output ≡ old.output) × Is old new.node_delta × Matched (Moves old.output) old.connections new.connections
+
+-- ---- The adaptive optimizers
+
+-- A format's square root, rounded down: 0 of what isn't positive.
+abbrev pub RootOf : (frac : ℕ) (x root : ℤ) → Type 0
+RootOf frac x root = (x ≤ℤ pos 0 → root ≡ pos 0) × (pos 0 <ℤ x → IsRoot (positive_part x * 2 ^ frac) root)
+
+-- `beta` times a mean, plus 1 less `beta` times the gradient.
+abbrev pub MeanGives : {A : Type 0} (Plus Minus Times : A → A → A → Type 0) (one beta mean gradient result : A) → Type 0
+MeanGives {A} Plus Minus Times one beta mean gradient result =
+    (kept rest part : A) × Times beta mean kept × Minus one beta rest × Times rest gradient part × Plus kept part result
+
+-- The same for the gradient's square, multiplied from the left.
+abbrev pub SquareMeanGives : {A : Type 0} (Plus Minus Times : A → A → A → Type 0) (one beta mean gradient result : A) → Type 0
+SquareMeanGives {A} Plus Minus Times one beta mean gradient result =
+    (kept rest part square : A) × Times beta mean kept × Minus one beta rest × Times rest gradient part × Times part gradient square × Plus kept square result
+
+-- A mean over 1 less the power of its `beta`, if that is above zero.
+abbrev pub Corrected : {A : Type 0} (IsZero : A → Type 0) (Above : A → A → Bool → Type 0) (Minus Over : A → A → A → Type 0) (one power mean result : A) → Type 0
+Corrected {A} IsZero Above Minus Over one power mean result =
+    (correction none_ : A) × Minus one power correction × IsZero none_
+        × ((Above correction none_ true × Over mean correction result) ⊎ (Above correction none_ false × (result ≡ mean)))
+
+-- `rate` times `mean`, over the root of `square` plus `epsilon`.
+abbrev pub ScaledStep : {A : Type 0} (Plus Times Over : A → A → A → Type 0) (Roots : A → A → Type 0) (rate mean square epsilon result : A) → Type 0
+ScaledStep {A} Plus Times Over Roots rate mean square epsilon result =
+    (top root bottom : A) × Times rate mean top × Roots square root × Plus root epsilon bottom × Over top bottom result
+
+-- The powers that a step divides by, or `ones` before the first step.
+abbrev pub powers_or : {A : Type 0} (ones : A × A) (powers : Option (A × A)) → A × A
+powers_or ones none = ones
+powers_or ones (some powers) = powers
+
+-- Adam's step for one weight: `m` and `v` are the running means of its gradient and of the gradient's square.
+abbrev pub AdamSteps : {A : Type 0} (IsOne IsZero : A → Type 0) (Above : A → A → Bool → Type 0) (Plus Minus Times Over : A → A → A → Type 0) (Roots : A → A → Type 0)
+    (it : optimizer-Adam A) (rate gradient m v m' v' result : A) → Type 0
+AdamSteps {A} IsOne IsZero Above Plus Minus Times Over Roots it rate gradient m v m' v' result =
+    (one m_hat v_hat : A) × IsOne one × MeanGives Plus Minus Times one it.beta1 m gradient m' × SquareMeanGives Plus Minus Times one it.beta2 v gradient v'
+        × Corrected IsZero Above Minus Over one (powers_or (one , one) it.powers).0 m' m_hat × Corrected IsZero Above Minus Over one (powers_or (one , one) it.powers).1 v' v_hat
+        × ScaledStep Plus Times Over Roots rate m_hat v_hat it.epsilon result
+
+-- Before a step's updates, each power is multiplied by its `beta` once more. The step counter wraps at `size`.
+abbrev pub AdamBegins : {A : Type 0} (size : ℕ) (IsOne : A → Type 0) (Times : A → A → A → Type 0) (old new : optimizer-Adam A) → Type 0
+AdamBegins {A} size IsOne Times old new =
+    (new.beta1 ≡ old.beta1) × (new.beta2 ≡ old.beta2) × (new.epsilon ≡ old.epsilon) × (new.timestep ≡ (old.timestep + 1) % size)
+        × ((ones powers : A × A) × IsOne ones.0 × IsOne ones.1 × (new.powers ≡ some powers)
+            × Times (powers_or ones old.powers).0 old.beta1 powers.0 × Times (powers_or ones old.powers).1 old.beta2 powers.1)
+
+-- RMSprop's step for one weight: `v` is the running mean of its gradient's square, and `m` isn't used.
+abbrev pub RmsPropSteps : {A : Type 0} (IsOne : A → Type 0) (Plus Minus Times Over : A → A → A → Type 0) (Roots : A → A → Type 0)
+    (it : optimizer-RmsProp A) (rate gradient m v m' v' result : A) → Type 0
+RmsPropSteps {A} IsOne Plus Minus Times Over Roots it rate gradient m v m' v' result =
+    (one : A) × IsOne one × (m' ≡ m) × SquareMeanGives Plus Minus Times one it.decay v gradient v' × ScaledStep Plus Times Over Roots rate gradient v' it.epsilon result
+
+-- An adaptive optimizer's update: the weight moves by the step for its clipped gradient, and the two means are kept where
+-- gradient descent keeps the last two changes.
+abbrev pub StepsBy : {A : Type 0} (Above : A → A → Bool → Type 0) (Adds : A → A → A → Type 0) (Steps : (gradient m v m' v' result : A) → Type 0)
+    (clip : Option (A × A)) (old new : neuralnet-Connection A) → Type 0
+StepsBy {A} Above Adds Steps clip old new =
+    (gradient step : A) × ClippedTo Above clip old.gradient gradient
+        × Steps gradient old.delta_weight old.previous_delta_weight new.delta_weight new.previous_delta_weight step
+        × Adds old.weight step new.weight × (new.gradient ≡ old.gradient)

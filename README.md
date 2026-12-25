@@ -253,9 +253,14 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **The prototype head is proved.** `PrototypeHead::predict` gives the learned
   class whose prototype is nearest, the first one on a tie, and `learn` moves one
   prototype toward the input by the difference over the count.
-- **A step of gradient descent is proved** for one connection, with clipping,
-  momentum and acceleration, and so is Q-learning's choice of the best action.
-  The rest of the networks' training has no contract.
+- **Training the feed-forward network is proved.** For any size, one call of
+  `MultilayerPerceptron::train` gives every neuron the delta and every weight the
+  gradient that back-propagation defines, then clips, decays and moves each
+  weight once, by the optimizer's rule. How the recurrent networks train has no
+  contract.
+- **The optimizers' steps are proved:** gradient descent with momentum, Adam and
+  RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
+- **Q-learning's update is proved**, and so is its choice of the best action.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,

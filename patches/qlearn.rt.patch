@@ -4,13 +4,28 @@
  //! chasing its own updates. It is a drop-in replacement for the table: pass
  //! it to [`QLearner::with_q_values`].
  
-+ghost { from native.List use get_or, set };
-+ghost { from std.List use [] };
++ghost { from native.List use get_or, set, take };
++ghost { from std.List use List, [] };
 +
  use crate::activation::Activation;
  use crate::neuralnet::{InferencePerceptron, MultilayerPerceptron};
  use crate::optimizer::{Optimizer, Sgd};
-@@ -105,13 +108,20 @@
+@@ -91,10 +94,13 @@
+ /// `getValidActionsForState` an example environment defines, and its random
+ /// number policy's `randInt`).
+ pub trait Environment<const ACTIONS: usize> {
++    ghost allows: { Self → ℕ → List ℕ → Type 0 } = { λ _ _ _. ⊤ };
++
+     /// Writes the actions valid in `state` to the front of `actions` and
+     /// returns how many there are (0 if none; values above `ACTIONS` count as
+     /// `ACTIONS`).
+-    fn valid_actions(&self, state: usize, actions: &mut [usize; ACTIONS]) -> usize;
++    fn valid_actions(&self, state: usize, actions: &mut [usize; ACTIONS]) -> usize
++        ensures { allows self.now state (take result actions.new) };
+ 
+     /// A uniformly distributed integer in `min..=max`, for exploration. The
+     /// learner asks for `random_int(0, 99)` to decide whether to explore and
+@@ -105,13 +111,20 @@
  /// Where a [`QLearner`] keeps its Q values: tinymind (C++)'s Q value policy.
  /// [`QTable`] is the tabular one.
  pub trait QValues<V> {
@@ -34,7 +49,7 @@
  }
  
  /// A Q table, `values[state][action]` (tinymind (C++)'s `QValueTablePolicy`).
-@@ -146,6 +156,14 @@
+@@ -146,6 +159,14 @@
  impl<V: Scalar, const STATES: usize, const ACTIONS: usize> QValues<V>
      for QTable<V, STATES, ACTIONS>
  {
@@ -49,7 +64,55 @@
      fn q_value(&self, state: usize, action: usize) -> V {
          self.values
              .get(state)
-@@ -544,7 +562,9 @@
+@@ -478,9 +499,26 @@
+     /// `experience.state` (unless the learning rate is 0 or the state is out of
+     /// range), whatever the learner's current state, and moves to
+     /// `experience.new_state`.
+-    pub fn update_from_experience(&mut self, experience: &Experience<V>) {
++    pub fn update_from_experience(&mut self, experience: &Experience<V>)
++        ensures learned {
++            (none_ : V) × V-Scalar.is_zero none_
++                × ((V-Scalar.is_above self.old.learning_rate none_ true × experience.now.state < STATES
++                        × ((valid : List ℕ) × (old_value future value : V) × (seen : Q) × E-Environment.allows self.old.environment experience.now.new_state valid
++                            × Q-QValues.shows self.old.q_values experience.now.state experience.now.action old_value
++                            × specs.FutureIs (Q-QValues.shows self.old.q_values experience.now.new_state) V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero
++                                (Q-QValues.foresees self.old.q_values experience.now.new_state) self.old.q_values valid future seen
++                            × specs.LearnsValue V-Scalar.is_one V-Sub.gives V-Mul.gives V-Add.gives self.old.learning_rate self.old.discount_factor experience.now.reward old_value future value
++                            × Q-QValues.stores seen experience.now.state experience.now.action value self.new.q_values))
++                    ⊎ ((V-Scalar.is_above self.old.learning_rate none_ false ⊎ (STATES ≤ experience.now.state)) × (self.new.q_values ≡ self.old.q_values)))
++        }
++        ensures state { self.new.state ≡ Some experience.now.new_state }
++        ensures settings {
++            (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.discount_factor ≡ self.old.discount_factor)
++                × (self.new.random_action_decision_point ≡ self.old.random_action_decision_point) × (self.new.environment ≡ self.old.environment)
++        }
++    {
+         let learning_rate = self.learning_rate;
+-        if learning_rate > V::zero() && experience.state < STATES {
++        if learning_rate.above(V::zero()) && experience.state < STATES {
+             let one_minus_learning_rate = V::one() - learning_rate;
+             let discount_factor = self.discount_factor;
+             let old_q_value = self.q_values.q_value(experience.state, experience.action);
+@@ -497,7 +535,17 @@
+     /// [`best_action`](Self::best_action) picks (the first valid one when all
+     /// tie, since each is then the maximum); 0 when none is valid. Never draws
+     /// from the generator.
+-    fn future_q_value(&mut self, state: usize) -> V {
++    fn future_q_value(&mut self, state: usize) -> V
++        ensures best {
++            (valid : List ℕ) × E-Environment.allows self.old.environment state valid
++                × specs.FutureIs (Q-QValues.shows self.old.q_values state) V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero (Q-QValues.foresees self.old.q_values state)
++                    self.old.q_values valid result self.new.q_values
++        }
++        ensures rest {
++            (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.discount_factor ≡ self.old.discount_factor) × (self.new.state ≡ self.old.state)
++                × (self.new.random_action_decision_point ≡ self.old.random_action_decision_point) × (self.new.environment ≡ self.old.environment)
++        }
++    {
+         let mut buffer = [0; ACTIONS];
+         let count = self.environment.valid_actions(state, &mut buffer);
+         let valid = buffer.get(..count).unwrap_or(&buffer);
+@@ -544,7 +592,9 @@
      }
  
      /// tinymind (C++)'s `ArgMaxPolicy::selectBestActionForState`.
@@ -60,7 +123,7 @@
          match valid {
              [] => None,
              [action] => Some(*action),
-@@ -553,9 +573,9 @@
+@@ -553,9 +603,9 @@
                      self.q_values.q_value(state, *a0),
                      self.q_values.q_value(state, *a1),
                  );
@@ -72,7 +135,7 @@
                      Some(*a1)
                  } else {
                      // A tie is no preference, as below.
-@@ -573,10 +593,10 @@
+@@ -573,10 +623,10 @@
                  let mut all_tied = true;
                  for &action in rest {
                      let q_value = self.q_values.q_value(state, action);

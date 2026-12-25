@@ -9,7 +9,45 @@
  use crate::neuralnet::Connection;
  use crate::optimizer::sealed::OptimizerImpl;
  use crate::qformat::Scalar;
-@@ -287,7 +289,14 @@
+@@ -102,6 +104,11 @@
+ }
+ 
+ impl<V: Scalar, Opt: OptimizerImpl<V>> OptimizerImpl<V> for WeightDecay<Opt, V> {
++    ghost begins = { λ old new. Opt-OptimizerImpl.begins old.optimizer new.optimizer × (new.lambda ≡ old.lambda) };
++    ghost updates = { λ it. Opt-OptimizerImpl.updates it.optimizer };
++    ghost decays = { λ it lambda. lambda ≡ Some it.lambda };
++    ghost next_rate = { λ old rate next new. Opt-OptimizerImpl.next_rate old.optimizer rate next new.optimizer × (new.lambda ≡ old.lambda) };
++
+     fn begin_step(&mut self) {
+         self.optimizer.begin_step();
+     }
+@@ -141,6 +148,14 @@
+ }
+ 
+ impl<V: Scalar, Opt: OptimizerImpl<V>> OptimizerImpl<V> for Scheduled<Opt, V> {
++    ghost begins = { λ old new. Opt-OptimizerImpl.begins old.optimizer new.optimizer × (new.schedule ≡ old.schedule) };
++    ghost updates = { λ it. Opt-OptimizerImpl.updates it.optimizer };
++    ghost decays = { λ it. Opt-OptimizerImpl.decays it.optimizer };
++    ghost next_rate = {
++        λ old rate next new. (inner : V) × Opt-OptimizerImpl.next_rate old.optimizer rate inner new.optimizer
++            × specs.StepDecays V-Mul.gives old.schedule inner next new.schedule
++    };
++
+     fn begin_step(&mut self) {
+         self.optimizer.begin_step();
+     }
+@@ -200,7 +215,9 @@
+ impl<V: Scalar> StepDecay<V> {
+     /// Count one training step and return the learning rate for the next one:
+     /// `rate * factor` when this step completes an interval, else `rate`.
+-    pub fn step(&mut self, rate: V) -> V {
++    pub fn step(&mut self, rate: V) -> V
++        ensures { specs.StepDecays V-Mul.gives self.old rate result self.new }
++    {
+         self.count = self.count.saturating_add(1);
+         if self.count >= self.interval {
+             self.count = 0;
+@@ -287,7 +304,14 @@
      /// Report `error` (training or validation) and return whether training
      /// should stop: `true` when `patience` checks in a row, this one included,
      /// have not improved on the best error.
@@ -25,7 +63,7 @@
          match self.best {
              None => {
                  self.best = Some(error);
-@@ -369,7 +378,16 @@
+@@ -369,7 +393,16 @@
      /// Return `ground_truth` or `prediction` for the next input, as described
      /// on the type. `draw` is called once inside the decay window and never
      /// after it.
@@ -43,7 +81,7 @@
          let remaining = match self.total_decay_steps.checked_sub(self.current_step) {
              Some(r) if r > 0 => r,
              _ => return prediction,
-@@ -387,7 +405,13 @@
+@@ -387,7 +420,13 @@
      }
  
      /// Advance one training step (no further than `total_decay_steps`).
@@ -58,3 +96,14 @@
          if self.current_step < self.total_decay_steps {
              self.current_step += 1;
          }
+@@ -424,7 +463,9 @@
+ /// same value for every weight). Never inlined, so a network has one copy
+ /// however many layers call it.
+ #[inline(never)]
+-pub(crate) fn decay_weights<V: Scalar>(connections: &mut [Connection<V>], factor: V) {
++pub(crate) fn decay_weights<V: Scalar>(connections: &mut [Connection<V>], factor: V)
++    ensures { specs.Matched (λ _. specs.Decayed V-Mul.gives V-Sub.gives factor) connections.old connections.new }
++{
+     for c in connections {
+         c.weight = c.weight - factor * c.weight;
+     }

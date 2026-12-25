@@ -7,11 +7,12 @@
  //! Activation policies, ported from tinymind (C++) `cpp/activationFunctions.hpp`,
  //! `cpp/lookupTable.hpp` and `cpp/interpolate.hpp`.
  //!
-@@ -22,8 +24,11 @@
+@@ -22,11 +24,16 @@
  
  /// A neuron activation function and its derivative.
  pub trait Activation<V> {
 +    ghost activates: { V → V → Type 0 } = { λ _ _. ⊤ };
++    ghost derives: { V → V → Type 0 } = { λ _ _. ⊤ };
 +
      /// The activation of the weighted input sum `x`.
 -    fn activate(x: V) -> V;
@@ -19,13 +20,21 @@
 +        ensures { activates x result };
      /// Derivative expressed in terms of the activation's *output* `y`, the way
      /// tinymind (C++) computes it during back-propagation.
-     fn derivative(y: V) -> V;
-@@ -45,8 +50,12 @@
+-    fn derivative(y: V) -> V;
++    fn derivative(y: V) -> V
++        ensures { derives y result };
+ }
+ 
+ /// Rectified linear unit, `max(0, x)` (C++ `ReluActivationPolicy`).
+@@ -45,18 +52,28 @@
  pub struct Sigmoid;
  
  impl<V: Scalar> Activation<V> for Relu {
 +    ghost activates = {
 +        λ x result. (V-Scalar.compares_to_zero x true × V-Scalar.is_zero result) ⊎ (V-Scalar.compares_to_zero x false × (result ≡ x))
++    };
++    ghost derives = {
++        λ y result. (V-Scalar.compares_to_zero y true × V-Scalar.is_zero result) ⊎ (V-Scalar.compares_to_zero y false × V-Scalar.is_one result)
 +    };
 +
      fn activate(x: V) -> V {
@@ -34,37 +43,44 @@
      }
  
      /// 1 where the neuron is active, else 0. The output is positive exactly when
-@@ -57,6 +66,8 @@
+     /// the input was, so deciding from the output gives the C++ result.
+     fn derivative(y: V) -> V {
+-        if y <= V::zero() { V::zero() } else { V::one() }
++        if y.at_most_zero() { V::zero() } else { V::one() }
+     }
  }
  
  impl<V: Scalar> Activation<V> for Linear {
 +    ghost activates = { λ x result. result ≡ x };
++    ghost derives = { λ _ result. V-Scalar.is_one result };
 +
      fn activate(x: V) -> V {
          x
      }
-@@ -69,8 +80,10 @@
+@@ -69,8 +86,11 @@
  
  /// `Tanh` and `Sigmoid` for one format, given its two tables.
  macro_rules! impl_table_activations {
 -    ($v:ty, $tanh:expr, $sigmoid:expr) => {
-+    ($v:ty, $tanh:expr, $sigmoid:expr, $raw:path, $tanh_is:path, $sigmoid_is:path, $up:literal) => {
++    ($v:ty, $tanh:expr, $sigmoid:expr, $raw:path, $tanh_is:path, $sigmoid_is:path, $up:literal, $fit:path, $frac:literal) => {
          impl Activation<$v> for Tanh {
 +            ghost activates = { λ x result. $raw result ≡ $tanh_is $up ($raw x) };
++            ghost derives = { λ y result. $raw result ≡ specs.tanh_slope $fit $up $frac ($raw y) };
 +
              fn activate(x: $v) -> $v {
                  lookup(x, &$tanh)
              }
-@@ -81,6 +94,8 @@
+@@ -81,6 +101,9 @@
          }
  
          impl Activation<$v> for Sigmoid {
 +            ghost activates = { λ x result. $raw result ≡ $sigmoid_is $up ($raw x) };
++            ghost derives = { λ y result. $raw result ≡ specs.sigmoid_slope $fit $up $frac ($raw y) };
 +
              fn activate(x: $v) -> $v {
                  lookup(x, &$sigmoid)
              }
-@@ -92,19 +107,18 @@
+@@ -92,19 +115,18 @@
      };
  }
  
@@ -72,16 +88,16 @@
 -impl_table_activations!(Q8_8, TANH_Q8_8, SIGMOID_Q8_8);
 -impl_table_activations!(Saturating<Q16_16>, TANH_Q16_16, SIGMOID_Q16_16);
 -impl_table_activations!(Saturating<Q8_8>, TANH_Q8_8, SIGMOID_Q8_8);
-+impl_table_activations!(Q16_16, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_down, specs::tanh_q16_16, specs::sigmoid_q16_16, false);
-+impl_table_activations!(Q8_8, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_down, specs::tanh_q8_8, specs::sigmoid_q8_8, false);
-+impl_table_activations!(Saturating<Q16_16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_saturating, specs::tanh_q16_16, specs::sigmoid_q16_16, false);
-+impl_table_activations!(Saturating<Q8_8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_saturating, specs::tanh_q8_8, specs::sigmoid_q8_8, false);
++impl_table_activations!(Q16_16, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_down, specs::tanh_q16_16, specs::sigmoid_q16_16, false, specs::wrapped_32, 16);
++impl_table_activations!(Q8_8, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_down, specs::tanh_q8_8, specs::sigmoid_q8_8, false, specs::wrapped_16, 8);
++impl_table_activations!(Saturating<Q16_16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_saturating, specs::tanh_q16_16, specs::sigmoid_q16_16, false, specs::saturated_32, 16);
++impl_table_activations!(Saturating<Q8_8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_saturating, specs::tanh_q8_8, specs::sigmoid_q8_8, false, specs::saturated_16, 8);
  // tinymind (C++)'s round-up Q formats (`QValue<.., RoundUpPolicy>`) use the same
  // tables; their interpolation and derivatives round each product up.
 -impl_table_activations!(QValueRoundUp<i32, 16>, TANH_Q16_16, SIGMOID_Q16_16);
 -impl_table_activations!(QValueRoundUp<i16, 8>, TANH_Q8_8, SIGMOID_Q8_8);
-+impl_table_activations!(QValueRoundUp<i32, 16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_up, specs::tanh_q16_16, specs::sigmoid_q16_16, true);
-+impl_table_activations!(QValueRoundUp<i16, 8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_up, specs::tanh_q8_8, specs::sigmoid_q8_8, true);
++impl_table_activations!(QValueRoundUp<i32, 16>, TANH_Q16_16, SIGMOID_Q16_16, specs::raw_up, specs::tanh_q16_16, specs::sigmoid_q16_16, true, specs::wrapped_32, 16);
++impl_table_activations!(QValueRoundUp<i16, 8>, TANH_Q8_8, SIGMOID_Q8_8, specs::raw_up, specs::tanh_q8_8, specs::sigmoid_q8_8, true, specs::wrapped_16, 8);
  
  /// `Tanh` and `Sigmoid` for a float type, as tinymind (C++)'s floating-point
  /// activation policies write them: `tanh(x)` and `1 / (1 + exp(-x))`, with the
@@ -90,7 +106,7 @@
  macro_rules! impl_float_activations {
      ($t:ty, $tanh:path, $exp:path) => {
          impl Activation<$t> for Tanh {
-@@ -129,19 +143,8 @@
+@@ -129,19 +151,8 @@
      };
  }
  
@@ -110,7 +126,7 @@
  
  /// Table domain is [-6, 6] with knots 1/8 apart (`cpp/activation.hpp`).
  const MIN_X_TABLE_VALUE: i32 = -6;
-@@ -153,13 +156,32 @@
+@@ -153,13 +164,32 @@
  /// to `i32` (exact for both storage types; every intermediate stays far inside
  /// `i32`), and the reverse for values known to fit.
  pub(crate) trait TableFormat: Scalar {
@@ -147,7 +163,7 @@
      fn raw_i32(self) -> i32 {
          self.raw()
      }
-@@ -169,7 +191,15 @@
+@@ -169,7 +199,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValue<i16, FRAC> {
@@ -164,7 +180,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.raw())
      }
-@@ -179,7 +209,15 @@
+@@ -179,7 +217,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValueRoundUp<i32, FRAC> {
@@ -181,7 +197,7 @@
      fn raw_i32(self) -> i32 {
          self.raw()
      }
-@@ -189,7 +227,15 @@
+@@ -189,7 +235,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValueRoundUp<i16, FRAC> {
@@ -198,7 +214,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.raw())
      }
-@@ -199,7 +245,15 @@
+@@ -199,7 +253,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for Saturating<QValue<i32, FRAC>> {
@@ -215,7 +231,7 @@
      fn raw_i32(self) -> i32 {
          self.0.raw()
      }
-@@ -209,7 +263,15 @@
+@@ -209,7 +271,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for Saturating<QValue<i16, FRAC>> {
@@ -232,7 +248,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.0.raw())
      }
-@@ -224,12 +286,20 @@
+@@ -224,12 +294,20 @@
  pub(crate) fn lookup<V: TableFormat, T: Copy + Into<u32>>(
      x: V,
      table: &[T; NUMBER_OF_ACTIVATION_TABLE_VALUES],
@@ -257,7 +273,7 @@
      let v = x.raw_i32();
  
      if v <= min_x {
-@@ -265,8 +335,17 @@
+@@ -265,8 +343,17 @@
  
  /// C++ `linearInterpolation`: `y0 + (y1 - y0) * ((x - x0) / (x1 - x0))`, in
  /// fixed point, with the same operation order (it matters for truncation).

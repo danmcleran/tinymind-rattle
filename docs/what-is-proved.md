@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -960,7 +960,7 @@ That holds for the Q formats' addition, multiplication, zero and one, whose cont
 
 Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
 
-Not proved: training, that is `train` and the optimizers, but for [one connection's step](#one-step-of-gradient-descent). That no other code changes a bias neuron's output can be read off the source, but no contract says it.
+How it trains is in [a later section](#training-the-feed-forward-network). That no other code changes a bias neuron's output can be read off the source, but no contract says it.
 
 ## The tables of Tanh and Sigmoid
 
@@ -990,7 +990,7 @@ Fifteen breaks were refused, among them a table that starts at -5, knots 1/4 apa
 
 Besides contracts, two things in the copy differ from tinymind-rs here. The number of fractional bits, a constant of a private trait, is a function, because a trait's constant can't be used in a contract. And `linear_interpolation` compares two inputs by their raw values rather than with `==`, about which Rattle assumes nothing in generic code. The formats derive `==`, so it does the same.
 
-Not proved: that the tables hold the right values of tanh and the sigmoid, how close the interpolation comes to them, and the derivatives.
+Not proved: that the tables hold the right values of tanh and the sigmoid, or how close the interpolation comes to them.
 
 ### Relu
 
@@ -1085,6 +1085,7 @@ Five breaks were refused, among them picking from the activations instead, in ea
 - **`distance`** gives the distance to one class's prototype, or `None` if there is no such class.
 - **`learn`** raises the count of one class by one, unless it has reached the cap. It then moves each value of its prototype by the difference from the input, divided by the count. Nothing else changes, and for a class that doesn't exist nothing changes at all.
 - **`set_maximum_count`** sets the cap, at least 1, and lowers the counts above it.
+- **`set_prototype`** stores one class's prototype and count, with the count lowered to the cap. **`forget`** sets both to 0 for one class, and **`clear`** for all, as **`new`** does. For a class that doesn't exist, the first two change nothing. `prototype`, `count` and `maximum_count` read what is stored.
 
 The two distances, the sum of the squared differences and the sum of their magnitudes, are proved to be that. In the Q formats that wrap, each is the sum of its terms, wrapped once at the end, and `predict` gives the first class with the smallest of exactly these numbers.
 
@@ -1092,9 +1093,9 @@ There, `learn` also moves a prototype the right way: each new value lies between
 
 The theorems are in [`Choices.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Choices.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for 16 and 32 bits, rounding down or up. Seventeen breaks were refused, among them the farthest class, the last one on a tie, a distance that isn't kept, a class that was never shown, a move by the whole difference or the wrong way, a count that passes the cap, and a cap of 0.
 
-One change was accepted, and rightly: lowering a count that already equals the cap changes nothing.
+One change was accepted, and rightly: lowering a count that already equals the cap changes nothing. Three more breaks were refused in `clear` and `forget`, such as a count that is kept.
 
-Not proved: that a distance doesn't wrap, which can make a far prototype look near. tinymind-rs says in its documentation which values are safe. That a prototype is the exact mean isn't proved either, and it isn't one: each step rounds. `set_prototype`, `forget` and the constructor have no contract.
+Not proved: that a distance doesn't wrap, which can make a far prototype look near. tinymind-rs says in its documentation which values are safe. That a prototype is the exact mean isn't proved either, and it isn't one: each step rounds.
 
 ### One step of gradient descent
 
@@ -1108,7 +1109,40 @@ raw new.weight ≡ wrapped 32 (raw old.weight + nearest frac (rate * gradient) +
 
 The names here are short for the raw values. Eight breaks were refused, among them a rate that rounds down, a momentum that rounds to nearest, the acceleration applied to the last change, bounds that are ignored, a step the wrong way, and the two kept changes stored in the wrong order.
 
-This is one step of one connection, for plain gradient descent. How the networks compute their gradients, which connections they visit, and the adaptive optimizers have no contract.
+This is one step of one connection, for plain gradient descent. The next two sections have the network around it and the other optimizers.
+
+### Training the feed-forward network
+
+`MultilayerPerceptron::train` takes one step of training towards the targets, after a forward pass. Its contract says what every neuron and every connection becomes, for any number of inputs, hidden neurons and outputs, and for any number type, activations and optimizer:
+
+- **An output neuron's delta** is its target less its output, times the slope of its activation.
+- **A hidden neuron's delta** is the sum, over the outputs, of its weight to each times that output's delta, times the slope. The weights are those from before the step.
+- **A connection's gradient** is the output that it carries times the delta of the neuron that it leads to. A bias neuron's connections follow the same rule.
+- **Then each connection is updated exactly once.** Its gradient is cut off at the bounds, if there are any. Its weight loses the learning rate times lambda times itself, if the optimizer has weight decay, but not if it is a bias weight. Then the optimizer takes its step.
+- **The learning rate** changes last, as the optimizer's schedule says, so the step uses the old one. The other settings and the outputs stay as they were.
+
+The slopes are proved as well, in terms of the output `y` as the code computes them: `1 - y * y` for `Tanh` and `y * (1 - y)` for `Sigmoid`, each operation rounded and fitted to the format, 1 for `Linear`, and for `Relu` 1 if `y` is positive and otherwise 0.
+
+The code doesn't work connection by connection. It clips every gradient first, then decays every weight, then goes through the updates output by output, one column of the weights at a time. A comment there says that this gives the same result as doing all three for each weight. The proof shows that it does. It is in [`Training.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Training.antt), and the definitions, from `OutputDelta` to `Trained`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt).
+
+Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
+
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. Nor has the training of the recurrent networks and of the stacks of layers in `network.rs`.
+
+### The adaptive optimizers
+
+The contract of `train` leaves open what the optimizer's step is. Each fixed-point optimizer fills that in with its own:
+
+- **`Sgd`** takes [the step above](#one-step-of-gradient-descent).
+- **`Adam`** updates the running means of the gradient and of its square, divides each by 1 less the power of its beta if that is above 0, and moves the weight by the rate times the first over the root of the second plus epsilon. Before the first update of a step, each power is multiplied by its beta once more.
+- **`RmsProp`** does the same with the gradient itself over the root of the mean square, without the correction.
+- **`WeightDecay`** and **`Scheduled`** take the step of the optimizer that they wrap. The first adds its lambda. The second multiplies the rate by a factor each time that an interval of steps is complete.
+
+Every operation is the number type's own, and the definitions, such as `AdamSteps` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), fix their order. The square root is [the exact one, rounded down](#the-fixed-point-square-root).
+
+Thirteen breaks were refused, among them a missing correction, one with the other beta's power, a mean that isn't kept, epsilon added under the root, the square multiplied first, which rounds differently, powers that are swapped, and clipping that is ignored.
+
+Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. `AdamFloat` and `RmsPropFloat`, for `f32` and `f64`, have no contract.
 
 ### The best action
 
@@ -1118,7 +1152,19 @@ The theorem holds in all eight kinds of Q format, for any number of actions. It 
 
 Nine breaks were refused, among them the least value, the last one on a tie, a tie that is never seen or seen where a value is lower, and a largest value that isn't kept.
 
-Not proved: which actions are valid, the random choice, and the update of the Q values.
+### The update of a Q value
+
+`update_from_experience` learns from one step: a state, an action, a reward and the new state. If the learning rate is above 0 and the state is in the table, the new Q value of that action is
+
+```
+(1 - rate) * old + rate * (reward + discount * future)
+```
+
+with each operation the number type's own, in this order. `future` is the Q value, in the new state, of the action that `best_action` picks, or of the first valid one if all tie. If no action is valid, it is 0. Otherwise no Q value changes. The new state is stored either way, and the settings stay as they were. With a `QTable`, no other value in the table changes.
+
+Seven breaks were refused, among them an old value that isn't faded, the best value of the old state, a discount that is left out, a value stored for the wrong state, one state too many, and action 0 in place of the first valid one.
+
+Which actions are valid is up to the environment, so the contract only says that the list it gave is the one that was used. Not proved: the random choice, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
 
 ## The recurrent network and its inference copy
 
@@ -1235,5 +1281,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention, the training of the networks and the FFT's butterflies have none.
+- **More contracts.** Most of attention, the training of the recurrent networks and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

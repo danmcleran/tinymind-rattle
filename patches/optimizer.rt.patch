@@ -1,0 +1,253 @@
+--- a/optimizer.rt
++++ b/optimizer.rt
+@@ -24,6 +24,9 @@
+ // private is usable from outside; the lint cannot see that.
+ #![allow(private_interfaces)]
+ 
++ghost { from Rattle.tinymind.types use neuralnet-Connection as neuralnet_Connection };
++ghost { from std.Option use Option, none };
++
+ use crate::neuralnet::{Connection, clip_gradient, update_connection};
+ use crate::qformat::{Scalar, Sqrt};
+ 
+@@ -149,25 +152,36 @@
+     /// What a network needs from its optimizer. Sealed: the crate implements it
+     /// for [`Sgd`], [`Adam`] and [`RmsProp`], and the floating-point optimizers.
+     pub trait OptimizerImpl<V> {
++        ghost begins: { Self → Self → Type 0 } = { λ _ _. ⊤ };
++        ghost updates: { Self → V × V × V → Option (V × V) → neuralnet_Connection V → neuralnet_Connection V → Type 0 } = { λ _ _ _ _ _. ⊤ };
++        ghost decays: { Self → Option V → Type 0 } = { λ _ lambda. lambda ≡ none };
++        ghost next_rate: { Self → V → V → Self → Type 0 } = { λ old rate next new. (next ≡ rate) × (new ≡ old) };
++
+         /// C++ `step()`: called once per training step, before any weight
+         /// moves (`beginTrainingStep`).
+-        fn begin_step(&mut self);
++        fn begin_step(&mut self)
++            ensures { begins self.old self.new };
+         /// Update one weight or bias weight from its gradient (clipped by
+         /// `clip` if set). Since tinymind (C++) #264 every optimizer updates
+         /// bias weights by the same rule as the other weights.
+-        fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>);
++        fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>)
++            ensures { updates self.now rates clip c.old c.new };
+         /// L2 weight-decay lambda (C++ `WeightDecayPolicy`), or `None` for
+         /// none (`NullWeightDecayPolicy`, every optimizer but
+         /// [`WeightDecay`](crate::training::WeightDecay)). A constant for
+         /// those, so a network without decay compiles no decay code.
+-        fn weight_decay(&self) -> Option<V> {
++        fn weight_decay(&self) -> Option<V>
++            ensures { decays self.now result }
++        {
+             None
+         }
+         /// C++ `stepLearningRate`: called once after each update with the
+         /// rate that update used; returns the rate for the next one. The
+         /// identity (`FixedLearningRatePolicy`) for every optimizer but
+         /// [`Scheduled`](crate::training::Scheduled).
+-        fn next_learning_rate(&mut self, rate: V) -> V {
++        fn next_learning_rate(&mut self, rate: V) -> V
++            ensures { next_rate self.old rate result self.new }
++        {
+             rate
+         }
+     }
+@@ -181,7 +195,29 @@
+ 
+ impl<V, T: sealed::OptimizerImpl<V>> Optimizer<V> for T {}
+ 
++/// What a stack of layers (`network.rs`) asks of its optimizer. Not upstream,
++/// which asks for [`Optimizer`] there too: Rattle refuses a trait's generic
++/// method whose bound promises something in a contract, and [`Optimizer`] does.
++/// Every optimizer has it, and it only passes the calls on.
++pub trait StackOptimizer<V> {
++    fn begin_stack_step(&mut self);
++    fn update_connections(&self, connections: &mut [Connection<V>], rates: (V, V, V), clip: Option<(V, V)>);
++}
++
++impl<V: Copy, T: Optimizer<V>> StackOptimizer<V> for T {
++    fn begin_stack_step(&mut self) {
++        self.begin_step();
++    }
++
++    fn update_connections(&self, connections: &mut [Connection<V>], rates: (V, V, V), clip: Option<(V, V)>) {
++        update_all(self, connections, rates, clip);
++    }
++}
++
+ impl<V: Scalar> sealed::OptimizerImpl<V> for Sgd {
++    ghost begins = { λ old new. new ≡ old };
++    ghost updates = { λ _ rates clip old new. specs.ConnectionMoves V-Scalar.steps V-Scalar.fades V-Add.gives V-Scalar.is_above rates.0 rates.1 rates.2 clip old new };
++
+     fn begin_step(&mut self) {}
+ 
+     fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>) {
+@@ -208,7 +244,9 @@
+     }
+ }
+ 
+-fn clipped<V: Scalar>(gradient: V, clip: Option<(V, V)>) -> V {
++fn clipped<V: Scalar>(gradient: V, clip: Option<(V, V)>) -> V
++    ensures { specs.ClippedTo V-Scalar.is_above clip gradient result }
++{
+     match clip {
+         Some(range) => clip_gradient(gradient, range),
+         None => gradient,
+@@ -219,7 +257,13 @@
+     /// C++ `AdamOptimizer::computeUpdate`, every expression in its order:
+     /// updates the moments in the connection's delta-weight slots and returns
+     /// `lr * m_hat / (sqrt(v_hat) + epsilon)`.
+-    fn compute_update(&self, c: &mut Connection<V>, gradient: V, lr: V) -> V {
++    fn compute_update(&self, c: &mut Connection<V>, gradient: V, lr: V) -> V
++        ensures step {
++            specs.AdamSteps V-Scalar.is_one V-Scalar.is_zero V-Scalar.is_above V-Add.gives V-Sub.gives V-Mul.gives V-Div.gives V-Sqrt.roots self.now lr gradient
++                c.old.delta_weight c.old.previous_delta_weight c.new.delta_weight c.new.previous_delta_weight result
++        }
++        ensures rest { (c.new.weight ≡ c.old.weight) × (c.new.gradient ≡ c.old.gradient) }
++    {
+         let one = V::one();
+         // First moment in the delta-weight slot, second in the previous one.
+         let m = self.beta1 * c.delta_weight + (one - self.beta1) * gradient;
+@@ -234,10 +278,10 @@
+         let (beta1_power, beta2_power) = self.powers.unwrap_or((one, one));
+         let beta1_correction = one - beta1_power;
+         let beta2_correction = one - beta2_power;
+-        if beta1_correction > V::zero() {
++        if beta1_correction.above(V::zero()) {
+             m_hat = m / beta1_correction;
+         }
+-        if beta2_correction > V::zero() {
++        if beta2_correction.above(V::zero()) {
+             v_hat = v / beta2_correction;
+         }
+         lr * m_hat / (v_hat.sqrt() + self.epsilon)
+@@ -245,6 +289,12 @@
+ }
+ 
+ impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for Adam<V> {
++    ghost begins = { λ old new. specs.AdamBegins (2 ^ usize_bits) V-Scalar.is_one V-Mul.gives old new };
++    ghost updates = {
++        λ it rates clip old new. specs.StepsBy V-Scalar.is_above V-AddAssign.gives
++            (specs.AdamSteps V-Scalar.is_one V-Scalar.is_zero V-Scalar.is_above V-Add.gives V-Sub.gives V-Mul.gives V-Div.gives V-Sqrt.roots it rates.0) clip old new
++    };
++
+     fn begin_step(&mut self) {
+         self.timestep = self.timestep.wrapping_add(1);
+         let (beta1_power, beta2_power) = self.powers.unwrap_or((V::one(), V::one()));
+@@ -260,7 +310,13 @@
+ impl<V: Scalar + Sqrt> RmsProp<V> {
+     /// C++ `RmsPropOptimizer::computeUpdate`: the running mean of squared
+     /// gradients in the second-moment slot, and `lr * g / (sqrt(v) + epsilon)`.
+-    fn compute_update(&self, c: &mut Connection<V>, gradient: V, lr: V) -> V {
++    fn compute_update(&self, c: &mut Connection<V>, gradient: V, lr: V) -> V
++        ensures step {
++            specs.RmsPropSteps V-Scalar.is_one V-Add.gives V-Sub.gives V-Mul.gives V-Div.gives V-Sqrt.roots self.now lr gradient c.old.delta_weight
++                c.old.previous_delta_weight c.new.delta_weight c.new.previous_delta_weight result
++        }
++        ensures rest { (c.new.weight ≡ c.old.weight) × (c.new.gradient ≡ c.old.gradient) }
++    {
+         let v = self.decay * c.previous_delta_weight + (V::one() - self.decay) * gradient * gradient;
+         c.previous_delta_weight = v;
+         lr * gradient / (v.sqrt() + self.epsilon)
+@@ -268,6 +324,12 @@
+ }
+ 
+ impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for RmsProp<V> {
++    ghost begins = { λ old new. new ≡ old };
++    ghost updates = {
++        λ it rates clip old new. specs.StepsBy V-Scalar.is_above V-AddAssign.gives
++            (specs.RmsPropSteps V-Scalar.is_one V-Add.gives V-Sub.gives V-Mul.gives V-Div.gives V-Sqrt.roots it rates.0) clip old new
++    };
++
+     /// C++ counts steps for RMSprop too but never reads the count.
+     fn begin_step(&mut self) {}
+ 
+@@ -286,7 +348,6 @@
+ /// Implemented for `f32` and `f64` networks; needs the `std` feature (`pow`
+ /// and `sqrt` from the platform, bit-identical to the C++ on a glibc host) or
+ /// `libm`.
+-#[cfg(any(feature = "std", feature = "libm"))]
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct AdamFloat {
+     /// Decay of the first moment (C++ default 0.9).
+@@ -300,7 +361,6 @@
+     beta2_power: f64,
+ }
+ 
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl Default for AdamFloat {
+     /// tinymind (C++)'s values: 0.9, 0.999, 1e-8.
+     fn default() -> Self {
+@@ -308,7 +368,6 @@
+     }
+ }
+ 
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl AdamFloat {
+     /// Adam with these hyperparameters, at step 0.
+     pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self {
+@@ -333,7 +392,6 @@
+ /// and the square root is taken in `f64`.
+ ///
+ /// Implemented for `f32` and `f64` networks; needs the `std` feature or `libm`.
+-#[cfg(any(feature = "std", feature = "libm"))]
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct RmsPropFloat {
+     /// Decay of the running mean of squared gradients (C++ default 0.9).
+@@ -342,7 +400,6 @@
+     pub epsilon: f64,
+ }
+ 
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl Default for RmsPropFloat {
+     /// tinymind (C++)'s values: 0.9, 1e-8.
+     fn default() -> Self {
+@@ -350,7 +407,6 @@
+     }
+ }
+ 
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl RmsPropFloat {
+     /// RMSprop with these hyperparameters.
+     pub const fn new(decay: f64, epsilon: f64) -> Self {
+@@ -359,23 +415,14 @@
+ }
+ 
+ /// `sqrt(x)` in `f64`: the platform's with `std`, the `libm` crate's without.
+-#[cfg(feature = "std")]
+ mod float_math {
+     pub(super) fn sqrt(x: f64) -> f64 {
+         x.sqrt()
+     }
+ }
+ 
+-#[cfg(all(feature = "libm", not(feature = "std")))]
+-mod float_math {
+-    pub(super) fn sqrt(x: f64) -> f64 {
+-        libm::sqrt(x)
+-    }
+-}
+-
+ /// The shared part of a floating-point optimizer's weight and bias updates,
+ /// per float type (a trait so the `f32` and `f64` versions can coexist).
+-#[cfg(any(feature = "std", feature = "libm"))]
+ trait FloatUpdate<T> {
+     /// Updates the connection's moments and returns the step to add.
+     fn compute_update_float(&self, c: &mut Connection<T>, gradient: T, lr: T) -> T;
+@@ -383,7 +430,6 @@
+ 
+ /// The floating-point optimizers for one float type, every expression in the
+ /// C++ order and with its casts.
+-#[cfg(any(feature = "std", feature = "libm"))]
+ macro_rules! impl_float_optimizers {
+     ($t:ty) => {
+         impl FloatUpdate<$t> for AdamFloat {
+@@ -451,9 +497,7 @@
+     };
+ }
+ 
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl_float_optimizers!(f32);
+-#[cfg(any(feature = "std", feature = "libm"))]
+ impl_float_optimizers!(f64);
+ 
+ #[cfg(test)]
