@@ -980,7 +980,44 @@ The definition was also written out in Python. It gave the numbers in tinymind-r
 
 Thirty breaks were refused, and so were five false contracts. Among the breaks are a product with the wrong sign, a sum that isn't halved, a shortcut that checks only one of the two products, a stage that is left out or runs twice, a stride left out, the two tables swapped, and a conjugate left out.
 
-Not proved: how close the result is to the exact transform, that the twiddle tables hold cosines and sines, or that nothing saturates. `QRFft1D`, the transform for real samples, has a contract only for its `magnitude_squared`.
+Not proved: how close the result is to the exact transform, that the twiddle tables hold cosines and sines, or that nothing saturates. The transform for real samples is in [the next section](#the-fft-of-real-samples).
+
+## The FFT of real samples
+
+`QRFft1D` in `int8/fft.rs` transforms N real samples and gives bins 0 to N/2; the other bins of a real signal are their mirror images. It packs the samples in pairs into N/2 complex numbers, transforms those, and splits the result. Its `forward` is proved to give, in every bin and to the last bit, what this definition gives:
+
+```
+real_fft cos sin bits input index =
+    let z = packed_fft cos sin bits (packed input) in
+    let edge = λ (sum : ℤ). saturated 16 (floor_div sum (cond (eqb bits 0) 2 1)) in
+    cond (eqb index 0) (edge ((z 0).0 +ℤ (z 0).1) , pos 0)
+        (cond (eqb index (2 ^ bits)) (edge ((z 0).0 -ℤ (z 0).1) , pos 0)
+            (split (complex_at cos sin index) (z index) (z (2 ^ bits - index))))
+```
+
+`packed` makes the even samples the real parts and the odd ones the imaginary parts. `packed_fft` is the scaled FFT of [the last section](#the-fft), except that its first stage takes a quarter of each sum instead of a half, rounded down, which leaves room for the split. `split` takes bin `index` and its mirror apart into the even samples' part and the odd ones', turns the odd part by the twiddle factor and adds the two, with each rounding and saturation. Bins 0 and N/2 are real, and come from bin 0 alone.
+
+```rust
+pub fn forward<const BINS: usize>(&self, input: &[i16; N], real: &mut [i16; BINS], imag: &mut [i16; BINS])
+    ensures {
+        (bits : ℕ) → N ≡ 2 ^ (bits + 1) → bits ≤ 31 → (k : ℕ) → k < BINS
+            → specs.complex_at real.new imag.new k
+                ≡ specs.real_fft self.now.twiddle_cos.now self.now.twiddle_sin.now bits input.now k
+    }
+```
+
+- **Three loops in one.** The code loads the samples in bit-reversed order and runs the first stage in the same loop, stepping the reversed counter by hand. The proof uses the carry lemmas of [bit reversal](#the-ffts-order-a-q-table-and-a-table-index) again.
+- **The same stages.** The other stages are `QFft1D`'s, called from the second one on. Their contract is now about any transform that is built up by those butterflies, so both FFTs use it.
+- **The split works in place**, from both ends to the middle. The proof shows that each turn reads the two bins before it writes them, that no later turn reads them, and that the middle bin, which is its own mirror, is written once.
+- **Two samples** are a case of their own: no stage runs, and the halving is done at the end.
+
+The proof holds for any twiddle tables, for every power of two from 2 to 2³², and with and without the Cortex-M0+ shortcut. In the checked copy, the packed numbers go through two local arrays on their way into the stages and back, because Rattle's contract for `split_first_chunk_mut` doesn't say that writes to the part reach the whole ([what Rattle needed]({{ site.baseurl }}/what-rattle-needed)).
+
+The definition was also written out in Python, next to a port of the code. The two agreed on 96 inputs, with N from 2 to 256 and many samples at the limits of 16 bits, and stayed within 9 of the exact transform divided by N. That is a test, not a proof.
+
+Thirty-five breaks were refused, and so were eight false contracts. Among the breaks are a pair loaded from the wrong place, a quarter that is a half, a stage too many or too few, a middle bin left out, a mirror that gets the other's twiddle factor, and an edge that wraps.
+
+Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates.
 
 ## The trainable network and its inference copy
 
@@ -1380,5 +1417,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention and the FFT for real samples have none.
+- **More contracts.** Most of attention has none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

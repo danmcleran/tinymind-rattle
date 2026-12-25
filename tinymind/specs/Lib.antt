@@ -956,12 +956,65 @@ abbrev pub StageDone : (scale : Bool) (cos sin : List ℤ) (half size : ℕ) (re
 StageDone scale cos sin half size real imag real' imag' =
     (block pair : ℕ) → pair < half → block * (2 * half) + pair + half < size → PairDone scale cos sin half real imag real' imag' block pair
 
--- After `level` of `bits` stages, each block of `2 ^ level` numbers is the FFT of the samples whose places end in the block's bits, reversed.
-abbrev pub FftLevel : (scale : Bool) (cos sin : List ℤ) (bits level : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → Type 0
-FftLevel scale cos sin bits level sample real imag =
+-- An FFT of `2 ^ level` samples, for any level: from `first` on, each is made of two of the level below, as `fft` is.
+abbrev pub Transform : Type 0
+Transform = (level : ℕ) (sample : ℕ → ℤ × ℤ) (index : ℕ) → ℤ × ℤ
+
+abbrev pub joined : (scale : Bool) (cos sin : List ℤ) (level : ℕ) (below : (ℕ → ℤ × ℤ) → ℕ → ℤ × ℤ) (sample : ℕ → ℤ × ℤ) (index : ℕ) → ℤ × ℤ
+joined scale cos sin level below sample index =
+    let place = index % 2 ^ level in
+    let even = below (λ n. sample (2 * n)) place in
+    let odd = below (λ n. sample (2 * n + 1)) place in
+    let t = turned (complex_at cos sin (place * (length cos / 2 ^ level))) odd in
+    cond (ltb index (2 ^ level)) (butterfly_top scale even t) (butterfly_bottom scale even t)
+
+abbrev pub IsFft : (scale : Bool) (cos sin : List ℤ) (first : ℕ) (transform : Transform) → Type 0
+IsFft scale cos sin first transform =
+    ((level : ℕ) (sample : ℕ → ℤ × ℤ) (index : ℕ) → first ≤ level → transform (suc level) sample index ≡ joined scale cos sin level (transform level) sample index)
+        × ((level : ℕ) (one two : ℕ → ℤ × ℤ) (index : ℕ) → ((n : ℕ) → one n ≡ two n) → transform level one index ≡ transform level two index)
+
+-- After `level` of `bits` stages, each block of `2 ^ level` numbers is the transform of the samples whose places end in the block's bits, reversed.
+abbrev pub FftLevel : (transform : Transform) (bits level : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → Type 0
+FftLevel transform bits level sample real imag =
     (block index : ℕ) → index < 2 ^ level → block * 2 ^ level + index < 2 ^ bits →
         complex_at real imag (block * 2 ^ level + index)
-            ≡ fft scale cos sin level (λ n. sample (reversed (bits - level) block + n * 2 ^ (bits - level))) index
+            ≡ transform level (λ n. sample (reversed (bits - level) block + n * 2 ^ (bits - level))) index
+
+-- ---- The FFT of real samples
+
+-- The transform of two samples, with a quarter of each sum, rounded down.
+abbrev pub quartered : (sample : ℕ → ℤ × ℤ) (index : ℕ) → ℤ × ℤ
+quartered sample index =
+    let a = sample 0 in
+    let b = sample 1 in
+    cond (eqb index 0) (floor_div (a.0 +ℤ b.0) 4 , floor_div (a.1 +ℤ b.1) 4) (floor_div (a.0 -ℤ b.0) 4 , floor_div (a.1 -ℤ b.1) 4)
+
+-- `fft` that scales, but its first stage takes quarters and needs no twiddle factor.
+abbrev pub packed_fft : (cos sin : List ℤ) → Transform
+packed_fft cos sin zero sample index = sample 0
+packed_fft cos sin (suc zero) sample index = quartered sample index
+packed_fft cos sin (suc (suc level)) sample index = joined true cos sin (suc level) (packed_fft cos sin (suc level)) sample index
+
+-- One bin, from the packed transform's bin `a` and its mirror `b`: the even samples' part and the odd ones', which is turned.
+abbrev pub split : (w a b : ℤ × ℤ) → ℤ × ℤ
+split w a b =
+    let even : ℤ × ℤ = (floor_div (a.0 +ℤ b.0) 2 , floor_div (a.1 -ℤ b.1) 2) in
+    let odd : ℤ × ℤ = (floor_div (a.1 +ℤ b.1) 2 , floor_div (b.0 -ℤ a.0) 2) in
+    let t = turned w odd in
+    (saturated 16 (even.0 +ℤ t.0) , saturated 16 (even.1 +ℤ t.1))
+
+-- Real samples in pairs: the even ones are the real parts, the odd ones the imaginary parts.
+abbrev pub packed : (input : List ℤ) → ℕ → ℤ × ℤ
+packed input n = (get_or input (2 * n) (pos 0) , get_or input (2 * n + 1) (pos 0))
+
+-- Bins 0 to `2 ^ bits` of twice as many real samples.
+abbrev pub real_fft : (cos sin : List ℤ) (bits : ℕ) (input : List ℤ) (index : ℕ) → ℤ × ℤ
+real_fft cos sin bits input index =
+    let z = packed_fft cos sin bits (packed input) in
+    let edge = λ (sum : ℤ). saturated 16 (floor_div sum (cond (eqb bits 0) 2 1)) in
+    cond (eqb index 0) (edge ((z 0).0 +ℤ (z 0).1) , pos 0)
+        (cond (eqb index (2 ^ bits)) (edge ((z 0).0 -ℤ (z 0).1) , pos 0)
+            (split (complex_at cos sin index) (z index) (z (2 ^ bits - index))))
 
 -- What a table has for an action, if it has the state and the action.
 abbrev pub IsInTable : {A : Type 0} (rows : List (List A)) (state action : ℕ) (value : A) → Type 0

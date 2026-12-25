@@ -3,19 +3,24 @@
 from Prim.Native.Nat use bit_and, suc, zero
 from RattleGenerated.Prelude use inl, inr, refl, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
-from native.List use get_or, length, length-set, set
+from native.Bool use eqb
+from native.List use get_or, get_or-append, get_or-append_right, length, length-drop, length-set, length-take, set
 from native.Nat use mod-lt, mod-eq_of_lt, mul-add-div_right, mul-add-mod_self_right, mul-le-mul_right, lt_of_mul-lt-mul_right, mul_comm, mul-div_cancel, mul-lt-mul_of_pos_right, pow-add, pow-le-pow_right, pow-suc, div-eq_of_lt
 from Rattle.tinymind.crate.proofs.Dense use found
 from Rattle.tinymind.crate.proofs.Training use reach
 from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.tinymind.crate.proofs.Packing use set_other, set_same
-from Rattle.tinymind.specs use ButterflyDone, FftLevel, PairDone, StageDone, butterfly_bottom, butterfly_top, Matched, complex_at, conjugate, fft, fitted, q15, reversed, turned
+from Rattle.tinymind.specs use ButterflyDone, FftLevel, IsFft, Transform, PairDone, StageDone, butterfly_bottom, butterfly_top, Matched, complex_at, conjugate, fft, fitted, joined, packed, packed_fft, q15, quartered, real_fft, reversed, split, turned
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.core.specs.Sequences.Slice use GetsOr, LendsAt, LendsHalves
+from RattleOwnership.References use MutValue
+from std.Option use Option, some
 from RattleIntegers.Proofs.Integer use integers
 from RattleTyping.Scalars use InRange, converted, int_sort, truncating
-from RattleLanguage.Syntax use i16, i32
+from RattleLanguage.Syntax use i16, i32, u64
 from RattleIntegers.Integer use floor_div, negsuc, pos, ◌≤ℤ◌, ℤ, ◌+ℤ◌, ◌-ℤ◌
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ap, subst, sym, ◌∙◌
 
 pub both_are : {A B : Type 0} {a a' : A} {b b' : B} → a ≡ a' → b ≡ b' → ◌≡◌ {A = A × B} (a , b) (a' , b')
@@ -138,7 +143,7 @@ fft_same scale cos sin (suc bits) one two index each =
 
 pub level_start : (scale : Bool) (cos sin : List ℤ) (bits size : ℕ) (real imag real' imag' : List ℤ) → size ≡ 2 ^ bits
     → ((k : ℕ) → k < size → (get_or real' k (pos 0) ≡ get_or real (reversed bits k) (pos 0)) × (get_or imag' k (pos 0) ≡ get_or imag (reversed bits k) (pos 0)))
-    → FftLevel scale cos sin bits 0 (complex_at real imag) real' imag'
+    → FftLevel (fft scale cos sin) bits 0 (complex_at real imag) real' imag'
 level_start scale cos sin bits size real imag real' imag' size_is moved block index first inside =
     let at : block * 2 ^ 0 + index ≡ block = omega first in
     let (re , im) = moved block (omega (inside, first, size_is)) in
@@ -146,11 +151,12 @@ level_start scale cos sin bits size real imag real' imag' size_is moved block in
     let from_ : reversed bits block ≡ reversed (bits - 0) block + 0 * 2 ^ (bits - 0) = omega (ap (λ b. reversed b block) nothing_off) in
     ap (complex_at real' imag') at ∙ both_are re im ∙ ap (λ n. complex_at real imag n) from_
 
-pub level_end : (scale : Bool) (cos sin : List ℤ) (bits : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → FftLevel scale cos sin bits bits sample real imag
-    → (index : ℕ) → index < 2 ^ bits → complex_at real imag index ≡ fft scale cos sin bits sample index
-level_end scale cos sin bits sample real imag done index inside =
+pub level_out : (transform : Transform) → ((level : ℕ) (one two : ℕ → ℤ × ℤ) (index : ℕ) → ((n : ℕ) → one n ≡ two n) → transform level one index ≡ transform level two index)
+    → (bits : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → FftLevel transform bits bits sample real imag
+    → (index : ℕ) → index < 2 ^ bits → complex_at real imag index ≡ transform bits sample index
+level_out transform same bits sample real imag done index inside =
     ap (complex_at real imag) (omega) ∙ done 0 index inside (omega inside)
-        ∙ fft_same scale cos sin bits (λ n. sample (reversed (bits - bits) 0 + n * 2 ^ (bits - bits))) sample index (λ n. ap sample (whole n))
+        ∙ same bits (λ n. sample (reversed (bits - bits) 0 + n * 2 ^ (bits - bits))) sample index (λ n. ap sample (whole n))
   where
     none_ : (r : ℕ) → r ≡ 0 → (n : ℕ) → reversed r 0 + n * 2 ^ r ≡ n
     none_ zero is n = omega
@@ -158,10 +164,10 @@ level_end scale cos sin bits sample real imag done index inside =
     whole : (n : ℕ) → reversed (bits - bits) 0 + n * 2 ^ (bits - bits) ≡ n
     whole n = none_ (bits - bits) (omega) n
 
-pub level_step : (scale : Bool) (cos sin : List ℤ) (bits level : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ) → level < bits
-    → FftLevel scale cos sin bits level sample real imag → StageDone scale cos sin (2 ^ level) (2 ^ bits) real imag real' imag'
-    → FftLevel scale cos sin bits (suc level) sample real' imag'
-level_step scale cos sin bits level sample real imag real' imag' below before stage block index index_in inside =
+pub level_step : (scale : Bool) (cos sin : List ℤ) (first : ℕ) (transform : Transform) → IsFft scale cos sin first transform → (bits level : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ) → first ≤ level → level < bits
+    → FftLevel transform bits level sample real imag → StageDone scale cos sin (2 ^ level) (2 ^ bits) real imag real' imag'
+    → FftLevel transform bits (suc level) sample real' imag'
+level_step scale cos sin first transform (law , same) bits level sample real imag real' imag' late below before stage block index index_in inside =
     elim (ltb_or index half) [
         | inl (small , is_less) ↦
             let place_is : place ≡ index = mod-eq_of_lt small in
@@ -169,12 +175,14 @@ level_step scale cos sin bits level sample real imag real' imag' below before st
                 ∙ (stage block place (mod-lt index some_) room).0
                 ∙ joined (butterfly_top scale)
                 ∙ sym (ap (λ b. cond b (butterfly_top scale even t) (butterfly_bottom scale even t)) is_less)
+                ∙ sym (law level samples index late)
         | inr (large , no_) ↦
             let place_is : place + half ≡ index = from_half large in
             ap (complex_at real' imag') (omega (twice, place_is))
                 ∙ (stage block place (mod-lt index some_) room).1
                 ∙ joined (butterfly_bottom scale)
                 ∙ sym (ap (λ b. cond b (butterfly_top scale even t) (butterfly_bottom scale even t)) no_)
+                ∙ sym (law level samples index late)
     ]
   where
     half : ℕ
@@ -203,9 +211,9 @@ level_step scale cos sin bits level sample real imag real' imag' below before st
     samples : ℕ → ℤ × ℤ
     samples n = sample (reversed rest block + n * 2 ^ rest)
     even : ℤ × ℤ
-    even = fft scale cos sin level (λ n. samples (2 * n)) place
+    even = transform level (λ n. samples (2 * n)) place
     odd : ℤ × ℤ
-    odd = fft scale cos sin level (λ n. samples (2 * n + 1)) place
+    odd = transform level (λ n. samples (2 * n + 1)) place
     t : ℤ × ℤ
     t = turned (complex_at cos sin (place * (length cos / half))) odd
     more : bits - level ≡ suc rest
@@ -224,13 +232,17 @@ level_step scale cos sin bits level sample real imag real' imag' below before st
     below_odd = subst (λ n. n < 2 ^ bits) odd_place room
     even_is : complex_at real imag (block * (2 * half) + place) ≡ even
     even_is = ap (complex_at real imag) even_place ∙ before (2 * block + 0) place (mod-lt index some_) (below_even)
-        ∙ fft_same scale cos sin level _ (λ n. samples (2 * n)) place (λ n. ap sample (places 0 (omega) n ∙ grind))
+        ∙ same level _ (λ n. samples (2 * n)) place (λ n. ap sample (places 0 (omega) n ∙ grind))
     odd_is : complex_at real imag (block * (2 * half) + place + half) ≡ odd
     odd_is = ap (complex_at real imag) odd_place ∙ before (2 * block + 1) place (mod-lt index some_) (below_odd)
-        ∙ fft_same scale cos sin level _ (λ n. samples (2 * n + 1)) place (λ n. ap sample (places 1 (omega) n))
+        ∙ same level _ (λ n. samples (2 * n + 1)) place (λ n. ap sample (places 1 (omega) n))
     joined : (f : (z s : ℤ × ℤ) → ℤ × ℤ) → f (complex_at real imag (block * (2 * half) + place)) (turned (complex_at cos sin (place * (length cos / half))) (complex_at real imag (block * (2 * half) + place + half))) ≡ f even t
     joined f = ap (λ z. f z (turned (complex_at cos sin (place * (length cos / half))) (complex_at real imag (block * (2 * half) + place + half)))) even_is
         ∙ ap (λ z. f even (turned (complex_at cos sin (place * (length cos / half))) z)) odd_is
+
+pub level_end : (scale : Bool) (cos sin : List ℤ) (bits : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → FftLevel (fft scale cos sin) bits bits sample real imag
+    → (index : ℕ) → index < 2 ^ bits → complex_at real imag index ≡ fft scale cos sin bits sample index
+level_end scale cos sin = level_out (fft scale cos sin) (fft_same scale cos sin)
 
 -- ---- One butterfly, from what the code computes
 
@@ -306,29 +318,29 @@ pub power_order' : (a b : ℕ) → 2 ^ a ≤ 2 ^ b → a ≤ b
 power_order' a b most = omega (power_order a (suc b) (omega (most, pow-suc 2 b, two-pow-pos b)))
 
 -- A stage that runs takes the chain one level up.
-pub stage_runs : (scale : Bool) (cos sin : List ℤ) (bits first count size start half : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ)
-    → size ≡ 2 ^ bits → start ≡ 2 ^ first → half ≡ 2 ^ count → start ≤ half → half < size
+pub stage_runs : (scale : Bool) (cos sin : List ℤ) (transform : Transform) (bits first count size start half : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ)
+    → IsFft scale cos sin first transform → size ≡ 2 ^ bits → start ≡ 2 ^ first → half ≡ 2 ^ count → start ≤ half → half < size
     → (count < bits → StageDone scale cos sin half size real imag real' imag')
-    → FftLevel scale cos sin bits (reached bits first count) sample real imag → FftLevel scale cos sin bits (reached bits first (suc count)) sample real' imag'
-stage_runs scale cos sin bits first count size start half sample real imag real' imag' size_is start_is half_is after before stage so_far =
+    → FftLevel transform bits (reached bits first count) sample real imag → FftLevel transform bits (reached bits first (suc count)) sample real' imag'
+stage_runs scale cos sin transform bits first count size start half sample real imag real' imag' is_fft size_is start_is half_is after before stage so_far =
     let first_in : first ≤ count = power_order' first count (omega (start_is, half_is, after)) in
     let count_in : count < bits = power_order count bits (omega (size_is, half_is, before)) in
     let now_ : reached bits first count ≡ count = grind in
     let then_ : suc count ≡ reached bits first (suc count) = grind in
-    subst (λ l. FftLevel scale cos sin bits l sample real' imag') then_
-        (level_step scale cos sin bits count sample real imag real' imag' count_in (subst (λ l. FftLevel scale cos sin bits l sample real imag) now_ so_far)
+    subst (λ l. FftLevel transform bits l sample real' imag') then_
+        (level_step scale cos sin first transform is_fft bits count sample real imag real' imag' first_in count_in (subst (λ l. FftLevel transform bits l sample real imag) now_ so_far)
             (subst (λ s. StageDone scale cos sin (2 ^ count) s real imag real' imag') size_is (subst (λ h. StageDone scale cos sin h size real imag real' imag') half_is (stage count_in))))
 
 -- A stage that doesn't run is one before the first or after the last.
-pub stage_skipped : (scale : Bool) (cos sin : List ℤ) (bits first count size start half : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ)
+pub stage_skipped : (transform : Transform) (bits first count size start half : ℕ) (sample : ℕ → ℤ × ℤ) (real imag real' imag' : List ℤ)
     → size ≡ 2 ^ bits → start ≡ 2 ^ first → half ≡ 2 ^ count → first ≤ bits → (half < start) ⊎ (size ≤ half) → real' ≡ real → imag' ≡ imag
-    → FftLevel scale cos sin bits (reached bits first count) sample real imag → FftLevel scale cos sin bits (reached bits first (suc count)) sample real' imag'
-stage_skipped scale cos sin bits first count size start half sample real imag real' imag' size_is start_is half_is first_in outside real_is imag_is so_far =
+    → FftLevel transform bits (reached bits first count) sample real imag → FftLevel transform bits (reached bits first (suc count)) sample real' imag'
+stage_skipped transform bits first count size start half sample real imag real' imag' size_is start_is half_is first_in outside real_is imag_is so_far =
     let stays : reached bits first count ≡ reached bits first (suc count) = elim outside [
             | inl early ↦ (let less : count < first = power_order count first (omega (start_is, half_is, early)) in grind)
             | inr late ↦ (let most : bits ≤ count = power_order' bits count (omega (size_is, half_is, late)) in grind) ] in
-    subst (λ l. FftLevel scale cos sin bits l sample real' imag') stays
-        (subst (λ r. FftLevel scale cos sin bits (reached bits first count) sample r imag') (sym real_is) (subst (λ i. FftLevel scale cos sin bits (reached bits first count) sample real i) (sym imag_is) so_far))
+    subst (λ l. FftLevel transform bits l sample real' imag') stays
+        (subst (λ r. FftLevel transform bits (reached bits first count) sample r imag') (sym real_is) (subst (λ i. FftLevel transform bits (reached bits first count) sample real i) (sym imag_is) so_far))
 
 -- What saturation leaves of half a sum of two numbers of 16 bits.
 pub half_fits {𝓁} : (a t : ℤ) → InRange {𝓁} (int_sort i16) a → (negsuc 32767 ≤ℤ t) × (t ≤ℤ pos 32767)
@@ -356,3 +368,292 @@ negated_at xs ys (long , each) k = elim (within k (length xs)) [
 
 pub conjugated : (real imag imag' : List ℤ) → Matched (λ _ old new. new ≡ wrapped 16 (pos 0 -ℤ old)) imag imag' → (k : ℕ) → complex_at real imag' k ≡ conjugate (complex_at real imag k)
 conjugated real imag imag' negated k = both_are refl (negated_at imag imag' negated k)
+
+-- `fft` is an FFT from its first level on.
+pub fft_is : (scale : Bool) (cos sin : List ℤ) → IsFft scale cos sin 0 (fft scale cos sin)
+fft_is scale cos sin = ((λ level sample index _. refl) , fft_same scale cos sin)
+
+-- ---- The FFT of real samples
+
+pub packed_same : (cos sin : List ℤ) (level : ℕ) (one two : ℕ → ℤ × ℤ) (index : ℕ) → ((n : ℕ) → one n ≡ two n) → packed_fft cos sin level one index ≡ packed_fft cos sin level two index
+packed_same cos sin zero one two index each = each 0
+packed_same cos sin (suc zero) one two index each =
+    let from_ = λ (a b : ℤ × ℤ). quartered (λ n. cond (eqb n 0) a b) index in
+    ap (λ a. from_ a (one 1)) (each 0) ∙ ap (from_ (two 0)) (each 1)
+packed_same cos sin (suc (suc level)) one two index each =
+    let place : ℕ = index % 2 ^ suc level in
+    let w = complex_at cos sin (place * (length cos / 2 ^ suc level)) in
+    let join = λ (even odd : ℤ × ℤ). cond (ltb index (2 ^ suc level)) (butterfly_top true even (turned w odd)) (butterfly_bottom true even (turned w odd)) in
+    ap (λ even. join even (packed_fft cos sin (suc level) (λ n. one (2 * n + 1)) place)) (packed_same cos sin (suc level) (λ n. one (2 * n)) (λ n. two (2 * n)) place (λ n. each (2 * n)))
+        ∙ ap (join (packed_fft cos sin (suc level) (λ n. two (2 * n)) place)) (packed_same cos sin (suc level) (λ n. one (2 * n + 1)) (λ n. two (2 * n + 1)) place (λ n. each (2 * n + 1)))
+
+pub packed_is : (cos sin : List ℤ) → IsFft true cos sin 1 (packed_fft cos sin)
+packed_is cos sin = (law , packed_same cos sin)
+  where
+    law : (level : ℕ) (sample : ℕ → ℤ × ℤ) (index : ℕ) → 1 ≤ level → packed_fft cos sin (suc level) sample index ≡ joined true cos sin level (packed_fft cos sin level) sample index
+    law zero sample index late = absurd (omega late)
+    law (suc level) sample index late = refl
+
+-- The first `count` pairs are loaded, in the reversed order.
+abbrev pub PairsIn : (bits : ℕ) (input : List ℤ) (count : ℕ) (real imag : List ℤ) → Type 0
+PairsIn bits input count real imag =
+    (block index : ℕ) → block < count → index < 2 → complex_at real imag (block * 2 + index) ≡ quartered (λ n. packed input (reversed bits block + n * 2 ^ bits)) index
+
+-- The split step works from both ends to the middle: `count` is the next bin.
+abbrev pub SplitSoFar : (cos sin : List ℤ) (size count : ℕ) (real imag real' imag' : List ℤ) → Type 0
+SplitSoFar cos sin size count real imag real' imag' =
+    (index : ℕ) → index < size →
+        (1 ≤ index → (index < count) ⊎ (size - index < count) → complex_at real' imag' index ≡ split (complex_at cos sin index) (complex_at real imag index) (complex_at real imag (size - index)))
+            × ((index ≡ 0) ⊎ ((count ≤ index) × (count ≤ size - index)) → complex_at real' imag' index ≡ complex_at real imag index)
+
+pub quarter_fits {𝓁} : (a b : ℤ) → InRange {𝓁} (int_sort i16) a → InRange {𝓁} (int_sort i16) b
+    → ((converted {𝓁} truncating (int_sort i32) (int_sort i16) (floor_div (a +ℤ b) (2 ^ 2))).result ≡ floor_div (a +ℤ b) 4)
+        × ((converted {𝓁} truncating (int_sort i32) (int_sort i16) (floor_div (a -ℤ b) (2 ^ 2))).result ≡ floor_div (a -ℤ b) 4)
+quarter_fits a b a_in b_in = (grind (integers, a_in, b_in) , grind (integers, a_in, b_in))
+
+pub pairs_start : (bits : ℕ) (input real imag : List ℤ) → PairsIn bits input 0 real imag
+pairs_start bits input real imag block index none_ index_in = absurd (omega none_)
+
+-- One more pair is loaded: what one of the two lists gets.
+pair_set : (m n : ℕ) (xs xs' : List ℤ) (x y : ℤ) → 2 * m + 1 < length xs → xs' ≡ set (set xs (2 * m) x) (2 * m + 1) y
+    → (get_or xs' (m * 2 + 0) (pos 0) ≡ x) × (get_or xs' (m * 2 + 1) (pos 0) ≡ y) × (n < m * 2 → get_or xs' n (pos 0) ≡ get_or xs n (pos 0))
+pair_set m n xs xs' x y room is =
+    let there : (at : ℕ) → get_or xs' at (pos 0) ≡ get_or (set (set xs (2 * m) x) (2 * m + 1) y) at (pos 0) = λ at. ap (λ l. get_or l at (pos 0)) is in
+    (there (m * 2 + 0) ∙ set_other (set xs (2 * m) x) (2 * m + 1) (m * 2 + 0) y (pos 0) (λ same. omega same) ∙ ap (λ at. get_or (set xs (2 * m) x) at (pos 0)) (omega) ∙ set_same xs (2 * m) x (pos 0) (omega room)
+        , there (m * 2 + 1) ∙ ap (λ at. get_or (set (set xs (2 * m) x) (2 * m + 1) y) at (pos 0)) (omega) ∙ set_same (set xs (2 * m) x) (2 * m + 1) y (pos 0) (omega (room, length-set xs (2 * m) x))
+        , λ before. there n ∙ set_other (set xs (2 * m) x) (2 * m + 1) n y (pos 0) (λ same. omega (same, before)) ∙ set_other xs (2 * m) n x (pos 0) (λ same. omega (same, before)))
+
+pub pairs_step : (bits m j : ℕ) (input real imag real' imag' : List ℤ) (ar ai br bi : ℤ) → m < 2 ^ bits → length real ≡ 2 * 2 ^ bits → length imag ≡ 2 * 2 ^ bits
+    → j ≡ reversed bits m → ar ≡ get_or input (2 * j) (pos 0) → ai ≡ get_or input (2 * j + 1) (pos 0)
+    → br ≡ get_or input (2 * (j + 2 ^ bits)) (pos 0) → bi ≡ get_or input (2 * (j + 2 ^ bits) + 1) (pos 0)
+    → real' ≡ set (set real (2 * m) (floor_div (ar +ℤ br) 4)) (2 * m + 1) (floor_div (ar -ℤ br) 4)
+    → imag' ≡ set (set imag (2 * m) (floor_div (ai +ℤ bi) 4)) (2 * m + 1) (floor_div (ai -ℤ bi) 4)
+    → PairsIn bits input m real imag → PairsIn bits input (m + 1) real' imag'
+pairs_step bits m j input real imag real' imag' ar ai br bi m_in real_long imag_long j_is ar_is ai_is br_is bi_is real_is imag_is so_far block index block_in index_in =
+    elim (split_ block m block_in) [
+        | inl before ↦
+            let at : ℕ = block * 2 + index in
+            both_are ((pair_set m at real real' _ _ (omega (m_in, real_long)) real_is).2 (omega (before, index_in))) ((pair_set m at imag imag' _ _ (omega (m_in, imag_long)) imag_is).2 (omega (before, index_in)))
+                ∙ so_far block index before index_in
+        | inr same ↦
+            subst (λ b. complex_at real' imag' (b * 2 + index) ≡ quartered (λ n. packed input (reversed bits b + n * 2 ^ bits)) index) (sym same)
+                (made index index_in ∙ ap (λ a. from_ a (br , bi)) first_ ∙ ap (from_ (packed input (reversed bits m + 0 * 2 ^ bits))) second_)
+    ]
+  where
+    split_ : (a b : ℕ) → a < b + 1 → (a < b) ⊎ (a ≡ b)
+    split_ a b less = grind only (less)
+    from_ : (a b : ℤ × ℤ) → ℤ × ℤ
+    from_ a b = quartered (λ n. cond (eqb n 0) a b) index
+    first_ : ◌≡◌ {A = ℤ × ℤ} (ar , ai) (packed input (reversed bits m + 0 * 2 ^ bits))
+    first_ = both_are (ar_is ∙ ap (λ n. get_or input n (pos 0)) (omega j_is)) (ai_is ∙ ap (λ n. get_or input n (pos 0)) (omega j_is))
+    second_ : ◌≡◌ {A = ℤ × ℤ} (br , bi) (packed input (reversed bits m + 1 * 2 ^ bits))
+    second_ = both_are (br_is ∙ ap (λ n. get_or input n (pos 0)) (omega j_is)) (bi_is ∙ ap (λ n. get_or input n (pos 0)) (omega j_is))
+    made : (i : ℕ) → i < 2 → complex_at real' imag' (m * 2 + i) ≡ quartered (λ n. cond (eqb n 0) (ar , ai) (br , bi)) i
+    made zero inside = both_are (pair_set m 0 real real' _ _ (omega (m_in, real_long)) real_is).0 (pair_set m 0 imag imag' _ _ (omega (m_in, imag_long)) imag_is).0
+    made (suc zero) inside = both_are (pair_set m 0 real real' _ _ (omega (m_in, real_long)) real_is).1 (pair_set m 0 imag imag' _ _ (omega (m_in, imag_long)) imag_is).1
+    made (suc (suc i)) inside = absurd (omega inside)
+
+-- All pairs loaded are the first level, which is where the later stages start.
+pub pairs_all : (cos sin : List ℤ) (bits count : ℕ) (input real imag : List ℤ) → 2 ^ bits ≤ count → PairsIn bits input count real imag
+    → FftLevel (packed_fft cos sin) (suc bits) 1 (packed input) real imag
+pairs_all cos sin bits count input real imag all_ loaded block index index_in inside =
+    subst (λ b. complex_at real imag (block * 2 ^ 1 + index) ≡ quartered (λ n. packed input (reversed b block + n * 2 ^ b)) index) less
+        (ap (λ n. complex_at real imag (n + index)) (omega) ∙ loaded block index (omega (all_, inside, pow-suc 2 bits)) index_in)
+  where
+    less : bits ≡ suc bits - 1
+    less = omega
+
+-- ---- The split step
+
+pub split_start : (cos sin : List ℤ) (size : ℕ) (real imag : List ℤ) → SplitSoFar cos sin size 1 real imag real imag
+split_start cos sin size real imag index inside =
+    ((λ some_ done. absurd (elim done [ | inl less ↦ omega (less, some_) | inr less ↦ omega (less, inside) ])) , λ _. refl)
+
+pub split_step : (cos sin : List ℤ) (size k : ℕ) (real imag real1 imag1 real2 imag2 : List ℤ) → 1 ≤ k → 2 * k ≤ size
+    → complex_at real2 imag2 k ≡ split (complex_at cos sin k) (complex_at real1 imag1 k) (complex_at real1 imag1 (size - k))
+    → complex_at real2 imag2 (size - k) ≡ split (complex_at cos sin (size - k)) (complex_at real1 imag1 (size - k)) (complex_at real1 imag1 k)
+    → ((i : ℕ) → i ≢ k → i ≢ size - k → complex_at real2 imag2 i ≡ complex_at real1 imag1 i)
+    → SplitSoFar cos sin size k real imag real1 imag1 → SplitSoFar cos sin size (k + 1) real imag real2 imag2
+split_step cos sin size k real imag real1 imag1 real2 imag2 some_ half_ here there elsewhere so_far index inside =
+    ((λ positive done. elim (which index k size) [
+        | inl at_k ↦ subst Goal (sym at_k) (here ∙ from_two k (size - k) old_k old_mirror)
+        | inr (inl at_mirror) ↦ subst Goal (sym at_mirror) (there ∙ from_two (size - k) k old_mirror old_k ∙ ap (λ n. split (complex_at cos sin (size - k)) (complex_at real imag (size - k)) (complex_at real imag n)) (omega (half_, some_)))
+        | inr (inr (not_k , not_mirror)) ↦ elsewhere index not_k not_mirror ∙ (so_far index inside).0 positive (elim done [
+            | inl less ↦ inl (closer index k less not_k)
+            | inr less ↦ inr (mirrored less not_mirror) ])
+    ]) , λ left. elsewhere index (λ same. elim left [ | inl none_ ↦ omega (same, none_, some_) | inr (late , _) ↦ omega (same, late) ])
+                    (λ same. elim left [ | inl none_ ↦ omega (same, none_, some_, half_) | inr (_ , late) ↦ omega (same, late, some_, half_) ])
+            ∙ (so_far index inside).1 (elim left [ | inl none_ ↦ inl none_ | inr (one , two) ↦ inr (omega one , omega two) ]))
+  where
+    Goal : ℕ → Type 0
+    Goal i = complex_at real2 imag2 i ≡ split (complex_at cos sin i) (complex_at real imag i) (complex_at real imag (size - i))
+    old_k : complex_at real1 imag1 k ≡ complex_at real imag k
+    old_k = (so_far k (omega (some_, half_))).1 (inr (omega , omega half_))
+    old_mirror : complex_at real1 imag1 (size - k) ≡ complex_at real imag (size - k)
+    old_mirror = (so_far (size - k) (omega (some_, half_))).1 (inr (omega half_ , omega (some_, half_)))
+    from_two : (a b : ℕ) → complex_at real1 imag1 a ≡ complex_at real imag a → complex_at real1 imag1 b ≡ complex_at real imag b
+        → split (complex_at cos sin a) (complex_at real1 imag1 a) (complex_at real1 imag1 b) ≡ split (complex_at cos sin a) (complex_at real imag a) (complex_at real imag b)
+    from_two a b one two = ap (λ z. split (complex_at cos sin a) z (complex_at real1 imag1 b)) one ∙ ap (split (complex_at cos sin a) (complex_at real imag a)) two
+    which : (i k size : ℕ) → (i ≡ k) ⊎ (i ≡ size - k) ⊎ ((i ≢ k) × (i ≢ size - k))
+    which i k size = grind
+    closer : (i k : ℕ) → i < k + 1 → i ≢ k → i < k
+    closer i k less other = grind only (less, other)
+    mirrored : size - index < k + 1 → index ≢ size - k → size - index < k
+    mirrored less other = closer (size - index) k less (λ same. other (omega (same, inside)))
+
+-- Both ends are set, or the middle once.
+pub split_two : (k mirror : ℕ) (one two : ℤ × ℤ) (real1 imag1 real2 imag2 : List ℤ) → k < length real1 → k < length imag1 → mirror < length real1 → mirror < length imag1
+    → k ≢ mirror → real2 ≡ set (set real1 k one.0) mirror two.0 → imag2 ≡ set (set imag1 k one.1) mirror two.1
+    → (complex_at real2 imag2 k ≡ one) × (complex_at real2 imag2 mirror ≡ two)
+        × ((i : ℕ) → i ≢ k → i ≢ mirror → complex_at real2 imag2 i ≡ complex_at real1 imag1 i)
+split_two k mirror one two real1 imag1 real2 imag2 k_real k_imag m_real m_imag apart real_is imag_is =
+    (both_are (first_ real1 real2 _ _ k_real real_is) (first_ imag1 imag2 _ _ k_imag imag_is)
+        , both_are (second_ real1 real2 _ _ m_real real_is) (second_ imag1 imag2 _ _ m_imag imag_is)
+        , λ i not_k not_mirror. both_are (rest_ real1 real2 _ _ i not_k not_mirror real_is) (rest_ imag1 imag2 _ _ i not_k not_mirror imag_is))
+  where
+    first_ : (xs xs' : List ℤ) (x y : ℤ) → k < length xs → xs' ≡ set (set xs k x) mirror y → get_or xs' k (pos 0) ≡ x
+    first_ xs xs' x y room is = ap (λ l. get_or l k (pos 0)) is ∙ set_other (set xs k x) mirror k y (pos 0) apart ∙ set_same xs k x (pos 0) room
+    second_ : (xs xs' : List ℤ) (x y : ℤ) → mirror < length xs → xs' ≡ set (set xs k x) mirror y → get_or xs' mirror (pos 0) ≡ y
+    second_ xs xs' x y room is = ap (λ l. get_or l mirror (pos 0)) is ∙ set_same (set xs k x) mirror y (pos 0) (omega (room, length-set xs k x))
+    rest_ : (xs xs' : List ℤ) (x y : ℤ) (i : ℕ) → i ≢ k → i ≢ mirror → xs' ≡ set (set xs k x) mirror y → get_or xs' i (pos 0) ≡ get_or xs i (pos 0)
+    rest_ xs xs' x y i not_k not_mirror is = ap (λ l. get_or l i (pos 0)) is ∙ set_other (set xs k x) mirror i y (pos 0) not_mirror ∙ set_other xs k i x (pos 0) not_k
+
+pub split_one : (k : ℕ) (one : ℤ × ℤ) (real1 imag1 real2 imag2 : List ℤ) → k < length real1 → k < length imag1
+    → real2 ≡ set real1 k one.0 → imag2 ≡ set imag1 k one.1
+    → (complex_at real2 imag2 k ≡ one) × ((i : ℕ) → i ≢ k → complex_at real2 imag2 i ≡ complex_at real1 imag1 i)
+split_one k one real1 imag1 real2 imag2 k_real k_imag real_is imag_is =
+    (both_are (ap (λ l. get_or l k (pos 0)) real_is ∙ set_same real1 k _ (pos 0) k_real) (ap (λ l. get_or l k (pos 0)) imag_is ∙ set_same imag1 k _ (pos 0) k_imag)
+        , λ i not_k. both_are (ap (λ l. get_or l i (pos 0)) real_is ∙ set_other real1 k i _ (pos 0) not_k) (ap (λ l. get_or l i (pos 0)) imag_is ∙ set_other imag1 k i _ (pos 0) not_k))
+
+-- Every bin of the output: the first and the last come from the packed transform's first, the others from the split step.
+pub all_bins : (cos sin input zr zi r1 i1 tail_r tail_i out_r out_i : List ℤ) (bits size count : ℕ) (low high : ℤ)
+    → size ≡ 2 ^ bits → length zr ≡ size → length zi ≡ size → length r1 ≡ size → length i1 ≡ size → size / 2 < count
+    → ((k : ℕ) → k < size → complex_at zr zi k ≡ packed_fft cos sin bits (packed input) k)
+    → low ≡ saturated 16 (floor_div (get_or zr 0 (pos 0) +ℤ get_or zi 0 (pos 0)) (cond (eqb bits 0) 2 1))
+    → high ≡ saturated 16 (floor_div (get_or zr 0 (pos 0) -ℤ get_or zi 0 (pos 0)) (cond (eqb bits 0) 2 1))
+    → SplitSoFar cos sin size count (set zr 0 low) (set zi 0 (pos 0)) r1 i1
+    → get_or tail_r 0 (pos 0) ≡ high → get_or tail_i 0 (pos 0) ≡ pos 0 → out_r ≡ r1 ++ tail_r → out_i ≡ i1 ++ tail_i
+    → (k : ℕ) → k < size + 1 → complex_at out_r out_i k ≡ real_fft cos sin bits input k
+all_bins cos sin input zr zi r1 i1 tail_r tail_i out_r out_i bits size count low high size_is zr_long zi_long r1_long i1_long far inner low_is high_is done high_at zero_at out_r_is out_i_is = go
+  where
+    some_ : 0 < size
+    some_ = subst (λ n. 0 < n) (sym size_is) (two-pow-pos bits)
+    z : ℕ → ℤ × ℤ
+    z = packed_fft cos sin bits (packed input)
+    edge : ℤ → ℤ
+    edge sum = saturated 16 (floor_div sum (cond (eqb bits 0) 2 1))
+    front : (k : ℕ) → k < size → complex_at out_r out_i k ≡ complex_at r1 i1 k
+    front k inside = both_are (ap (λ l. get_or l k (pos 0)) out_r_is ∙ get_or-append r1 tail_r (pos 0) k (omega (inside, r1_long))) (ap (λ l. get_or l k (pos 0)) out_i_is ∙ get_or-append i1 tail_i (pos 0) k (omega (inside, i1_long)))
+    back : (xs tail out : List ℤ) → length xs ≡ size → out ≡ xs ++ tail → get_or out size (pos 0) ≡ get_or tail 0 (pos 0)
+    back xs tail out long is = ap (λ l. get_or l size (pos 0)) is ∙ get_or-append_right xs tail (pos 0) size (omega long) ∙ ap (λ n. get_or tail n (pos 0)) (omega long)
+    unset : (k : ℕ) → k < size → k ≢ 0 → complex_at (set zr 0 low) (set zi 0 (pos 0)) k ≡ z k
+    unset k inside some_k = both_are (set_other zr 0 k low (pos 0) some_k) (set_other zi 0 k (pos 0) (pos 0) some_k) ∙ inner k inside
+    chosen : (n : ℕ) (b : Bool) → eqb (suc n) (2 ^ bits) ≡ b
+        → ◌≡◌ {A = ℤ × ℤ} (cond b (edge ((z 0).0 -ℤ (z 0).1) , pos 0) (split (complex_at cos sin (suc n)) (z (suc n)) (z (2 ^ bits - suc n)))) (real_fft cos sin bits input (suc n))
+    chosen n b is =
+        let rest : Bool → ℤ × ℤ = λ b. cond b (edge ((z 0).0 -ℤ (z 0).1) , pos 0) (split (complex_at cos sin (suc n)) (z (suc n)) (z (2 ^ bits - suc n))) in
+        let some_n : eqb (suc n) 0 ≡ false = grind in
+        ap rest (sym is) ∙ ap (λ b. cond b (edge ((z 0).0 +ℤ (z 0).1) , pos 0) (rest (eqb (suc n) (2 ^ bits)))) (sym some_n)
+    go : (k : ℕ) → k < size + 1 → complex_at out_r out_i k ≡ real_fft cos sin bits input k
+    go zero inside = front 0 some_ ∙ (done 0 some_).1 (inl refl)
+        ∙ both_are (set_same zr 0 low (pos 0) (omega (some_, zr_long)) ∙ low_is ∙ ap (λ (p : ℤ × ℤ). edge (p.0 +ℤ p.1)) (inner 0 some_)) (set_same zi 0 (pos 0) (pos 0) (omega (some_, zi_long)))
+    go (suc n) inside = elim (last (suc n) inside) [
+        | inl before ↦
+            let not_last : eqb (suc n) (2 ^ bits) ≡ false = differs (suc n) (2 ^ bits) (subst (λ s. suc n < s) size_is before) in
+            front (suc n) before ∙ (done (suc n) before).0 (omega) (reached_ (suc n) before)
+                ∙ ap (λ a. split (complex_at cos sin (suc n)) a (complex_at (set zr 0 low) (set zi 0 (pos 0)) (size - suc n))) (unset (suc n) before (λ same. omega same))
+                ∙ ap (split (complex_at cos sin (suc n)) (z (suc n))) (unset (size - suc n) (omega some_) (λ same. omega (same, before)) ∙ ap (λ s. z (s - suc n)) size_is)
+                ∙ chosen n false not_last
+        | inr at_end ↦
+            let is_last : eqb (suc n) (2 ^ bits) ≡ true = equals (suc n) (2 ^ bits) (at_end ∙ size_is) in
+            ap (complex_at out_r out_i) at_end ∙ both_are (back r1 tail_r out_r r1_long out_r_is ∙ high_at ∙ high_is ∙ ap (λ (p : ℤ × ℤ). edge (p.0 -ℤ p.1)) (inner 0 some_)) (back i1 tail_i out_i i1_long out_i_is ∙ zero_at)
+                ∙ chosen n true is_last
+    ]
+      where
+        last : (k : ℕ) → k < size + 1 → (k < size) ⊎ (k ≡ size)
+        last k inside_ = grind only (inside_)
+        differs : (a b : ℕ) → a < b → eqb a b ≡ false
+        differs a b less = grind
+        equals : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+        equals a b same = grind
+        reached_ : (k : ℕ) → k < size → (k < count) ⊎ (size - k < count)
+        reached_ k inside_ = halves k (size / 2) (omega) (omega (inside_, far))
+          where
+            halves : (k h : ℕ) → size < 2 * h + 2 → size / 2 ≤ h → (k < count) ⊎ (size - k < count)
+            halves k h near_ is_ = grind only (near_, is_, far, inside_)
+
+pub double : (bits : ℕ) → 2 ^ (bits + 1) ≡ 2 * 2 ^ bits
+double bits = omega (pow-suc 2 bits)
+
+-- The sizes that go with `2 ^ (bits + 2)` real samples.
+pub real_sizes : (bits n half quarter : ℕ) → n ≡ 2 ^ (bits + 2) → half ≡ n / 2 → quarter ≡ half / 2 → (quarter ≡ 2 ^ bits) × (half ≡ 2 * 2 ^ bits) × (n ≡ 4 * 2 ^ bits) × (half ≡ 2 ^ (bits + 1))
+real_sizes bits n half quarter n_is half_is quarter_is =
+    let one : 2 ^ (bits + 1) ≡ 2 * 2 ^ bits = double bits in
+    let two : 2 ^ (bits + 2) ≡ 2 * 2 ^ (bits + 1) = ap (λ b. 2 ^ b) (omega) ∙ double (bits + 1) in
+    (omega (n_is, half_is, quarter_is, one, two) , omega (n_is, half_is, one, two) , omega (n_is, one, two) , omega (n_is, half_is, two))
+
+-- What is pair_stored for a pair, once the masks are gone.
+pub pair_stored : (m at_0 at_1 : ℕ) (xs : List ℤ) (x x' y y' : ℤ) → at_0 ≡ 2 * m → at_1 ≡ 2 * m + 1 → x ≡ x' → y ≡ y'
+    → set (set xs at_0 x) at_1 y ≡ set (set xs (2 * m) x') (2 * m + 1) y'
+pair_stored m at_0 at_1 xs x x' y y' first_ second_ one two =
+    ap (λ n. set (set xs n x) at_1 y) first_ ∙ ap (λ n. set (set xs (2 * m) x) n y) second_ ∙ ap (λ v. set (set xs (2 * m) v) (2 * m + 1) y) one ∙ ap (set (set xs (2 * m) x') (2 * m + 1)) two
+
+pub split_moved : (w w' a a' b b' : ℤ × ℤ) → w ≡ w' → a ≡ a' → b ≡ b' → split w a b ≡ split w' a' b'
+split_moved w w' a a' b b' one two three = ap (λ v. split v a b) one ∙ ap (λ v. split w' v b) two ∙ ap (split w' a') three
+
+-- The two parts that a list is lent as: the bins of the packed transform, and the last bin.
+pub lent_halves : (size : ℕ) (whole : MutValue (List ℤ)) (got : Option (MutValue (List ℤ) × MutValue (List ℤ))) (it : MutValue (List ℤ) × MutValue (List ℤ))
+    → GetsOr (size ≤ length whole.old) (λ it. LendsHalves whole size it.0 it.1) (whole.new ≡ whole.old) got → got ≡ some it → length whole.old ≡ size + 1
+    → (length it.0.old ≡ size) × (length it.1.old ≡ 1) × (whole.new ≡ it.0.new ++ it.1.new)
+lent_halves size whole got it gets is long =
+    let (fits , (front_is , rest_is , back)) = subst (GetsOr (size ≤ length whole.old) (λ it. LendsHalves whole size it.0 it.1) (whole.new ≡ whole.old)) is gets in
+    (ap length front_is ∙ grind (length-take, long) , ap length rest_is ∙ grind (length-drop, long) , back)
+
+pub last_set : (tail : MutValue (List ℤ)) (got : Option (MutValue ℤ)) (cell : MutValue ℤ) (made : ℤ)
+    → GetsOr (0 < length tail.old) (LendsAt tail 0) (tail.new ≡ tail.old) got → got ≡ some cell → length tail.old ≡ 1 → cell.new ≡ made → get_or tail.new 0 (pos 0) ≡ made
+last_set tail got cell made gets is long cell_is =
+    let (fits , (at , back)) = subst (GetsOr (0 < length tail.old) (LendsAt tail 0) (tail.new ≡ tail.old)) is gets in
+    ap (λ l. get_or l 0 (pos 0)) back ∙ set_same tail.old 0 cell.new (pos 0) fits ∙ cell_is
+
+-- One turn of the split step, from what the code reads and writes.
+pub split_turn : (cos sin : List ℤ) (size k : ℕ) (real imag real1 imag1 real2 imag2 : List ℤ) (one : ℤ × ℤ) → 1 ≤ k → 2 * k ≤ size → length real1 ≡ size → length imag1 ≡ size
+    → one ≡ split (complex_at cos sin k) (complex_at real1 imag1 k) (complex_at real1 imag1 (size - k))
+    → ((two : ℤ × ℤ) × (k ≢ size - k) × (two ≡ split (complex_at cos sin (size - k)) (complex_at real1 imag1 (size - k)) (complex_at real1 imag1 k))
+            × (real2 ≡ set (set real1 k one.0) (size - k) two.0) × (imag2 ≡ set (set imag1 k one.1) (size - k) two.1))
+        ⊎ ((k ≡ size - k) × (real2 ≡ set real1 k one.0) × (imag2 ≡ set imag1 k one.1))
+    → SplitSoFar cos sin size k real imag real1 imag1 → SplitSoFar cos sin size (k + 1) real imag real2 imag2
+split_turn cos sin size k real imag real1 imag1 real2 imag2 one some_ half_ real_long imag_long one_is written so_far = elim written [
+        | inl (two , apart , two_is , real_is , imag_is) ↦
+            let all_ = split_two k (size - k) one two real1 imag1 real2 imag2 (omega (some_, half_, real_long)) (omega (some_, half_, imag_long)) (omega (some_, half_, real_long)) (omega (some_, half_, imag_long)) apart real_is imag_is in
+            split_step cos sin size k real imag real1 imag1 real2 imag2 some_ half_ (all_.0 ∙ one_is) (all_.1 ∙ two_is) all_.2 so_far
+        | inr (same , real_is , imag_is) ↦
+            let both = split_one k one real1 imag1 real2 imag2 (omega (some_, half_, real_long)) (omega (some_, half_, imag_long)) real_is imag_is in
+            let P : ℕ → Type 0 = λ n. complex_at real2 imag2 n ≡ split (complex_at cos sin n) (complex_at real1 imag1 n) (complex_at real1 imag1 n) in
+            let at_k : P k = both.0 ∙ one_is ∙ ap (λ n. split (complex_at cos sin k) (complex_at real1 imag1 k) (complex_at real1 imag1 n)) (sym same) in
+            split_step cos sin size k real imag real1 imag1 real2 imag2 some_ half_ (both.0 ∙ one_is)
+                (subst P same at_k ∙ ap (λ n. split (complex_at cos sin (size - k)) (complex_at real1 imag1 (size - k)) (complex_at real1 imag1 n)) (sym same))
+                (λ i not_k _. both.1 i not_k) so_far
+    ]
+
+-- The packed transform of one pair is the pair.
+pub one_pair : (cos sin input zr zi zr0 zi0 : List ℤ) (bits k : ℕ) (x y : ℤ) → bits ≡ 0 → k < 1 → 0 < length zr0 → 0 < length zi0
+    → x ≡ get_or input 0 (pos 0) → y ≡ get_or input 1 (pos 0) → zr ≡ set zr0 0 x → zi ≡ set zi0 0 y
+    → complex_at zr zi k ≡ packed_fft cos sin bits (packed input) k
+one_pair cos sin input zr zi zr0 zi0 bits k x y none_ first_ zr_some zi_some x_is y_is zr_is zi_is =
+    let at_k : k ≡ 0 = omega first_ in
+    subst (λ b. complex_at zr zi k ≡ packed_fft cos sin b (packed input) k) (sym none_)
+        (ap (complex_at zr zi) at_k ∙ both_are (ap (λ l. get_or l 0 (pos 0)) zr_is ∙ set_same zr0 0 x (pos 0) zr_some ∙ x_is) (ap (λ l. get_or l 0 (pos 0)) zi_is ∙ set_same zi0 0 y (pos 0) zi_some ∙ y_is))
+
+pub no_bits : (bits : ℕ) → 2 ^ bits < 2 → bits ≡ 0
+no_bits zero small = refl
+no_bits (suc bits) small = absurd (omega (small, pow-suc 2 bits, two-pow-pos bits))
+
+-- How far the two edge bins are shifted: by one bit if there was no inner stage.
+pub edge_none {𝓁} : (bits : ℕ) (shift : ℤ) → 1 ≤ bits → shift ≡ pos 0 → 2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) shift).result ≡ cond (eqb bits 0) 2 1
+edge_none bits shift some_ is =
+    let not_0 : eqb bits 0 ≡ false = grind only (some_) in
+    ap (λ s. 2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) s).result) is ∙ ap (λ b. cond b 2 1) (sym not_0)
+
+pub edge_one {𝓁} : (bits : ℕ) (shift : ℤ) → bits ≡ 0 → shift ≡ pos 1 → 2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) shift).result ≡ cond (eqb bits 0) 2 1
+edge_one bits shift none_ is =
+    ap (λ s. 2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) s).result) is ∙ ap (λ n. cond (eqb n 0) 2 1) (sym none_)

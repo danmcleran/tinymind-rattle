@@ -271,7 +271,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
   each bin exactly what the textbook's recursive FFT gives, with each rounding
-  and saturation. The FFT for real samples has no contract yet.
+  and saturation. `QRFft1D` does the same for real samples, by packing them in
+  pairs and splitting the result.
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
