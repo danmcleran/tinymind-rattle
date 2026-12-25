@@ -1579,9 +1579,87 @@ abbrev pub Trained : {A : Type 0} (Above : A → A → Bool → Type 0) (Times M
 Trained {A} Above Times Minus Steps clip rate lambda deltas out index old new =
     (ready : neuralnet-Connection A) × GradientOf Times deltas out index old ready × Updated Above Times Minus Steps clip rate lambda ready new
 
+-- The same where the optimizer cuts off the gradient itself: weight decay, then the step.
+abbrev pub Stepped : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (rate : A) (lambda : Option A) (old new : neuralnet-Connection A) → Type 0
+Stepped {A} Times Minus Steps rate lambda old new = (decayed : neuralnet-Connection A) × DecayedBy Times Minus rate lambda old decayed × Steps decayed new
+
+abbrev pub Learned : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (rate : A) (lambda : Option A) (deltas : List A) (out : A) (index : ℕ) (old new : neuralnet-Connection A) → Type 0
+Learned {A} Times Minus Steps rate lambda deltas out index old new =
+    (ready : neuralnet-Connection A) × GradientOf Times deltas out index old ready × Stepped Times Minus Steps rate lambda ready new
+
 -- A trained neuron: its output is what it was, its delta is `Is`, and each of its connections `Moves`.
 abbrev pub NeuronTrains : {A : Type 0} (Is : neuralnet-Neuron A → A → Type 0) (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : neuralnet-Neuron A) → Type 0
 NeuronTrains Is Moves old new = (new.output ≡ old.output) × Is old new.node_delta × Matched (Moves old.output) old.connections new.connections
+
+-- ---- Training the gated networks
+
+-- Only the connections of a gated neuron changed, each as `Moves` says from the neuron's output and the cell and gate that the connection leads to.
+abbrev pub GatedMoves : {A : Type 0} (Moves : A → ℕ → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : recurrent-GatedNeuron A) → Type 0
+GatedMoves Moves old new = (new.output ≡ old.output) × Matched (λ cell olds news. Matched (Moves old.output cell) olds news) old.connections new.connections
+
+abbrev pub GatedLayerMoves : {A : Type 0} (Moves : A → ℕ → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (olds news : List (recurrent-GatedNeuron A)) → Type 0
+GatedLayerMoves Moves olds news = Matched (λ _ old new. GatedMoves Moves old new) olds news
+
+-- A gate's connection gets as its gradient the output it carries times the delta of that gate of that cell. `deltas` has a row for each cell.
+abbrev pub GatedGradient : {A : Type 0} (Times : A → A → A → Type 0) (deltas : List (List A)) (out : A) (cell gate : ℕ) (old new : neuralnet-Connection A) → Type 0
+GatedGradient Times deltas out cell gate old new = GradientOf Times (get_or deltas cell []) out gate old new
+
+abbrev pub GatedLearned : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps : neuralnet-Connection A → neuralnet-Connection A → Type 0)
+    (rate : A) (lambda : Option A) (deltas : List (List A)) (out : A) (cell gate : ℕ) (old new : neuralnet-Connection A) → Type 0
+GatedLearned Times Minus Steps rate lambda deltas out cell gate old new = Learned Times Minus Steps rate lambda (get_or deltas cell []) out gate old new
+
+-- A cell whose connections alone changed.
+abbrev pub lstm_with : {A : Type 0} (old : recurrent-LstmCell A) (connections : List (neuralnet-Connection A)) → recurrent-LstmCell A
+lstm_with old connections = record { output = old.output; state = old.state; previous_state = old.previous_state; candidate = old.candidate; input_gate = old.input_gate; forget_gate = old.forget_gate; output_gate = old.output_gate; node_delta = old.node_delta; gate_deltas = old.gate_deltas; connections = connections }
+
+abbrev pub LstmMoves : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : recurrent-LstmCell A) → Type 0
+LstmMoves Moves old new = (new ≡ lstm_with old new.connections) × Matched (Moves old.output) old.connections new.connections
+
+abbrev pub gru_with : {A : Type 0} (old : recurrent-GruCell A) (connections : List (neuralnet-Connection A)) → recurrent-GruCell A
+gru_with old connections = record { output = old.output; previous_output = old.previous_output; update_gate = old.update_gate; reset_gate = old.reset_gate; candidate = old.candidate; recurrent_sum = old.recurrent_sum; gate_deltas = old.gate_deltas; recurrent_deltas = old.recurrent_deltas; connections = connections }
+
+abbrev pub GruMoves : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (old new : recurrent-GruCell A) → Type 0
+GruMoves Moves old new = (new ≡ gru_with old new.connections) × Matched (Moves old.output) old.connections new.connections
+
+abbrev pub lstm_gate_deltas : {A : Type 0} → List (recurrent-LstmCell A) → List (List A)
+lstm_gate_deltas cells = map (λ cell. cell.gate_deltas) cells
+
+abbrev pub gru_gate_deltas : {A : Type 0} → List (recurrent-GruCell A) → List (List A)
+gru_gate_deltas cells = map (λ cell. cell.gate_deltas) cells
+
+abbrev pub gru_recurrent_deltas : {A : Type 0} → List (recurrent-GruCell A) → List (List A)
+gru_recurrent_deltas cells = map (λ cell. cell.recurrent_deltas) cells
+
+-- What reaches a cell's output from the output layer: the sum of each of its weights times the delta of the neuron it leads to.
+abbrev pub ReachesCell : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (connections : List (neuralnet-Connection A)) (deltas : List A) (sum : A) → Type 0
+ReachesCell {A} Times Adds IsZero connections deltas sum = (none_ : A) × IsZero none_ × DotTo Times Adds none_ (map (λ connection. connection.weight) connections) deltas sum
+
+-- One gate's delta: what reaches it, times what it is multiplied with, times its slope at `out`.
+abbrev pub GateDelta : {A : Type 0} (Times : A → A → A → Type 0) (Slope : A → A → Type 0) (reaches with_ out delta : A) → Type 0
+GateDelta {A} Times Slope reaches with_ out delta = (part slope : A) × Times reaches with_ part × Slope out slope × Times part slope delta
+
+-- An LSTM cell's deltas. `outer` reaches the output gate, and `inner` the state and through it the other three gates.
+abbrev pub LstmDeltas : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (Hidden Sigmoid Tanh TanhIs : A → A → Type 0) (deltas : List A) (old new : recurrent-LstmCell A) → Type 0
+LstmDeltas {A} Times Adds IsZero Hidden Sigmoid Tanh TanhIs deltas old new =
+    (sum squashed outer inner slope candidate input forget output : A) × ReachesCell Times Adds IsZero old.connections deltas sum
+        × TanhIs old.state squashed × Times sum squashed outer × GateDelta Times Tanh sum old.output_gate squashed inner
+        × GateDelta Times Hidden inner old.input_gate old.candidate candidate
+        × GateDelta Times Sigmoid inner old.candidate old.input_gate input
+        × GateDelta Times Sigmoid inner old.previous_state old.forget_gate forget
+        × Sigmoid old.output_gate slope × Times outer slope output
+        × (new ≡ record { output = old.output; state = old.state; previous_state = old.previous_state; candidate = old.candidate; input_gate = old.input_gate; forget_gate = old.forget_gate; output_gate = old.output_gate; node_delta = sum; gate_deltas = candidate ∷ input ∷ forget ∷ output ∷ []; connections = old.connections })
+
+-- A GRU cell's deltas. Those of the recurrent weights differ in the candidate's, which carries the reset gate.
+abbrev pub GruDeltas : {A : Type 0} (Times Adds Minus : A → A → A → Type 0) (IsZero : A → Type 0) (Sigmoid Tanh : A → A → Type 0) (deltas : List A) (old new : recurrent-GruCell A) → Type 0
+GruDeltas {A} Times Adds Minus IsZero Sigmoid Tanh deltas old new =
+    (sum change update reset candidate carried : A) × ReachesCell Times Adds IsZero old.connections deltas sum
+        × GateDelta Times Tanh sum old.update_gate old.candidate candidate
+        × Minus old.candidate old.previous_output change × GateDelta Times Sigmoid sum change old.update_gate update
+        × GateDelta Times Sigmoid candidate old.recurrent_sum old.reset_gate reset
+        × Times candidate old.reset_gate carried
+        × (new ≡ record { output = old.output; previous_output = old.previous_output; update_gate = old.update_gate; reset_gate = old.reset_gate; candidate = old.candidate; recurrent_sum = old.recurrent_sum; gate_deltas = update ∷ reset ∷ candidate ∷ []; recurrent_deltas = update ∷ reset ∷ carried ∷ []; connections = old.connections })
 
 -- ---- The adaptive optimizers
 

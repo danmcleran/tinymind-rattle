@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -506,7 +506,7 @@ The code picks one of three ways to add up a window:
 
 All three are proved to give the same sum. A fourth arm of the `match` is for a window that sticks out of the input of a layer without padding. A comment in tinymind-rs says that it is unreachable, and the proof confirms it: `forward` checks the output size first, and `window_fits` is proved to accept only sizes for which every window lies within the padded input.
 
-The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
+The layer's code is the same as in tinymind-rs but for one word: the size check is a `const` block there, which the compiler evaluates, and [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks). The rest of the patch to these functions is contracts.
 
 Thirteen breaks were refused, among them a zero point that is added, a path that starts from the wrong form of the bias, strides or paddings taken for each other, a tap's row and column swapped, a bias that is one channel off, an output written to the wrong channel, a forgotten right padding, and a size check that accepts one output too many.
 
@@ -522,7 +522,7 @@ The code has several ways to get there, and the proof covers them all:
 
 Each filter writes one channel of every pixel and leaves the others as they were. That is part of the proof, since the filters that come later rely on it.
 
-This layer needed more changes to its loops than the others. They are listed [here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The size check is [a plain block]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks) too.
+This layer needed more changes to its loops than the others. They are listed [here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The size check is [a plain block]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks) too.
 
 Fourteen breaks were refused, among them the sum of one pixel used for the other, the weights, biases or requantizers of a pair of filters taken for each other, a pair written to swapped channels, a zero point that is added or isn't folded in, a bias left out for an odd last pixel, and filters that are miscounted after a pass over four.
 
@@ -626,7 +626,7 @@ That every window has at least one pixel, which the size check is there for, is 
 
 ### The same with 16-bit values
 
-The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D`, are proved in the same way, for any size, with and without padding. The code is as in tinymind-rs, but for its [`const` blocks]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). Here one function has both cases:
+The three int16 pools, `int16x8::QMaxPool2D`, `QAvgPool2D` and `QGlobalAvgPool2D`, are proved in the same way, for any size, with and without padding. The code is as in tinymind-rs, but for its [`const` blocks]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks). Here one function has both cases:
 
 - **The average** has one contract, the one with `cut` above. Without padding the code divides by the window's area, and with padding by the number of pixels it found. The proof shows that without padding the two are equal, which follows from the size check.
 - **The maximum** is over all places of the window, where a place in the padding counts as -32768, the least value there is.
@@ -850,7 +850,7 @@ The code has two ways to add up a window:
 
 Both give the same result, as the specification has only one. It is the one of the int8 layer but for the wider sum and [the int16 rescaling](#the-int16-rescaling).
 
-The layer's code is the same as in tinymind-rs, but that its size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks).
+The layer's code is the same as in tinymind-rs, but that its size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
 Six breaks were refused: a zero point that is added, a tap's row and column swapped, the strides taken for each other, every channel reading the first channel's input, the padding at the bottom taken for the one at the top, and the first channel's bias for all.
 
@@ -868,7 +868,7 @@ All of them give what the one specification says.
 
 tinymind-rs turns the two-by-two path off for processors without 32-bit atomic instructions, such as ARMv6-M. [The copy here]({{ site.baseurl }}/what-rattle-needed#hand-patches) has it on, as it is on x86-64. With it off, the other paths do all the pixels.
 
-No loop or calculation of the layer was changed. Besides the contracts, the patch states the result type of a closure and gives the macro that writes the two layers one more argument, which names the part of the contract that differs. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks), as in the other layers.
+No loop or calculation of the layer was changed. Besides the contracts, the patch states the result type of a closure and gives the macro that writes the two layers one more argument, which names the part of the contract that differs. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks), as in the other layers.
 
 Twelve breaks were refused: strides swapped in the copied window and in the layer, a second pixel copied from the first's place, two of the four sums swapped, a second filter with the first's bias or the first's requantizer, an odd filter that gives the second pixel the first's sum, single pixels that start one late or leave out the zero point, paddings swapped in the tap-by-tap path, one window used twice in the two-by-two dot product, and the first filter's requantizer for all filters. Five more were refused only because a fact that the proof names had gone, so they don't count here.
 
@@ -919,7 +919,7 @@ This is the filter whose first weight is at `first`. For the 4-bit layers `weigh
 
 The palettized contracts assume that two numbers fit a machine word: the number of bits in all the indices, with room for eight more indices, and the place where the last table ends. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes, nor that nothing panics.
 
-No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks).
+No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
 Thirty-two breaks were refused. For the 4-bit layers, 15: among them a counter that doesn't move on, moves by two or isn't counted in the padding, a tap that starts one weight late, a filter that starts at the wrong weight, swapped strides or paddings, a weight's row and column swapped, and a zero point that is added. For the palettized ones, 17: among them the first filter's table for all, the wrong first weight, one weight for all channels of a tap, the first channel's input for all, an index one too high, and a missing value that counts as 1 in place of 0. For nine of these the size conditions stop holding too, so they were tried again with those left open, and each was still refused at the changed place.
 
@@ -1127,7 +1127,7 @@ The code doesn't work connection by connection. It clips every gradient first, t
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
 
-Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. Nor has the training of the recurrent networks and of the stacks of layers in `network.rs`.
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. Nor has the training of the stacks of layers in `network.rs`. The recurrent networks are in [a section of their own](#training-the-recurrent-networks).
 
 ### The adaptive optimizers
 
@@ -1182,7 +1182,7 @@ The code goes through its lists with nested loops that write through borrowed sl
 
 Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
 
-Not proved: training, and the methods that set weights. [`predicted_class`](#the-predicted-class) is.
+Not proved: the methods that set weights. [`predicted_class`](#the-predicted-class) and [`train`](#training-the-recurrent-networks) are.
 
 ## Networks with gates: LSTM and GRU
 
@@ -1215,7 +1215,41 @@ The step's contract asks that the bias neurons' outputs are one, as those of the
 
 Twenty-three breaks were refused, among them an input's or the previous step's part left out of a gate's sum, two gates swapped, the candidate through the wrong activation, an output made from the state before the step, a state that isn't stored, the update gate used for the reset gate, a difference taken the other way round, and a reset that keeps the state.
 
-Not proved: that the definition is the right one, beyond reading it against the equations. Nor training, and the methods that set weights. [`predicted_class`](#the-predicted-class) is proved.
+Not proved: that the definition is the right one, beyond reading it against the equations. Nor the methods that set weights. [`predicted_class`](#the-predicted-class) is proved.
+
+### Training the recurrent networks
+
+`ElmanNetwork`, `LstmNetwork` and `GruNetwork` each have a `train` that takes one step towards the targets, after a forward pass. Its contract follows [the one of the feed-forward network](#training-the-feed-forward-network), for any size, number type, activations and optimizer. An output's delta, a connection's gradient and the change of the learning rate are as they are there. What each weight does with its gradient differs in one way: it isn't cut off beforehand but in the optimizer's step.
+
+An Elman network's hidden deltas are those of a feed-forward network. In the other two, the sum over the outputs reaches a cell's output, and each gate has a delta of its own. For each cell of an LSTM:
+
+```
+squashed = tanh(state)
+outer = sum * squashed
+inner = sum * output gate * slope of tanh at squashed
+candidate's delta = inner * input gate * slope at the candidate
+input gate's delta = inner * candidate * slope at the input gate
+forget gate's delta = inner * state before * slope at the forget gate
+output gate's delta = outer * slope at the output gate
+```
+
+And for each cell of a GRU:
+
+```
+candidate's delta = sum * update gate * slope at the candidate
+update gate's delta = sum * (candidate - out before) * slope at the update gate
+reset gate's delta = candidate's delta * past of the candidate * slope at the reset gate
+```
+
+- **Each gate's connection** gets as its gradient the output that it carries times its gate's delta in its cell. For a GRU's candidate, a connection from the previous step takes that delta times the reset gate.
+- **Then each connection is updated exactly once.** Its weight decays, if the optimizer has weight decay, but not if it is a bias weight. Then the optimizer takes its step.
+- **Everything else in a cell** stays as it was: its output, its state and its gates.
+
+The definitions, from `LstmDeltas` and `GruDeltas` to `GatedLearned`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). The proof for the gates is in [`Gated.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Gated.antt). The code hands a neuron's weights to the optimizer as one flat list, and the deltas come from an iterator, so it had to be shown that both keep every weight with its own cell and gate.
+
+Forty-six breaks were refused, and so were five false contracts. Among the breaks are two gates' deltas swapped, the forget gate's taken from the new state, a slope left out or taken elsewhere, a reset gate left out of a recurrent weight, the first input missed, an update before the gradients, bias weights that decay, and a layer that is updated twice or never.
+
+Not proved: that these are the derivatives of the loss. They aren't its full ones, because the back-propagation is truncated, as tinymind-rs's documentation says: it goes one step back in time, to the weights that read the previous step's outputs, and no further. As above, it isn't proved that training makes a network any better, or that nothing wraps on the way.
 
 ## Layers that copy and pick
 
@@ -1281,5 +1315,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention, the training of the recurrent networks and the FFT's butterflies have none.
+- **More contracts.** Most of attention, the training of the stacks of layers and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

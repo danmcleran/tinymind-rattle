@@ -3,11 +3,11 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use refl, inl, inr, ltb, ⊤, ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌≡◌, ◌⊎◌
 from RattleOwnership.References use MutValue
-from Rattle.core.specs.Traits.Iterator use Folds, LendsAll, Lending, Lifted, Runs, Turn, YieldsFirstMut, begins, turns
+from Rattle.core.specs.Traits.Iterator use Chaining, Chains, Folds, Fuses, Joins, LendsAll, Lending, Lifted, Runs, Steps, Turn, YieldsFirst, YieldsFirstMut, Zipping, begins, turns
 from Rattle.tinymind.crate.proofs.Recurrent use along_none, along_put
 from Rattle.tinymind.types use neuralnet-Connection, neuralnet-Neuron
 from Rattle.tinymind.crate.proofs.Networks use at_mapped
-from Rattle.tinymind.specs use Along, At, Matched, DotTo, GradientOf, LayerMoves, NeuronMoves, NeuronTrains, Clipped, DecayedBy, DeltaBecomes, Trained, Updated, layer_deltas, weights_from
+from Rattle.tinymind.specs use Along, At, Matched, DotTo, GradientOf, LayerMoves, NeuronMoves, NeuronTrains, OutputDelta, Clipped, DecayedBy, DeltaBecomes, Decayed, Learned, Stepped, Trained, Updated, layer_deltas, weights_from
 from Rattle.tinymind.crate.proofs.Dense use found
 from native.List use drop, length, set
 from std.Bool use Bool
@@ -458,3 +458,150 @@ deltas_same P (x ∷ xs) [] (long , each) = absurd (grind only (long))
 deltas_same P (x ∷ xs) (y ∷ ys) (long , each) =
     let rest : LayerMoves P xs ys = (grind only (long) , λ i a b at_a at_b. each (suc i) a b at_a at_b) in
     ap (λ d. d ∷ layer_deltas ys) (each zero x y refl refl).1 ∙ ap (λ l. x.node_delta ∷ l) (deltas_same P xs ys rest)
+
+-- ---- Loops over iterators that are chained
+
+-- What a loop still owes for the items that an iterator holds: `Owed` of it, or nothing once it is gone.
+abbrev pub Slot : {S : Type 0} (Owed : S → Type 0) → Option S → Type 0
+Slot Owed none = ⊤
+Slot Owed (some it) = Owed it
+
+abbrev pub InTurn : {L R : Type 0} (First : L → Type 0) (Second : R → Type 0) (it : Chaining L R) → Type 0
+InTurn First Second it = Slot First it.first × Slot Second it.second
+
+abbrev pub Lent : {A : Type 0} (R : A → A → Type 0) (it : Lending A) → Type 0
+Lent R it = Along (λ o _ n. R o n) it.rest.old it.rest.old it.rest.new
+
+abbrev pub EachOf : {A : Type 0} (R : A → A → Type 0) (items : List (MutValue A)) → Type 0
+EachOf R [] = ⊤
+EachOf R (x ∷ items) = R x.old x.new × EachOf R items
+
+-- An iterator pays what it owes one item at a time, and owes nothing at its end.
+abbrev pub PaysAfter : {S A : Type 0} (R : A → A → Type 0) (Owed : S → Type 0) (before : S) (it : Option (MutValue A)) (after : S) → Type 0
+PaysAfter R Owed before none after = Owed before
+PaysAfter R Owed before (some x) after = R x.old x.new → Owed after → Owed before
+
+abbrev pub Pays {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S (MutValue A)) (R : A → A → Type 0) (Owed : S → Type 0) → Type ℓ
+Pays {S} {A} steps R Owed = (before : S) (it : Option (MutValue A)) (after : S) → steps before it after → PaysAfter R Owed before it after
+
+pub lent_pays {ℓ} : {A : Type 0} (R : A → A → Type 0) → Pays (Lifted {ℓ} (YieldsFirstMut {A = A})) R (Lent R)
+lent_pays R before none after step = along_none _ before.rest.old before.rest.old before.rest.new (grind (step.lower)) (grind (step.lower))
+lent_pays R before (some x) after step = λ moved all.
+    along_put _ before.rest.old after.rest.old before.rest.old after.rest.old before.rest.new after.rest.new x.old x.old x.new
+        (grind (step.lower)) (grind (step.lower)) (grind (step.lower)) moved all
+
+pub each_pays {ℓ} : {A : Type 0} (R : A → A → Type 0) → Pays (Lifted {ℓ} (YieldsFirst {A = MutValue A})) R (EachOf R)
+each_pays R before none after step = subst (EachOf R) (sym step.lower.0) (record {})
+each_pays R before (some x) after step = λ moved all. subst (EachOf R) (sym step.lower) (moved , all)
+
+pub chain_pays {ℓ} : {L M A : Type 0} (near : Steps {ℓ} L (MutValue A)) (far : Steps {ℓ} M (MutValue A)) (R : A → A → Type 0) (First : L → Type 0) (Second : M → Type 0)
+    → Pays near R First → Pays far R Second → Pays (Chains near far) R (InTurn First Second)
+chain_pays {L} {M} {A} near far R First Second near_pays far_pays before it after step = from before.first before.second it after.first after.second step
+  where
+    over : (one one' : Option L) → Fuses near one none one' → Slot First one
+    over none one' ended = record {}
+    over (some near_) one' (next , step , is) = near_pays near_ none next step
+    from : (one : Option L) (two : Option M) (it : Option (MutValue A)) (one' : Option L) (two' : Option M) → Joins near far one two it one' two'
+        → PaysAfter R (InTurn First Second) (record { first = one; second = two }) it (record { first = one'; second = two' })
+    from one two none one' two' (inl (some_ , gone , same)) = absurd (some_ refl)
+    from none two (some x) one' two' (inl (some_ , gone , same)) = absurd (grind only (gone.lower.0))
+    from (some near_) two (some x) one' two' (inl (some_ , (next , step , is) , same)) = λ moved (all , others).
+        (near_pays near_ (some x) next step moved (subst (Slot First) is all) , subst (Slot Second) same others)
+    from one none it one' two' (inr (ended , gone)) = subst (λ i. PaysAfter R (InTurn First Second) (record { first = one; second = none }) i (record { first = one'; second = two' })) (sym gone.lower.0) (over one one' ended , record {})
+    from one (some far_) none one' two' (inr (ended , (next , step , is))) = (over one one' ended , far_pays far_ none next step)
+    from one (some far_) (some x) one' two' (inr (ended , (next , step , is))) = λ moved (all , others).
+        (over one one' ended , far_pays far_ (some x) next step moved (subst (Slot Second) is others))
+
+-- ---- Loops that go through a neuron's connections and the layer that they lead to, side by side
+
+abbrev pub TakesGradient : {A : Type 0} (Times : A → A → A → Type 0) (out : A) (old : neuralnet-Connection A) (target : neuralnet-Neuron A) (new : neuralnet-Connection A) → Type 0
+TakesGradient Times out old target new =
+    (new.weight ≡ old.weight) × (new.delta_weight ≡ old.delta_weight) × (new.previous_delta_weight ≡ old.previous_delta_weight) × Times out target.node_delta new.gradient
+
+pub gradients_taken : {A : Type 0} (Times : A → A → A → Type 0) (out : A) (olds news : List (neuralnet-Connection A)) (layer : List (neuralnet-Neuron A)) → length layer ≡ length olds
+    → Along (TakesGradient Times out) olds layer news → Matched (GradientOf Times (layer_deltas layer) out) olds news
+gradients_taken Times out olds news layer long all = both_map _ _ olds news (λ index old new at_old at_new each.
+        let (target , at_target) = reach layer index (grind only ((found olds index old at_old).0, long)) in
+        let (weight , first , second , times) = each target at_target in
+        (weight , first , second , λ delta at_delta. subst (λ d. Times out d new.gradient) (one_item (layer_deltas layer) index target.node_delta delta (at_mapped (λ neuron. neuron.node_delta) layer index target at_target) at_delta) times))
+    (along_both (TakesGradient Times out) olds layer news all)
+
+-- One output neuron's delta, with its target beside it.
+abbrev pub TakesDelta : {A : Type 0} (Minus Times : A → A → A → Type 0) (Slope : A → A → Type 0) (old : neuralnet-Neuron A) (target : A) (new : neuralnet-Neuron A) → Type 0
+TakesDelta Minus Times Slope old target new = (new.output ≡ old.output) × (new.connections ≡ old.connections) × OutputDelta Minus Times Slope target old.output new.node_delta
+
+pub deltas_taken : {A : Type 0} (Minus Times : A → A → A → Type 0) (Slope : A → A → Type 0) (olds news : List (neuralnet-Neuron A)) (targets : List A) → length targets ≡ length olds
+    → Along (TakesDelta Minus Times Slope) olds targets news
+    → Matched (DeltaBecomes (λ index n delta. (target : A) → At targets index target → OutputDelta Minus Times Slope target n.output delta)) olds news
+deltas_taken Minus Times Slope olds news targets long all = both_map _ _ olds news (λ index old new at_old at_new each.
+        let (target , at_target) = reach targets index (grind only ((found olds index old at_old).0, long)) in
+        ((each target at_target).0 , (each target at_target).1 , λ t at. (each t at).2))
+    (along_both (TakesDelta Minus Times Slope) olds targets news all)
+
+-- The iterators of the recurrent networks: two layers in turn, and a bias neuron after them.
+pub two_pay {ℓ} : {A : Type 0} (R : A → A → Type 0) → Pays (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) R (InTurn (Lent R) (Lent R))
+two_pay R = chain_pays _ _ R (Lent R) (Lent R) (lent_pays R) (lent_pays R)
+
+pub three_pay {ℓ} : {A : Type 0} (R : A → A → Type 0)
+    → Pays (Chains (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) (Lifted {ℓ} (YieldsFirst {A = MutValue A}))) R (InTurn (InTurn (Lent R) (Lent R)) (EachOf R))
+three_pay R = chain_pays _ _ R (InTurn (Lent R) (Lent R)) (EachOf R) (two_pay R) (each_pays R)
+
+pub both_paid : {L M : Type 0} (First : L → Type 0) (Second : M → Type 0) (it : Chaining L M) (one : L) (two : M) → it.first ≡ some one → it.second ≡ some two → InTurn First Second it → First one × Second two
+both_paid First Second it one two first second (a , b) = (subst (Slot First) first a , subst (Slot Second) second b)
+
+-- A finished loop over a list that is changed and another beside it.
+pub zip_done : {A B : Type 0} (R : A → B → A → Type 0) (whole : MutValue (List A)) (mids : List B) (it left : Zipping (Lending A) (List B)) → LendsAll whole it.left → it.right ≡ mids
+    → (Along R left.left.rest.old left.right left.left.rest.new → Along R it.left.rest.old it.right it.left.rest.new) → left.left.rest.old ≡ [] → left.left.rest.new ≡ []
+    → Along R whole.old mids whole.new
+zip_done R whole mids it left lends same paid none_old none_new =
+    subst (λ w. Along R w.old mids w.new) lends.0 (subst (λ m. Along R it.left.rest.old m it.left.rest.new) same (paid (along_none R left.left.rest.old left.right left.left.rest.new none_old none_new)))
+
+-- ---- Weight decay and the optimizer's step
+
+pub layer_stepped : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (rate : A) (lambda : Option A) (xs ys zs : List (neuralnet-Neuron A))
+    → LayerMoves (λ _ _. DecayedBy Times Minus rate lambda) xs ys → LayerMoves (λ _ _. Steps_) ys zs → LayerMoves (λ _ _. Stepped Times Minus Steps_ rate lambda) xs zs
+layer_stepped Times Minus Steps_ rate lambda xs ys zs =
+    layer_then (λ _ _. DecayedBy Times Minus rate lambda) (λ _ _. Steps_) (λ _ _. Stepped Times Minus Steps_ rate lambda) (λ out i a b c p q. (b , p , q)) xs ys zs
+
+pub bias_stepped : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (rate : A) (xs ys : List (neuralnet-Connection A))
+    → Matched (λ _. Steps_) xs ys → Matched (λ _. Stepped Times Minus Steps_ rate none) xs ys
+bias_stepped Times Minus Steps_ rate xs ys = both_map (λ _. Steps_) (λ _. Stepped Times Minus Steps_ rate none) xs ys (λ i a b at_a at_b moved. (a , refl , moved))
+
+-- Weight decay of one layer, if there is any.
+pub layer_decays : {A : Type 0} (Times Minus : A → A → A → Type 0) (rate lambda factor : A) (xs ys : List (neuralnet-Neuron A)) → Times rate lambda factor
+    → LayerMoves (λ _ _. Decayed Times Minus factor) xs ys → LayerMoves (λ _ _. DecayedBy Times Minus rate (some lambda)) xs ys
+layer_decays Times Minus rate lambda factor xs ys times = both_map _ _ xs ys (λ i x y at_x at_y (out , delta , row). (out , delta , both_map _ _ x.connections y.connections (λ k c c' at_c at_c' was. (factor , times , was)) row))
+
+pub layer_learns : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (rate : A) (lambda : Option A) (deltas : List A) (xs ys zs : List (neuralnet-Neuron A))
+    → LayerMoves (GradientOf Times deltas) xs ys → LayerMoves (λ _ _. Stepped Times Minus Steps_ rate lambda) ys zs → LayerMoves (Learned Times Minus Steps_ rate lambda deltas) xs zs
+layer_learns Times Minus Steps_ rate lambda deltas xs ys zs =
+    layer_then (GradientOf Times deltas) (λ _ _. Stepped Times Minus Steps_ rate lambda) (Learned Times Minus Steps_ rate lambda deltas) (λ out i a b c p q. (b , p , q)) xs ys zs
+
+pub bias_learns : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (rate : A) (lambda : Option A) (deltas : List A) (x y z : neuralnet-Neuron A)
+    → NeuronMoves (GradientOf Times deltas) x y → NeuronMoves (λ _ _. Stepped Times Minus Steps_ rate lambda) y z → NeuronMoves (Learned Times Minus Steps_ rate lambda deltas) x z
+bias_learns Times Minus Steps_ rate lambda deltas x y z =
+    neuron_then (GradientOf Times deltas) (λ _ _. Stepped Times Minus Steps_ rate lambda) (Learned Times Minus Steps_ rate lambda deltas) (λ out i a b c p q. (b , p , q)) x y z
+
+-- The same, for a call of `next` whose result is known by an equation.
+pub lent_given {ℓ} : {A : Type 0} (R : A → A → Type 0) (before : Lending A) (it : Option (MutValue A)) (after : Lending A) (result : Option (MutValue A)) → (Lifted {ℓ} (YieldsFirstMut {A = A})) before result after → result ≡ it
+    → PaysAfter R (Lent R) before it after
+lent_given {A} R before it after result step is = lent_pays R before it after (subst (λ i. (Lifted {ℓ} (YieldsFirstMut {A = A})) before i after) is step)
+
+pub two_given {ℓ} : {A : Type 0} (R : A → A → Type 0) (before : Chaining (Lending A) (Lending A)) (it : Option (MutValue A)) (after : Chaining (Lending A) (Lending A)) (result : Option (MutValue A)) → (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) before result after → result ≡ it
+    → PaysAfter R (InTurn (Lent R) (Lent R)) before it after
+two_given {A} R before it after result step is = two_pay R before it after (subst (λ i. (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) before i after) is step)
+
+pub three_given {ℓ} : {A : Type 0} (R : A → A → Type 0) (before : Chaining (Chaining (Lending A) (Lending A)) (List (MutValue A))) (it : Option (MutValue A)) (after : Chaining (Chaining (Lending A) (Lending A)) (List (MutValue A))) (result : Option (MutValue A)) → (Chains (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) (Lifted {ℓ} (YieldsFirst {A = MutValue A}))) before result after → result ≡ it
+    → PaysAfter R (InTurn (InTurn (Lent R) (Lent R)) (EachOf R)) before it after
+three_given {A} R before it after result step is = three_pay R before it after (subst (λ i. (Chains (Chains (Lifted {ℓ} (YieldsFirstMut {A = A})) (Lifted {ℓ} (YieldsFirstMut {A = A}))) (Lifted {ℓ} (YieldsFirst {A = MutValue A}))) before i after) is step)
+
+-- ---- Rows of gates
+
+-- One gate's connection, with its delta beside it.
+abbrev pub TakesRow : {A : Type 0} (Times : A → A → A → Type 0) (out : A) (old : neuralnet-Connection A) (delta : A) (new : neuralnet-Connection A) → Type 0
+TakesRow Times out old delta new =
+    (new.weight ≡ old.weight) × (new.delta_weight ≡ old.delta_weight) × (new.previous_delta_weight ≡ old.previous_delta_weight) × Times out delta new.gradient
+
+-- What the rest of a loop owes, whose next item is the one at `at`.
+abbrev pub OwedFrom : {A : Type 0} (R : ℕ → A → A → Type 0) (at : ℕ) (olds news : List A) → Type 0
+OwedFrom R at olds news = Matched (λ index. R (index + at)) olds news

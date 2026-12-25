@@ -256,8 +256,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **Training the feed-forward network is proved.** For any size, one call of
   `MultilayerPerceptron::train` gives every neuron the delta and every weight the
   gradient that back-propagation defines, then clips, decays and moves each
-  weight once, by the optimizer's rule. How the recurrent networks train has no
-  contract.
+  weight once, by the optimizer's rule.
+- **Training the recurrent networks is proved.** The same for the `train` of
+  `ElmanNetwork`, `LstmNetwork` and `GruNetwork`, of any size: every delta, gate
+  by gate, every gradient, and one update of each weight.
 - **The optimizers' steps are proved:** gradient descent with momentum, Adam and
   RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
 - **Q-learning's update is proved**, and so is its choice of the best action.
