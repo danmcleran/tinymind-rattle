@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.4.10`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.4.12`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,13 +84,13 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 131 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 135 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **51 of tinymind-rs's integration tests pass**, so what Rattle builds matches
@@ -234,9 +234,12 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on a 16-core machine:
   table, for every input. A larger input never gives a smaller output.
 - **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
   `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
-  -6 down. Writing that contract turned up a bug in tinymind-rs: for logits very
-  far apart, the softmax that calls it gives wrong probabilities.
-  [`upstream/`](upstream/README.md) proposes a fix.
+  -6 down. Writing that contract turned up a bug in tinymind-rs, fixed in
+  0.4.12: for logits very far apart, the softmax gave wrong probabilities.
+- **The classification head's softmax is proved.** For Q8.8 with up to 127
+  classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp`
+  over the sum of them all, however far apart the logits are. Each is from 0 to
+  1, a larger logit never gets a smaller one, and together they are at most 1.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,
@@ -289,7 +292,8 @@ What it took:
   writes the loops of the dense layer in another way, for its proof. Those of
   the other layers and of `tree.rs` do the like.
 
-The rewritten sources still compile with rustc, and pass the same 131 tests.
+With those two constructors changed too, the rewritten sources still compile with
+rustc, and pass the same 135 tests.
 
 ## License
 

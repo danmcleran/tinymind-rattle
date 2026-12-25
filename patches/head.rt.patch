@@ -1,41 +1,98 @@
 --- a/head.rt
 +++ b/head.rt
-@@ -74,13 +74,20 @@
+@@ -58,6 +58,8 @@
+ 
+ use core::marker::PhantomData;
+ 
++ghost { from std.List use List };
++
+ use crate::activation::lookup;
+ use crate::lut::{EXP_Q8_8, EXP_Q16_16};
+ use crate::neuralnet::argmax;
+@@ -74,6 +76,10 @@
  /// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
  /// `std` or `libm`).
  pub trait SoftmaxExp: Scalar {
 +    ghost exps: { Self → Self → Type 0 } = { λ _ _. ⊤ };
++    ghost is_above: { Self → Self → Bool → Type 0 } = { λ _ _ _. ⊤ };
++    ghost differs: { Self → Self → Bool → Type 0 } = { λ _ _ _. ⊤ };
 +
+     /// The most classes whose `exp`s, up to 1 each, always add up without
+     /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
+     /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
+@@ -82,14 +88,45 @@
+     const MAX_CLASSES: usize = usize::MAX;
+ 
      /// `exp(self)` for `self <= 0`.
 -    fn softmax_exp(self) -> Self;
 +    fn softmax_exp(self) -> Self
 +        ensures { exps self result };
++
++    /// `self > other`. Not upstream: Rattle assumes nothing about `>` on a type
++    /// parameter. The Q formats derive it, so it compares the raw values, as
++    /// theirs does here.
++    fn above(self, other: Self) -> bool
++        ensures { is_above self other result }
++    {
++        self > other
++    }
++
++    /// `self != other`, for the same reason.
++    fn differs_from(self, other: Self) -> bool
++        ensures { differs self other result }
++    {
++        self != other
++    }
  }
  
 +// Upstream compares the values with the derived `<=`, which compares the raw
 +// ones, as this does. Rattle has no contract for a derived one.
  impl SoftmaxExp for Q16_16 {
 +    ghost exps = { λ x result. specs.raw_down result ≡ specs.exp_q16_16 (specs.raw_down x) };
++    ghost is_above = { λ a b answer. answer ≡ true ↔ specs.raw_down b <ℤ specs.raw_down a };
++    ghost differs = { λ a b answer. answer ≡ true ↔ (specs.raw_down a ≡ specs.raw_down b → ⊥) };
 +
++    fn above(self, other: Self) -> bool {
++        self.raw() > other.raw()
++    }
++
++    fn differs_from(self, other: Self) -> bool {
++        self.raw() != other.raw()
++    }
++
+     const MAX_CLASSES: usize = (i32::MAX >> 16) as usize;
+ 
      fn softmax_exp(self) -> Self {
 -        if self <= Q16_16::from_int(-6) {
 +        if self.raw() <= Q16_16::from_int(-6).raw() {
              Q16_16::zero()
          } else {
              lookup(self, &EXP_Q16_16)
-@@ -89,8 +96,10 @@
+@@ -98,10 +135,22 @@
  }
  
  impl SoftmaxExp for Q8_8 {
 +    ghost exps = { λ x result. specs.raw_down result ≡ specs.exp_q8_8 (specs.raw_down x) };
++    ghost is_above = { λ a b answer. answer ≡ true ↔ specs.raw_down b <ℤ specs.raw_down a };
++    ghost differs = { λ a b answer. answer ≡ true ↔ (specs.raw_down a ≡ specs.raw_down b → ⊥) };
 +
++    fn above(self, other: Self) -> bool {
++        self.raw() > other.raw()
++    }
++
++    fn differs_from(self, other: Self) -> bool {
++        self.raw() != other.raw()
++    }
++
+     const MAX_CLASSES: usize = (i16::MAX >> 8) as usize;
+ 
      fn softmax_exp(self) -> Self {
 -        if self <= Q8_8::from_int(-6) {
 +        if self.raw() <= Q8_8::from_int(-6).raw() {
              Q8_8::zero()
          } else {
              lookup(self, &EXP_Q8_8)
-@@ -98,34 +107,18 @@
+@@ -109,40 +158,27 @@
      }
  }
  
@@ -70,3 +127,72 @@
  /// How a [`DenseHead`] turns its logits and a target into output deltas,
  /// following the library's convention `delta = -dL/dz`: a parameter moves by
  /// `+learning rate x delta x input`.
+ pub trait HeadLoss<V> {
++    ghost loses: { List V → List V → List V → Type 0 } = { λ _ _ _. ⊤ };
++
+     /// `deltas[k]` for `logits[k]` and `targets[k]`.
+-    fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N];
++    fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N]
++        ensures { loses logits.now targets.now result };
+ }
+ 
+ /// Softmax over the logits with cross-entropy loss, the usual classifier head
+@@ -186,7 +222,12 @@
+     /// rounded by the format, so they need not sum to exactly 1.
+     ///
+     /// Does not compile for more than [`SoftmaxExp::MAX_CLASSES`] logits.
+-    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N] {
++    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N]
++        ensures {
++            specs.SoftmaxGives V-Sub.gives V-AddAssign.gives V-Div.gives V-SoftmaxExp.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps
++                logits.now result
++        }
++    {
+         {
+             assert!(
+                 N <= V::MAX_CLASSES,
+@@ -198,7 +239,7 @@
+             None => return *logits,
+         };
+         for &z in logits.iter().skip(1) {
+-            if z > largest {
++            if z.above(largest) {
+                 largest = z;
+             }
+         }
+@@ -210,7 +251,7 @@
+             // `z <= largest`, so this is above 0 only when the difference is too
+             // large for the format and wrapped. The class is then far more than
+             // 6 behind.
+-            *p = if behind > V::zero() {
++            *p = if behind.above(V::zero()) {
+                 V::zero()
+             } else {
+                 behind.softmax_exp()
+@@ -219,7 +260,7 @@
+         }
+ 
+         // exp(0) = 1 is in the sum, so it is never 0.
+-        if sum != V::zero() {
++        if sum.differs_from(V::zero()) {
+             for p in &mut probabilities {
+                 *p = *p / sum;
+             }
+@@ -229,6 +270,8 @@
+ }
+ 
+ impl<V: SoftmaxExp> HeadLoss<V> for SoftmaxCrossEntropyLoss {
++    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-SoftmaxExp.is_above V-SoftmaxExp.differs V-Scalar.is_zero V-SoftmaxExp.exps };
++
+     fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
+         let mut deltas = Self::probabilities(logits);
+         for (d, &t) in deltas.iter_mut().zip(targets) {
+@@ -244,6 +287,8 @@
+ pub struct SquaredErrorLoss;
+ 
+ impl<V: Scalar> HeadLoss<V> for SquaredErrorLoss {
++    ghost loses = { λ logits targets deltas. specs.DifferencesGive V-Sub.gives targets logits deltas };
++
+     fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
+         let mut deltas = *targets;
+         for (d, &z) in deltas.iter_mut().zip(logits) {

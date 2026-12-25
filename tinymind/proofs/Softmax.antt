@@ -1,0 +1,512 @@
+-- The softmax of a classification head, for head.rs.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use quotient
+from Rattle.tinymind.specs use At, Largest, Pairwise, ShareGives, SoftmaxGives, TotalGives, larger, shares_of, softmax_of, sum_of, top_of
+from Rattle.tinymind.crate.proofs.Networks use one_at
+from Rattle.tinymind.crate.proofs.Recurrent use mapped_at
+from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Skips, Yields, YieldsFirstRef
+from RattleOwnership.References use RefValue
+from std.Option use none, some
+from native.List use drop, length
+from native.Nat use div-add-mod', div-lt_iff_lt-mul, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Exact numbers
+
+times_rises : (a b m : ℤ) → pos 0 ≤ℤ m → a ≤ℤ b → a *ℤ m ≤ℤ b *ℤ m
+times_rises a b m up before = grind integers
+
+abbrev pub All : (Is : ℤ → Type 0) (items : List ℤ) → Type 0
+All Is [] = ⊤
+All Is (x ∷ items) = Is x × All Is items
+
+pub all_over : (Is Also : ℤ → Type 0) (items : List ℤ) → ((n : ℤ) → Is n → Also n) → All Is items → All Also items
+all_over Is Also [] each all = record {}
+all_over Is Also (x ∷ items) each (is , all) = (each x is , all_over Is Also items each all)
+
+all_mapped : (Is Also : ℤ → Type 0) (f : ℤ → ℤ) (items : List ℤ) → ((n : ℤ) → Is n → Also (f n)) → All Is items → All Also (map f items)
+all_mapped Is Also f [] each all = record {}
+all_mapped Is Also f (x ∷ items) each (is , all) = (each x is , all_mapped Is Also f items each all)
+
+larger_cases : (a b : ℤ) → ((larger a b ≡ a) × (b ≤ℤ a)) ⊎ ((larger a b ≡ b) × (a <ℤ b))
+larger_cases a b = grind integers
+
+larger_new : (a b : ℤ) → a <ℤ b → b ≡ larger a b
+larger_new a b less = grind (integers, less)
+
+larger_kept : (a b : ℤ) → (a <ℤ b → ⊥) → a ≡ larger a b
+larger_kept a b not_less = grind (integers, not_less)
+
+pub top_least : (most : ℤ) (items : List ℤ) → most ≤ℤ top_of most items
+top_least most [] = grind integers
+top_least most (z ∷ items) = let later = top_least (larger most z) items in let first : most ≤ℤ larger most z = grind integers in grind (integers, later, first)
+
+pub top_over : (most : ℤ) (items : List ℤ) → All (λ z. z ≤ℤ top_of most items) items
+top_over most [] = record {}
+top_over most (z ∷ items) =
+    let later = top_least (larger most z) items in
+    let first : z ≤ℤ larger most z = grind integers in
+    (grind (integers, later, first) , top_over (larger most z) items)
+
+pub top_within : (low high most : ℤ) (items : List ℤ) → (low ≤ℤ most) × (most ≤ℤ high) → All (λ z. (low ≤ℤ z) × (z ≤ℤ high)) items
+    → (low ≤ℤ top_of most items) × (top_of most items ≤ℤ high)
+top_within low high most [] is all = is
+top_within low high most (z ∷ items) is (here , all) = top_within low high (larger most z) items (grind (integers, is.0, here.0) , grind (integers, is.1, here.1)) all
+
+-- The greatest one is among them, so its share is part of the sum.
+pub top_counts : (f : ℤ → ℤ) (most : ℤ) (items : List ℤ) → ((n : ℤ) → pos 0 ≤ℤ f n) → f (top_of most items) ≤ℤ f most +ℤ sum_of (map f items)
+top_counts f most [] least = grind integers
+top_counts f most (z ∷ items) least =
+    let later = top_counts f (larger most z) items least in
+    elim (larger_cases most z) [
+      | inl (same , _) ↦ let it : f (top_of most (z ∷ items)) ≤ℤ f most +ℤ sum_of (map f items) = subst (λ m. f (top_of (larger most z) items) ≤ℤ f m +ℤ sum_of (map f items)) same later in
+            added_right _ (f most) (f z) _ it (least z)
+      | inr (same , _) ↦ let it : f (top_of most (z ∷ items)) ≤ℤ f z +ℤ sum_of (map f items) = subst (λ m. f (top_of (larger most z) items) ≤ℤ f m +ℤ sum_of (map f items)) same later in
+            added_left _ (f most) (f z) _ it (least most)
+    ]
+  where
+    added_right : (t a b s : ℤ) → t ≤ℤ a +ℤ s → pos 0 ≤ℤ b → t ≤ℤ a +ℤ (b +ℤ s)
+    added_right t a b s le least = grind (integers, le, least)
+    added_left : (t a b s : ℤ) → t ≤ℤ b +ℤ s → pos 0 ≤ℤ a → t ≤ℤ a +ℤ (b +ℤ s)
+    added_left t a b s le least = grind (integers, le, least)
+
+sum_least : (items : List ℤ) → All (λ n. pos 0 ≤ℤ n) items → pos 0 ≤ℤ sum_of items
+sum_least [] all = grind integers
+sum_least (x ∷ items) (here , all) = let later = sum_least items all in added x (sum_of items) here later
+  where
+    added : (a b : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ a +ℤ b
+    added a b one two = grind (integers, one, two)
+
+-- Each is at most their sum.
+sum_over_each : (before : ℤ) (items : List ℤ) → pos 0 ≤ℤ before → All (λ n. pos 0 ≤ℤ n) items → All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ before +ℤ sum_of items)) items
+sum_over_each before [] least all = record {}
+sum_over_each before (x ∷ items) least (here , all) =
+    let later = sum_least items all in
+    ((here , under before x (sum_of items) least later) , subst (λ whole. All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ whole)) items) (grouped before x (sum_of items)) (sum_over_each (before +ℤ x) items (both_least before x least here) all))
+  where
+    under : (b x s : ℤ) → pos 0 ≤ℤ b → pos 0 ≤ℤ s → x ≤ℤ b +ℤ (x +ℤ s)
+    under b x s one two = grind (integers, one, two)
+    grouped : (b x s : ℤ) → (b +ℤ x) +ℤ s ≡ b +ℤ (x +ℤ s)
+    grouped b x s = grind integers
+    both_least : (b x : ℤ) → pos 0 ≤ℤ b → pos 0 ≤ℤ x → pos 0 ≤ℤ b +ℤ x
+    both_least b x one two = grind (integers, one, two)
+
+-- A share of the sum is from 0 to 1.
+pub part_within : (one share sum : ℤ) → pos 0 ≤ℤ one → pos 0 ≤ℤ share → share ≤ℤ sum → pos 0 <ℤ sum → (pos 0 ≤ℤ quotient (share *ℤ one) sum) × (quotient (share *ℤ one) sum ≤ℤ one)
+part_within (pos c) (pos a) (pos (suc b)) one_least least most some_ =
+    let under : a * c ≤ suc b * c = times a (suc b) c (grind (integers, most)) in
+    let it : a * c / suc b ≤ c = divided (a * c) c b under in
+    (grind integers , grind (integers, it))
+  where
+    times : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+    times a b c le = grind (le)
+    divided : (m c b : ℕ) → m ≤ suc b * c → m / suc b ≤ c
+    divided m c b le = omega ((div-lt_iff_lt-mul {k = suc b} {x = m} {y = suc c} omega).1 (grind (le)))
+part_within (pos c) (pos a) (pos zero) one_least least most some_ = absurd (grind (integers, some_))
+part_within (pos c) (pos a) (negsuc b) one_least least most some_ = absurd (grind (integers, some_))
+part_within (pos c) (negsuc a) sum one_least least most some_ = absurd (grind (integers, least))
+part_within (negsuc c) share sum one_least least most some_ = absurd (grind (integers, one_least))
+
+-- ---- What the code computes, in exact numbers
+
+-- What the softmax needs of a format whose raw values are from `low` to `high`, and whose 1 is `one`: a sum or a
+-- difference that fits is exact, a difference of two values that is below `low` wraps to above 0, and `exp` is from 0 to 1
+-- up to 0, where it is 1, and 0 from `low` down.
+abbrev pub IsHeadFormat : {A : Type 0} (low high one : ℤ) (fit exp : ℤ → ℤ) (raw : A → ℤ) (Minus Adds Over : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0)
+    (IsZero : A → Type 0) (Exps : A → A → Type 0) → Type 0
+IsHeadFormat {A} low high one fit exp raw Minus Adds Over Above Differs IsZero Exps =
+    ((n : ℤ) → low ≤ℤ n → n ≤ℤ high → fit n ≡ n)
+        × ((n : ℤ) → low -ℤ high ≤ℤ n → n <ℤ low → pos 0 <ℤ fit n)
+        × ((n : ℤ) → n ≤ℤ low → exp n ≡ pos 0)
+        × ((n : ℤ) → pos 0 ≤ℤ exp n)
+        × ((n : ℤ) → n ≤ℤ pos 0 → exp n ≤ℤ one)
+        × (exp (pos 0) ≡ one)
+        × (low ≤ℤ pos 0) × (pos 0 <ℤ one) × (one ≤ℤ high)
+        × ((a b r : A) → Minus a b r → raw r ≡ fit (raw a -ℤ raw b))
+        × ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+        × ((a b r : A) → Over a b r → (raw b ≡ pos 0 → ⊥) → raw r ≡ fit (quotient (raw a *ℤ one) (raw b)))
+        × ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+        × ((a b : A) (answer : Bool) → Differs a b answer → (answer ≡ true) ↔ (raw a ≡ raw b → ⊥))
+        × ((a : A) → IsZero a → raw a ≡ pos 0)
+        × ((x r : A) → Exps x r → raw r ≡ exp (raw x))
+
+true_not_false : false ≡ true → ⊥
+true_not_false same = grind only (same)
+
+pub largest_exact : {A : Type 0} (raw : A → ℤ) (Above : A → A → Bool → Type 0)
+    → ((a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    → (most : A) (items : List A) (largest : A) → Largest Above most items largest → raw largest ≡ top_of (raw most) (map raw items)
+largest_exact raw Above above most [] largest is = ap raw is
+largest_exact raw Above above most (z ∷ items) largest (inl (up , rest)) =
+    largest_exact raw Above above z items largest rest ∙ ap (λ m. top_of m (map raw items)) (larger_new (raw most) (raw z) ((above z most true up).0 refl))
+largest_exact raw Above above most (z ∷ items) largest (inr (down , rest)) =
+    largest_exact raw Above above most items largest rest
+        ∙ ap (λ m. top_of m (map raw items)) (larger_kept (raw most) (raw z) (λ less. true_not_false ((above z most false down).1 less)))
+
+-- The items' raw values fit the format.
+abbrev pub Fit : (low high : ℤ) (n : ℤ) → Type 0
+Fit low high n = (low ≤ℤ n) × (n ≤ℤ high)
+
+pub total_exact : {A : Type 0} (low high one : ℤ) (fit : ℤ → ℤ) (raw : A → ℤ) (Adds : A → A → A → Type 0)
+    → ((n : ℤ) → low ≤ℤ n → n ≤ℤ high → fit n ≡ n) → low ≤ℤ pos 0 → pos 0 ≤ℤ one → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → (start : A) (items : List A) (sum : A) → pos 0 ≤ℤ raw start → raw start +ℤ pos (length items) *ℤ one ≤ℤ high → All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one)) (map raw items)
+    → TotalGives Adds start items sum → raw sum ≡ raw start +ℤ sum_of (map raw items)
+total_exact low high one fit raw Adds keeps low_low one_least adds start [] sum least room all is = ap raw is ∙ nothing (raw start)
+  where
+    nothing : (n : ℤ) → n ≡ n +ℤ pos 0
+    nothing n = grind integers
+total_exact low high one fit raw Adds keeps low_low one_least adds start (x ∷ items) sum least room (here , all) (next , added , rest) =
+    let step = one_more (raw start) (raw x) one (length items) least here.0 here.1 one_least room in
+    let next_is : raw next ≡ raw start +ℤ raw x = adds start x next added ∙ keeps (raw start +ℤ raw x) (reaches low (raw start +ℤ raw x) low_low step.0) step.1 in
+    let later = total_exact low high one fit raw Adds keeps low_low one_least adds next items sum
+            (subst (λ n. pos 0 ≤ℤ n) (sym next_is) step.0) (subst (λ n. n +ℤ pos (length items) *ℤ one ≤ℤ high) (sym next_is) (step.2)) all rest in
+    later ∙ ap (λ n. n +ℤ sum_of (map raw items)) next_is ∙ grouped (raw start) (raw x) (sum_of (map raw items))
+  where
+    reaches : (a b : ℤ) → a ≤ℤ pos 0 → pos 0 ≤ℤ b → a ≤ℤ b
+    reaches a b one two = grind (integers, one, two)
+    grouped : (b x s : ℤ) → (b +ℤ x) +ℤ s ≡ b +ℤ (x +ℤ s)
+    grouped b x s = grind integers
+    product : (n : ℕ) (one : ℤ) → pos (suc n) *ℤ one ≡ one +ℤ pos n *ℤ one
+    product n one = grind integers
+    product_least : (n : ℕ) (one : ℤ) → pos 0 ≤ℤ one → pos 0 ≤ℤ pos n *ℤ one
+    product_least n (pos c) least = grind integers
+    product_least n (negsuc c) least = absurd (grind (integers, least))
+    enough : (s x one m high : ℤ) → pos 0 ≤ℤ s → pos 0 ≤ℤ x → x ≤ℤ one → pos 0 ≤ℤ m → s +ℤ (one +ℤ m) ≤ℤ high
+        → (pos 0 ≤ℤ s +ℤ x) × (s +ℤ x ≤ℤ high) × ((s +ℤ x) +ℤ m ≤ℤ high)
+    enough s x one m high a b c d e = (grind (integers, a, b) , grind (integers, c, d, e) , grind (integers, c, e))
+    one_more : (s x one : ℤ) (n : ℕ) → pos 0 ≤ℤ s → pos 0 ≤ℤ x → x ≤ℤ one → pos 0 ≤ℤ one → s +ℤ pos (suc n) *ℤ one ≤ℤ high
+        → (pos 0 ≤ℤ s +ℤ x) × (s +ℤ x ≤ℤ high) × ((s +ℤ x) +ℤ pos n *ℤ one ≤ℤ high)
+    one_more s x one n a b c d e = enough s x one (pos n *ℤ one) high a b c (product_least n one d) (subst (λ m. s +ℤ m ≤ℤ high) (product n one) e)
+
+pub pairwise_long : {A B : Type 0} (R : A → B → Type 0) (items : List A) (others : List B) → Pairwise R items others → length others ≡ length items
+pairwise_long R [] [] all = refl
+pairwise_long R [] (y ∷ others) all = absurd all
+pairwise_long R (x ∷ items) [] all = absurd all
+pairwise_long R (x ∷ items) (y ∷ others) (is , all) = ap suc (pairwise_long R items others all)
+
+-- What holds of each pair, given what holds of each item.
+pub pairwise_map : {A B : Type 0} (R : A → B → Type 0) (raw_a : A → ℤ) (raw_b : B → ℤ) (Is : ℤ → Type 0) (f : ℤ → ℤ) (items : List A) (others : List B)
+    → ((x : A) (y : B) → Is (raw_a x) → R x y → raw_b y ≡ f (raw_a x)) → All Is (map raw_a items) → Pairwise R items others → map raw_b others ≡ map f (map raw_a items)
+pairwise_map R raw_a raw_b Is f [] [] each fits all = refl
+pairwise_map R raw_a raw_b Is f [] (y ∷ others) each fits all = absurd all
+pairwise_map R raw_a raw_b Is f (x ∷ items) [] each fits all = absurd all
+pairwise_map R raw_a raw_b Is f (x ∷ items) (y ∷ others) each (here , fits) (is , all) =
+    ap (λ n. n ∷ map raw_b others) (each x y here is) ∙ ap (λ l. f (raw_a x) ∷ l) (pairwise_map R raw_a raw_b Is f items others each fits all)
+
+-- Both of two properties.
+pub all_both : (Is Also : ℤ → Type 0) (items : List ℤ) → All Is items → All Also items → All (λ n. Is n × Also n) items
+all_both Is Also [] one two = record {}
+all_both Is Also (x ∷ items) (a , one) (b , two) = ((a , b) , all_both Is Also items one two)
+
+pub softmax_exact : {A : Type 0} (low high one : ℤ) (fit exp : ℤ → ℤ) (raw : A → ℤ) (Minus Adds Over : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0)
+    (IsZero : A → Type 0) (Exps : A → A → Type 0) → IsHeadFormat low high one fit exp raw Minus Adds Over Above Differs IsZero Exps
+    → (logits probabilities : List A) → All (Fit low high) (map raw logits) → pos (length logits) *ℤ one ≤ℤ high
+    → SoftmaxGives Minus Adds Over Above Differs IsZero Exps logits probabilities → map raw probabilities ≡ softmax_of exp one (map raw logits)
+softmax_exact low high one fit exp raw Minus Adds Over Above Differs IsZero Exps is [] probabilities fits room gives = ap (map raw) gives
+softmax_exact {A} low high one fit exp raw Minus Adds Over Above Differs IsZero Exps
+    (keeps , wraps , far , least , most , whole , low_low , one_some , one_fits , minus , adds , over , above , differs , zeros , exps)
+    (first ∷ rest) probabilities (first_fits , rest_fit) room (largest , start , sum , none_ , shares , is_largest , are_shares , starts , totals , nones , ends) =
+    let top = top_of (raw first) (map raw rest) in
+    let top_is : raw largest ≡ top = largest_exact raw Above above first rest largest is_largest in
+    let top_fits : Fit low high top = top_within low high (raw first) (map raw rest) first_fits rest_fit in
+    let all = map raw (first ∷ rest) in
+    let known : All (λ n. Fit low high n × (n ≤ℤ top)) all = all_both (Fit low high) (λ n. n ≤ℤ top) all (first_fits , rest_fit) (top_least (raw first) (map raw rest) , top_over (raw first) (map raw rest)) in
+    let raws : map raw shares ≡ map (λ x. exp (x -ℤ top)) all =
+            pairwise_map (ShareGives Minus Above IsZero Exps largest) raw raw (λ n. Fit low high n × (n ≤ℤ top)) (λ x. exp (x -ℤ top)) (first ∷ rest) shares
+                (λ z share fits gives. share_is largest z share top top_is top_fits fits.0 fits.1 gives) known are_shares in
+    let whole_all : All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one)) (map (λ x. exp (x -ℤ top)) all) =
+            all_mapped (λ n. Fit low high n × (n ≤ℤ top)) (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one)) (λ x. exp (x -ℤ top)) all (λ n is. (least (n -ℤ top) , most (n -ℤ top) (behind n top is.1))) known in
+    let shares_all : All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one)) (map raw shares) = subst (All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one))) (sym raws) whole_all in
+    let start_is : raw start ≡ pos 0 = zeros start starts in
+    let long : length shares ≡ length (first ∷ rest) = pairwise_long _ (first ∷ rest) shares are_shares in
+    let sum_is : raw sum ≡ sum_of (map raw shares) =
+            total_exact low high one fit raw Adds keeps low_low (weaken one one_some) adds start shares sum (subst (λ n. pos 0 ≤ℤ n) (sym start_is) (grind integers))
+                (subst (λ n. n +ℤ pos (length shares) *ℤ one ≤ℤ high) (sym start_is) (subst (λ l. pos 0 +ℤ pos l *ℤ one ≤ℤ high) (sym long) (plain (pos (length (first ∷ rest)) *ℤ one) high room))) shares_all totals
+            ∙ ap (λ n. n +ℤ sum_of (map raw shares)) start_is ∙ from_nothing (sum_of (map raw shares)) in
+    let counted : one ≤ℤ sum_of (map (λ x. exp (x -ℤ top)) all) =
+            subst (λ n. n ≤ℤ sum_of (map (λ x. exp (x -ℤ top)) all)) (ap exp (itself top) ∙ whole) (top_counts (λ x. exp (x -ℤ top)) (raw first) (map raw rest) (λ n. least (n -ℤ top))) in
+    let some_ : pos 0 <ℤ raw sum = subst (λ n. pos 0 <ℤ n) (sym (sum_is ∙ ap sum_of raws)) (above_nothing one _ one_some counted) in
+    let not_none : raw sum ≡ raw none_ → ⊥ = λ same. nothing_above (raw sum) some_ (same ∙ zeros none_ nones) in
+    let made : Pairwise (λ share probability. Over share sum probability) shares probabilities = elim ends [
+          | inl (_ , all) ↦ all
+          | inr (same , _) ↦ absurd (true_not_false ((differs sum none_ false same).1 not_none))
+        ] in
+    let sums : raw sum ≡ sum_of (map (λ x. exp (x -ℤ top)) all) = sum_is ∙ ap sum_of raws in
+    let each : All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ raw sum)) (map raw shares) =
+            subst (λ whole. All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ whole)) (map raw shares)) (from_nothing (sum_of (map raw shares)) ∙ sym sum_is)
+                (sum_over_each (pos 0) (map raw shares) (grind integers) (all_over (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ one)) (λ n. pos 0 ≤ℤ n) (map raw shares) (λ n is. is.0) shares_all)) in
+    pairwise_map (λ share probability. Over share sum probability) raw raw (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ raw sum)) (λ s. quotient (s *ℤ one) (raw sum)) shares probabilities
+            (λ share probability within gives.
+                let part = part_within one (raw share) (raw sum) (weaken one one_some) within.0 within.1 some_ in
+                over share sum probability gives (nothing_above (raw sum) some_) ∙ keeps _ (reaches low _ low_low part.0) (after _ one high part.1 one_fits)) each made
+        ∙ ap (λ total. map (λ s. quotient (s *ℤ one) total) (map raw shares)) sums ∙ ap (map (λ s. quotient (s *ℤ one) (sum_of (map (λ x. exp (x -ℤ top)) all)))) raws
+  where
+    weaken : (n : ℤ) → pos 0 <ℤ n → pos 0 ≤ℤ n
+    weaken n less = grind (integers, less)
+    behind : (n top : ℤ) → n ≤ℤ top → n -ℤ top ≤ℤ pos 0
+    behind n top le = grind (integers, le)
+    plain : (n high : ℤ) → n ≤ℤ high → pos 0 +ℤ n ≤ℤ high
+    plain n high le = grind (integers, le)
+    from_nothing : (n : ℤ) → pos 0 +ℤ n ≡ n
+    from_nothing n = grind integers
+    itself : (n : ℤ) → n -ℤ n ≡ pos 0
+    itself n = grind integers
+    above_nothing : (one n : ℤ) → pos 0 <ℤ one → one ≤ℤ n → pos 0 <ℤ n
+    above_nothing one n a b = grind (integers, a, b)
+    nothing_above : (n : ℤ) → pos 0 <ℤ n → n ≡ pos 0 → ⊥
+    nothing_above n less same = grind (integers, less, same)
+    reaches : (a b : ℤ) → a ≤ℤ pos 0 → pos 0 ≤ℤ b → a ≤ℤ b
+    reaches a b one two = grind (integers, one, two)
+    after : (a b c : ℤ) → a ≤ℤ b → b ≤ℤ c → a ≤ℤ c
+    after a b c one two = grind (integers, one, two)
+    not_above : (n : ℤ) → n ≤ℤ pos 0 → pos 0 <ℤ n → ⊥
+    not_above n one two = grind (integers, one, two)
+    apart : (n top : ℤ) → low ≤ℤ n → top ≤ℤ high → low -ℤ high ≤ℤ n -ℤ top
+    apart n top one two = grind (integers, one, two)
+    either : (d : ℤ) → (low ≤ℤ d) ⊎ (d <ℤ low)
+    either d = grind integers
+    under : (d : ℤ) → d <ℤ low → d ≤ℤ low
+    under d less = grind (integers, less)
+    share_is : (largest z share : A) (top : ℤ) → raw largest ≡ top → Fit low high top → Fit low high (raw z) → raw z ≤ℤ top → ShareGives Minus Above IsZero Exps largest z share
+        → raw share ≡ exp (raw z -ℤ top)
+    share_is largest z share top top_is top_fits fits le (behind_ , none_ , takes , nones , way) =
+        let d = raw z -ℤ top in
+        let is : raw behind_ ≡ fit d = minus z largest behind_ takes ∙ ap (λ t. fit (raw z -ℤ t)) top_is in
+        let none_is : raw none_ ≡ pos 0 = zeros none_ nones in
+        elim (either d) [
+          | inl near ↦
+                let exact : raw behind_ ≡ d = is ∙ keeps d near (after d (pos 0) high (behind (raw z) top le) (after (pos 0) one high (weaken one one_some) one_fits)) in
+                elim way [
+                  | inl (up , _) ↦ absurd (not_above d (behind (raw z) top le) (subst (λ n. pos 0 <ℤ n) exact (subst (λ n. n <ℤ raw behind_) none_is ((above behind_ none_ true up).0 refl))))
+                  | inr (_ , gives) ↦ exps behind_ share gives ∙ ap exp exact
+                ]
+          | inr wrapped_ ↦
+                let up : pos 0 <ℤ raw behind_ = subst (λ n. pos 0 <ℤ n) (sym is) (wraps d (apart (raw z) top fits.0 top_fits.1) wrapped_) in
+                elim way [
+                  | inl (_ , none_share) ↦ zeros share none_share ∙ sym (far d (under d wrapped_))
+                  | inr (down , _) ↦ absurd (true_not_false ((above behind_ none_ false down).1 (subst (λ n. n <ℤ raw behind_) (sym none_is) up)))
+                ]
+        ]
+
+-- ---- What follows of the probabilities
+
+-- The probability that a logit gets, when the greatest is `top` and the shares' sum is `total`.
+abbrev pub chance : (exp : ℤ → ℤ) (one top total z : ℤ) → ℤ
+chance exp one top total z = quotient (exp (z -ℤ top) *ℤ one) total
+
+chances : (exp : ℤ → ℤ) (one top total : ℤ) (logits : List ℤ) → map (λ share. quotient (share *ℤ one) total) (map (λ x. exp (x -ℤ top)) logits) ≡ map (chance exp one top total) logits
+chances exp one top total [] = refl
+chances exp one top total (z ∷ logits) = ap (λ l. chance exp one top total z ∷ l) (chances exp one top total logits)
+
+-- `exp` is from 0, gives `one` at 0 and never falls.
+abbrev pub IsExp : (exp : ℤ → ℤ) (one : ℤ) → Type 0
+IsExp exp one = (pos 0 <ℤ one) × ((n : ℤ) → pos 0 ≤ℤ exp n) × (exp (pos 0) ≡ one) × ((x y : ℤ) → x ≤ℤ y → exp x ≤ℤ exp y)
+
+total_some : (exp : ℤ → ℤ) (one first : ℤ) (rest : List ℤ) → IsExp exp one → pos 0 <ℤ sum_of (shares_of exp (first ∷ rest))
+total_some exp one first rest (some_ , least , whole , rises) =
+    let top = top_of first rest in
+    less_then _ one _ some_ (subst (λ n. n ≤ℤ sum_of (map (λ x. exp (x -ℤ top)) (first ∷ rest))) (ap exp (itself top) ∙ whole) (top_counts (λ x. exp (x -ℤ top)) first rest (λ n. least (n -ℤ top))))
+  where
+    itself : (n : ℤ) → n -ℤ n ≡ pos 0
+    itself n = grind integers
+    less_then : (a b c : ℤ) → a <ℤ b → b ≤ℤ c → a <ℤ c
+    less_then a b c one two = grind (integers, one, two)
+
+divides_rises : (a b sum : ℤ) → pos 0 ≤ℤ a → a ≤ℤ b → pos 0 <ℤ sum → quotient a sum ≤ℤ quotient b sum
+divides_rises (pos a) (pos b) (pos (suc s)) least le some_ = let it : a / suc s ≤ b / suc s = grows a b (suc s) (grind (integers, le)) in grind (integers, it)
+  where
+    grows : (a b s : ℕ) → a ≤ b → a / s ≤ b / s
+    grows a b s le = grind
+divides_rises (pos a) (pos b) (pos zero) least le some_ = absurd (grind (integers, some_))
+divides_rises (pos a) (pos b) (negsuc s) least le some_ = absurd (grind (integers, some_))
+divides_rises (pos a) (negsuc b) sum least le some_ = absurd (grind (integers, le))
+divides_rises (negsuc a) b sum least le some_ = absurd (grind (integers, least))
+
+product_least : (a b : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ a *ℤ b
+product_least (pos a) (pos b) one two = grind integers
+product_least (pos a) (negsuc b) one two = absurd (grind (integers, two))
+product_least (negsuc a) b one two = absurd (grind (integers, one))
+
+weaker : (n : ℤ) → pos 0 <ℤ n → pos 0 ≤ℤ n
+weaker n less = grind (integers, less)
+
+-- A class with a logit that is no less never gets a lesser probability.
+pub softmax_rises : (exp : ℤ → ℤ) (one : ℤ) (logits : List ℤ) → IsExp exp one → (i j : ℕ) (x y p q : ℤ) → At logits i x → At logits j y → x ≤ℤ y
+    → At (softmax_of exp one logits) i p → At (softmax_of exp one logits) j q → p ≤ℤ q
+softmax_rises exp one [] is i j x y p q at_x at_y le at_p at_q = absurd (grind only (at_x))
+softmax_rises exp one (first ∷ rest) is i j x y p q at_x at_y le at_p at_q =
+    let top = top_of first rest in
+    let total = sum_of (shares_of exp (first ∷ rest)) in
+    let same = chances exp one top total (first ∷ rest) in
+    let p_is : p ≡ chance exp one top total x = one_at (map (chance exp one top total) (first ∷ rest)) i p _ (subst (λ l. At l i p) same at_p) (mapped_at (chance exp one top total) (first ∷ rest) i x at_x) in
+    let q_is : q ≡ chance exp one top total y = one_at (map (chance exp one top total) (first ∷ rest)) j q _ (subst (λ l. At l j q) same at_q) (mapped_at (chance exp one top total) (first ∷ rest) j y at_y) in
+    subst (λ n. n ≤ℤ q) (sym p_is) (subst (λ n. chance exp one top total x ≤ℤ n) (sym q_is)
+        (divides_rises _ _ total (product_least _ one (is.1 (x -ℤ top)) (weaker one is.0))
+            (times_rises (exp (x -ℤ top)) (exp (y -ℤ top)) one (weaker one is.0) (is.3 (x -ℤ top) (y -ℤ top) (nearer x y top le))) (total_some exp one first rest is)))
+  where
+    nearer : (x y top : ℤ) → x ≤ℤ y → x -ℤ top ≤ℤ y -ℤ top
+    nearer x y top le = grind (integers, le)
+
+-- Each probability is from 0 to 1.
+pub softmax_within : (exp : ℤ → ℤ) (one : ℤ) (logits : List ℤ) → IsExp exp one → All (λ p. (pos 0 ≤ℤ p) × (p ≤ℤ one)) (softmax_of exp one logits)
+softmax_within exp one [] is = record {}
+softmax_within exp one (first ∷ rest) is =
+    let shares = shares_of exp (first ∷ rest) in
+    let total = sum_of shares in
+    all_mapped (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ total)) (λ p. (pos 0 ≤ℤ p) × (p ≤ℤ one)) (λ s. quotient (s *ℤ one) total) shares
+        (λ s it. part_within one s total (weaker one is.0) it.0 it.1 (total_some exp one first rest is))
+        (subst (λ whole. All (λ n. (pos 0 ≤ℤ n) × (n ≤ℤ whole)) shares) (from_nothing total)
+            (sum_over_each (pos 0) shares (grind integers) (every (first ∷ rest))))
+  where
+    from_nothing : (n : ℤ) → pos 0 +ℤ n ≡ n
+    from_nothing n = grind integers
+    every : (items : List ℤ) → All (λ n. pos 0 ≤ℤ n) (map (λ x. exp (x -ℤ top_of first rest)) items)
+    every [] = record {}
+    every (x ∷ items) = (is.1 (x -ℤ top_of first rest) , every items)
+
+-- What rounding each one down takes from a sum of quotients.
+parts_sum : (one total : ℤ) (shares : List ℤ) → pos 0 ≤ℤ one → pos 0 <ℤ total → All (λ n. pos 0 ≤ℤ n) shares
+    → (sum_of (map (λ s. quotient (s *ℤ one) total) shares) *ℤ total ≤ℤ sum_of shares *ℤ one)
+        × (sum_of shares *ℤ one +ℤ pos (length shares) ≤ℤ (sum_of (map (λ s. quotient (s *ℤ one) total) shares) +ℤ pos (length shares)) *ℤ total)
+parts_sum one total [] least some_ all = (grind integers , grind integers)
+parts_sum one total (s ∷ shares) least some_ (here , all) =
+    let later = parts_sum one total shares least some_ all in
+    let part = one_part (s *ℤ one) total (product_least s one here least) some_ in
+    added (quotient (s *ℤ one) total) (sum_of (map (λ s. quotient (s *ℤ one) total) shares)) total s (sum_of shares) one (length shares) part.0 part.1 later.0 later.1
+  where
+    one_part : (m t : ℤ) → pos 0 ≤ℤ m → pos 0 <ℤ t → (quotient m t *ℤ t ≤ℤ m) × (m +ℤ pos 1 ≤ℤ quotient m t *ℤ t +ℤ t)
+    one_part (pos m) (pos (suc t)) a b =
+        let whole : m / suc t * suc t + m % suc t ≡ m = div-add-mod' m (suc t) in
+        let left : m % suc t < suc t = mod-lt m omega in
+        let low : m / suc t * suc t ≤ m = omega (whole) in
+        let high : m + 1 ≤ m / suc t * suc t + suc t = omega (whole, left) in
+        (grind (integers, low) , grind (integers, high))
+    one_part (pos m) (pos zero) a b = absurd (grind (integers, b))
+    one_part (pos m) (negsuc t) a b = absurd (grind (integers, b))
+    one_part (negsuc m) t a b = absurd (grind (integers, a))
+    spread_low : (q r t : ℤ) → (q +ℤ r) *ℤ t ≡ q *ℤ t +ℤ r *ℤ t
+    spread_low q r t = grind integers
+    moved : (q r : ℤ) (n : ℕ) → (q +ℤ r) +ℤ pos (suc n) ≡ (q +ℤ pos 1) +ℤ (r +ℤ pos n)
+    moved q r n = grind integers
+    once : (t : ℤ) → pos 1 *ℤ t ≡ t
+    once t = grind integers
+    spread_high : (q r t : ℤ) (n : ℕ) → ((q +ℤ r) +ℤ pos (suc n)) *ℤ t ≡ (q *ℤ t +ℤ t) +ℤ (r +ℤ pos n) *ℤ t
+    spread_high q r t n =
+        ap (λ m. m *ℤ t) (moved q r n) ∙ spread_low (q +ℤ pos 1) (r +ℤ pos n) t ∙ ap (λ m. m +ℤ (r +ℤ pos n) *ℤ t) (spread_low q (pos 1) t ∙ ap (λ m. q *ℤ t +ℤ m) (once t))
+    two_low : (a b c d : ℤ) → a ≤ℤ b → c ≤ℤ d → a +ℤ c ≤ℤ b +ℤ d
+    two_low a b c d one two = grind (integers, one, two)
+    counted : (a b : ℤ) (n : ℕ) → (a +ℤ pos 1) +ℤ (b +ℤ pos n) ≡ (a +ℤ b) +ℤ pos (suc n)
+    counted a b n = grind integers
+    added : (q r t s u one : ℤ) (n : ℕ) → q *ℤ t ≤ℤ s *ℤ one → s *ℤ one +ℤ pos 1 ≤ℤ q *ℤ t +ℤ t → r *ℤ t ≤ℤ u *ℤ one → u *ℤ one +ℤ pos n ≤ℤ (r +ℤ pos n) *ℤ t
+        → ((q +ℤ r) *ℤ t ≤ℤ (s +ℤ u) *ℤ one) × ((s +ℤ u) *ℤ one +ℤ pos (suc n) ≤ℤ ((q +ℤ r) +ℤ pos (suc n)) *ℤ t)
+    added q r t s u one n a b c d =
+        (subst (λ m. m ≤ℤ (s +ℤ u) *ℤ one) (sym (spread_low q r t)) (subst (λ m. q *ℤ t +ℤ r *ℤ t ≤ℤ m) (sym (spread_low s u one)) (two_low _ _ _ _ a c))
+            , subst (λ m. (s +ℤ u) *ℤ one +ℤ pos (suc n) ≤ℤ m) (sym (spread_high q r t n))
+                (subst (λ m. m +ℤ pos (suc n) ≤ℤ (q *ℤ t +ℤ t) +ℤ (r +ℤ pos n) *ℤ t) (sym (spread_low s u one)) (subst (λ m. m ≤ℤ (q *ℤ t +ℤ t) +ℤ (r +ℤ pos n) *ℤ t) (counted (s *ℤ one) (u *ℤ one) n) (two_low _ _ _ _ b d))))
+
+mapped_length : (f : ℤ → ℤ) (items : List ℤ) → length (map f items) ≡ length items
+mapped_length f [] = refl
+mapped_length f (x ∷ items) = ap suc (mapped_length f items)
+
+-- The probabilities add up to at most 1, and to more than 1 less a step for each class.
+pub softmax_sum : (exp : ℤ → ℤ) (one first : ℤ) (rest : List ℤ) → IsExp exp one
+    → (sum_of (softmax_of exp one (first ∷ rest)) ≤ℤ one) × (one <ℤ sum_of (softmax_of exp one (first ∷ rest)) +ℤ pos (length (first ∷ rest)))
+softmax_sum exp one first rest is =
+    let shares = shares_of exp (first ∷ rest) in
+    let total = sum_of shares in
+    let some_ = total_some exp one first rest is in
+    let parts = parts_sum one total shares (weaker one is.0) some_ (every (first ∷ rest)) in
+    let long : length shares ≡ length (first ∷ rest) = mapped_length (λ x. exp (x -ℤ top_of first rest)) (first ∷ rest) in
+    (at_most _ one total some_ (subst (λ n. sum_of (softmax_of exp one (first ∷ rest)) *ℤ total ≤ℤ n) (turned total one) parts.0)
+        , subst (λ l. one <ℤ sum_of (softmax_of exp one (first ∷ rest)) +ℤ pos l) long
+            (less_than one _ total some_ (more (total *ℤ one) (one *ℤ total) _ (length shares) (turned total one) (subst (λ l. 0 < l) (sym long) omega) parts.1)))
+  where
+    every : (items : List ℤ) → All (λ n. pos 0 ≤ℤ n) (map (λ x. exp (x -ℤ top_of first rest)) items)
+    every [] = record {}
+    every (x ∷ items) = (is.1 (x -ℤ top_of first rest) , every items)
+    turned : (a b : ℤ) → a *ℤ b ≡ b *ℤ a
+    turned a b = grind integers
+    more : (a b c : ℤ) (n : ℕ) → a ≡ b → 0 < n → a +ℤ pos n ≤ℤ c → b <ℤ c
+    more a b c n same some_ le = grind (integers, same, some_, le)
+    not_less : (a b : ℤ) → (a ≤ℤ b) ⊎ (b +ℤ pos 1 ≤ℤ a)
+    not_less a b = grind integers
+    clash : (b t c : ℤ) → pos 0 <ℤ t → (b +ℤ pos 1) *ℤ t ≤ℤ c → c ≤ℤ b *ℤ t → ⊥
+    clash b t c some_ one two = clash_with (b *ℤ t) t c some_ (subst (λ n. n ≤ℤ c) (one_more b t) one) two
+      where
+        one_more : (b t : ℤ) → (b +ℤ pos 1) *ℤ t ≡ b *ℤ t +ℤ t
+        one_more b t = grind integers
+        clash_with : (m t c : ℤ) → pos 0 <ℤ t → m +ℤ t ≤ℤ c → c ≤ℤ m → ⊥
+        clash_with m t c a b d = grind (integers, a, b, d)
+    at_most : (a b t : ℤ) → pos 0 <ℤ t → a *ℤ t ≤ℤ b *ℤ t → a ≤ℤ b
+    at_most a b t some_ le = elim (not_less a b) [
+          | inl it ↦ it
+          | inr over_ ↦ absurd (clash b t (a *ℤ t) some_ (times_rises (b +ℤ pos 1) a t (weaker t some_) over_) le)
+        ]
+    less_than : (a b t : ℤ) → pos 0 <ℤ t → a *ℤ t <ℤ b *ℤ t → a <ℤ b
+    less_than a b t some_ less = elim (split a b) [
+          | inl it ↦ it
+          | inr over_ ↦ absurd (no_more (a *ℤ t) (b *ℤ t) less (times_rises b a t (weaker t some_) over_))
+        ]
+      where
+        split : (a b : ℤ) → (a <ℤ b) ⊎ (b ≤ℤ a)
+        split a b = grind integers
+        no_more : (m n : ℤ) → m <ℤ n → n ≤ℤ m → ⊥
+        no_more m n a b = grind (integers, a, b)
+
+-- ---- The loops
+
+-- What an iterator over a slice has left, after the first `count` are skipped.
+passed_over {ℓ} : {A : Type 0} (before : List A) (xs : List (RefValue A)) (after : List A) → Yields {ℓ} (Lifted YieldsFirstRef) before xs after
+    → (before ≡ map (λ x. x.now) xs ++ after)
+passed_over before [] after same = same.lower
+passed_over before (x ∷ xs) after (next , step , others) = step.lower ∙ ap (λ l. x.now ∷ l) (passed_over next xs after others)
+
+rest_of : {A : Type 0} (xs : List (RefValue A)) (after : List A) → drop (length xs) (map (λ x. x.now) xs ++ after) ≡ after
+rest_of [] after = grind
+rest_of (x ∷ xs) after = let it = rest_of xs after in grind only (it)
+
+all_gone : {A : Type 0} (xs : List (RefValue A)) (count : ℕ) → length xs ≤ count → drop count (map (λ x. x.now) xs ++ []) ≡ []
+all_gone [] count few = grind
+all_gone (x ∷ xs) zero few = absurd (grind only (few))
+all_gone (x ∷ xs) (suc count) few = let it = all_gone xs count (grind only (few)) in grind only (it)
+
+pub skip_some {ℓ} : {A : Type 0} (before after : Counting (List A)) (x : RefValue A) → Skips {ℓ} (Lifted YieldsFirstRef) before (some x) after
+    → drop before.count before.source ≡ x.now ∷ drop after.count after.source
+skip_some before after x ((xs , (next , yields , step) , as_many) , spent) =
+    ap (λ c. drop c before.source) (sym as_many) ∙ ap (drop (length xs)) (passed_over before.source xs next yields) ∙ rest_of xs next ∙ step.lower
+        ∙ ap (λ l. x.now ∷ l) (sym (ap (λ c. drop c after.source) spent ∙ none_dropped after.source))
+  where
+    none_dropped : {A : Type 0} (l : List A) → drop 0 l ≡ l
+    none_dropped l = grind
+
+pub skip_none {ℓ} : {A : Type 0} (before after : Counting (List A)) → Skips {ℓ} (Lifted YieldsFirstRef) before none after → drop before.count before.source ≡ []
+skip_none before after ((xs , (next , yields , ended) , few) , spent) =
+    ap (drop before.count) (passed_over before.source xs next yields ∙ ap (λ l. map (λ x. x.now) xs ++ l) ended.lower.0) ∙ all_gone xs before.count few
+
+pub headed : {A : Type 0} (items : List A) (first : A) → At items 0 first → items ≡ first ∷ drop 1 items
+headed [] first at = absurd (grind only (at))
+headed (x ∷ items) first at = grind only (at)
+
+pub largest_step : {A : Type 0} (Above : A → A → Bool → Type 0) (most z after : A) (left rest : List A) (largest : A) (answer : Bool) → left ≡ z ∷ rest → Above z most answer
+    → ((answer ≡ true) × (after ≡ z)) ⊎ ((answer ≡ false) × (after ≡ most)) → Largest Above after rest largest → Largest Above most left largest
+largest_step Above most z after left rest largest answer is says (inl (chosen , after_is)) later =
+    subst (λ l. Largest Above most l largest) (sym is) (inl (subst (Above z most) chosen says , subst (λ m. Largest Above m rest largest) after_is later))
+largest_step Above most z after left rest largest answer is says (inr (passed_ , after_is)) later =
+    subst (λ l. Largest Above most l largest) (sym is) (inr (subst (Above z most) passed_ says , subst (λ m. Largest Above m rest largest) after_is later))
+
+pub largest_end : {A : Type 0} (Above : A → A → Bool → Type 0) (most : A) (left : List A) → left ≡ [] → Largest Above most left most
+largest_end Above most left none_ = subst (λ l. Largest Above most l most) (sym none_) refl
+
+pub pairwise_none : {A B : Type 0} (R : A → B → Type 0) (items : List A) (others : List B) → items ≡ [] → others ≡ [] → Pairwise R items others
+pairwise_none R items others one two = subst (λ l. Pairwise R l others) (sym one) (subst (λ l. Pairwise R [] l) (sym two) (record {}))
+
+pub pairwise_same : {A B : Type 0} (R : A → B → Type 0) (items items' : List A) (others others' : List B) → items ≡ items' → others ≡ others' → Pairwise R items others → Pairwise R items' others'
+pairwise_same R items items' others others' one two all = subst (λ l. Pairwise R l others') one (subst (λ l. Pairwise R items l) two all)
+
+pub total_end : {A : Type 0} (Adds : A → A → A → Type 0) (sum : A) (left : List A) → left ≡ [] → TotalGives Adds sum left sum
+total_end Adds sum left none_ = subst (λ l. TotalGives Adds sum l sum) (sym none_) refl

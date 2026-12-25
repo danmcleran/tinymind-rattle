@@ -25,12 +25,12 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
 
 | | |
 |---|---|
 | **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 131 unit tests pass under Rattle** | The same 131 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **All 135 unit tests pass under Rattle** | The same 135 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **51 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
@@ -66,7 +66,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.10`, on x86-64 Linux:
 | **The same holds for a recurrent network** | `InferenceElman` gives the outputs of the `ElmanNetwork` that it was made from, bit for bit, for any size and at every step of a sequence that starts from zeros, on the same terms. |
 | **The LSTM and GRU networks' steps are proved** | Every step of `LstmNetwork` and `GruNetwork`, of any size, gives what the written equations say, gate by gate and in their order, and changes no weight. |
 | **The tables of tanh and sigmoid are proved** | In every Q format that has them, `Tanh` and `Sigmoid` give the exact interpolation between two entries of their table, for every input. A larger input never gives a smaller output. |
-| **`Relu` and the softmax's `exp` are proved** | In the Q formats, `Relu` gives `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from -6 down. Writing that contract turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-softmaxs-exp): for logits very far apart, the softmax that calls it gives wrong probabilities. |
+| **`Relu` and the softmax's `exp` are proved** | In the Q formats, `Relu` gives `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from -6 down. Writing that contract turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-softmax-of-the-classification-head), fixed in 0.4.12: for logits very far apart, the softmax gave wrong probabilities. |
+| **The classification head's softmax is proved** | For Q8.8 with up to 127 classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp` over the sum of them all, however far apart the logits are. Each is from 0 to 1, a larger logit never gets a smaller one, and together they are at most 1. |
 | **The sums of linear attention are proved** | `kv_sum`, for int8 columns of up to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits. |
 | **The FFT's bit reversal is proved** | The counter that carries from the top bit down puts every sample in its place, for any power of two. The FFT's butterflies have no contract. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |

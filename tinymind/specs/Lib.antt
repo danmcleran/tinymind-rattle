@@ -1187,3 +1187,60 @@ abbrev pub centered_sum : (left_zero right_zero : ℤ) (pairs : List (RefValue �
 centered_sum left_zero right_zero [] = pos 0
 centered_sum left_zero right_zero (pair ∷ pairs) =
     (pair.0.now -ℤ left_zero) *ℤ (pair.1.now -ℤ right_zero) +ℤ centered_sum left_zero right_zero pairs
+
+-- ---- The softmax of a classification head
+
+-- `R` holds of each item and the one at its place in the other list, which is as long.
+abbrev pub Pairwise : {A B : Type 0} (R : A → B → Type 0) (items : List A) (others : List B) → Type 0
+Pairwise R [] [] = ⊤
+Pairwise R [] (y ∷ others) = ⊥
+Pairwise R (x ∷ items) [] = ⊥
+Pairwise R (x ∷ items) (y ∷ others) = R x y × Pairwise R items others
+
+-- The greatest of `most` and the items: each item that is above the greatest so far takes its place.
+abbrev pub Largest : {A : Type 0} (Above : A → A → Bool → Type 0) (most : A) (items : List A) (largest : A) → Type 0
+Largest Above most [] largest = largest ≡ most
+Largest Above most (z ∷ items) largest = (Above z most true × Largest Above z items largest) ⊎ (Above z most false × Largest Above most items largest)
+
+-- A class's share: `exp` of how far its logit is behind the largest one. A difference above 0 has wrapped, and then it is 0.
+abbrev pub ShareGives : {A : Type 0} (Minus : A → A → A → Type 0) (Above : A → A → Bool → Type 0) (IsZero : A → Type 0) (Exps : A → A → Type 0)
+    (largest z share : A) → Type 0
+ShareGives {A} Minus Above IsZero Exps largest z share =
+    (behind none_ : A) × Minus z largest behind × IsZero none_ × ((Above behind none_ true × IsZero share) ⊎ (Above behind none_ false × Exps behind share))
+
+-- The items added to `start`, in order.
+abbrev pub TotalGives : {A : Type 0} (Adds : A → A → A → Type 0) (start : A) (items : List A) (sum : A) → Type 0
+TotalGives {A} Adds start [] sum = sum ≡ start
+TotalGives {A} Adds start (x ∷ items) sum = (next : A) × Adds start x next × TotalGives Adds next items sum
+
+-- The probabilities: each share over the sum of them all.
+abbrev pub SoftmaxGives : {A : Type 0} (Minus Adds Over : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Exps : A → A → Type 0)
+    (logits probabilities : List A) → Type 0
+SoftmaxGives {A} Minus Adds Over Above Differs IsZero Exps [] probabilities = probabilities ≡ []
+SoftmaxGives {A} Minus Adds Over Above Differs IsZero Exps (first ∷ rest) probabilities =
+    (largest start sum none_ : A) × (shares : List A) × Largest Above first rest largest
+        × Pairwise (ShareGives Minus Above IsZero Exps largest) (first ∷ rest) shares × IsZero start × TotalGives Adds start shares sum × IsZero none_
+        × ((Differs sum none_ true × Pairwise (λ share probability. Over share sum probability) shares probabilities) ⊎ (Differs sum none_ false × (probabilities ≡ shares)))
+
+-- The same in exact numbers, which neither wrap nor saturate. `one` is the raw value of 1.
+abbrev pub top_of : (most : ℤ) (items : List ℤ) → ℤ
+top_of most [] = most
+top_of most (z ∷ items) = top_of (larger most z) items
+
+abbrev pub shares_of : (exp : ℤ → ℤ) (logits : List ℤ) → List ℤ
+shares_of exp [] = []
+shares_of exp (z ∷ rest) = map (λ x. exp (x -ℤ top_of z rest)) (z ∷ rest)
+
+abbrev pub softmax_of : (exp : ℤ → ℤ) (one : ℤ) (logits : List ℤ) → List ℤ
+softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (shares_of exp logits))) (shares_of exp logits)
+
+-- Each result is an item less the one at its place in the other list.
+abbrev pub DifferencesGive : {A : Type 0} (Minus : A → A → A → Type 0) (items others results : List A) → Type 0
+DifferencesGive {A} Minus items others results =
+    (index : ℕ) (result : A) → At results index result → (item other : A) × At items index item × At others index other × Minus item other result
+
+-- What the softmax head trains on: each target less its class's probability.
+abbrev pub SoftmaxLoses : {A : Type 0} (Minus Adds Over : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Exps : A → A → Type 0)
+    (logits targets deltas : List A) → Type 0
+SoftmaxLoses {A} Minus Adds Over Above Differs IsZero Exps logits targets deltas =
+    (probabilities : List A) × SoftmaxGives Minus Adds Over Above Differs IsZero Exps logits probabilities × DifferencesGive Minus targets probabilities deltas

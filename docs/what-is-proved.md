@@ -1006,11 +1006,34 @@ Six breaks were refused, among them the two branches swapped, 1 in place of 0, a
 
 The classification head's softmax takes `exp` of each logit less the largest one, so of values that are at most 0. In Q16.16 and Q8.8, `softmax_exp` reads a third pair of tables through the same `lookup`, except that from -6 down the result is 0. Its contract gives the exact result for every input. In [`Tables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Tables.antt) it follows that a larger input never gives a smaller result, that the result at 0 is exactly 1, and that for inputs of at most 0 it is from 0 to 1.
 
-**That condition matters, and the caller doesn't always meet it.** Writing the contract turned up a bug in tinymind-rs, which 0.4.10 still has. `SoftmaxCrossEntropyLoss::probabilities` subtracts in the format itself. If two logits are further apart than half the format's range, 128 in Q8.8, the difference wraps to a value above 0, and `exp` of that is large. For the logits 70 and -70 in Q8.8, the probabilities come out as -0.008 and -1.004, where they should be 1 and 0. The predicted class isn't affected, since `predict` compares the logits. Training is, since it uses the probabilities. A fix is proposed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
+That condition matters, and until 0.4.12 the caller didn't always meet it, as the next section says.
 
 Four breaks were refused: a cutoff at -5, one that leaves out -6 itself, 1 below the cutoff, and the two branches swapped.
 
-Not proved: `probabilities` itself, that is the subtraction, the sum and the division.
+### The softmax of the classification head
+
+`SoftmaxCrossEntropyLoss::probabilities` turns a head's logits into probabilities. It finds the largest logit, takes `exp` of how far each one is behind it, and divides each result by the sum of them all. The contract says those steps in order. For Q8.8 and Q16.16 it follows that the result is exactly this, in whole numbers that never wrap:
+
+```
+softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (shares_of exp logits))) (shares_of exp logits)
+```
+
+`shares_of` gives `exp (z - largest)` for each logit `z`, `one` is the raw value of 1, and `quotient` rounds toward zero. This holds for any logits that the format can hold, for up to 127 classes in Q8.8 and 32,767 in Q16.16. These are the limits up to which tinymind-rs lets it compile. [`Softmax.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Softmax.antt) proves that the probabilities then have the properties that one expects:
+
+- Each is from 0 to 1.
+- A class whose logit is no less than another's never gets a smaller probability.
+- Together they are at most 1, and less than one step per class short of it. A step is the format's smallest: 1/256 in Q8.8.
+
+`output_deltas`, which training uses, is proved to give each target less its class's probability. For targets from 0 to 1 that difference is exact. The deltas of the other loss, `SquaredErrorLoss`, are proved to be each target less its logit, wrapped to the format.
+
+**Two bugs were found on the way.** Both are fixed in tinymind-rs 0.4.12, and in tinymind (C++) 28.4.
+
+- **Logits very far apart.** The difference to the largest logit is taken in the format itself. If two logits were further apart than half the format's range, 128 in Q8.8, it wrapped to a value above 0, and `exp` of that is large. For the logits 70 and -70, the probabilities came out as -0.008 and -1.004, where they should be 1 and 0. The predicted class was right, since `predict` compares the logits. Training was wrong, since it uses the probabilities. A difference above 0 now gives the probability 0. The contract of `softmax_exp` turned this up.
+- **Too many classes.** The sum is taken in the format too, and each class adds up to 1. With 128 classes or more in Q8.8, it could wrap: 128 equal logits got -1/128 each. This came up in reading the first fix, before the proof. More classes than the format can add up no longer compile.
+
+Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
+
+Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, the contract says nothing about the values. The rest of the head has no contract: its sums, its training step and `predict`.
 
 ## The recurrent network and its inference copy
 
@@ -1127,5 +1150,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention, training, the softmax of the classification head and the FFT's butterflies have none.
+- **More contracts.** Most of attention, training and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

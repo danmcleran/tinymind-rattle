@@ -58,7 +58,7 @@ A constant that was inherent becomes a `const fn`, and one in a trait or a trait
 
 ### `const { .. }` blocks become plain blocks
 
-tinymind-rs checks shapes at compile time, 108 times, with inline `const` blocks:
+tinymind-rs checks shapes at compile time, 113 times, with inline `const` blocks:
 
 ```rust
 // tinymind-rs
@@ -112,7 +112,7 @@ The patch of `int8/fft.rs` settles one build choice, as on x86-64: `SKIP_SATURAT
 
 The patch of `activation.rs` settles build choices as well. It keeps the `f32` and `f64` activations that use the standard library, and drops those for the `libm` crate. The traits `Activation` and `Scalar` have ghost members too, and the patch of `neuralnet.rs` adds contracts, and drops a build switch on one test.
 
-`Scalar` has one method more than in tinymind-rs, `at_most_zero`, for [the proof of `Relu`]({{ site.baseurl }}/what-is-proved#relu). It gives `self <= Self::zero()`, which is what `Relu` had there, and the Q formats give the same answer by comparing raw values, as their derived `<=` does. The patch of `head.rs` settles the same build choices as that of `activation.rs`, and compares raw values too, where `softmax_exp` compares with -6. The patch of `recurrent.rs` adds contracts.
+`Scalar` has one method more than in tinymind-rs, `at_most_zero`, for [the proof of `Relu`]({{ site.baseurl }}/what-is-proved#relu). It gives `self <= Self::zero()`, which is what `Relu` had there, and the Q formats give the same answer by comparing raw values, as their derived `<=` does. The patch of `head.rs` settles the same build choices as that of `activation.rs`, and compares raw values too, where `softmax_exp` compares with -6. For the same reason, `SoftmaxExp` has two methods more there, `above` and `differs_from`, which give `self > other` and `self != other`. `probabilities` calls them where the original has those operators. The patch of `recurrent.rs` adds contracts.
 
 The patch of `int8/compose.rs` borrows exactly the channels that it writes, `y.get_mut(OFFSET..OFFSET + CI)`, and zips them with the input. The original takes the channels from `OFFSET` on, or skips to them, and stops when the input ends. Rattle's library doesn't say what becomes of the places that a zip leaves over, so the proof couldn't tell that the other channels stay as they were. `QConcatSlice` also copies one element at a time in place of a whole array, since the contract of `first_chunk_mut` doesn't say that what is written there ends up in the slice.
 
@@ -132,4 +132,4 @@ tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBD
 
 Under rustc, an invalid format such as `QValue<i32, 40>`, or a tree with no nodes, fails to compile. In what Rattle builds, the same check runs when the code does, and aborts. That's why these changes live in the experiment, not in tinymind-rs.
 
-The rewritten sources still compile with rustc and pass the same 131 unit tests, so the rewrite changes no result.
+With the two constructors in `int8/uncertainty.rs` changed too, the rewritten sources still compile with rustc and pass the same 135 unit tests, so the rewrite changes no result.
