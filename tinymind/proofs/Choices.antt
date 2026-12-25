@@ -1,0 +1,370 @@
+-- Choosing by the largest value or the smallest distance, for qlearn.rs and head.rs, and what a step of learning comes to.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from Rattle.core.specs.Numbers.Int use quotient
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.tinymind.types use neuralnet-Connection
+from Rattle.tinymind.specs use At, BestAction, BestFrom, ClippedTo, ConnectionMoves, DistanceGives, FirstBest, FirstNearest, NearestFrom, PrototypeMoves, dot_of
+from Rattle.tinymind.crate.proofs.Heads use dot_exact
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+not_both : false ≡ true → ⊥
+not_both same = grind only (same)
+
+-- ---- The best action
+
+-- What `BestFrom` gives, from the best so far: it stays, or a later one is better.
+abbrev Later : (value : ℕ → ℤ) (best : ℕ) (tied : Bool) (actions : List ℕ) (result : Option ℕ) → Type 0
+Later value best tied actions none = (tied ≡ true) × ((index action : ℕ) → At actions index action → value action ≡ value best)
+Later value best tied actions (some r) =
+    ((r ≡ best) × ((index action : ℕ) → At actions index action → value action ≤ℤ value best))
+        ⊎ ((place : ℕ) × At actions place r × (value best <ℤ value r)
+            × ((index action : ℕ) → At actions index action → (value action ≤ℤ value r) × (index < place → value action <ℤ value r)))
+
+same_some : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+same_some same = grind only (same)
+
+mod _ {A : Type 0} (raw : A → ℤ) (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (value : ℕ → ℤ)
+    (above : (a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    (differs : (a b : A) (answer : Bool) → Differs a b answer → (answer ≡ true) ↔ (raw a ≡ raw b → ⊥)) where
+
+    best_from : (best : ℕ) (most : A) (tied : Bool) (actions : List ℕ) (result : Option ℕ) → raw most ≡ value best
+        → ((index action : ℕ) (v : A) → At actions index action → Shows action v → raw v ≡ value action)
+        → BestFrom Shows Above Differs best most tied actions result → Later value best tied actions result
+    best_from best most tied [] none is shown (inl (all , _)) = (all , λ index action at. absurd (grind only (at)))
+    best_from best most tied [] none is shown (inr (_ , same)) = absurd (grind only (same))
+    best_from best most tied [] (some r) is shown (inl (_ , same)) = absurd (grind only (same))
+    best_from best most tied [] (some r) is shown (inr (_ , same)) = inl (same_some same , λ index action at. absurd (grind only (at)))
+    best_from best most tied (z ∷ actions) none is shown (v , still , shows , ties , goes) =
+        let v_is : raw v ≡ value z = shown 0 z v refl shows in
+        let later = λ (index action : ℕ) (w : A) (at : At actions index action). shown (suc index) action w at in
+        elim goes [
+            inl (up , rest) ↦
+                let (all , _) = best_from z v still actions none v_is later rest in
+                absurd (tie_up v up ties all)
+          | inr (down , rest) ↦
+                let (all , same) = best_from best most still actions none is later rest in
+                let (z_same , tied_too) = tie_down v ties all in
+                (tied_too , λ index action at. here_or_later index action at (sym v_is ∙ z_same ∙ is) same)
+        ]
+      where
+        tie_up : (w : A) → Above w most true → {s : Bool} → (Differs w most true × (s ≡ false)) ⊎ (Differs w most false × (s ≡ tied)) → s ≡ true → ⊥
+        tie_up w up (inl (_ , not_still)) all = not_both (sym not_still ∙ all)
+        tie_up w up (inr (equal , _)) all =
+            let less = (above w most true up).0 refl in
+            not_both ((differs w most false equal).1 (λ same. grind (integers, less, same)))
+        tie_down : (w : A) → {s : Bool} → (Differs w most true × (s ≡ false)) ⊎ (Differs w most false × (s ≡ tied)) → s ≡ true → (raw w ≡ raw most) × (tied ≡ true)
+        tie_down w (inl (_ , not_still)) all = absurd (not_both (sym not_still ∙ all))
+        tie_down w (inr (equal , kept)) all =
+            let not_apart : (raw w ≡ raw most → ⊥) → ⊥ = λ apart. not_both ((differs w most false equal).1 apart) in
+            (grind (integers, not_apart) , sym kept ∙ all)
+        here_or_later : (index action : ℕ) → At (z ∷ actions) index action → value z ≡ value best
+            → ((index action : ℕ) → At actions index action → value action ≡ value best) → value action ≡ value best
+        here_or_later zero action at first same = ap value (sym (same_some at)) ∙ first
+        here_or_later (suc index) action at first same = same index action at
+    best_from best most tied (z ∷ actions) (some r) is shown (v , still , shows , ties , goes) =
+        let v_is : raw v ≡ value z = shown 0 z v refl shows in
+        let later = λ (index action : ℕ) (w : A) (at : At actions index action). shown (suc index) action w at in
+        elim goes [
+            inl (up , rest) ↦
+                let less : value best <ℤ value z = subst (λ n. n <ℤ value z) is (subst (λ n. raw most <ℤ n) v_is ((above v most true up).0 refl)) in
+                inr (taken less still (best_from z v still actions (some r) v_is later rest))
+          | inr (down , rest) ↦
+                let most_so : value z ≤ℤ value best = not_more v v_is (λ less. not_both ((above v most false down).1 less)) in
+                stays most_so still (best_from best most still actions (some r) is later rest)
+        ]
+      where
+        not_more : (w : A) → raw w ≡ value z → (raw most <ℤ raw w → ⊥) → value z ≤ℤ value best
+        not_more w w_is no_more = grind (integers, no_more, w_is, is)
+        taken : value best <ℤ value z → (t : Bool) → Later value z t actions (some r)
+            → (place : ℕ) × At (z ∷ actions) place r × (value best <ℤ value r)
+                × ((index action : ℕ) → At (z ∷ actions) index action → (value action ≤ℤ value r) × (index < place → value action <ℤ value r))
+        taken less t (inl (same , all)) = (0 , ap some (sym same) , subst (λ k. value best <ℤ value k) (sym same) less , here)
+          where
+            here : (index action : ℕ) → At (z ∷ actions) index action → (value action ≤ℤ value r) × (index < 0 → value action <ℤ value r)
+            here zero action at = (subst (λ k. value k ≤ℤ value r) (same_some at) (subst (λ k. value z ≤ℤ value k) (sym same) (grind integers)) , λ sooner. absurd (omega sooner))
+            here (suc index) action at = (subst (λ k. value action ≤ℤ value k) (sym same) (all index action at) , λ sooner. absurd (omega sooner))
+        taken less t (inr (place , at , more , all)) = (suc place , at , grind only (integers, less, more) , here)
+          where
+            here : (index action : ℕ) → At (z ∷ actions) index action → (value action ≤ℤ value r) × (index < suc place → value action <ℤ value r)
+            here zero action at' = subst (λ k. (value k ≤ℤ value r) × (0 < suc place → value k <ℤ value r)) (same_some at') (grind only (integers, more) , λ _. more)
+            here (suc index) action at' = let known = all index action at' in (known.0 , λ sooner. known.1 (omega sooner))
+        stays : value z ≤ℤ value best → (t : Bool) → Later value best t actions (some r) → Later value best tied (z ∷ actions) (some r)
+        stays most_so t (inl (same , all)) = inl (same , here)
+          where
+            here : (index action : ℕ) → At (z ∷ actions) index action → value action ≤ℤ value best
+            here zero action at = subst (λ k. value k ≤ℤ value best) (same_some at) most_so
+            here (suc index) action at = all index action at
+        stays most_so t (inr (place , at , more , all)) = inr (suc place , at , more , here)
+          where
+            here : (index action : ℕ) → At (z ∷ actions) index action → (value action ≤ℤ value r) × (index < suc place → value action <ℤ value r)
+            here zero action at' = subst (λ k. (value k ≤ℤ value r) × (0 < suc place → value k <ℤ value r)) (same_some at')
+                (let less : value z <ℤ value r = grind only (integers, most_so, more) in (grind only (integers, less) , λ _. less))
+            here (suc index) action at' = let known = all index action at' in (known.0 , λ sooner. known.1 (omega sooner))
+
+    pub best_exact : (actions : List ℕ) (result : Option ℕ)
+        → ((index action : ℕ) (v : A) → At actions index action → Shows action v → raw v ≡ value action)
+        → BestAction Shows Above Differs actions result → FirstBest value actions result
+    best_exact [] none shown gives = λ i j a b at at'. absurd (grind only (at))
+    best_exact [] (some r) shown gives = absurd (grind only (gives))
+    best_exact (a ∷ []) none shown gives = absurd (grind only (gives))
+    best_exact (a ∷ []) (some r) shown gives = (0 , sym gives , only)
+      where
+        only : (index action : ℕ) → At (a ∷ []) index action → (value action ≤ℤ value r) × (index < 0 → value action <ℤ value r)
+        only zero action at = (subst (λ k. value k ≤ℤ value r) (same_some (gives ∙ at)) (grind integers) , λ sooner. absurd (omega sooner))
+        only (suc index) action at = absurd (grind only (at))
+    best_exact (a ∷ b ∷ []) result shown (one , other , shows , shows' , goes) =
+        let one_is : raw one ≡ value a = shown 0 a one refl shows in
+        let other_is : raw other ≡ value b = shown 1 b other refl shows' in
+        elim goes [
+            inl (first , is) ↦
+                let less : value b <ℤ value a = subst (λ n. n <ℤ value a) other_is (subst (λ n. raw other <ℤ n) one_is ((above one other true first).0 refl)) in
+                subst (FirstBest value (a ∷ b ∷ [])) (sym is) (0 , refl , first_wins less)
+          | inr (not_first , rest) ↦ elim rest [
+                inl (second , is) ↦
+                    let less : value a <ℤ value b = subst (λ n. n <ℤ value b) one_is (subst (λ n. raw one <ℤ n) other_is ((above other one true second).0 refl)) in
+                    subst (FirstBest value (a ∷ b ∷ [])) (sym is) (1 , refl , second_wins less)
+              | inr (not_second , is) ↦
+                    let one_not : raw other <ℤ raw one → ⊥ = λ less. not_both ((above one other false not_first).1 less) in
+                    let other_not : raw one <ℤ raw other → ⊥ = λ less. not_both ((above other one false not_second).1 less) in
+                    let equal : raw one ≡ raw other = grind (integers, one_not, other_not) in
+                    subst (FirstBest value (a ∷ b ∷ [])) (sym is) (λ i j x y at at'. of_two (sym one_is ∙ equal ∙ other_is) i x at ∙ sym (of_two (sym one_is ∙ equal ∙ other_is) j y at'))
+            ]
+        ]
+      where
+        first_wins : value b <ℤ value a → (index action : ℕ) → At (a ∷ b ∷ []) index action → (value action ≤ℤ value a) × (index < 0 → value action <ℤ value a)
+        first_wins less zero action at = (subst (λ k. value k ≤ℤ value a) (same_some at) (grind integers) , λ sooner. absurd (omega sooner))
+        first_wins less (suc zero) action at = (subst (λ k. value k ≤ℤ value a) (same_some at) (grind only (integers, less)) , λ sooner. absurd (omega sooner))
+        first_wins less (suc (suc index)) action at = absurd (grind only (at))
+        second_wins : value a <ℤ value b → (index action : ℕ) → At (a ∷ b ∷ []) index action → (value action ≤ℤ value b) × (index < 1 → value action <ℤ value b)
+        second_wins less zero action at = subst (λ k. (value k ≤ℤ value b) × (0 < 1 → value k <ℤ value b)) (same_some at) (grind only (integers, less) , λ _. less)
+        second_wins less (suc zero) action at = (subst (λ k. value k ≤ℤ value b) (same_some at) (grind integers) , λ sooner. absurd (omega sooner))
+        second_wins less (suc (suc index)) action at = absurd (grind only (at))
+        of_two : value a ≡ value b → (index action : ℕ) → At (a ∷ b ∷ []) index action → value action ≡ value a
+        of_two equal zero action at = ap value (sym (same_some at))
+        of_two equal (suc zero) action at = ap value (sym (same_some at)) ∙ sym equal
+        of_two equal (suc (suc index)) action at = absurd (grind only (at))
+    best_exact (a ∷ b ∷ c ∷ actions) none shown (one , shows , goes) =
+        let (_ , same) = best_from a one true (b ∷ c ∷ actions) none (shown 0 a one refl shows) (λ index action w at. shown (suc index) action w at) goes in
+        λ i j x y at at'. as_first same i x at ∙ sym (as_first same j y at')
+      where
+        as_first : ((index action : ℕ) → At (b ∷ c ∷ actions) index action → value action ≡ value a)
+            → (index action : ℕ) → At (a ∷ b ∷ c ∷ actions) index action → value action ≡ value a
+        as_first same zero action at = ap value (sym (same_some at))
+        as_first same (suc index) action at = same index action at
+    best_exact (a ∷ b ∷ c ∷ actions) (some r) shown (one , shows , goes) =
+        whole (best_from a one true (b ∷ c ∷ actions) (some r) (shown 0 a one refl shows) (λ index action w at. shown (suc index) action w at) goes)
+      where
+        whole : Later value a true (b ∷ c ∷ actions) (some r) → FirstBest value (a ∷ b ∷ c ∷ actions) (some r)
+        whole (inl (same , all)) = (0 , ap some (sym same) , here)
+          where
+            here : (index action : ℕ) → At (a ∷ b ∷ c ∷ actions) index action → (value action ≤ℤ value r) × (index < 0 → value action <ℤ value r)
+            here zero action at = (subst (λ k. value k ≤ℤ value r) (same_some at) (subst (λ k. value a ≤ℤ value k) (sym same) (grind integers)) , λ sooner. absurd (omega sooner))
+            here (suc index) action at = (subst (λ k. value action ≤ℤ value k) (sym same) (all index action at) , λ sooner. absurd (omega sooner))
+        whole (inr (place , at , more , all)) = (suc place , at , here)
+          where
+            here : (index action : ℕ) → At (a ∷ b ∷ c ∷ actions) index action → (value action ≤ℤ value r) × (index < suc place → value action <ℤ value r)
+            here zero action at' = subst (λ k. (value k ≤ℤ value r) × (0 < suc place → value k <ℤ value r)) (same_some at') (grind only (integers, more) , λ _. more)
+            here (suc index) action at' = let known = all index action at' in (known.0 , λ sooner. known.1 (omega sooner))
+
+-- The cases of `best_action`, for its proof: the actions as the code takes them apart.
+pub best_of_two : {A : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (actions : List ℕ) (a b : ℕ) (one other : A) (result : Option ℕ)
+    → actions ≡ a ∷ b ∷ [] → Shows a one → Shows b other
+    → (Above one other true × (result ≡ some a)) ⊎ (Above one other false × ((Above other one true × (result ≡ some b)) ⊎ (Above other one false × (result ≡ none))))
+    → BestAction Shows Above Differs actions result
+best_of_two Shows Above Differs actions a b one other result is shows shows' goes =
+    subst (λ l. BestAction Shows Above Differs l result) (sym is) (one , other , shows , shows' , goes)
+
+pub best_of_many : {A : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (actions rest : List ℕ) (a : ℕ) (one : A) (result : Option ℕ)
+    → actions ≡ a ∷ rest → 3 ≤ length actions → Shows a one → BestFrom Shows Above Differs a one true rest result → BestAction Shows Above Differs actions result
+best_of_many Shows Above Differs actions [] a one result is many shows goes = absurd (grind (is, many))
+best_of_many Shows Above Differs actions (b ∷ []) a one result is many shows goes = absurd (grind (is, many))
+best_of_many Shows Above Differs actions (b ∷ c ∷ rest) a one result is many shows goes =
+    subst (λ l. BestAction Shows Above Differs l result) (sym is) (one , shows , goes)
+
+-- ---- The nearest prototype
+
+-- What `NearestFrom` gives, from the nearest so far at distance `far`: it stays, or a later one is nearer.
+abbrev After : {B : Type 0} (gap : B → ℤ) (classes best : ℕ) (far : ℤ) (at : ℕ) (prototypes : List B) (counts : List ℕ) (result : ℕ) → Type 0
+After {B} gap classes best far at prototypes counts result =
+    ((result ≡ best) × ((index other : ℕ) (prototype : B) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥) → (best ≡ classes → ⊥) × (far ≤ℤ gap prototype)))
+        ⊎ ((place : ℕ) × (nearest : B) × (count : ℕ) × (result ≡ at + place) × At prototypes place nearest × At counts place count × (count ≡ 0 → ⊥)
+            × ((best ≡ classes) ⊎ (gap nearest <ℤ far))
+            × ((index other : ℕ) (prototype : B) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥)
+                → (gap nearest ≤ℤ gap prototype) × (index < place → gap nearest <ℤ gap prototype)))
+
+mod _ {A : Type 0} (raw : A → ℤ) (Measures : List A → List A → A → Type 0) (Above : A → A → Bool → Type 0) (classes : ℕ) (input : List A) (gap : List A → ℤ)
+    (above : (a b : A) (answer : Bool) → Above a b answer → (answer ≡ true) ↔ (raw b <ℤ raw a))
+    (measured : (prototype : List A) (distance : A) → Measures input prototype distance → raw distance ≡ gap prototype) where
+
+    nearest_from : (best : ℕ) (distance : A) (at : ℕ) (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → at + length prototypes ≤ classes
+        → NearestFrom Measures Above classes input best distance at prototypes counts result → After gap classes best (raw distance) at prototypes counts result
+    nearest_from best distance at [] counts result room is = inl (is , λ index other prototype here. absurd (grind only (here)))
+    nearest_from best distance at (p ∷ prototypes) [] result room is = inl (is , λ index other prototype here there. absurd (grind only (there)))
+    nearest_from best distance at (p ∷ prototypes) (c ∷ counts) result room (inl (not_learned , rest)) =
+        elim (nearest_from best distance (suc at) prototypes counts result (omega room) rest) [
+            inl (is , all) ↦ inl (is , passed_over all)
+          | inr (place , nearest , count , is , here , there , learned , nearer , all) ↦
+                inr (suc place , nearest , count , is ∙ omega , here , there , learned , nearer , passed_over' place nearest all)
+        ]
+      where
+        passed_over : ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥) → (best ≡ classes → ⊥) × (raw distance ≤ℤ gap prototype))
+            → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥) → (best ≡ classes → ⊥) × (raw distance ≤ℤ gap prototype)
+        passed_over all zero other prototype here there learned = absurd (learned (sym (same_some there) ∙ not_learned))
+        passed_over all (suc index) other prototype here there learned = all index other prototype here there learned
+        passed_over' : (place : ℕ) (nearest : List A) → ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥)
+                → (gap nearest ≤ℤ gap prototype) × (index < place → gap nearest <ℤ gap prototype))
+            → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥)
+            → (gap nearest ≤ℤ gap prototype) × (index < suc place → gap nearest <ℤ gap prototype)
+        passed_over' place nearest all zero other prototype here there learned = absurd (learned (sym (same_some there) ∙ not_learned))
+        passed_over' place nearest all (suc index) other prototype here there learned = let known = all index other prototype here there learned in (known.0 , λ sooner. known.1 (omega sooner))
+    nearest_from best distance at (p ∷ prototypes) (c ∷ counts) result room (inr (is_learned , (here_ , measures , inl (nearer , rest)))) =
+        let here_is : raw here_ ≡ gap p = measured p here_ measures in
+        let closer : (best ≡ classes) ⊎ (gap p <ℤ raw distance) = elim nearer [
+                inl none_ ↦ inl none_
+              | inr up ↦ inr (subst (λ n. n <ℤ raw distance) here_is ((above distance here_ true up).0 refl))
+            ] in
+        elim (nearest_from at here_ (suc at) prototypes counts result (omega room) rest) [
+            inl (is , all) ↦ inr (0 , p , c , is ∙ omega , refl , refl , is_learned , closer , first all here_is)
+          | inr (place , nearest , count , is , here , there , learned , further , all) ↦
+                let less : gap nearest <ℤ gap p = elim further [ inl same ↦ absurd (omega (same, room)) | inr it ↦ subst (λ n. gap nearest <ℤ n) here_is it ] in
+                inr (suc place , nearest , count , is ∙ omega , here , there , learned
+                    , elim closer [ inl none_ ↦ inl none_ | inr it ↦ inr (grind only (integers, less, it)) ] , later place nearest less all)
+        ]
+      where
+        first : ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥) → (at ≡ classes → ⊥) × (raw here_ ≤ℤ gap prototype))
+            → raw here_ ≡ gap p → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥)
+            → (gap p ≤ℤ gap prototype) × (index < 0 → gap p <ℤ gap prototype)
+        first all here_is zero other prototype here there learned = (subst (λ q. gap p ≤ℤ gap q) (same_some here) (grind integers) , λ sooner. absurd (omega sooner))
+        first all here_is (suc index) other prototype here there learned = (subst (λ n. n ≤ℤ gap prototype) here_is (all index other prototype here there learned).1 , λ sooner. absurd (omega sooner))
+        later : (place : ℕ) (nearest : List A) → gap nearest <ℤ gap p → ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥)
+                → (gap nearest ≤ℤ gap prototype) × (index < place → gap nearest <ℤ gap prototype))
+            → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥)
+            → (gap nearest ≤ℤ gap prototype) × (index < suc place → gap nearest <ℤ gap prototype)
+        later place nearest less all zero other prototype here there learned =
+            subst (λ q. (gap nearest ≤ℤ gap q) × (0 < suc place → gap nearest <ℤ gap q)) (same_some here) (grind only (integers, less) , λ _. less)
+        later place nearest less all (suc index) other prototype here there learned = let known = all index other prototype here there learned in (known.0 , λ sooner. known.1 (omega sooner))
+    nearest_from best distance at (p ∷ prototypes) (c ∷ counts) result room (inr (is_learned , (here_ , measures , inr (some_ , not_nearer , rest)))) =
+        let here_is : raw here_ ≡ gap p = measured p here_ measures in
+        let no_less : raw here_ <ℤ raw distance → ⊥ = λ less. not_both ((above distance here_ false not_nearer).1 less) in
+        let most : raw distance ≤ℤ gap p = subst (λ n. raw distance ≤ℤ n) here_is (at_most (raw distance) (raw here_) no_less) in
+        elim (nearest_from best distance (suc at) prototypes counts result (omega room) rest) [
+            inl (is , all) ↦ inl (is , kept most all)
+          | inr (place , nearest , count , is , here , there , learned , nearer , all) ↦
+                let less : gap nearest <ℤ raw distance = elim nearer [ inl none_ ↦ absurd (some_ none_) | inr it ↦ it ] in
+                inr (suc place , nearest , count , is ∙ omega , here , there , learned , inr less , later place nearest (under (gap nearest) (raw distance) (gap p) less most) all)
+        ]
+      where
+        at_most : (a b : ℤ) → (b <ℤ a → ⊥) → a ≤ℤ b
+        at_most a b no_less = grind (integers, no_less)
+        under : (a b c : ℤ) → a <ℤ b → b ≤ℤ c → a <ℤ c
+        under a b c one two = grind only (integers, one, two)
+        kept : raw distance ≤ℤ gap p → ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥) → (best ≡ classes → ⊥) × (raw distance ≤ℤ gap prototype))
+            → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥) → (best ≡ classes → ⊥) × (raw distance ≤ℤ gap prototype)
+        kept most all zero other prototype here there learned = (some_ , subst (λ q. raw distance ≤ℤ gap q) (same_some here) most)
+        kept most all (suc index) other prototype here there learned = all index other prototype here there learned
+        later : (place : ℕ) (nearest : List A) → gap nearest <ℤ gap p → ((index other : ℕ) (prototype : List A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥)
+                → (gap nearest ≤ℤ gap prototype) × (index < place → gap nearest <ℤ gap prototype))
+            → (index other : ℕ) (prototype : List A) → At (p ∷ prototypes) index prototype → At (c ∷ counts) index other → (other ≡ 0 → ⊥)
+            → (gap nearest ≤ℤ gap prototype) × (index < suc place → gap nearest <ℤ gap prototype)
+        later place nearest less all zero other prototype here there learned =
+            subst (λ q. (gap nearest ≤ℤ gap q) × (0 < suc place → gap nearest <ℤ gap q)) (same_some here) (grind only (integers, less) , λ _. less)
+        later place nearest less all (suc index) other prototype here there learned = let known = all index other prototype here there learned in (known.0 , λ sooner. known.1 (omega sooner))
+
+    pub nearest_exact : (start : A) (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → length prototypes ≤ classes
+        → NearestFrom Measures Above classes input classes start 0 prototypes counts result → FirstNearest gap classes prototypes counts result
+    nearest_exact start prototypes counts result room gives =
+        elim (nearest_from classes start 0 prototypes counts result (omega room) gives) [
+            inl (is , all) ↦ inl (is , λ index count prototype here there. none_learned count (λ learned. (all index count prototype here there learned).0 refl))
+          | inr (place , nearest , count , at_place , here , there , learned , _ , all) ↦
+                let is : result ≡ place = omega at_place in
+                inr (nearest , count , subst (λ k. At prototypes k nearest) (sym is) here , subst (λ k. At counts k count) (sym is) there , learned
+                    , λ index other prototype here' there' learned'. let known = all index other prototype here' there' learned' in (known.0 , λ sooner. known.1 (subst (λ k. index < k) is sooner)))
+        ]
+      where
+        none_learned : (count : ℕ) → ((count ≡ 0 → ⊥) → ⊥) → count ≡ 0
+        none_learned count not_so = grind only (not_so)
+
+-- A distance in exact numbers, for formats that wrap: the sum of its terms, wrapped once.
+pub distance_exact : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (Term Adds : A → A → A → Type 0) (IsZero : A → Type 0)
+    → ((n : ℤ) → fit (fit n) ≡ fit n) → ((a p s : ℤ) → fit (fit (a +ℤ fit p) +ℤ s) ≡ fit (a +ℤ (p +ℤ s)))
+    → ((a b r : A) → Term a b r → raw r ≡ fit (times (raw a) (raw b))) → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → ((a : A) → IsZero a → raw a ≡ pos 0) → fit (pos 0) ≡ pos 0
+    → (one other : List A) (distance : A) → DistanceGives Term Adds IsZero one other distance → raw distance ≡ fit (dot_of times (map raw one) (map raw other))
+distance_exact raw fit times Term Adds IsZero again once_ term_ sum_ zero_ fits one other distance (start , is_zero , total) =
+    dot_exact raw fit times Term Adds again once_ term_ sum_ start one other distance (ap fit (zero_ start is_zero) ∙ fits ∙ sym (zero_ start is_zero)) total
+        ∙ ap (λ n. fit (n +ℤ dot_of times (map raw one) (map raw other))) (zero_ start is_zero) ∙ ap fit (none_added (dot_of times (map raw one) (map raw other)))
+  where
+    none_added : (n : ℤ) → pos 0 +ℤ n ≡ n
+    none_added n = grind integers
+
+-- ---- What a prototype learns
+
+-- Dividing by a whole number above 0 gives something between 0 and the dividend.
+quotient_between : (d : ℤ) (n : ℕ) → 0 < n
+    → (pos 0 ≤ℤ d → (pos 0 ≤ℤ quotient d (pos n)) × (quotient d (pos n) ≤ℤ d)) × (d ≤ℤ pos 0 → (d ≤ℤ quotient d (pos n)) × (quotient d (pos n) ≤ℤ pos 0))
+quotient_between d zero some_ = absurd (omega some_)
+quotient_between d (suc n) some_ = grind integers
+
+pub moved_exact : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (Minus : A → A → A → Type 0) (Shares : A → ℤ → A → Type 0) (Adds : A → A → A → Type 0)
+    → ((a b : ℤ) → fit (a +ℤ fit b) ≡ fit (a +ℤ b)) → ((a b r : A) → Minus a b r → raw r ≡ fit (raw a -ℤ raw b))
+    → ((a : A) (n : ℤ) (r : A) → Shares a n r → (n ≡ pos 0 → ⊥) → raw r ≡ fit (quotient (raw a) n)) → ((a b r : A) → Adds a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → (count : ℕ) (old input new : A) → 0 < count → PrototypeMoves Minus Shares Adds (pos count) old input new
+    → raw new ≡ fit (raw old +ℤ quotient (fit (raw input -ℤ raw old)) (pos count))
+moved_exact raw fit Minus Shares Adds once_ minus_ shares_ sum_ zero old input new some_ gives = absurd (omega some_)
+moved_exact raw fit Minus Shares Adds once_ minus_ shares_ sum_ (suc n) old input new some_ (difference , share , less , part , sum) =
+    sum_ old share new sum
+        ∙ ap (λ s. fit (raw old +ℤ s)) (shares_ difference (pos (suc n)) share part (λ same. grind only (same)) ∙ ap (λ d. fit (quotient d (pos (suc n)))) (minus_ input old difference less))
+        ∙ once_ (raw old) (quotient (fit (raw input -ℤ raw old)) (pos (suc n)))
+
+-- If the difference fits the format, the prototype moves toward the input and not past it.
+pub moved_between : (low high : ℤ) (fit : ℤ → ℤ) → ((n : ℤ) → low ≤ℤ n → n ≤ℤ high → fit n ≡ n) → (count : ℕ) (old input new : ℤ) → 0 < count
+    → (low ≤ℤ old) × (old ≤ℤ high) → (low ≤ℤ input) × (input ≤ℤ high) → (low ≤ℤ input -ℤ old) × (input -ℤ old ≤ℤ high)
+    → new ≡ fit (old +ℤ quotient (fit (input -ℤ old)) (pos count))
+    → (old ≤ℤ input → (old ≤ℤ new) × (new ≤ℤ input)) × (input ≤ℤ old → (input ≤ℤ new) × (new ≤ℤ old))
+moved_between low high fit kept count old input new some_ (old_low , old_high) (input_low , input_high) (gap_low , gap_high) is =
+    let is' : new ≡ fit (old +ℤ quotient (input -ℤ old) (pos count)) = is ∙ ap (λ d. fit (old +ℤ quotient d (pos count))) (kept (input -ℤ old) gap_low gap_high) in
+    let (up , down) = quotient_between (input -ℤ old) count some_ in
+    (λ less. rising (quotient (input -ℤ old) (pos count)) is' less (up (grind only (integers, less)))
+        , λ more. falling (quotient (input -ℤ old) (pos count)) is' more (down (grind only (integers, more))))
+  where
+    rising : (q : ℤ) → new ≡ fit (old +ℤ q) → old ≤ℤ input → (pos 0 ≤ℤ q) × (q ≤ℤ input -ℤ old) → (old ≤ℤ new) × (new ≤ℤ input)
+    rising q is less (q_low , q_high) =
+        let there : new ≡ old +ℤ q = is ∙ kept (old +ℤ q) (grind only (integers, old_low, q_low)) (grind only (integers, input_high, q_high)) in
+        subst (λ n. (old ≤ℤ n) × (n ≤ℤ input)) (sym there) (grind only (integers, q_low) , grind only (integers, q_high))
+    falling : (q : ℤ) → new ≡ fit (old +ℤ q) → input ≤ℤ old → (input -ℤ old ≤ℤ q) × (q ≤ℤ pos 0) → (input ≤ℤ new) × (new ≤ℤ old)
+    falling q is more (q_low , q_high) =
+        let there : new ≡ old +ℤ q = is ∙ kept (old +ℤ q) (grind only (integers, input_low, q_low)) (grind only (integers, old_high, q_high)) in
+        subst (λ n. (input ≤ℤ n) × (n ≤ℤ old)) (sym there) (grind only (integers, q_low) , grind only (integers, q_high))
+
+-- ---- One step of gradient descent, in formats that wrap: both the change and the weight are exact, wrapped once.
+
+pub step_exact : {A : Type 0} (raw : A → ℤ) (fit : ℤ → ℤ) (near toward : ℤ → ℤ) (Steps Fades Plus : A → A → A → Type 0) (Above : A → A → Bool → Type 0)
+    → ((a b : ℤ) → fit (fit a +ℤ b) ≡ fit (a +ℤ b)) → ((w c : ℤ) → fit (w +ℤ fit c) ≡ fit (w +ℤ c))
+    → ((a b r : A) → Steps a b r → raw r ≡ fit (near (raw a *ℤ raw b))) → ((a b r : A) → Fades a b r → raw r ≡ fit (toward (raw a *ℤ raw b)))
+    → ((a b r : A) → Plus a b r → raw r ≡ fit (raw a +ℤ raw b))
+    → (rate momentum acceleration : A) (clip : Option (A × A)) (old new : neuralnet-Connection A) → ConnectionMoves Steps Fades Plus Above rate momentum acceleration clip old new
+    → (gradient : A) × ClippedTo Above clip old.gradient gradient
+        × (let change = near (raw rate *ℤ raw gradient) +ℤ toward (raw momentum *ℤ raw old.delta_weight) +ℤ toward (raw acceleration *ℤ raw old.previous_delta_weight) in
+            (raw new.delta_weight ≡ fit change) × (raw new.weight ≡ fit (raw old.weight +ℤ change)))
+step_exact raw fit near toward Steps Fades Plus Above again once_ steps_ fades_ sum_ rate momentum acceleration clip old new
+        (gradient , step , drift , push , both_ , clipped , stepped , drifted , pushed , first , second , third , _ , _) =
+    let s = near (raw rate *ℤ raw gradient) in
+    let d = toward (raw momentum *ℤ raw old.delta_weight) in
+    let p = toward (raw acceleration *ℤ raw old.previous_delta_weight) in
+    let both_is : raw both_ ≡ fit (fit s +ℤ fit d) =
+            sum_ step drift both_ first ∙ ap (λ n. fit (n +ℤ raw drift)) (steps_ rate gradient step stepped) ∙ ap (λ n. fit (fit s +ℤ n)) (fades_ momentum old.delta_weight drift drifted) in
+    let change_is : raw new.delta_weight ≡ fit (s +ℤ d +ℤ p) =
+            sum_ both_ push new.delta_weight second ∙ ap (λ n. fit (n +ℤ raw push)) both_is
+                ∙ ap (λ n. fit (fit (fit s +ℤ fit d) +ℤ n)) (fades_ acceleration old.previous_delta_weight push pushed) ∙ thrice s d p in
+    (gradient , clipped , (change_is , sum_ old.weight new.delta_weight new.weight third ∙ ap (λ n. fit (raw old.weight +ℤ n)) change_is ∙ once_ (raw old.weight) (s +ℤ d +ℤ p)))
+  where
+    thrice : (s d p : ℤ) → fit (fit (fit s +ℤ fit d) +ℤ fit p) ≡ fit (s +ℤ d +ℤ p)
+    thrice s d p =
+        once_ (fit (fit s +ℤ fit d)) p ∙ ap (λ n. fit (n +ℤ p)) (once_ (fit s) d ∙ again s d) ∙ again (s +ℤ d) p

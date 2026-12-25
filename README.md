@@ -247,6 +247,15 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **`argmax` and `clip_gradient` are proved.** In every Q format, `argmax` gives
   the place of the largest value, the first one on a tie, and `clip_gradient`
   the gradient cut off at its two bounds.
+- **Every network's predicted class is proved.** `predicted_class` gives the
+  first largest of the output layer's sums, taken before the activation, for the
+  feed-forward, Elman, LSTM and GRU networks.
+- **The prototype head is proved.** `PrototypeHead::predict` gives the learned
+  class whose prototype is nearest, the first one on a tie, and `learn` moves one
+  prototype toward the input by the difference over the count.
+- **A step of gradient descent is proved** for one connection, with clipping,
+  momentum and acceleration, and so is Q-learning's choice of the best action.
+  The rest of the networks' training has no contract.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
 - **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,

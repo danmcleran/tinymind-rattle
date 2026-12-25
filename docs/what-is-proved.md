@@ -942,7 +942,7 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
-`best_action` has no contract. It compares values with `>` in generic code, where a type may define it as it likes, so Rattle assumes nothing about it. [`argmax` and `clip_gradient`](#the-largest-value-and-clipping) did too, and now have one.
+What Q-learning picks from these values is in [a later section](#the-best-action).
 
 ## The trainable network and its inference copy
 
@@ -960,7 +960,7 @@ That holds for the Q formats' addition, multiplication, zero and one, whose cont
 
 Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
 
-Not proved: training, that is `train` and the optimizers. That no other code changes a bias neuron's output can be read off the source, but no contract says it.
+Not proved: training, that is `train` and the optimizers, but for [one connection's step](#one-step-of-gradient-descent). That no other code changes a bias neuron's output can be read off the source, but no contract says it.
 
 ## The tables of Tanh and Sigmoid
 
@@ -1056,7 +1056,7 @@ So a sum that leaves the format on the way and comes back still gives the exact 
 
 Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
 
-Not proved: that training makes the head any better, or that nothing wraps while it trains. The methods that load, clear or draw the weights have no contract, and neither has `PrototypeHead`. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
+Not proved: that training makes the head any better, or that nothing wraps while it trains. The methods that load, clear or draw the weights have no contract. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
 
 ### The largest value and clipping
 
@@ -1071,7 +1071,54 @@ The theorems are in [`Winners.antt`](https://github.com/danmcleran/tinymind-ratt
 
 One change was accepted, and rightly: an `argmax` that also compares the first value with itself gives the same results.
 
-`predicted_class` of the networks calls `argmax` on sums that have no contract of their own yet, so it has none either.
+### The predicted class
+
+`predicted_class` picks a class with a feed-forward, an Elman, an LSTM or a GRU network. It is proved to give what `argmax` picks from the output layer's sums, before the activation. That matters in fixed point: the table of the sigmoid is flat beyond ±6, so two confident outputs can be equal where their sums are not. `output_pre_activations`, which gives the sums, is proved for all four networks too. The definition is the one that `feed_forward` meets.
+
+Five breaks were refused, among them picking from the activations instead, in each of the four networks.
+
+### The prototype head
+
+`PrototypeHead` classifies without gradients. It keeps the mean of the inputs that it was shown for each class, its prototype, and picks the class whose prototype is nearest.
+
+- **`predict`** passes over the classes that it was never shown, and gives the one with the smallest distance, the first one on a tie. If it was shown nothing, it gives the number of classes.
+- **`distance`** gives the distance to one class's prototype, or `None` if there is no such class.
+- **`learn`** raises the count of one class by one, unless it has reached the cap. It then moves each value of its prototype by the difference from the input, divided by the count. Nothing else changes, and for a class that doesn't exist nothing changes at all.
+- **`set_maximum_count`** sets the cap, at least 1, and lowers the counts above it.
+
+The two distances, the sum of the squared differences and the sum of their magnitudes, are proved to be that. In the Q formats that wrap, each is the sum of its terms, wrapped once at the end, and `predict` gives the first class with the smallest of exactly these numbers.
+
+There, `learn` also moves a prototype the right way: each new value lies between the old one and the input's. This asks that their difference fits the format. If it doesn't, it wraps, and the prototype can move away.
+
+The theorems are in [`Choices.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Choices.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for 16 and 32 bits, rounding down or up. Seventeen breaks were refused, among them the farthest class, the last one on a tie, a distance that isn't kept, a class that was never shown, a move by the whole difference or the wrong way, a count that passes the cap, and a cap of 0.
+
+One change was accepted, and rightly: lowering a count that already equals the cap changes nothing.
+
+Not proved: that a distance doesn't wrap, which can make a far prototype look near. tinymind-rs says in its documentation which values are safe. That a prototype is the exact mean isn't proved either, and it isn't one: each step rounds. `set_prototype`, `forget` and the constructor have no contract.
+
+### One step of gradient descent
+
+`update_connection` changes one weight of a network. It is proved to do what its documentation says: cut the gradient off at the bounds, if there are any, then add up the learning rate times the gradient, the momentum times the last change and the acceleration times the one before. The first product is rounded to nearest and the other two toward zero. The weight moves by that sum, which is kept as the last change.
+
+In the Q formats that wrap, the new weight is the exact sum, wrapped once at the end:
+
+```
+raw new.weight ≡ wrapped 32 (raw old.weight + nearest frac (rate * gradient) + toward_zero frac (momentum * last) + toward_zero frac (acceleration * before))
+```
+
+The names here are short for the raw values. Eight breaks were refused, among them a rate that rounds down, a momentum that rounds to nearest, the acceleration applied to the last change, bounds that are ignored, a step the wrong way, and the two kept changes stored in the wrong order.
+
+This is one step of one connection, for plain gradient descent. How the networks compute their gradients, which connections they visit, and the adaptive optimizers have no contract.
+
+### The best action
+
+`best_action` picks what Q-learning does in a state. It gives the first action with the largest Q value. If all of them tie, it gives none, and its caller takes a random one. An only action is given without a look at its value.
+
+The theorem holds in all eight kinds of Q format, for any number of actions. It asks that each action has one Q value, as the contract of `QTable` says for a state and actions that are in the table. `QNetwork` promises nothing about its values, so there the contract says only how the values that were read are compared.
+
+Nine breaks were refused, among them the least value, the last one on a tie, a tie that is never seen or seen where a value is lower, and a largest value that isn't kept.
+
+Not proved: which actions are valid, the random choice, and the update of the Q values.
 
 ## The recurrent network and its inference copy
 
@@ -1089,7 +1136,7 @@ The code goes through its lists with nested loops that write through borrowed sl
 
 Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
 
-Not proved: training, the methods that set weights, and `predicted_class`.
+Not proved: training, and the methods that set weights. [`predicted_class`](#the-predicted-class) is.
 
 ## Networks with gates: LSTM and GRU
 
@@ -1122,7 +1169,7 @@ The step's contract asks that the bias neurons' outputs are one, as those of the
 
 Twenty-three breaks were refused, among them an input's or the previous step's part left out of a gate's sum, two gates swapped, the candidate through the wrong activation, an output made from the state before the step, a state that isn't stored, the update gate used for the reset gate, a difference taken the other way round, and a reset that keeps the state.
 
-Not proved: that the definition is the right one, beyond reading it against the equations. Nor training, the methods that set weights, and `predicted_class`.
+Not proved: that the definition is the right one, beyond reading it against the equations. Nor training, and the methods that set weights. [`predicted_class`](#the-predicted-class) is proved.
 
 ## Layers that copy and pick
 

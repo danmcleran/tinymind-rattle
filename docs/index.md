@@ -70,6 +70,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
 | **The classification head's softmax is proved** | For Q8.8 with up to 127 classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp` over the sum of them all, however far apart the logits are. Each is from 0 to 1, a larger logit never gets a smaller one, and together they are at most 1. |
 | **The dense head is proved, training included** | For any size, `DenseHead`'s `forward` gives each bias plus its weights times the inputs, `predict` the first largest of those, and `train` moves every weight and bias as the documentation says, by the deltas of the head as it was. |
 | **`argmax` and `clip_gradient` are proved** | In every Q format, `argmax` gives the place of the largest value, the first one on a tie, and `clip_gradient` the gradient cut off at its two bounds. |
+| **Every network's predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks. |
+| **The prototype head is proved** | `PrototypeHead::predict` gives the learned class whose prototype is nearest, the first one on a tie. `learn` moves one prototype toward the input by the difference over the count, and changes nothing else. |
+| **A step of gradient descent is proved** | For one connection, with clipping, momentum and acceleration. In the formats that wrap, the new weight is the exact one, wrapped once. The rest of the networks' training has no contract. |
+| **The best action is proved** | Q-learning's `best_action` gives the first action with the largest Q value, or none if they all tie. |
 | **The sums of linear attention are proved** | `kv_sum`, for int8 columns of up to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits. |
 | **The FFT's bit reversal is proved** | The counter that carries from the top bit down puts every sample in its place, for any power of two. The FFT's butterflies have no contract. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |

@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
+from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -1337,3 +1337,125 @@ abbrev pub logits_of : (fit : ℤ → ℤ) (times : ℤ → ℤ → ℤ) (weight
 logits_of fit times [] biases inputs = []
 logits_of fit times (row ∷ weights) [] inputs = []
 logits_of fit times (row ∷ weights) (b ∷ biases) inputs = fit (b +ℤ dot_of times row inputs) ∷ logits_of fit times weights biases inputs
+
+-- ---- What the networks predict
+
+-- The output layer's sums, before the activation.
+abbrev pub PreActivations : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (count : ℕ) (one : A) (inputs : List A) (weights : List (List A)) (biases logits : List A) → Type 0
+PreActivations {A} Times Adds IsZero count one inputs weights biases logits =
+    (length logits ≡ count) × ((target : ℕ) (sum : A) → At logits target sum → Weighted Times Adds IsZero target one inputs weights biases sum)
+
+-- ---- Nearest prototypes
+
+-- The square of a difference, and its magnitude.
+abbrev pub SquareOf : {A : Type 0} (Minus Times : A → A → A → Type 0) (x y term : A) → Type 0
+SquareOf {A} Minus Times x y term = (difference : A) × Minus x y difference × Times difference difference term
+
+abbrev pub MagnitudeOf : {A : Type 0} (Minus : A → A → A → Type 0) (Above : A → A → Bool → Type 0) (IsZero : A → Type 0) (x y term : A) → Type 0
+MagnitudeOf {A} Minus Above IsZero x y term =
+    (difference none_ : A) × Minus x y difference × IsZero none_
+        × ((Above none_ difference true × ((from : A) × IsZero from × Minus from difference term)) ⊎ (Above none_ difference false × (term ≡ difference)))
+
+-- A distance: from zero, the terms added in order.
+abbrev pub DistanceGives : {A : Type 0} (Term Adds : A → A → A → Type 0) (IsZero : A → Type 0) (one other : List A) (distance : A) → Type 0
+DistanceGives {A} Term Adds IsZero one other distance = (start : A) × IsZero start × DotTo Term Adds start one other distance
+
+-- The nearest prototype from place `at` on, if `best` is the nearest before it, at `distance`. `classes` stands for none yet.
+-- One whose count is 0 is passed over, and only a nearer one takes over.
+abbrev pub NearestFrom : {A : Type 0} (Measures : List A → List A → A → Type 0) (Above : A → A → Bool → Type 0) (classes : ℕ) (input : List A)
+    (best : ℕ) (distance : A) (at : ℕ) (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → Type 0
+NearestFrom {A} Measures Above classes input best distance at [] counts result = result ≡ best
+NearestFrom {A} Measures Above classes input best distance at (prototype ∷ prototypes) [] result = result ≡ best
+NearestFrom {A} Measures Above classes input best distance at (prototype ∷ prototypes) (count ∷ counts) result =
+    ((count ≡ 0) × NearestFrom Measures Above classes input best distance (suc at) prototypes counts result)
+        ⊎ ((count ≡ 0 → ⊥) × ((here : A) × Measures input prototype here
+            × ((((best ≡ classes) ⊎ Above distance here true) × NearestFrom Measures Above classes input at here (suc at) prototypes counts result)
+                ⊎ ((best ≡ classes → ⊥) × Above distance here false × NearestFrom Measures Above classes input best distance (suc at) prototypes counts result))))
+
+-- The count after one more, up to the cap.
+abbrev pub counted : (cap count : ℕ) → ℕ
+counted cap count = cond (ltb count cap) (count + 1) count
+
+-- Learning one input: the class's count goes up by one unless it has reached the cap, and its prototype moves by the
+-- difference over the count. Nothing else changes.
+abbrev pub PrototypeMoves : {A : Type 0} (Minus : A → A → A → Type 0) (Shares : A → ℤ → A → Type 0) (Adds : A → A → A → Type 0) (count : ℤ) (old input new : A) → Type 0
+PrototypeMoves {A} Minus Shares Adds count old input new = (difference share : A) × Minus input old difference × Shares difference count share × Adds old share new
+
+abbrev pub PrototypeLearns : {A : Type 0} (Minus : A → A → A → Type 0) (Shares : A → ℤ → A → Type 0) (Adds : A → A → A → Type 0) (cap : ℕ) (input : List A) (class : ℕ)
+    (prototypes : List (List A)) (counts : List ℕ) (prototypes_after : List (List A)) (counts_after : List ℕ) → Type 0
+PrototypeLearns {A} Minus Shares Adds cap input class prototypes counts prototypes_after counts_after =
+    (old new : List A) × (count : ℕ) × At prototypes class old × At counts class count
+        × (counts_after ≡ set counts class (counted cap count)) × (prototypes_after ≡ set prototypes class new)
+        × Along (PrototypeMoves Minus Shares Adds (pos (counted cap count))) old input new
+
+abbrev pub at_least_one : (count : ℕ) → ℕ
+at_least_one count = cond (ltb count 1) 1 count
+
+-- Counts above the cap are lowered to it.
+abbrev pub Lowered : (cap : ℕ) (counts lowered : List ℕ) → Type 0
+Lowered cap counts lowered = lowered ≡ map (λ count. min count cap) counts
+
+-- The distance to a class's prototype, if there is such a class.
+abbrev pub DistanceTo : {A : Type 0} (Measures : List A → List A → A → Type 0) (input : List A) (class : ℕ) (prototypes : List (List A)) (result : Option A) → Type 0
+DistanceTo Measures input class prototypes none = length prototypes ≤ class
+DistanceTo {A} Measures input class prototypes (some distance) = (prototype : List A) × At prototypes class prototype × Measures input prototype distance
+
+-- ---- One step of gradient descent for a connection
+
+-- The gradient cut off at the bounds, if there are any.
+abbrev pub ClippedTo : {A : Type 0} (Above : A → A → Bool → Type 0) (clip : Option (A × A)) (gradient result : A) → Type 0
+ClippedTo {A} Above none gradient result = result ≡ gradient
+ClippedTo {A} Above (some range) gradient result = ClipGives Above gradient range.0 range.1 result
+
+-- The new change is the rate times the gradient, rounded to nearest, plus the momentum times the last change and the
+-- acceleration times the one before, both rounded toward zero. The weight moves by it.
+abbrev pub ConnectionMoves : {A : Type 0} (Steps Fades Plus : A → A → A → Type 0) (Above : A → A → Bool → Type 0) (rate momentum acceleration : A) (clip : Option (A × A))
+    (old new : neuralnet-Connection A) → Type 0
+ConnectionMoves {A} Steps Fades Plus Above rate momentum acceleration clip old new =
+    (gradient step drift push both_ : A) × ClippedTo Above clip old.gradient gradient
+        × Steps rate gradient step × Fades momentum old.delta_weight drift × Fades acceleration old.previous_delta_weight push
+        × Plus step drift both_ × Plus both_ push new.delta_weight × Plus old.weight new.delta_weight new.weight
+        × (new.previous_delta_weight ≡ old.delta_weight) × (new.gradient ≡ old.gradient)
+
+-- ---- The best action
+
+-- `best` has the largest value so far, `most`, and `tied` says whether all of them were equal.
+abbrev pub BestFrom : {A : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (best : ℕ) (most : A) (tied : Bool) (actions : List ℕ) (result : Option ℕ) → Type 0
+BestFrom {A} Shows Above Differs best most tied [] result = ((tied ≡ true) × (result ≡ none)) ⊎ ((tied ≡ false) × (result ≡ some best))
+BestFrom {A} Shows Above Differs best most tied (action ∷ actions) result =
+    (value : A) × (still : Bool) × Shows action value × ((Differs value most true × (still ≡ false)) ⊎ (Differs value most false × (still ≡ tied)))
+        × ((Above value most true × BestFrom Shows Above Differs action value still actions result)
+            ⊎ (Above value most false × BestFrom Shows Above Differs best most still actions result))
+
+-- None if there are no actions or if all of them tie, and an only action without looking at its value.
+abbrev pub BestAction : {A : Type 0} (Shows : ℕ → A → Type 0) (Above Differs : A → A → Bool → Type 0) (actions : List ℕ) (result : Option ℕ) → Type 0
+BestAction {A} Shows Above Differs [] result = result ≡ none
+BestAction {A} Shows Above Differs (a ∷ []) result = result ≡ some a
+BestAction {A} Shows Above Differs (a ∷ b ∷ []) result =
+    (one other : A) × Shows a one × Shows b other
+        × ((Above one other true × (result ≡ some a))
+            ⊎ (Above one other false × ((Above other one true × (result ≡ some b)) ⊎ (Above other one false × (result ≡ none)))))
+BestAction {A} Shows Above Differs (a ∷ b ∷ c ∷ actions) result = (one : A) × Shows a one × BestFrom Shows Above Differs a one true (b ∷ c ∷ actions) result
+
+-- ---- What those come to for values that compare as whole numbers
+
+-- `best` is the first action with the largest value. There is none only if all are equal.
+abbrev pub FirstBest : (value : ℕ → ℤ) (actions : List ℕ) (result : Option ℕ) → Type 0
+FirstBest value actions none = (i j a b : ℕ) → At actions i a → At actions j b → value a ≡ value b
+FirstBest value actions (some best) = (place : ℕ) × At actions place best
+    × ((index action : ℕ) → At actions index action → (value action ≤ℤ value best) × (index < place → value action <ℤ value best))
+
+-- `result` is the first class with the smallest distance among those with a count above 0, or `classes` if there are none.
+abbrev pub FirstNearest : {A : Type 0} (distance : A → ℤ) (classes : ℕ) (prototypes : List A) (counts : List ℕ) (result : ℕ) → Type 0
+FirstNearest {A} distance classes prototypes counts result =
+    ((result ≡ classes) × ((index count : ℕ) (prototype : A) → At prototypes index prototype → At counts index count → count ≡ 0))
+        ⊎ ((nearest : A) × (count : ℕ) × At prototypes result nearest × At counts result count × (count ≡ 0 → ⊥)
+            × ((index other : ℕ) (prototype : A) → At prototypes index prototype → At counts index other → (other ≡ 0 → ⊥)
+                → (distance nearest ≤ℤ distance prototype) × (index < result → distance nearest <ℤ distance prototype)))
+
+-- A term of each distance: the square of the wrapped difference, and its magnitude.
+abbrev pub square_of : (up : Bool) (frac : ℕ) (fit : ℤ → ℤ) (a b : ℤ) → ℤ
+square_of up frac fit a b = rounded up frac (fit (a -ℤ b) *ℤ fit (a -ℤ b))
+
+abbrev pub magnitude_of : (fit : ℤ → ℤ) (a b : ℤ) → ℤ
+magnitude_of fit a b = cond (ltb_ℤ (fit (a -ℤ b)) (pos 0)) (pos 0 -ℤ fit (a -ℤ b)) (fit (a -ℤ b))
