@@ -1109,7 +1109,7 @@ raw new.weight ≡ wrapped 32 (raw old.weight + nearest frac (rate * gradient) +
 
 The names here are short for the raw values. Eight breaks were refused, among them a rate that rounds down, a momentum that rounds to nearest, the acceleration applied to the last change, bounds that are ignored, a step the wrong way, and the two kept changes stored in the wrong order.
 
-This is one step of one connection, for plain gradient descent. The next two sections have the network around it and the other optimizers.
+This is one step of one connection, for plain gradient descent. The next sections have the networks around it and the other optimizers.
 
 ### Training the feed-forward network
 
@@ -1127,7 +1127,34 @@ The code doesn't work connection by connection. It clips every gradient first, t
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
 
-Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. Nor has the training of the stacks of layers in `network.rs`. The recurrent networks are in [a section of their own](#training-the-recurrent-networks).
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
+
+### Training the stacks of layers
+
+`NeuralNetwork` in `network.rs` is the network of any depth: a stack of one to eight `Dense` layers, each of any size and with an activation of its own. Its `feed_forward`, `output_pre_activations` and `train`, and the `feed_forward` of `InferenceNetwork`, have contracts for all eight depths, for any number type and, in training, any optimizer.
+
+- **The forward pass** runs the layers in order. Each neuron's output is the activation of the bias weight plus the weighted sum of the outputs of the layer before, which for the first layer are the inputs. No weight changes.
+- **The last layer's deltas** are those of [the feed-forward network](#training-the-feed-forward-network): the target less the output, times the slope.
+- **Every other layer's deltas** come from the layer after it: the sum of the neuron's weights to that layer, each times the delta there, times the slope. The weights are those from before the step.
+- **Then each connection is updated exactly once**, as in [the recurrent networks](#training-the-recurrent-networks). Its gradient is the output that it carries, from the forward pass, times the delta of the neuron that it leads to. Its weight decays, if the optimizer has weight decay, but not if it is a bias weight. Then the optimizer takes its step, one and the same step for all the layers.
+- **The learning rate** changes last, and everything else stays as it was.
+
+For two layers, the part of the contract about the step reads as follows, with the operations of the number type left out:
+
+```
+LayerTrains … (OutputDeltaIs … targets) net.0.outputs net.1 net'.1
+    × LayerTrains … (HiddenDeltaIs … net.1 net'.1) inputs net.0 net'.0
+```
+
+`net` is the network before the step and `net'` after it. The first line is the last layer, which learns from the targets. The second is the first layer, which learns from the old weights and the new deltas of the last.
+
+A macro writes the code for each depth, and the proofs for each depth are made from the same lemmas. They are in [`Layers.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Layers.antt), and the definitions, from `LayerRuns` to `LayerTrains`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt).
+
+`to_inference` is proved to copy every weight to its place, and the copy's forward pass follows the same definition as the network's.
+
+Thirty-seven breaks were refused, and so were five false contracts. Among the breaks are a slope left out, a sum sent back that starts at one, a layer fed the wrong outputs, gradients taken after the update, an optimizer step begun twice or too late, hidden layers that don't decay or are updated twice, and two rates swapped.
+
+Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class`, `calculate_error` and the methods that set or draw weights have no contract.
 
 ### The adaptive optimizers
 
@@ -1315,5 +1342,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention, the training of the stacks of layers and the FFT's butterflies have none.
+- **More contracts.** Most of attention and the FFT's butterflies have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

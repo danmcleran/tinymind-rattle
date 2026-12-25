@@ -1,0 +1,898 @@
+--- a/network.rt
++++ b/network.rt
+@@ -79,11 +79,13 @@
+ //! assert!((nn.learned_values()[0] - 0.6).abs() < 0.1);
+ //! ```
+ 
++ghost { from std.Option use Option };
++
+ use core::marker::PhantomData;
+ 
+ use crate::activation::Activation;
+ use crate::neuralnet::{Connection, argmax};
+-use crate::optimizer::{Optimizer, Sgd};
++use crate::optimizer::{Optimizer, Sgd, update_all};
+ use crate::qformat::Scalar;
+ use crate::training::decay_weights;
+ 
+@@ -117,12 +119,16 @@
+ 
+ impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
+     /// The weights: `weights()[input][neuron]`.
+-    pub fn weights(&self) -> [[V; OUT]; IN] {
++    pub fn weights(&self) -> [[V; OUT]; IN]
++        ensures { result ≡ specs.grid_weights self.now.weights }
++    {
+         self.weights.map(|row| row.map(|c| c.weight))
+     }
+ 
+     /// The bias weights: `bias_weights()[neuron]`.
+-    pub fn bias_weights(&self) -> [V; OUT] {
++    pub fn bias_weights(&self) -> [V; OUT]
++        ensures { result ≡ specs.row_weights self.now.bias }
++    {
+         self.bias.map(|c| c.weight)
+     }
+ 
+@@ -170,7 +176,10 @@
+ 
+     /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
+     /// the C++ sum order.
+-    fn forward(&mut self, input: &[V; IN]) {
++    fn forward(&mut self, input: &[V; IN])
++        ensures outputs { specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A-Activation.activates input.now (specs.grid_weights self.old.weights) (specs.row_weights self.old.bias) self.new.outputs }
++        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.deltas ≡ self.old.deltas) }
++    {
+         for o in 0..OUT {
+             let sum = self.pre_activation(input, o);
+             if let Some(out) = self.outputs.get_mut(o) {
+@@ -182,7 +191,11 @@
+     /// Neuron `o`'s sum before the activation, `1 * bias[o] + (0 + in[0] *
+     /// w[0][o] + ...)`. Shared by [`forward`](Self::forward) and
+     /// [`NeuralNetwork::output_pre_activations`], so the two agree bit for bit.
+-    fn pre_activation(&self, input: &[V; IN], o: usize) -> V {
++    fn pre_activation(&self, input: &[V; IN], o: usize) -> V
++        ensures {
++            o < OUT → (one : V) × V-Scalar.is_one one × specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero o one input.now (specs.grid_weights self.now.weights) (specs.row_weights self.now.bias) result
++        }
++    {
+         // Callers pass o < OUT; the lookups are total anyway so that no
+         // bounds-check panic survives when this is not inlined.
+         let weight = |c: Option<&Connection<V>>| c.map_or(V::zero(), |c| c.weight);
+@@ -196,7 +209,10 @@
+     }
+ 
+     /// Output-layer deltas: `(target - out) * A'(out)`.
+-    fn output_deltas(&mut self, targets: &[V; OUT]) {
++    fn output_deltas(&mut self, targets: &[V; OUT])
++        ensures deltas { specs.Matched (λ o out delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Sub.gives V-Mul.gives A-Activation.derives target out delta) self.old.outputs self.new.deltas }
++        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.outputs ≡ self.old.outputs) }
++    {
+         for ((delta, &out), &target) in self.deltas.iter_mut().zip(&self.outputs).zip(targets) {
+             *delta = (target - out) * A::derivative(out);
+         }
+@@ -204,7 +220,10 @@
+ 
+     /// Hidden-layer deltas from the error the next layer sends back:
+     /// `signal * A'(out)`.
+-    fn hidden_deltas(&mut self, signal: &[V; OUT]) {
++    fn hidden_deltas(&mut self, signal: &[V; OUT])
++        ensures deltas { specs.Matched (λ o out delta. (sent : V) → specs.At signal.now o sent → specs.SignalDelta V-Mul.gives A-Activation.derives sent out delta) self.old.outputs self.new.deltas }
++        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.outputs ≡ self.old.outputs) }
++    {
+         for ((delta, &out), &s) in self.deltas.iter_mut().zip(&self.outputs).zip(signal) {
+             *delta = s * A::derivative(out);
+         }
+@@ -212,8 +231,12 @@
+ 
+     /// The error this layer sends back to each input: `sum_o w[i][o] *
+     /// delta[o]`, summed from zero in neuron order (C++ `calculateAndSetNodeDeltas`).
+-    fn back_signal(&self) -> [V; IN] {
+-        self.weights.map(|row| {
++    fn back_signal(&self) -> [V; IN]
++        ensures { specs.Matched (λ _. specs.SendsBack V-Mul.gives V-AddAssign.gives V-Scalar.is_zero self.now.deltas) self.now.weights result }
++    {
++        self.weights.map(|row| -> V
++            ensures { specs.SendsBack V-Mul.gives V-AddAssign.gives V-Scalar.is_zero self.now.deltas row result }
++        {
+             let mut sum = V::zero();
+             for (c, &delta) in row.iter().zip(&self.deltas) {
+                 sum += c.weight * delta;
+@@ -223,7 +246,11 @@
+     }
+ 
+     /// `gradient = source output * delta`; the bias input is 1.
+-    fn gradients(&mut self, input: &[V; IN]) {
++    fn gradients(&mut self, input: &[V; IN])
++        ensures weights { specs.GridMoves (specs.GradientOf V-Mul.gives self.old.deltas) input.now self.old.weights self.new.weights }
++        ensures bias { specs.Matched (λ o old new. (one : V) × V-Scalar.is_one one × specs.GradientOf V-Mul.gives self.old.deltas one o old new) self.old.bias self.new.bias }
++        ensures rest { (self.new.deltas ≡ self.old.deltas) × (self.new.outputs ≡ self.old.outputs) }
++    {
+         for (row, &x) in self.weights.iter_mut().zip(input) {
+             for (c, &delta) in row.iter_mut().zip(&self.deltas) {
+                 c.gradient = x * delta;
+@@ -244,15 +271,19 @@
+         clip: Option<(V, V)>,
+         decay: Option<V>,
+         optimizer: &mut Opt,
+-    ) {
++    )
++        ensures weights { specs.Matched (λ _. specs.Matched (λ _. specs.ShrinksThen V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates optimizer.old rates clip) decay)) self.old.weights self.new.weights }
++        ensures bias { specs.Matched (λ _. Opt-OptimizerImpl.updates optimizer.old rates clip) self.old.bias self.new.bias }
++        ensures rest { (self.new.deltas ≡ self.old.deltas) × (self.new.outputs ≡ self.old.outputs) × (optimizer.new ≡ optimizer.old) }
++    {
+         // Weight decay (`decay` = learning rate * lambda) on the weights, not
+         // the bias weights, before the step: the C++ decays each weight just
+         // before adding its step, and no update reads the weight.
+         if let Some(factor) = decay {
+             decay_weights(self.weights.as_flattened_mut(), factor);
+         }
+-        crate::optimizer::update_all(optimizer, self.weights.as_flattened_mut(), rates, clip);
+-        crate::optimizer::update_all(optimizer, &mut self.bias, rates, clip);
++        update_all(optimizer, self.weights.as_flattened_mut(), rates, clip);
++        update_all(optimizer, &mut self.bias, rates, clip);
+     }
+ }
+ 
+@@ -281,7 +312,9 @@
+ impl<V, A, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
+     /// A layer with these weights, laid out as [`Dense::weights`] and
+     /// [`Dense::bias_weights`] return them.
+-    pub const fn new(weights: [[V; OUT]; IN], bias_weights: [V; OUT]) -> Self {
++    pub const fn new(weights: [[V; OUT]; IN], bias_weights: [V; OUT]) -> Self
++        ensures { (result.weights ≡ weights) × (result.bias_weights ≡ bias_weights) }
++    {
+         Self {
+             weights,
+             bias_weights,
+@@ -293,7 +326,9 @@
+ impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
+     /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
+     /// the C++ sum order, as [`Dense`] computes it.
+-    pub fn forward(&self, input: &[V; IN]) -> [V; OUT] {
++    pub fn forward(&self, input: &[V; IN]) -> [V; OUT]
++        ensures { specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A-Activation.activates input.now self.now.weights self.now.bias_weights result }
++    {
+         let mut out = { let z = V::zero(); [z; OUT] };
+         for (o, y) in out.iter_mut().enumerate() {
+             let mut sum = V::one() * self.bias_weights[o];
+@@ -310,7 +345,9 @@
+ 
+ impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
+     /// This layer's weights as an [`InferenceDense`].
+-    pub fn to_inference(&self) -> InferenceDense<V, A, IN, OUT> {
++    pub fn to_inference(&self) -> InferenceDense<V, A, IN, OUT>
++        ensures { (result.weights ≡ specs.grid_weights self.now.weights) × (result.bias_weights ≡ specs.row_weights self.now.bias) }
++    {
+         InferenceDense::new(self.weights(), self.bias_weights())
+     }
+ 
+@@ -332,38 +369,60 @@
+         type Inputs: Copy;
+         type Outputs: Copy + AsRef<[Self::Value]>;
+ 
++        ghost runs: { Self → Self-Inputs → Self → Type 0 };
++        ghost made: { Self → Self-Outputs };
++        ghost sums: { Self → Self-Inputs → Self-Outputs → Type 0 };
++        ghost frozen: { Self → Self-Inference → Type 0 };
++
+         fn zero_inputs() -> Self::Inputs;
+         fn initialize(&mut self, random_weight: &mut dyn FnMut() -> Self::Value);
+-        fn feed_forward(&mut self, inputs: &Self::Inputs);
+-        fn outputs(&self) -> Self::Outputs;
++        fn feed_forward(&mut self, inputs: &Self::Inputs)
++            ensures { runs self.old inputs.now self.new };
++        fn outputs(&self) -> Self::Outputs
++            ensures { result ≡ made self.now };
+         /// The last layer's sums before its activation, for the latest
+         /// `feed_forward` of `inputs`.
+-        fn output_pre_activations(&self, inputs: &Self::Inputs) -> Self::Outputs;
++        fn output_pre_activations(&self, inputs: &Self::Inputs) -> Self::Outputs
++            ensures { sums self.now inputs.now result };
+         fn calculate_error(&self, targets: &Self::Outputs) -> Self::Value;
+-        fn train<Opt: crate::optimizer::Optimizer<Self::Value>>(
+-            &mut self,
+-            inputs: &Self::Inputs,
+-            targets: &Self::Outputs,
+-            rates: (Self::Value, Self::Value, Self::Value),
+-            clip: Option<(Self::Value, Self::Value)>,
+-            decay: Option<Self::Value>,
+-            optimizer: &mut Opt,
+-        );
+         /// Number of output neurons: each owns one unused C++ connection whose
+         /// initialisation consumes a random draw.
+         const OUTPUTS: usize;
+         /// The same stack as [`InferenceDense`](super::InferenceDense) layers.
+         type Inference: InferenceLayersImpl<Inputs = Self::Inputs, Outputs = Self::Outputs>;
+-        fn to_inference(&self) -> Self::Inference;
++        fn to_inference(&self) -> Self::Inference
++            ensures { frozen self.now result };
+         fn set_from(&mut self, from: &Self::Inference);
+     }
+ 
++    /// One training step of such a stack with the optimizer `Opt`. Upstream this is
++    /// a method of [`LayersImpl`] that is generic in `Opt`. Rattle refuses a contract
++    /// on that, so here `Opt` is a parameter of the trait.
++    pub trait TrainsWith<V, Inputs, Outputs, Opt> {
++        ghost trains: { Self → Inputs → Outputs → V × V × V → Option (V × V) → Option V → Opt → Self → Opt → Type 0 };
++
++        fn train(
++            &mut self,
++            inputs: &Inputs,
++            targets: &Outputs,
++            rates: (V, V, V),
++            clip: Option<(V, V)>,
++            decay: Option<V>,
++            optimizer: &mut Opt,
++        )
++            ensures { trains self.old inputs.now targets.now rates clip decay optimizer.old self.new optimizer.new };
++    }
++
+     /// The forward pass over a tuple of
+     /// [`InferenceDense`](super::InferenceDense) layers whose sizes chain.
+     pub trait InferenceLayersImpl {
+         type Inputs: Copy;
+         type Outputs: Copy;
+-        fn feed_forward(&self, inputs: &Self::Inputs) -> Self::Outputs;
++
++        ghost gives: { Self → Self-Inputs → Self-Outputs → Type 0 };
++
++        fn feed_forward(&self, inputs: &Self::Inputs) -> Self::Outputs
++            ensures { gives self.now inputs.now result };
+     }
+ }
+ 
+@@ -396,132 +455,410 @@
+     error
+ }
+ 
+-/// Implements the layer-stack operations for one tuple arity. `fwd` lists the
+-/// adjacent pairs `prev > next` from the input side, `back` the same pairs from
+-/// the output side.
+-macro_rules! impl_layers {
++/// The layer-stack operations for one tuple arity. `fwd` lists the adjacent
++/// pairs `prev > next` from the input side, `back` the same pairs from the
++/// output side.
++///
++/// Upstream, one macro writes the impls too. Its text can't say what a contract
++/// is for any number of layers, so here each impl is written out with its ghost
++/// members, and three macros write what is in them.
++macro_rules! layers_fns {
+     (
+         [$($idx:tt: $act:ident, $din:ident, $dout:ident);+]
+         first $first:tt, $d0:ident; last $last:tt, $dn:ident;
+-        fwd [$($prev:tt > $next:tt),*]; back [$($hi:tt > $lo:tt),*];
+-        consts [$($d:ident),+]
++        fwd [$($prev:tt > $next:tt),*]; back [$($hi:tt > $lo:tt),*]
+     ) => {
+-        impl<V: Scalar, $($act: Activation<V>,)+ $(const $d: usize,)+> sealed::LayersImpl
+-            for ($(Dense<V, $act, $din, $dout>,)+)
+-        {
+-            type Value = V;
+-            type Inputs = [V; $d0];
+-            type Outputs = [V; $dn];
+-            const OUTPUTS: usize = $dn;
++        type Value = V;
++        type Inputs = [V; $d0];
++        type Outputs = [V; $dn];
++        const OUTPUTS: usize = $dn;
+ 
+-            fn zero_inputs() -> [V; $d0] {
+-                { let z = V::zero(); [z; $d0] }
+-            }
++        fn zero_inputs() -> [V; $d0] {
++            { let z = V::zero(); [z; $d0] }
++        }
+ 
+-            fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
+-                $(self.$idx.initialize(random_weight);)+
+-            }
++        fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
++            $(self.$idx.initialize(random_weight);)+
++        }
+ 
+-            fn feed_forward(&mut self, inputs: &[V; $d0]) {
+-                self.$first.forward(inputs);
+-                $(self.$next.forward(&self.$prev.outputs);)*
+-            }
++        fn feed_forward(&mut self, inputs: &[V; $d0]) {
++            self.$first.forward(inputs);
++            $(self.$next.forward(&self.$prev.outputs);)*
++        }
+ 
+-            fn outputs(&self) -> [V; $dn] {
+-                self.$last.outputs
+-            }
++        fn outputs(&self) -> [V; $dn] {
++            self.$last.outputs
++        }
+ 
+-            fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
+-                // The last layer's input: the network inputs, shadowed by each
+-                // layer's outputs in turn, so the last binding is the layer
+-                // before the output layer (or the inputs for one layer).
+-                let _input = inputs;
+-                $(let _input = &self.$prev.outputs;)*
+-                core::array::from_fn(|o| self.$last.pre_activation(_input, o))
+-            }
++        fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
++            // The last layer's input: the network inputs, shadowed by each
++            // layer's outputs in turn, so the last binding is the layer
++            // before the output layer (or the inputs for one layer).
++            let _input = inputs;
++            $(let _input = &self.$prev.outputs;)*
++            core::array::from_fn(|o| self.$last.pre_activation(_input, o))
++        }
+ 
+-            fn calculate_error(&self, targets: &[V; $dn]) -> V {
+-                mean_squared_error(&self.$last.outputs, targets)
+-            }
++        fn calculate_error(&self, targets: &[V; $dn]) -> V {
++            mean_squared_error(&self.$last.outputs, targets)
++        }
+ 
+-            fn train<Opt: Optimizer<V>>(
+-                &mut self,
+-                inputs: &[V; $d0],
+-                targets: &[V; $dn],
+-                rates: (V, V, V),
+-                clip: Option<(V, V)>,
+-                decay: Option<V>,
+-                optimizer: &mut Opt,
+-            ) {
+-                // Deltas from the output back (C++ ChainNetworkDeltasCalculator),
+-                // all computed before any weight changes.
+-                self.$last.output_deltas(targets);
+-                $(
+-                    let signal = self.$hi.back_signal();
+-                    self.$lo.hidden_deltas(&signal);
+-                )*
+-                // Gradients (ChainNetworkGradientsCalculator), then one
+-                // optimizer step (beginTrainingStep) and the updates from the
+-                // output layer back (ChainBackPropConnectionWeightUpdater).
+-                self.$first.gradients(inputs);
+-                $(self.$next.gradients(&self.$prev.outputs);)*
+-                optimizer.begin_step();
+-                self.$last.update(rates, clip, decay, optimizer);
+-                $(self.$lo.update(rates, clip, decay, optimizer);)*
+-            }
++        type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
+ 
+-            type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
++        fn to_inference(&self) -> Self::Inference {
++            ($(self.$idx.to_inference(),)+)
++        }
+ 
+-            fn to_inference(&self) -> Self::Inference {
+-                ($(self.$idx.to_inference(),)+)
+-            }
++        fn set_from(&mut self, from: &Self::Inference) {
++            $(self.$idx.set_from(&from.$idx);)+
++        }
++    };
++}
+ 
+-            fn set_from(&mut self, from: &Self::Inference) {
+-                $(self.$idx.set_from(&from.$idx);)+
+-            }
++/// The training step of a stack.
++macro_rules! trains_fns {
++    (
++        [$($idx:tt: $act:ident, $din:ident, $dout:ident);+]
++        first $first:tt, $d0:ident; last $last:tt, $dn:ident;
++        fwd [$($prev:tt > $next:tt),*]; back [$($hi:tt > $lo:tt),*]
++    ) => {
++        fn train(
++            &mut self,
++            inputs: &[V; $d0],
++            targets: &[V; $dn],
++            rates: (V, V, V),
++            clip: Option<(V, V)>,
++            decay: Option<V>,
++            optimizer: &mut Opt,
++        ) {
++            // Deltas from the output back (C++ ChainNetworkDeltasCalculator),
++            // all computed before any weight changes.
++            self.$last.output_deltas(targets);
++            $(
++                let signal = self.$hi.back_signal();
++                self.$lo.hidden_deltas(&signal);
++            )*
++            // Gradients (ChainNetworkGradientsCalculator), then one
++            // optimizer step (beginTrainingStep) and the updates from the
++            // output layer back (ChainBackPropConnectionWeightUpdater).
++            self.$first.gradients(inputs);
++            $(self.$next.gradients(&self.$prev.outputs);)*
++            optimizer.begin_step();
++            self.$last.update(rates, clip, decay, optimizer);
++            $(self.$lo.update(rates, clip, decay, optimizer);)*
+         }
++    };
++}
+ 
+-        impl<V: Scalar, $($act: Activation<V>,)+ $(const $d: usize,)+> sealed::InferenceLayersImpl
+-            for ($(InferenceDense<V, $act, $din, $dout>,)+)
+-        {
+-            type Inputs = [V; $d0];
+-            type Outputs = [V; $dn];
++/// The forward pass of a stack of layers that hold only their weights.
++macro_rules! inference_fns {
++    (
++        [$($idx:tt: $act:ident, $din:ident, $dout:ident);+]
++        first $first:tt, $d0:ident; last $last:tt, $dn:ident;
++        fwd [$($prev:tt > $next:tt),*]; back [$($hi:tt > $lo:tt),*]
++    ) => {
++        type Inputs = [V; $d0];
++        type Outputs = [V; $dn];
+ 
+-            fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
+-                let x = self.$first.forward(inputs);
+-                $(let x = self.$next.forward(&x);)*
+-                x
+-            }
++        fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
++            let x = self.$first.forward(inputs);
++            $(let x = self.$next.forward(&x);)*
++            x
+         }
+     };
+ }
+ 
+-impl_layers!([0: A0, D0, D1] first 0, D0; last 0, D1; fwd []; back []; consts [D0, D1]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2] first 0, D0; last 1, D2;
+-    fwd [0 > 1]; back [1 > 0]; consts [D0, D1, D2]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3] first 0, D0; last 2, D3;
+-    fwd [0 > 1, 1 > 2]; back [2 > 1, 1 > 0]; consts [D0, D1, D2, D3]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4] first 0, D0; last 3, D4;
+-    fwd [0 > 1, 1 > 2, 2 > 3]; back [3 > 2, 2 > 1, 1 > 0]; consts [D0, D1, D2, D3, D4]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5]
+-    first 0, D0; last 4, D5;
+-    fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4]; back [4 > 3, 3 > 2, 2 > 1, 1 > 0];
+-    consts [D0, D1, D2, D3, D4, D5]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6]
+-    first 0, D0; last 5, D6;
+-    fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5]; back [5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0];
+-    consts [D0, D1, D2, D3, D4, D5, D6]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6;
+-    6: A6, D6, D7]
+-    first 0, D0; last 6, D7;
+-    fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6]; back [6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0];
+-    consts [D0, D1, D2, D3, D4, D5, D6, D7]);
+-impl_layers!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6;
+-    6: A6, D6, D7; 7: A7, D7, D8]
+-    first 0, D0; last 7, D8;
+-    fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6, 6 > 7];
+-    back [7 > 6, 6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0];
+-    consts [D0, D1, D2, D3, D4, D5, D6, D7, D8]);
++impl<V: Scalar, A0: Activation<V>, const D0: usize, const D1: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>,)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net net' };
++    ghost made = { λ net. net.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one inputs net result };
++    ghost frozen = { λ net result. specs.LayerFrozen net result };
++
++    layers_fns!([0: A0, D0, D1] first 0, D0; last 0, D1;
++        fwd []; back []);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, const D0: usize, const D1: usize> sealed::TrainsWith<V, [V; D0], [V; D1], Opt>
++    for (Dense<V, A0, D0, D1>,)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A0-Activation.derives targets) inputs net net'
++    };
++
++    trains_fns!([0: A0, D0, D1] first 0, D0; last 0, D1;
++        fwd []; back []);
++}
++
++impl<V: Scalar, A0: Activation<V>, const D0: usize, const D1: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>,)
++{
++    ghost gives = { λ net inputs result. specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.weights net.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1] first 0, D0; last 0, D1;
++        fwd []; back []);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, const D0: usize, const D1: usize, const D2: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 };
++    ghost made = { λ net. net.1.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.0.outputs net.1 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2] first 0, D0; last 1, D2;
++        fwd [0 > 1]; back [1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, const D0: usize, const D1: usize, const D2: usize> sealed::TrainsWith<V, [V; D0], [V; D2], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A1-Activation.derives targets) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2] first 0, D0; last 1, D2;
++        fwd [0 > 1]; back [1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, const D0: usize, const D1: usize, const D2: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2] first 0, D0; last 1, D2;
++        fwd [0 > 1]; back [1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 };
++    ghost made = { λ net. net.2.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.1.outputs net.2 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3] first 0, D0; last 2, D3;
++        fwd [0 > 1, 1 > 2]; back [2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize> sealed::TrainsWith<V, [V; D0], [V; D3], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A2-Activation.derives targets) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3] first 0, D0; last 2, D3;
++        fwd [0 > 1, 1 > 2]; back [2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3] first 0, D0; last 2, D3;
++        fwd [0 > 1, 1 > 2]; back [2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 };
++    ghost made = { λ net. net.3.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.2.outputs net.3 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 × specs.LayerFrozen net.3 result.3 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4] first 0, D0; last 3, D4;
++        fwd [0 > 1, 1 > 2, 2 > 3]; back [3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize> sealed::TrainsWith<V, [V; D0], [V; D4], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A3-Activation.derives targets) net.2.outputs net.3 net'.3
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A2-Activation.derives net.3 net'.3) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4] first 0, D0; last 3, D4;
++        fwd [0 > 1, 1 > 2, 2 > 3]; back [3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>, InferenceDense<V, A3, D3, D4>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × (mid2 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights mid2 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates mid2 net.3.weights net.3.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4] first 0, D0; last 3, D4;
++        fwd [0 > 1, 1 > 2, 2 > 3]; back [3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 };
++    ghost made = { λ net. net.4.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.3.outputs net.4 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 × specs.LayerFrozen net.3 result.3 × specs.LayerFrozen net.4 result.4 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5] first 0, D0; last 4, D5;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4]; back [4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize> sealed::TrainsWith<V, [V; D0], [V; D5], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A4-Activation.derives targets) net.3.outputs net.4 net'.4
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A3-Activation.derives net.4 net'.4) net.2.outputs net.3 net'.3
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A2-Activation.derives net.3 net'.3) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5] first 0, D0; last 4, D5;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4]; back [4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>, InferenceDense<V, A3, D3, D4>, InferenceDense<V, A4, D4, D5>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × (mid2 : List V) × (mid3 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights mid2 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates mid2 net.3.weights net.3.bias_weights mid3 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates mid3 net.4.weights net.4.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5] first 0, D0; last 4, D5;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4]; back [4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 };
++    ghost made = { λ net. net.5.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.4.outputs net.5 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 × specs.LayerFrozen net.3 result.3 × specs.LayerFrozen net.4 result.4 × specs.LayerFrozen net.5 result.5 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6] first 0, D0; last 5, D6;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5]; back [5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize> sealed::TrainsWith<V, [V; D0], [V; D6], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A5-Activation.derives targets) net.4.outputs net.5 net'.5
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A4-Activation.derives net.5 net'.5) net.3.outputs net.4 net'.4
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A3-Activation.derives net.4 net'.4) net.2.outputs net.3 net'.3
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A2-Activation.derives net.3 net'.3) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6] first 0, D0; last 5, D6;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5]; back [5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>, InferenceDense<V, A3, D3, D4>, InferenceDense<V, A4, D4, D5>, InferenceDense<V, A5, D5, D6>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × (mid2 : List V) × (mid3 : List V) × (mid4 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights mid2 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates mid2 net.3.weights net.3.bias_weights mid3 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates mid3 net.4.weights net.4.bias_weights mid4 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates mid4 net.5.weights net.5.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6] first 0, D0; last 5, D6;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5]; back [5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>, Dense<V, A6, D6, D7>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates net'.5.outputs net.6 net'.6 };
++    ghost made = { λ net. net.6.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.5.outputs net.6 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 × specs.LayerFrozen net.3 result.3 × specs.LayerFrozen net.4 result.4 × specs.LayerFrozen net.5 result.5 × specs.LayerFrozen net.6 result.6 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7] first 0, D0; last 6, D7;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6]; back [6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize> sealed::TrainsWith<V, [V; D0], [V; D7], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>, Dense<V, A6, D6, D7>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A6-Activation.derives targets) net.5.outputs net.6 net'.6
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A5-Activation.derives net.6 net'.6) net.4.outputs net.5 net'.5
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A4-Activation.derives net.5 net'.5) net.3.outputs net.4 net'.4
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A3-Activation.derives net.4 net'.4) net.2.outputs net.3 net'.3
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A2-Activation.derives net.3 net'.3) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7] first 0, D0; last 6, D7;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6]; back [6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>, InferenceDense<V, A3, D3, D4>, InferenceDense<V, A4, D4, D5>, InferenceDense<V, A5, D5, D6>, InferenceDense<V, A6, D6, D7>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × (mid2 : List V) × (mid3 : List V) × (mid4 : List V) × (mid5 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights mid2 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates mid2 net.3.weights net.3.bias_weights mid3 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates mid3 net.4.weights net.4.bias_weights mid4 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates mid4 net.5.weights net.5.bias_weights mid5 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates mid5 net.6.weights net.6.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7] first 0, D0; last 6, D7;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6]; back [6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, A7: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize, const D8: usize> sealed::LayersImpl
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>, Dense<V, A6, D6, D7>, Dense<V, A7, D7, D8>)
++{
++    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates net'.5.outputs net.6 net'.6 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A7-Activation.activates net'.6.outputs net.7 net'.7 };
++    ghost made = { λ net. net.7.outputs };
++    ghost sums = { λ net inputs result. specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.6.outputs net.7 result };
++    ghost frozen = { λ net result. specs.LayerFrozen net.0 result.0 × specs.LayerFrozen net.1 result.1 × specs.LayerFrozen net.2 result.2 × specs.LayerFrozen net.3 result.3 × specs.LayerFrozen net.4 result.4 × specs.LayerFrozen net.5 result.5 × specs.LayerFrozen net.6 result.6 × specs.LayerFrozen net.7 result.7 };
++
++    layers_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7; 7: A7, D7, D8] first 0, D0; last 7, D8;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6, 6 > 7]; back [7 > 6, 6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, Opt: Optimizer<V>, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, A7: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize, const D8: usize> sealed::TrainsWith<V, [V; D0], [V; D8], Opt>
++    for (Dense<V, A0, D0, D1>, Dense<V, A1, D1, D2>, Dense<V, A2, D2, D3>, Dense<V, A3, D3, D4>, Dense<V, A4, D4, D5>, Dense<V, A5, D5, D6>, Dense<V, A6, D6, D7>, Dense<V, A7, D7, D8>)
++{
++    ghost trains = {
++        λ net inputs targets rates clip decay opt net' opt'. Opt-OptimizerImpl.begins opt opt'
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.OutputDeltaIs V-Sub.gives V-Mul.gives A7-Activation.derives targets) net.6.outputs net.7 net'.7
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A6-Activation.derives net.7 net'.7) net.5.outputs net.6 net'.6
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A5-Activation.derives net.6 net'.6) net.4.outputs net.5 net'.5
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A4-Activation.derives net.5 net'.5) net.3.outputs net.4 net'.4
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A3-Activation.derives net.4 net'.4) net.2.outputs net.3 net'.3
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A2-Activation.derives net.3 net'.3) net.1.outputs net.2 net'.2
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A1-Activation.derives net.2 net'.2) net.0.outputs net.1 net'.1
++            × specs.LayerTrains V-Mul.gives V-Sub.gives V-Scalar.is_one (Opt-OptimizerImpl.updates opt' rates clip) decay (specs.HiddenDeltaIs V-Mul.gives V-AddAssign.gives V-Scalar.is_zero A0-Activation.derives net.1 net'.1) inputs net.0 net'.0
++    };
++
++    trains_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7; 7: A7, D7, D8] first 0, D0; last 7, D8;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6, 6 > 7]; back [7 > 6, 6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
++
++impl<V: Scalar, A0: Activation<V>, A1: Activation<V>, A2: Activation<V>, A3: Activation<V>, A4: Activation<V>, A5: Activation<V>, A6: Activation<V>, A7: Activation<V>, const D0: usize, const D1: usize, const D2: usize, const D3: usize, const D4: usize, const D5: usize, const D6: usize, const D7: usize, const D8: usize> sealed::InferenceLayersImpl
++    for (InferenceDense<V, A0, D0, D1>, InferenceDense<V, A1, D1, D2>, InferenceDense<V, A2, D2, D3>, InferenceDense<V, A3, D3, D4>, InferenceDense<V, A4, D4, D5>, InferenceDense<V, A5, D5, D6>, InferenceDense<V, A6, D6, D7>, InferenceDense<V, A7, D7, D8>)
++{
++    ghost gives = { λ net inputs result. (mid0 : List V) × (mid1 : List V) × (mid2 : List V) × (mid3 : List V) × (mid4 : List V) × (mid5 : List V) × (mid6 : List V) × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0.weights net.0.bias_weights mid0 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates mid0 net.1.weights net.1.bias_weights mid1 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates mid1 net.2.weights net.2.bias_weights mid2 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates mid2 net.3.weights net.3.bias_weights mid3 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates mid3 net.4.weights net.4.bias_weights mid4 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates mid4 net.5.weights net.5.bias_weights mid5 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates mid5 net.6.weights net.6.bias_weights mid6 × specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A7-Activation.activates mid6 net.7.weights net.7.bias_weights result };
++
++    inference_fns!([0: A0, D0, D1; 1: A1, D1, D2; 2: A2, D2, D3; 3: A3, D3, D4; 4: A4, D4, D5; 5: A5, D5, D6; 6: A6, D6, D7; 7: A7, D7, D8] first 0, D0; last 7, D8;
++        fwd [0 > 1, 1 > 2, 2 > 3, 3 > 4, 4 > 5, 5 > 6, 6 > 7]; back [7 > 6, 6 > 5, 5 > 4, 4 > 3, 3 > 2, 2 > 1, 1 > 0]);
++}
+ 
+ /// A trainable feed-forward network over a tuple of [`Dense`] layers (C++
+ /// `NeuralNetwork<..., HiddenLayers<...>, ...>`). See the [module
+@@ -610,13 +947,21 @@
+ 
+     /// Run one forward pass. Read the result with
+     /// [`learned_values`](Self::learned_values).
+-    pub fn feed_forward(&mut self, inputs: &L::Inputs) {
++    pub fn feed_forward(&mut self, inputs: &L::Inputs)
++        ensures layers { L-LayersImpl.runs self.old.layers inputs.now self.new.layers }
++        ensures rest {
++            (self.new.inputs ≡ inputs.now) × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate)
++                × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip) × (self.new.optimizer ≡ self.old.optimizer)
++        }
++    {
+         self.inputs = *inputs;
+         self.layers.feed_forward(inputs);
+     }
+ 
+     /// The output layer's activations from the latest forward pass.
+-    pub fn learned_values(&self) -> L::Outputs {
++    pub fn learned_values(&self) -> L::Outputs
++        ensures { result ≡ L-LayersImpl.made self.now.layers }
++    {
+         self.layers.outputs()
+     }
+ 
+@@ -628,7 +973,9 @@
+     ///
+     /// Call it before [`train`](Self::train): training changes the weights it
+     /// is recomputed from.
+-    pub fn output_pre_activations(&self) -> L::Outputs {
++    pub fn output_pre_activations(&self) -> L::Outputs
++        ensures { L-LayersImpl.sums self.now.layers self.now.inputs result }
++    {
+         self.layers.output_pre_activations(&self.inputs)
+     }
+ 
+@@ -652,28 +999,6 @@
+         self.layers.calculate_error(targets)
+     }
+ 
+-    /// One back-propagation step towards `targets` for the latest forward pass
+-    /// (C++ `ChainBackPropagationPolicy`).
+-    pub fn train(&mut self, targets: &L::Outputs) {
+-        let rates = (
+-            self.learning_rate,
+-            self.momentum_rate,
+-            self.acceleration_rate,
+-        );
+-        self.layers.train(
+-            &self.inputs,
+-            targets,
+-            rates,
+-            self.gradient_clip,
+-            self.optimizer
+-                .weight_decay()
+-                .map(|lambda| self.learning_rate * lambda),
+-            &mut self.optimizer,
+-        );
+-        // C++ stepLearningRate, after the update.
+-        self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
+-    }
+-
+     /// The layers, to read their weights (`nn.layers().0.weights()`).
+     pub fn layers(&self) -> &L {
+         &self.layers
+@@ -686,7 +1011,9 @@
+ 
+     /// The trained network as an [`InferenceNetwork`]: the same weights and the
+     /// same outputs, bit for bit, without the training state.
+-    pub fn to_inference(&self) -> InferenceNetwork<L::Inference> {
++    pub fn to_inference(&self) -> InferenceNetwork<L::Inference>
++        ensures { L-LayersImpl.frozen self.now.layers result.layers }
++    {
+         InferenceNetwork::new(self.layers.to_inference())
+     }
+ 
+@@ -698,6 +1025,40 @@
+     }
+ }
+ 
++impl<V: Scalar, L: Layers<Value = V> + sealed::TrainsWith<V, L::Inputs, L::Outputs, Opt>, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
++    /// One back-propagation step towards `targets` for the latest forward pass
++    /// (C++ `ChainBackPropagationPolicy`).
++    pub fn train(&mut self, targets: &L::Outputs)
++        ensures trained {
++            (lambda factor : Option V) × (stepped : Opt) × Opt-OptimizerImpl.decays self.old.optimizer lambda × specs.FactorOf V-Mul.gives self.old.learning_rate lambda factor
++                × L-TrainsWith.trains self.old.layers self.old.inputs targets.now (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip factor self.old.optimizer self.new.layers stepped
++                × Opt-OptimizerImpl.next_rate stepped self.old.learning_rate self.new.learning_rate self.new.optimizer
++        }
++        ensures rest {
++            (self.new.inputs ≡ self.old.inputs) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate)
++                × (self.new.gradient_clip ≡ self.old.gradient_clip)
++        }
++    {
++        let rates = (
++            self.learning_rate,
++            self.momentum_rate,
++            self.acceleration_rate,
++        );
++        self.layers.train(
++            &self.inputs,
++            targets,
++            rates,
++            self.gradient_clip,
++            self.optimizer
++                .weight_decay()
++                .map(|lambda| self.learning_rate * lambda),
++            &mut self.optimizer,
++        );
++        // C++ stepLearningRate, after the update.
++        self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
++    }
++}
++
+ /// An inference-only feed-forward network over a tuple of [`InferenceDense`]
+ /// layers: tinymind (C++)'s `NeuralNetwork<..., HiddenLayers<...>, ...>` with
+ /// `IsTrainable = false`, and the any-depth form of
+@@ -743,7 +1104,9 @@
+ 
+ impl<L> InferenceNetwork<L> {
+     /// A network over these layers.
+-    pub const fn new(layers: L) -> Self {
++    pub const fn new(layers: L) -> Self
++        ensures { result.layers ≡ layers }
++    {
+         Self { layers }
+     }
+ }
+@@ -751,7 +1114,9 @@
+ impl<L: InferenceLayers> InferenceNetwork<L> {
+     /// One forward pass: the output layer's activations. Nothing is kept
+     /// between calls.
+-    pub fn feed_forward(&self, inputs: &L::Inputs) -> L::Outputs {
++    pub fn feed_forward(&self, inputs: &L::Inputs) -> L::Outputs
++        ensures { L-InferenceLayersImpl.gives self.now.layers inputs.now result }
++    {
+         self.layers.feed_forward(inputs)
+     }
+ }

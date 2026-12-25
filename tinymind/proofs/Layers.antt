@@ -1,0 +1,132 @@
+-- The layers of network.rs, which keep rows of connections, and stacks of them.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, inl, inr, ⊤, ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌≡◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Array use Steps
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.types use network-Dense, neuralnet-Connection
+from Rattle.tinymind.specs use Along, At, GradientOf, GridMoves, HiddenDeltaIs, LayerTrains, LearnsBy, Matched, SendsBack, SignalDelta, SumsTo, ShrinksThen, ShrunkBy, grid_weights, row_weights
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Gated use matched_none, matched_put
+from Rattle.tinymind.crate.proofs.Networks use SoFar, at_mapped, input_added
+from Rattle.tinymind.crate.proofs.Recurrent use both
+from Rattle.tinymind.crate.proofs.Training use TakesRow, along_both, both_map, both_then, one_item, reach, set_read
+from native.List use length, set
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some_is same = grind only (same)
+
+-- ---- The forward pass
+
+-- The first `count` items of a list are what they should be.
+abbrev pub FirstHave : {A : Type 0} (Gives : ℕ → A → Type 0) (count : ℕ) (outs : List A) → Type 0
+FirstHave {A} Gives count outs = (i : ℕ) (out : A) → i < count → At outs i out → Gives i out
+
+pub first_put : {A : Type 0} (Gives : ℕ → A → Type 0) (outs : List A) (at : ℕ) (made : A) → Gives at made → FirstHave Gives at outs → FirstHave Gives (at + 1) (set outs at made)
+first_put Gives outs at made gives before i out less is = elim (set_read outs at made i out is) [
+    | inl (same , made_) ↦ subst (λ k. Gives k out) (sym same) (subst (Gives at) (sym made_) gives)
+    | inr (other , there) ↦ before i out (elim (below i at less) [ | inl under ↦ under | inr same ↦ absurd (other same) ]) there
+  ]
+  where
+    below : (i at : ℕ) → i < at + 1 → (i < at) ⊎ (i ≡ at)
+    below zero zero less = inr refl
+    below zero (suc at) less = inl omega
+    below (suc i) zero less = absurd (omega less)
+    below (suc i) (suc at) less = elim (below i at (omega less)) [ | inl under ↦ inl (omega under) | inr same ↦ inr (ap suc same) ]
+
+-- What the code's closure reads for a weight that is there.
+pub row_read {ℓ} : {A : Type 0} (row : List (neuralnet-Connection A)) (target : ℕ) (got : Option (RefValue (neuralnet-Connection A))) (result : A)
+    (Mapped : RefValue (neuralnet-Connection A) → Type ℓ) (Default : Type ℓ) → target < length row
+    → Gets (target < length row) (λ y. HasAt row target y.now) got → ((it : RefValue (neuralnet-Connection A)) → Mapped it → result ≡ it.now.weight)
+    → elim got [ some it ↦ Mapped it | none ↦ Default ] → At (row_weights row) target result
+row_read row target (some it) result Mapped Default inside gets is made =
+    subst (At (row_weights row) target) (sym (is it made)) (at_mapped (λ connection. connection.weight) row target it.now gets.1)
+row_read row target none result Mapped Default inside gets is made = absurd (gets inside)
+
+pub grid_added : {A : Type 0} (Times Adds : A → A → A → Type 0) (target : ℕ) (inputs : List A) (weights : List (List A)) (start : A)
+    (left rest : List A) (right others : List (List (neuralnet-Connection A))) (x : A) (row : List (neuralnet-Connection A)) (now weight product next : A)
+    → SoFar Times Adds target inputs weights start left (grid_weights right) now → left ≡ x ∷ rest → right ≡ row ∷ others
+    → At (row_weights row) target weight → Times x weight product → Adds now product next
+    → SoFar Times Adds target inputs weights start rest (grid_weights others) next
+grid_added Times Adds target inputs weights start left rest right others x row now weight product next so_far one two at times adds =
+    input_added Times Adds target inputs weights start left (grid_weights right) now x (row_weights row) rest (grid_weights others) weight product next so_far one (ap grid_weights two) at times adds
+
+pub grid_ended : {A : Type 0} (left : List A) (right : List (List (neuralnet-Connection A))) → (left ≡ []) ⊎ (right ≡ []) → (left ≡ []) ⊎ (grid_weights right ≡ [])
+grid_ended left right (inl none_) = inl none_
+grid_ended left right (inr none_) = inr (ap grid_weights none_)
+
+-- ---- Deltas
+
+-- A finished loop that made each delta from the output and the item beside it.
+pub deltas_beside : {A : Type 0} (R : A → A → A → Type 0) (first outs others deltas : List A) → length others ≡ length outs
+    → Along (λ (_ : A) (m : A × A) (delta : A). R m.1 m.0 delta) first (both outs others) deltas → length first ≡ length outs
+    → Matched (λ i out delta. (other : A) → At others i other → R other out delta) outs deltas
+deltas_beside R [] [] others [] long all same = matched_none _
+deltas_beside R [] [] others (d ∷ deltas) long all same = absurd all
+deltas_beside R [] (o ∷ outs) others deltas long all same = absurd (grind only (same))
+deltas_beside R (f ∷ first) [] others deltas long all same = absurd (grind only (same))
+deltas_beside R (f ∷ first) (o ∷ outs) [] deltas long all same = absurd (grind only (long))
+deltas_beside R (f ∷ first) (o ∷ outs) (t ∷ others) [] long all same = absurd all
+deltas_beside R (f ∷ first) (o ∷ outs) (t ∷ others) (d ∷ deltas) long (one , all) same =
+    matched_put _ o d outs deltas (λ other at. subst (λ k. R k o d) (some_is at) one) (deltas_beside R first outs others deltas (grind only (long)) all (grind only (same)))
+
+-- An array's items, each made by a closure that keeps what it has captured.
+pub steps_each {ℓ} : {State Item Result : Type 0} (gives : State → Item → Result → State → Type ℓ) (Kept : State → Type 0) (R : Item → Result → Type 0)
+    → ((state : State) (item : Item) (result : Result) (next : State) → Kept state → gives state item result next → R item result × Kept next)
+    → (state : State) (items : List Item) (results : List Result) → Kept state → Steps gives state items results → Matched (λ _. R) items results
+steps_each gives Kept R each state [] [] kept _ = matched_none _
+steps_each gives Kept R each state [] (result ∷ results) kept made = absurd made.lower
+steps_each gives Kept R each state (item ∷ items) [] kept made = absurd made.lower
+steps_each gives Kept R each state (item ∷ items) (result ∷ results) kept (next , one , rest) =
+    let (is , kept') = each state item result next kept one in
+    matched_put (λ _. R) item result items results is (steps_each gives Kept R each next items results kept' rest)
+
+-- ---- Gradients and updates
+
+-- The bias connections' gradients. The code asks for a one at each of them.
+pub bias_taken : {A : Type 0} (Times : A → A → A → Type 0) (IsOne : A → Type 0) (olds news : List (neuralnet-Connection A)) (deltas : List A) → length deltas ≡ length olds
+    → Along (λ (o : neuralnet-Connection A) (d : A) (n : neuralnet-Connection A). (one : A) × IsOne one × TakesRow Times one o d n) olds deltas news
+    → Matched (λ i old new. (one : A) × IsOne one × GradientOf Times deltas one i old new) olds news
+bias_taken Times IsOne olds news deltas long all = both_map _ _ olds news (λ index old new at_old at_new each.
+        let (delta , at_delta) = reach deltas index (grind only ((found olds index old at_old).0, long)) in
+        let (one , is_one , (weight , first , second , times)) = each delta at_delta in
+        (one , is_one , (weight , first , second , λ other at_other. subst (λ d. Times one d new.gradient) (one_item deltas index delta other at_delta at_other) times)))
+    (along_both _ olds deltas news all)
+
+pub grid_then : {A : Type 0} (P Q T : A → A → Type 0) → ((a b c : A) → P a b → Q b c → T a c) → (xs ys zs : List (List A))
+    → Matched (λ _. Matched (λ _. P)) xs ys → Matched (λ _. Matched (λ _. Q)) ys zs → Matched (λ _. Matched (λ _. T)) xs zs
+grid_then P Q T each xs ys zs = both_then _ _ _ xs ys zs (λ i x y z at_x at_y at_z. both_then _ _ _ x y z (λ k a b c at_a at_b at_c. each a b c))
+
+-- ---- Stacks of layers
+
+-- The deltas of a layer before another: `next` is the other one before the step, `next_d` with its new deltas, and `next_u` after the step.
+pub hidden_are : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (Slope : A → A → Type 0) (next next_d next_u : network-Dense A ⊤) (signal outs deltas : List A)
+    → Matched (λ _. SendsBack Times Adds IsZero next_d.deltas) next_d.weights signal → next_d.weights ≡ next.weights → next_u.deltas ≡ next_d.deltas
+    → Matched (λ index out delta. (sent : A) → At signal index sent → SignalDelta Times Slope sent out delta) outs deltas
+    → Matched (HiddenDeltaIs Times Adds IsZero Slope next next_u) outs deltas
+hidden_are Times Adds IsZero Slope next next_d next_u signal outs deltas (long , sends) same_weights same_deltas made =
+    both_map _ _ outs deltas (λ index out delta at_out at_delta each row at_row.
+        let at_row' : At next_d.weights index row = subst (λ w. At w index row) (sym same_weights) at_row in
+        let (sent , at_sent) = reach signal index (grind only ((found next_d.weights index row at_row').0, long)) in
+        (sent , subst (λ d. SendsBack Times Adds IsZero d row sent) (sym same_deltas) (sends index row sent at_row' at_sent) , each sent at_sent)) made
+
+-- One layer through a training step: `d` has its new deltas, `g` its gradients, and `u` its updates.
+pub layer_through : {A O : Type 0} (Times Minus : A → A → A → Type 0) (IsOne : A → Type 0) (Updates : O → neuralnet-Connection A → neuralnet-Connection A → Type 0) (factor : Option A) (DeltaIs : ℕ → A → A → Type 0)
+    (inputs inputs' : List A) (stepped last : O) (old d g u : network-Dense A ⊤) → inputs' ≡ inputs → stepped ≡ last
+    → Matched DeltaIs old.outputs d.deltas → (d.weights ≡ old.weights) × (d.bias ≡ old.bias) × (d.outputs ≡ old.outputs)
+    → GridMoves (GradientOf Times d.deltas) inputs' d.weights g.weights → Matched (λ i a b. (one : A) × IsOne one × GradientOf Times d.deltas one i a b) d.bias g.bias → (g.deltas ≡ d.deltas) × (g.outputs ≡ d.outputs)
+    → Matched (λ _. Matched (λ _. ShrinksThen Times Minus (Updates stepped) factor)) g.weights u.weights → Matched (λ _. Updates stepped) g.bias u.bias → (u.deltas ≡ g.deltas) × (u.outputs ≡ g.outputs)
+    → LayerTrains Times Minus IsOne (Updates last) factor DeltaIs inputs old u
+layer_through {A} {O} Times Minus IsOne Updates factor DeltaIs inputs inputs' stepped last old d g u same_inputs same_step deltas (dw , db , do_) gw gb (gd , go_) uw ub (ud , uo) =
+    let same : u.deltas ≡ d.deltas = ud ∙ gd in
+    subst (λ s. LayerTrains Times Minus IsOne (Updates s) factor DeltaIs inputs old u) same_step
+        (uo ∙ go_ ∙ do_ , subst (Matched DeltaIs old.outputs) (sym same) deltas
+            , subst (λ w. GridMoves (LearnsBy Times Minus (Updates stepped) factor u.deltas) inputs w u.weights) dw (subst (λ x. GridMoves (LearnsBy Times Minus (Updates stepped) factor x) inputs d.weights u.weights) (sym same)
+                (both_then _ _ _ d.weights g.weights u.weights (λ i x y z at_x at_y at_z grads moves input at_input.
+                    both_then _ _ _ x y z (λ k a b c at_a at_b at_c p q. (b , p , q)) (grads input (subst (λ l. At l i input) (sym same_inputs) at_input)) moves) gw uw))
+            , subst (λ w. Matched (λ i a c. (one : A) × IsOne one × LearnsBy Times Minus (Updates stepped) none u.deltas one i a c) w u.bias) db (subst (λ x. Matched (λ i a c. (one : A) × IsOne one × LearnsBy Times Minus (Updates stepped) none x one i a c) d.bias u.bias) (sym same)
+                (both_then _ _ _ d.bias g.bias u.bias (λ i a b c at_a at_b at_c (one , is_one , grad) moved. (one , is_one , (b , grad , (b , refl , moved)))) gb ub)))

@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use optimizer-Adam, optimizer-RmsProp, training-StepDecay
+from Rattle.tinymind.types use network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
@@ -1660,6 +1660,76 @@ GruDeltas {A} Times Adds Minus IsZero Sigmoid Tanh deltas old new =
         × GateDelta Times Sigmoid candidate old.recurrent_sum old.reset_gate reset
         × Times candidate old.reset_gate carried
         × (new ≡ record { output = old.output; previous_output = old.previous_output; update_gate = old.update_gate; reset_gate = old.reset_gate; candidate = old.candidate; recurrent_sum = old.recurrent_sum; gate_deltas = update ∷ reset ∷ candidate ∷ []; recurrent_deltas = update ∷ reset ∷ carried ∷ []; connections = old.connections })
+
+-- ---- Stacks of layers: a layer has a row of connections for each input, and a connection from the bias to each neuron
+
+abbrev pub row_weights : {A : Type 0} → List (neuralnet-Connection A) → List A
+row_weights row = map (λ connection. connection.weight) row
+
+abbrev pub grid_weights : {A : Type 0} → List (List (neuralnet-Connection A)) → List (List A)
+grid_weights rows = map (λ row. row_weights row) rows
+
+-- What a layer sends back to an input: the sum of each of the input's weights times the delta of the neuron it leads to.
+abbrev pub SendsBack : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (deltas : List A) (row : List (neuralnet-Connection A)) (signal : A) → Type 0
+SendsBack {A} Times Adds IsZero deltas row signal = (none_ : A) × IsZero none_ × DotTo Times Adds none_ (row_weights row) deltas signal
+
+-- The delta of a neuron that `signal` reaches: that times the slope.
+abbrev pub SignalDelta : {A : Type 0} (Times : A → A → A → Type 0) (Slope : A → A → Type 0) (signal out delta : A) → Type 0
+SignalDelta {A} Times Slope signal out delta = (slope : A) × Slope out slope × Times signal slope delta
+
+-- Each connection of a layer changed as `Moves` says from the input that it carries, its place in the row, and the connection.
+abbrev pub GridMoves : {A : Type 0} (Moves : A → ℕ → neuralnet-Connection A → neuralnet-Connection A → Type 0) (inputs : List A) (olds news : List (List (neuralnet-Connection A))) → Type 0
+GridMoves {A} Moves inputs olds news = Matched (λ i old new. (input : A) → At inputs i input → Matched (Moves input) old new) olds news
+
+-- Weight decay by a factor that is at hand, if there is one.
+abbrev pub ShrunkBy : {A : Type 0} (Times Minus : A → A → A → Type 0) (factor : Option A) (old new : neuralnet-Connection A) → Type 0
+ShrunkBy {A} Times Minus none old new = new ≡ old
+ShrunkBy {A} Times Minus (some factor) old new = Decayed Times Minus factor old new
+
+abbrev pub ShrinksThen : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (factor : Option A) (old new : neuralnet-Connection A) → Type 0
+ShrinksThen {A} Times Minus Steps_ factor old new = (shrunk : neuralnet-Connection A) × ShrunkBy Times Minus factor old shrunk × Steps_ shrunk new
+
+-- One layer's forward pass: its outputs, and nothing else of it changed.
+abbrev pub LayerRuns : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (Activates : A → A → Type 0) (inputs : List A) (old new : network-Dense A ⊤) → Type 0
+LayerRuns Times Adds IsZero IsOne Activates inputs old new =
+    LayerGives Times Adds IsZero IsOne Activates inputs (grid_weights old.weights) (row_weights old.bias) new.outputs
+        × (new.weights ≡ old.weights) × (new.bias ≡ old.bias) × (new.deltas ≡ old.deltas)
+
+-- A layer's sums before the activation.
+abbrev pub LayerSums : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero IsOne : A → Type 0) (inputs : List A) (layer : network-Dense A ⊤) (sums : List A) → Type 0
+LayerSums {A} Times Adds IsZero IsOne inputs layer sums =
+    (o : ℕ) (sum : A) → At sums o sum → (one : A) × IsOne one × Weighted Times Adds IsZero o one inputs (grid_weights layer.weights) (row_weights layer.bias) sum
+
+-- What the delta of an output neuron is, and that of a neuron before another layer, whose weights are those that it had before it was trained.
+abbrev pub OutputDeltaIs : {A : Type 0} (Minus Times : A → A → A → Type 0) (Slope : A → A → Type 0) (targets : List A) (index : ℕ) (out delta : A) → Type 0
+OutputDeltaIs {A} Minus Times Slope targets index out delta = (target : A) → At targets index target → OutputDelta Minus Times Slope target out delta
+
+abbrev pub HiddenDeltaIs : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (Slope : A → A → Type 0) (next next' : network-Dense A ⊤) (index : ℕ) (out delta : A) → Type 0
+HiddenDeltaIs {A} Times Adds IsZero Slope next next' index out delta =
+    (row : List (neuralnet-Connection A)) → At next.weights index row → (signal : A) × SendsBack Times Adds IsZero next'.deltas row signal × SignalDelta Times Slope signal out delta
+
+-- The layer that holds only the weights of another.
+abbrev pub LayerFrozen : {A : Type 0} (layer : network-Dense A ⊤) (frozen : network-InferenceDense A ⊤) → Type 0
+LayerFrozen layer frozen = (frozen.weights ≡ grid_weights layer.weights) × (frozen.bias_weights ≡ row_weights layer.bias)
+
+-- One training step of a connection of a layer: its gradient, weight decay if it's a weight and there is any, and the optimizer's step.
+abbrev pub LearnsBy : {A : Type 0} (Times Minus : A → A → A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (factor : Option A)
+    (deltas : List A) (out : A) (index : ℕ) (old new : neuralnet-Connection A) → Type 0
+LearnsBy {A} Times Minus Steps_ factor deltas out index old new =
+    (ready : neuralnet-Connection A) × GradientOf Times deltas out index old ready × ShrinksThen Times Minus Steps_ factor ready new
+
+-- One training step of a layer: `DeltaIs` says what its deltas are, and `inputs` are the outputs of the layer before it.
+abbrev pub LayerTrains : {A : Type 0} (Times Minus : A → A → A → Type 0) (IsOne : A → Type 0) (Steps_ : neuralnet-Connection A → neuralnet-Connection A → Type 0) (factor : Option A)
+    (DeltaIs : ℕ → A → A → Type 0) (inputs : List A) (old new : network-Dense A ⊤) → Type 0
+LayerTrains {A} Times Minus IsOne Steps_ factor DeltaIs inputs old new =
+    (new.outputs ≡ old.outputs) × Matched DeltaIs old.outputs new.deltas
+        × GridMoves (LearnsBy Times Minus Steps_ factor new.deltas) inputs old.weights new.weights
+        × Matched (λ index before after. (one : A) × IsOne one × LearnsBy Times Minus Steps_ none new.deltas one index before after) old.bias new.bias
+
+-- The factor of the weight decay, if the optimizer has a `lambda`: the learning rate times that.
+abbrev pub FactorOf : {A : Type 0} (Times : A → A → A → Type 0) (rate : A) (lambda factor : Option A) → Type 0
+FactorOf {A} Times rate none factor = factor ≡ none
+FactorOf {A} Times rate (some lambda) factor = (product : A) × Times rate lambda product × (factor ≡ some product)
 
 -- ---- The adaptive optimizers
 

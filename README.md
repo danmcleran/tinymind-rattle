@@ -247,7 +247,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **`argmax` and `clip_gradient` are proved.** In every Q format, `argmax` gives
   the place of the largest value, the first one on a tie, and `clip_gradient`
   the gradient cut off at its two bounds.
-- **Every network's predicted class is proved.** `predicted_class` gives the
+- **The predicted class is proved.** `predicted_class` gives the
   first largest of the output layer's sums, taken before the activation, for the
   feed-forward, Elman, LSTM and GRU networks.
 - **The prototype head is proved.** `PrototypeHead::predict` gives the learned
@@ -260,6 +260,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **Training the recurrent networks is proved.** The same for the `train` of
   `ElmanNetwork`, `LstmNetwork` and `GruNetwork`, of any size: every delta, gate
   by gate, every gradient, and one update of each weight.
+- **Training a network of any depth up to eight layers is proved.** The same for
+  `NeuralNetwork`, a stack of one to eight dense layers of any size: the forward
+  pass, every layer's deltas from the layer after it, every gradient, and one
+  update of each weight.
 - **The optimizers' steps are proved:** gradient descent with momentum, Adam and
   RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
 - **Q-learning's update is proved**, and so is its choice of the best action.
