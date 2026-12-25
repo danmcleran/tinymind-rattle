@@ -932,7 +932,7 @@ reversed zero n = 0
 reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
 ```
 
-Entry `k` of the result is entry `reversed bits k` of the input, in the real and the imaginary part. The proof shows that the carry gives the next reversed number, that reversing twice gives the number back, and so that each pair is exchanged once. The rest of the FFT, its butterflies, has no contract.
+Entry `k` of the result is entry `reversed bits k` of the input, in the real and the imaginary part. The proof shows that the carry gives the next reversed number, that reversing twice gives the number back, and so that each pair is exchanged once. The rest of the FFT is in [the next section](#the-fft).
 
 **The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, the table stays as it was. That reading out of range gives 0 is not in the contract, since nothing here says what a generic `V::zero()` is. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, promises nothing.
 
@@ -943,6 +943,44 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
 What Q-learning picks from these values is in [a later section](#the-best-action).
+
+## The FFT
+
+`QFft1D` in `int8/fft.rs` transforms N complex numbers of 16 bits in place. Its `forward` is proved to give, in every bin and to the last bit, what the textbook's recursive definition gives: the FFT of the even samples and that of the odd ones, joined by one butterfly.
+
+```
+fft scale cos sin zero sample index = sample 0
+fft scale cos sin (suc bits) sample index =
+    let place = index % 2 ^ bits in
+    let even = fft scale cos sin bits (λ n. sample (2 * n)) place in
+    let odd = fft scale cos sin bits (λ n. sample (2 * n + 1)) place in
+    let t = turned (complex_at cos sin (place * (length cos / 2 ^ bits))) odd in
+    cond (ltb index (2 ^ bits)) (butterfly_top scale even t) (butterfly_bottom scale even t)
+```
+
+`turned` multiplies by the twiddle factor, with each product rounded down. A butterfly adds or subtracts, halves the sum, rounded down, if `scale` is true, and saturates it to 16 bits. The definition says nothing of blocks, strides or bit reversal, which are how the code gets there without more memory:
+
+```rust
+pub fn forward(&self, real: &mut [i16; N], imag: &mut [i16; N])
+    ensures {
+        (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
+            → specs.complex_at real.new imag.new k
+                ≡ specs.fft true self.now.twiddle_cos.now self.now.twiddle_sin.now bits (specs.complex_at real.old imag.old) k
+    }
+```
+
+- **The order.** Each stage runs twiddle by twiddle, where the C++ code runs block by block. The proof goes through the code's order and shows that no butterfly reads what another one of its stage has written.
+- **A shortcut that changes nothing.** On processors without 32-bit atomics, such as the Cortex-M0+, a butterfly skips the four saturations if both products fit in 16 bits. The contract holds with and without it, so it never changes a result.
+- **`inverse`** is proved to give the conjugate of the unscaled transform of the conjugate, where the negative of -32,768 is itself.
+- **`magnitude_squared`** is proved to give the sum of the two squares, up to 2³¹ - 1.
+
+The proof holds for every power of two up to 2³¹ and for any twiddle tables. The limit is the code's own: its list of stages ends there, as a comment says, since a longer array doesn't fit in 32 bits of address space. On a 64-bit machine a longer one would come out unfinished, if anyone had the memory. The proof is in [`Fourier.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fourier.antt).
+
+The definition was also written out in Python. It gave the numbers in tinymind-rs's documented example, and for random samples, with N from 2 to 128, it stayed within 5 of the exact transform divided by N. That is a test, not a proof.
+
+Thirty breaks were refused, and so were five false contracts. Among the breaks are a product with the wrong sign, a sum that isn't halved, a shortcut that checks only one of the two products, a stage that is left out or runs twice, a stride left out, the two tables swapped, and a conjugate left out.
+
+Not proved: how close the result is to the exact transform, that the twiddle tables hold cosines and sines, or that nothing saturates. `QRFft1D`, the transform for real samples, has a contract only for its `magnitude_squared`.
 
 ## The trainable network and its inference copy
 
@@ -1342,5 +1380,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** Most of attention and the FFT's butterflies have none.
+- **More contracts.** Most of attention and the FFT for real samples have none.
 - **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

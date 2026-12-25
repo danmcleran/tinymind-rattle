@@ -1,15 +1,23 @@
 --- a/int8/fft.rt
 +++ b/int8/fft.rt
-@@ -1,6 +1,8 @@
+@@ -1,9 +1,15 @@
  #![dialect(Rust)]
  //! Quantized radix-2 FFT (C++ `cpp/qfft1d.hpp`).
  
 +ghost { from native.List use get_or };
++ghost { from Prim.Native.Nat use suc };
++ghost { from RattleIntegers.Integer use negsuc, ◌≤ℤ◌ };
 +
  /// Saturate an `i32` to `i16` (C++ `qfft_detail::saturateInt16`).
  #[inline(always)]
- pub(crate) fn saturate_i16(v: i32) -> i16 {
-@@ -24,7 +26,7 @@
+-pub(crate) fn saturate_i16(v: i32) -> i16 {
++pub(crate) fn saturate_i16(v: i32) -> i16
++    ensures { result ≡ specs.saturated_16 v }
++{
+     if v < i32::from(i16::MIN) {
+         i16::MIN
+     } else if v > i32::from(i16::MAX) {
+@@ -24,12 +30,14 @@
  /// available sign: ARMv6-M has no 32-bit atomic instructions, Armv7-M does.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// the differential fuzzer can check it on the host (see `lib.rs`).
@@ -18,7 +26,131 @@
  
  /// True when `v` is in the `i16` range: `v >> 15` is -1 or 0 exactly then.
  /// A shift and a compare with small immediates, no 32-bit constants.
-@@ -281,7 +283,13 @@
+ #[inline(always)]
+-pub(crate) fn fits_i16(v: i32) -> bool {
++pub(crate) fn fits_i16(v: i32) -> bool
++    ensures { result ≡ true → (negsuc 32767 ≤ℤ v) × (v ≤ℤ pos 32767) }
++{
+     ((v >> 15) + 1) as u32 <= 1
+ }
+ 
+@@ -37,7 +45,9 @@
+ /// shift is arithmetic, so the result floors. With both operands from `i16`
+ /// the product is at most `2^30` and cannot overflow.
+ #[inline(always)]
+-pub(crate) fn q15_mul(a: i32, b: i32) -> i32 {
++pub(crate) fn q15_mul(a: i32, b: i32) -> i32
++    ensures { result ≡ specs.q15 a b }
++{
+     (a * b) >> 15
+ }
+ 
+@@ -105,7 +115,9 @@
+ 
+ impl<const N: usize, const HALF: usize> QFft1D<'_, N, HALF> {
+     /// `log2(N)`, after checking `N` and `HALF` (the C++ `static_assert`s).
+-    const fn stages() -> u32 {
++    const fn stages() -> u32
++        ensures { (2 ≤ N) × (HALF ≡ N / 2) }
++    {
+         {
+         assert!(N >= 2, "FFT length must be at least 2");
+         assert!(N.is_power_of_two(), "FFT length must be a power of two");
+@@ -115,7 +127,12 @@
+     }
+ 
+     /// Forward transform in place, scaled by `1/N`.
+-    pub fn forward(&self, real: &mut [i16; N], imag: &mut [i16; N]) {
++    pub fn forward(&self, real: &mut [i16; N], imag: &mut [i16; N])
++        ensures {
++            (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
++                → specs.complex_at real.new imag.new k ≡ specs.fft true self.now.twiddle_cos.now self.now.twiddle_sin.now bits (specs.complex_at real.old imag.old) k
++        }
++    {
+         self.transform::<true, SKIP_SATURATION>(real, imag);
+     }
+ 
+@@ -123,7 +140,13 @@
+     /// [`forward`](Self::forward). Computed as the conjugate of the forward
+     /// transform of the conjugate; negating `-32768` wraps to `-32768`, as the
+     /// C++ cast does.
+-    pub fn inverse(&self, real: &mut [i16; N], imag: &mut [i16; N]) {
++    pub fn inverse(&self, real: &mut [i16; N], imag: &mut [i16; N])
++        ensures {
++            (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
++                → specs.complex_at real.new imag.new k
++                    ≡ specs.conjugate (specs.fft false self.now.twiddle_cos.now self.now.twiddle_sin.now bits (λ n. specs.conjugate (specs.complex_at real.old imag.old n)) k)
++        }
++    {
+         for x in imag.iter_mut() {
+             *x = x.wrapping_neg();
+         }
+@@ -139,7 +162,9 @@
+     /// a [`Requantizer`](super::Requantizer) can rescale it to an int8 grid.
+     /// The only sum that does not fit, `(-32768)^2 + (-32768)^2 = 2^31`,
+     /// saturates to `i32::MAX`.
+-    pub fn magnitude_squared(&self, real: &[i16; N], imag: &[i16; N], mag_sq: &mut [i32; N]) {
++    pub fn magnitude_squared(&self, real: &[i16; N], imag: &[i16; N], mag_sq: &mut [i32; N])
++        ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
++    {
+         let _ = Self::stages();
+         magnitude_squared(real, imag, mag_sq);
+     }
+@@ -157,7 +182,12 @@
+         &self,
+         real: &mut [i16; N],
+         imag: &mut [i16; N],
+-    ) {
++    )
++        ensures {
++            (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
++                → specs.complex_at real.new imag.new k ≡ specs.fft SCALE self.now.twiddle_cos.now self.now.twiddle_sin.now bits (specs.complex_at real.old imag.old) k
++        }
++    {
+         // The checks on N and HALF (a post-monomorphization error if they fail).
+         let _ = Self::stages();
+         bit_reverse_permute(real, imag);
+@@ -191,7 +221,13 @@
+     sin: &[i16; T],
+     real: &mut [i16; L],
+     imag: &mut [i16; L],
+-) {
++)
++    ensures {
++        (bits first table : ℕ) → L ≡ 2 ^ bits → bits ≤ 31 → FIRST ≡ 2 ^ first → first ≤ bits → T ≡ 2 ^ table → bits ≤ suc table
++            → (sample : ℕ → ℤ × ℤ) → specs.FftLevel SCALE cos.now sin.now bits first sample real.old imag.old
++            → specs.FftLevel SCALE cos.now sin.now bits bits sample real.new imag.new
++    }
++{
+     macro_rules! stages {
+         ($($h:literal)*) => {$(
+             if $h >= FIRST && $h < L {
+@@ -218,7 +254,12 @@
+     sin: &[i16; T],
+     real: &mut [i16; L],
+     imag: &mut [i16; L],
+-) {
++)
++    ensures {
++        (bits level table : ℕ) → L ≡ 2 ^ bits → H ≡ 2 ^ level → T ≡ 2 ^ table → level < bits → level ≤ table
++            → specs.StageDone SCALE cos.now sin.now H L real.old imag.old real.new imag.new
++    }
++{
+     let mask = L - 1;
+     let tw_mask = T - 1;
+     let stride = T / H;
+@@ -244,7 +285,9 @@
+     bot: usize,
+     w_cos: i32,
+     w_sin: i32,
+-) {
++)
++    ensures { specs.ButterflyDone SCALE (w_cos , w_sin) top bot real.old imag.old real.new imag.new }
++{
+     let bot_real = i32::from(real[bot]);
+     let bot_imag = i32::from(imag[bot]);
+     let t_real = q15_mul(w_cos, bot_real) - q15_mul(w_sin, bot_imag);
+@@ -281,7 +324,13 @@
  /// reads the reversed index from an `N`-entry table; here `j` steps through
  /// the reversed sequence by adding 1 at its top bit and carrying downwards, so
  /// the permutation is the same without a table in flash or RAM.
@@ -33,3 +165,25 @@
      let mask = N - 1;
      let mut j = 0;
      for i in 0..N {
+@@ -304,7 +353,9 @@
+ 
+ /// `real^2 + imag^2` per entry in `i64`, saturated to `i32::MAX` (C++
+ /// `magnitudeSquared`, the same in `QFFT1D` and `QRFFT1D`).
+-fn magnitude_squared<const L: usize>(real: &[i16; L], imag: &[i16; L], mag_sq: &mut [i32; L]) {
++fn magnitude_squared<const L: usize>(real: &[i16; L], imag: &[i16; L], mag_sq: &mut [i32; L])
++    ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
++{
+     for ((o, &r), &m) in mag_sq.iter_mut().zip(real).zip(imag) {
+         let (r, m) = (i64::from(r), i64::from(m));
+         let sq = r * r + m * m;
+@@ -429,7 +480,9 @@
+         real: &[i16; BINS],
+         imag: &[i16; BINS],
+         mag_sq: &mut [i32; BINS],
+-    ) {
++    )
++        ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
++    {
+         { Self::check::<BINS>() };
+         magnitude_squared(real, imag, mag_sq);
+     }

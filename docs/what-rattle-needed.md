@@ -108,7 +108,7 @@ The transpose in `int8/layout.rs` copies a row with `for (o, &v) in out.by_ref()
 
 The patch of `int8/palette.rs` changes `decode_run`. It copies the table into its array with `lut.get_mut(i)` for each value, in place of zipping `lut.iter_mut().take(n)` with the values, for the reason above. The loop over groups of eight is a `while let`, and three loops write `into_iter()` for `iter_mut()`.
 
-The patch of `int8/fft.rs` settles one build choice, as on x86-64: `SKIP_SATURATION`, a shortcut for processors without 32-bit atomics, is `false`. The patch of `qlearn.rs` gives the trait `QValues` three ghost members, which exist only in proofs, and `best_action` compares with methods in place of `>` and `!=`, as below.
+The patch of `int8/fft.rs` settles one build choice, as on x86-64: `SKIP_SATURATION`, a shortcut for processors without 32-bit atomics, is `false`. [The FFT's contract]({{ site.baseurl }}/what-is-proved#the-fft) holds either way. The patch of `qlearn.rs` gives the trait `QValues` three ghost members, which exist only in proofs, and `best_action` compares with methods in place of `>` and `!=`, as below.
 
 The patch of `activation.rs` settles build choices as well. It keeps the `f32` and `f64` activations that use the standard library, and drops those for the `libm` crate. The traits `Activation` and `Scalar` have ghost members too, and the patch of `neuralnet.rs` adds contracts, and drops a build switch on one test.
 

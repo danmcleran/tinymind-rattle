@@ -79,7 +79,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
 | **Adam's and RMSprop's steps are proved** | For the fixed-point versions, each operation in its order, with Adam's bias correction. So are weight decay and step decay of the learning rate. |
 | **Q-learning's update is proved** | `best_action` gives the first action with the largest Q value, or none if they all tie. `update_from_experience` stores the old value, faded by the learning rate, plus the rate times the reward and the discounted best future value. |
 | **The sums of linear attention are proved** | `kv_sum`, for int8 columns of up to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits. |
-| **The FFT's bit reversal is proved** | The counter that carries from the top bit down puts every sample in its place, for any power of two. The FFT's butterflies have no contract. |
+| **The FFT is proved** | `QFft1D`, for every power of two up to 2³¹, gives in each bin exactly what the textbook's recursive FFT gives, with each rounding and saturation. The shortcut for the Cortex-M0+ is proved to change nothing. The FFT for real samples has no contract yet. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |
 | **A dense layer with a palette is proved** | `QDensePalettized` gives what the plain dense layer gives for the decoded weights, for indices of 1 to 7 bits and any size. That includes decoding eight weights at a time from one 64-bit word. |
 | **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |

@@ -269,9 +269,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
 - **Q-learning's update is proved**, and so is its choice of the best action.
 - **The sums of linear attention are proved.** `kv_sum`, for int8 columns of up
   to 2⁴⁷ rows, gives the exact sum of products, clamped to 32 bits.
-- **The FFT's bit reversal is proved**, and so are a Q table's reads and writes,
-  the packing of palette indices and the softmax table's index. The FFT's
-  butterflies have no contract.
+- **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
+  each bin exactly what the textbook's recursive FFT gives, with each rounding
+  and saturation. The FFT for real samples has no contract yet.
+- **A Q table's reads and writes are proved**, and so are the packing of palette
+  indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
   plain dense layer gives for the decoded weights, for indices of 1 to 7 bits
   and any size.

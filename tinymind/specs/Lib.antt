@@ -894,6 +894,75 @@ abbrev pub reversed : (bits n : ℕ) → ℕ
 reversed zero n = 0
 reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
 
+-- ---- The FFT: a complex number is a pair of its real and its imaginary part, as raw numbers
+
+-- What two lists have at a place.
+abbrev pub complex_at : (real imag : List ℤ) → ℕ → ℤ × ℤ
+complex_at real imag index = (get_or real index (pos 0) , get_or imag index (pos 0))
+
+-- A product of numbers with 15 fractional bits, rounded down.
+abbrev pub q15 : ℤ → ℤ → ℤ
+q15 a b = floor_div (a *ℤ b) 32768
+
+-- `z` times the twiddle factor `w`.
+abbrev pub turned : (w z : ℤ × ℤ) → ℤ × ℤ
+turned w z = (q15 w.0 z.0 -ℤ q15 w.1 z.1 , q15 w.0 z.1 +ℤ q15 w.1 z.0)
+
+-- What a butterfly keeps of a sum: half of it, rounded down, if it scales, and what fits 16 bits.
+abbrev pub fitted : (scale : Bool) → ℤ → ℤ
+fitted scale sum = saturated 16 (cond scale (floor_div sum 2) sum)
+
+abbrev pub butterfly_top : (scale : Bool) (z t : ℤ × ℤ) → ℤ × ℤ
+butterfly_top scale z t = (fitted scale (z.0 +ℤ t.0) , fitted scale (z.1 +ℤ t.1))
+
+abbrev pub butterfly_bottom : (scale : Bool) (z t : ℤ × ℤ) → ℤ × ℤ
+butterfly_bottom scale z t = (fitted scale (z.0 -ℤ t.0) , fitted scale (z.1 -ℤ t.1))
+
+-- The FFT of `2 ^ bits` samples at `index`: the FFTs of the even and of the odd samples, joined by a butterfly.
+abbrev pub fft : (scale : Bool) (cos sin : List ℤ) (bits : ℕ) (sample : ℕ → ℤ × ℤ) (index : ℕ) → ℤ × ℤ
+fft scale cos sin zero sample index = sample 0
+fft scale cos sin (suc bits) sample index =
+    let place = index % 2 ^ bits in
+    let even = fft scale cos sin bits (λ n. sample (2 * n)) place in
+    let odd = fft scale cos sin bits (λ n. sample (2 * n + 1)) place in
+    let t = turned (complex_at cos sin (place * (length cos / 2 ^ bits))) odd in
+    cond (ltb index (2 ^ bits)) (butterfly_top scale even t) (butterfly_bottom scale even t)
+
+-- The conjugate in 16 bits, where the negative of the least number is itself.
+abbrev pub conjugate : ℤ × ℤ → ℤ × ℤ
+conjugate z = (z.0 , wrapped 16 (pos 0 -ℤ z.1))
+
+-- The squared magnitude, up to the most that fits 32 bits.
+abbrev pub power : (real imag : ℤ) → ℤ
+power real imag = saturated 32 (real *ℤ real +ℤ imag *ℤ imag)
+
+-- One butterfly in the lists.
+abbrev pub ButterflyDone : (scale : Bool) (w : ℤ × ℤ) (top bottom : ℕ) (real imag real' imag' : List ℤ) → Type 0
+ButterflyDone scale w top bottom real imag real' imag' =
+    let z = complex_at real imag top in
+    let t = turned w (complex_at real imag bottom) in
+    (real' ≡ set (set real top (butterfly_top scale z t).0) bottom (butterfly_bottom scale z t).0)
+        × (imag' ≡ set (set imag top (butterfly_top scale z t).1) bottom (butterfly_bottom scale z t).1)
+
+-- What one stage gives at the two places of a butterfly: number `pair` of the `half` in a block of twice `half` numbers.
+abbrev pub PairDone : (scale : Bool) (cos sin : List ℤ) (half : ℕ) (real imag real' imag' : List ℤ) (block pair : ℕ) → Type 0
+PairDone scale cos sin half real imag real' imag' block pair =
+    let top = block * (2 * half) + pair in
+    let t = turned (complex_at cos sin (pair * (length cos / half))) (complex_at real imag (top + half)) in
+    (complex_at real' imag' top ≡ butterfly_top scale (complex_at real imag top) t)
+        × (complex_at real' imag' (top + half) ≡ butterfly_bottom scale (complex_at real imag top) t)
+
+abbrev pub StageDone : (scale : Bool) (cos sin : List ℤ) (half size : ℕ) (real imag real' imag' : List ℤ) → Type 0
+StageDone scale cos sin half size real imag real' imag' =
+    (block pair : ℕ) → pair < half → block * (2 * half) + pair + half < size → PairDone scale cos sin half real imag real' imag' block pair
+
+-- After `level` of `bits` stages, each block of `2 ^ level` numbers is the FFT of the samples whose places end in the block's bits, reversed.
+abbrev pub FftLevel : (scale : Bool) (cos sin : List ℤ) (bits level : ℕ) (sample : ℕ → ℤ × ℤ) (real imag : List ℤ) → Type 0
+FftLevel scale cos sin bits level sample real imag =
+    (block index : ℕ) → index < 2 ^ level → block * 2 ^ level + index < 2 ^ bits →
+        complex_at real imag (block * 2 ^ level + index)
+            ≡ fft scale cos sin level (λ n. sample (reversed (bits - level) block + n * 2 ^ (bits - level))) index
+
 -- What a table has for an action, if it has the state and the action.
 abbrev pub IsInTable : {A : Type 0} (rows : List (List A)) (state action : ℕ) (value : A) → Type 0
 IsInTable {A} rows state action value = (row : List A) → At rows state row → (kept : A) → At row action kept → value ≡ kept
