@@ -25,13 +25,13 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on x86-64 Linux:
 
 | | |
 |---|---|
-| **The whole crate builds proved** | About 36,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 142 unit tests pass under Rattle** | The same 142 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
-| **51 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
+| **The whole crate builds proved** | About 37,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
+| **All 144 unit tests pass under Rattle** | The same 144 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 43 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
@@ -68,6 +68,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on x86-64 Linux:
 | **The tables of tanh and sigmoid are proved** | In every Q format that has them, `Tanh` and `Sigmoid` give the exact interpolation between two entries of their table, for every input. A larger input never gives a smaller output. |
 | **`Relu` and the softmax's `exp` are proved** | In the Q formats, `Relu` gives `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from -6 down. Writing that contract turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-softmax-of-the-classification-head), fixed in 0.4.12: for logits very far apart, the softmax gave wrong probabilities. |
 | **The classification head's softmax is proved** | For Q8.8 with up to 127 classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp` over the sum of them all, however far apart the logits are. Each is from 0 to 1, a larger logit never gets a smaller one, and together they are at most 1. |
+| **The networks' error is proved** | `calculate_error` gives the mean of the squared differences, rounded down, or the format's greatest value if it doesn't fit, for all the networks that train. |
 | **The dense head is proved, training included** | For any size, `DenseHead`'s `forward` gives each bias plus its weights times the inputs, limited to the format once at the end, `predict` the first largest of the exact sums, even where they don't fit the format, and `train` moves every weight and bias as the documentation says, by the deltas of the head as it was. |
 | **`argmax` and `clip_gradient` are proved** | In every Q format, `argmax` gives the place of the largest value, the first one on a tie, and `clip_gradient` the gradient cut off at its two bounds. |
 | **The predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks. |
@@ -82,7 +83,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on x86-64 Linux:
 | **The FFT is proved** | `QFft1D`, for every power of two up to 2³¹, gives in each bin exactly what the textbook's recursive FFT gives, with each rounding and saturation. `QRFft1D`, for real samples, gives exactly that FFT of the packed samples, split into bins. The shortcut for the Cortex-M0+ is proved to change nothing. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |
 | **A dense layer with a palette is proved** | `QDensePalettized` gives what the plain dense layer gives for the decoded weights, for indices of 1 to 7 bits and any size. That includes decoding eight weights at a time from one 64-bit word. |
-| **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. |
+| **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. `QEmbedding` also reports a token that its table has no row for, and gives the code for 0 there. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds. |
 | **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, and the lookup of a table's entry. The layers that use them are not, yet. |

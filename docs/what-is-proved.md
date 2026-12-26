@@ -245,8 +245,9 @@ pub fn apply(&self, acc: i32) -> i8
 ```
 high_product a b = saturated 32 (rounded true 31 (a *ℤ b))
 divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positive_part exponent)) n)
+scaled_down shift n = cond (ltb_ℤ (pos 31) shift) (pos 0) (divided shift n)
 rescaled multiplier shift n =
-    divided shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
+    scaled_down shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
 ```
 
 `rounded` and `nearest` are the ones from the fixed-point products above. So the scheme rounds twice, once with ties up and once with ties away from zero, and the contract says so. Two roundings aren't always the nearest: 3 times 1/8 is 0.375, and this scheme gives 1. That is what gemmlowp defines, and the proof is that tinymind does the same.
@@ -263,7 +264,9 @@ The layers prepare a requantizer once, as a `FastRequantizer`, with the zero poi
 
 tinymind-rs's Kani proofs already show that these forms agree with each other, and that none panics. The contracts add what the number is, in terms of rounding and clamping, and the lemmas in `proofs/Rescaling.antt` say why.
 
-In all, nine breaks were refused. Among them were ties that round the wrong way, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
+A shift above 31 gives 0, since the product is less than half of 2³². Up to 0.5.0, tinymind-rs counted such a shift as 31, so the largest sums gave 1 or -1, and the contract said so. tinymind (C++) had moved to 0 by then. Comparing the two after the last round here turned that up, and 0.6.0 follows the C++.
+
+In all, twelve breaks were refused. Among them were ties that round the wrong way, a shift of 32 that isn't cut off, a shift of 31 that is, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
 
 ## The int16 rescaling
 
@@ -1243,7 +1246,16 @@ The code doesn't work connection by connection. It clips every gradient first, t
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
 
-Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. `calculate_error` and the methods that set or draw weights have no contract. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
+`calculate_error` is proved too, for this network, the stacks and the recurrent ones. In a Q format it gives:
+
+```
+mean_square up bits frac raw one other =
+    pos (min (held_total (λ it. gap_squared up bits frac (raw it.0) (raw it.1)) (side_by_side one other) / length one) (2 ^ (bits - 1) - 1))
+```
+
+That is the mean of the squared differences between the targets and the outputs, rounded down, or the format's greatest value if the mean is above that. Each square is without its extra fractional bits, and the sum stops at the greatest `u64`. Up to tinymind-rs 0.4.12 the sum was in the format itself and wrapped: in Q8.8, a target of 16 and an output of 0 gave an error of 0. For `f32` and `f64` the contract says nothing.
+
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. The methods that set or draw weights have no contract. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
 
 ### Training the stacks of layers
 
@@ -1270,7 +1282,7 @@ A macro writes the code for each depth, and the proofs for each depth are made f
 
 Thirty-seven breaks were refused, and so were five false contracts. Among the breaks are a slope left out, a sum sent back that starts at one, a layer fed the wrong outputs, gradients taken after the update, an optimizer step begun twice or too late, hidden layers that don't decay or are updated twice, and two rates swapped.
 
-Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class`, `calculate_error` and the methods that set or draw weights have no contract.
+Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class` and the methods that set or draw weights have no contract.
 
 ### The adaptive optimizers
 
@@ -1400,14 +1412,14 @@ Some int8 layers do no arithmetic, or none but a comparison. What can go wrong t
 
 | Layer | What is proved, for every size |
 |---|---|
-| `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer |
+| `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer. For any other token it is filled with the code for 0. `forward` returns whether every token had a row |
 | `QSlice` | Row `i` of the output is row `OFFSET + i` of the input |
 | `QTranspose` | Each value is the one at the same four indices of the input, once they are put back in the input's order |
 | `QResizeNearest2D` | Each pixel is the one at the row and the column that the two index tables name, if the input has it |
 | `QReduceMax` | Each value is the greatest of its column |
 | `QArgMax` | Each value is the place of the greatest of its column, and the first one on a tie |
 
-`QEmbedding`'s contract asks for as many outputs as tokens. Neither its contract nor that of `QResizeNearest2D` says what happens for a token or an index that isn't there, where the documentation says that the output is left as it was. That the index tables of a resize are the right ones is up to whoever makes them.
+`QEmbedding`'s contract asks for as many outputs as tokens. The code for 0 is the requantizer's zero point, or 0 without one. Up to 0.5.0 the output of an unknown token was left as it was, and the contract didn't cover it. The contract of `QResizeNearest2D` doesn't say what happens for an index that isn't there, where the documentation says that the output is left as it was. That the index tables of a resize are the right ones is up to whoever makes them.
 
 `QTranspose` stores both of its arrays flat, so its contract is about places:
 
@@ -1417,7 +1429,7 @@ specs.Every (λ place made. specs.At input.now (specs.transposed_from D0 D1 D2 D
 
 `transposed_from` splits the output's place into its four indices, multiplies each by the step of the input's dimension that it stands for, and adds them up. The contract covers every size and all 24 orders. The code counts four loops instead and never divides, so the proof has to show that the two agree, that the loops fill the output exactly, and that no step leaves the input. The example in tinymind-rs's documentation is checked against `transposed_from` too, which shows that the definition is the usual transpose there.
 
-Eight breaks were refused: a requantizer that is skipped, a token's neighbouring row, half the offset, a neighbouring column, a maximum that starts at 0, one that forgets the old value, a tie that goes to the last place, and a place that is one off.
+Eight breaks were refused in the first version of these layers: a requantizer that is skipped, a token's neighbouring row, half the offset, a neighbouring column, a maximum that starts at 0, one that forgets the old value, a tie that goes to the last place, and a place that is one off.
 
 Ten breaks of the transpose were refused as well: two steps of the input swapped, a last step of 2, two sizes swapped, loops that run over the wrong sizes, two loops that take each other\'s step, two that take each other\'s index, a row that starts one too late, one that is read at another step, one that is one value short, and an order that names a dimension twice.
 
@@ -1460,6 +1472,14 @@ For the changed code, 54 breaks were refused, and so were 16 false contracts. Am
 
 One break was accepted, and rightly: if the check for a large bias takes every negative bias for one, those outputs are computed twice, with the same result.
 
+## The move to tinymind-rs 0.6.0
+
+tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in comments are now checked, or gone. Two contracts changed with it, those of [the rescaling](#the-int8-rescaling) and of [`QEmbedding`](#layers-that-copy-and-pick), and `calculate_error` got [one](#training-the-feed-forward-network).
+
+For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
+
+Much of the rest of 0.6.0 is in code that has no contract here: the training of int8 layers on the device (`int8/train.rs`), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
+
 ## What is trusted
 
 The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md#what-is-trusted) lists it in full. In short: AnTT's kernel, Rattle's front end (which lowers source to MIR), the semantics and the theorems' statements, its models of x86 and Linux, the `rattle` executable, and Bazel. Here, also `sync.sh` and `rewrite.py`, which decide what source Rattle sees.
@@ -1467,4 +1487,4 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 ## Next
 
 - **More contracts.** The optimizers for `f32` and `f64` and the methods that set or draw weights have none.
-- **More goldens.** 51 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.
+- **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

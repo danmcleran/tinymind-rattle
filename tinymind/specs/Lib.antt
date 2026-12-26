@@ -88,10 +88,14 @@ high_product a b = saturated 32 (rounded true 31 (a *ℤ b))
 abbrev pub divided : (exponent n : ℤ) → ℤ
 divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positive_part exponent)) n)
 
+-- The same for a rescaled sum, except that an exponent above 31 leaves nothing.
+abbrev pub scaled_down : (shift n : ℤ) → ℤ
+scaled_down shift n = cond (ltb_ℤ (pos 31) shift) (pos 0) (divided shift n)
+
 -- `n` times `multiplier / 2^31 / 2^shift`. A shift below 0 scales up first.
 abbrev pub rescaled : (multiplier shift n : ℤ) → ℤ
 rescaled multiplier shift n =
-    divided shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
+    scaled_down shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
 
 -- `n` raised to `low` and then lowered to `high`, so `high` if they cross.
 abbrev pub clipped : (low high n : ℤ) → ℤ
@@ -366,6 +370,27 @@ Turns Gives Gives' Refers inputs threshold left right feature child =
 abbrev pub Copied : {Q : Type 0} (rescale : Q → ℤ → ℤ) → Option Q → (row made : List ℤ) → Type 0
 Copied rescale none row made = made ≡ row
 Copied rescale (some it) row made = Each (λ _ code out. out ≡ rescale it code) 0 row made
+
+-- The table's row for a token. A token below 0 has none.
+abbrev pub row_of : {A : Type 0} (table : List A) (token : ℤ) → Option A
+row_of table (pos index) = get_elem? table index
+row_of table (negsuc _) = none
+
+-- The code for 0, which is 0 unless a requantizer moves it.
+abbrev pub code_for_zero : Option int8-Requantizer → ℤ
+code_for_zero none = pos 0
+code_for_zero (some it) = it.zero_point
+
+-- What an embedding makes of a token: its row, or `size` codes for 0 if it has none.
+abbrev pub Embedded : (size : ℕ) → Option int8-Requantizer → Option (List ℤ) → (made : List ℤ) → Type 0
+Embedded size requantizer none made = made ≡ replicate size (code_for_zero requantizer)
+Embedded size requantizer (some row) made =
+    Copied (λ it. requantized it.multiplier it.shift it.zero_point it.qmin it.qmax) requantizer row made
+
+-- Whether each of the tokens has a row.
+abbrev pub all_known : {A : Type 0} (table : List A) (tokens : List ℤ) → Bool
+all_known table [] = true
+all_known table (token ∷ tokens) = elim (row_of table token) [ none ↦ false | some _ ↦ all_known table tokens ]
 
 -- ---- Exact integer math
 
@@ -1448,6 +1473,12 @@ total_of measure (item ∷ items) = measure item + total_of measure items
 
 abbrev pub held_total : {A : Type 0} (measure : A → ℕ) (items : List A) → ℕ
 held_total measure items = min (total_of measure items) (2 ^ 64 - 1)
+
+-- The mean of the squared differences, rounded down, or the format's greatest value if it is above that. The sum stops at the
+-- largest `u64`.
+abbrev pub mean_square : {A : Type 0} (up : Bool) (bits frac : ℕ) (raw : A → ℤ) (one other : List A) → ℤ
+mean_square up bits frac raw one other =
+    pos (min (held_total (λ it. gap_squared up bits frac (raw it.0) (raw it.1)) (side_by_side one other) / length one) (2 ^ (bits - 1) - 1))
 
 -- `it` moved toward `to` by the difference over `count`, rounded toward zero. It stays where it is for a count of 0.
 abbrev pub nearer : (it to : ℤ) (count : ℕ) → ℤ

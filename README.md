@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.5.0`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.6.0`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,19 +84,19 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 142 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 144 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
-- **51 of tinymind-rs's integration tests pass**, so what Rattle builds matches
+- **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches
   tinymind (C++) bit for bit on them, but for three float tables that need a
-  `sin` and a `cos`, whose last bits differ. 42 of the 51 test crates are proved
-  too; for the other nine, Rattle can't generate a proof yet, or checking it
+  `sin` and a `cos`, whose last bits differ. 43 of the 53 test crates are proved
+  too; for the other ten, Rattle can't generate a proof yet, or checking it
   needs more than 62 GB. `itests/BUILD.bazel` says which and why, and which tests
   are left out: most of those run a whole example and read its files.
 - **Fixed-point contracts are proved.** These never panic, and return the exact
@@ -241,6 +241,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on a 16-core machine:
   classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp`
   over the sum of them all, however far apart the logits are. Each is from 0 to
   1, a larger logit never gets a smaller one, and together they are at most 1.
+- **The networks' error is proved.** `calculate_error` gives the mean of the
+  squared differences, rounded down, or the format's greatest value if it doesn't
+  fit, for all the networks that train.
 - **The dense head is proved, training included.** For any size, `DenseHead`'s
   `forward` gives each bias plus its weights times the inputs, limited to the
   format once at the end, `predict` the first largest of the exact sums, and
@@ -284,7 +287,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on a 16-core machine:
   and any size.
 - **Layers that copy and pick are proved.** `QEmbedding`, `QSlice`,
   `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take
-  every value from the right place.
+  every value from the right place. `QEmbedding` also reports a token that its
+  table has no row for, and gives the code for 0 there.
 - **The matrix product is proved.** `QBatchMatMul`, for matrices of any size,
   stored transposed or not, gives the exact sum of products at every place,
   rescaled.
@@ -326,8 +330,8 @@ What it took:
   writes the loops of the dense layer in another way, for its proof. Those of
   the other layers and of `tree.rs` do the like.
 
-With those two constructors changed too, the rewritten sources still compile with
-rustc, and pass the same 142 tests.
+With those two constructors and a constant in `int8/train.rs` changed too, the
+rewritten sources still compile with rustc, and pass the same 144 tests.
 
 ## License
 

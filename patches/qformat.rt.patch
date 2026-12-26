@@ -16,7 +16,7 @@
  use core::ops::{Add, AddAssign, Div, Mul, Sub};
  
  /// A signed fixed-point value stored in `S` (`i16` or `i32`) with `FRAC`
-@@ -154,20 +163,66 @@
+@@ -154,20 +163,67 @@
      + Mul<Output = Self>
      + Div<Output = Self>
  {
@@ -38,6 +38,7 @@
 +    ghost squares: { List Self → List Self → ℕ × Self → Type 0 } = { λ one other sum. specs.DistanceGives (specs.SquareOf Self-Sub.gives Self-Mul.gives) Self-AddAssign.gives is_zero one other sum.1 };
 +    ghost magnitudes: { List Self → List Self → ℕ × Self → Type 0 } = { λ one other sum. specs.DistanceGives (specs.MagnitudeOf Self-Sub.gives is_above is_zero) Self-AddAssign.gives is_zero one other sum.1 };
 +    ghost narrows: { ℕ × Self → Self → Type 0 } = { λ sum it. it ≡ sum.1 };
++    ghost averages: { List Self → List Self → Self → Type 0 } = { λ _ _ _. ⊤ };
 +    ghost is_below: { ℕ × Self → ℕ × Self → Bool → Type 0 } = { λ _ _ _. ⊤ };
 +    ghost approaches: { Self → Self → ℕ → Self → Type 0 } = { λ it to count after. (difference share : Self) × Self-Sub.gives to it difference × shares difference (pos count) share × Self-Add.gives it share after };
 +
@@ -87,7 +88,7 @@
          self * rhs
      }
      /// `self * rhs` rounded to nearest, ties away from zero (C++
-@@ -176,7 +231,9 @@
+@@ -176,7 +232,9 @@
      /// all drift one way. The default is `self * rhs`, right for floating
      /// point; the Q formats round their product to nearest instead of
      /// flooring it.
@@ -98,7 +99,7 @@
          self * rhs
      }
  
-@@ -190,7 +247,9 @@
+@@ -190,7 +248,9 @@
  
      /// `sum_i (a[i] - b[i])^2`.
      #[doc(hidden)]
@@ -109,7 +110,7 @@
          let mut sum = Self::zero();
          for (&x, &y) in a.iter().zip(b) {
              let difference = x - y;
-@@ -200,11 +259,13 @@
+@@ -200,11 +260,13 @@
      }
      /// `sum_i |a[i] - b[i]|`.
      #[doc(hidden)]
@@ -125,7 +126,7 @@
                  Self::zero() - difference
              } else {
                  difference
-@@ -214,12 +275,25 @@
+@@ -214,18 +276,33 @@
      }
      /// The sum as a value: the format's largest one if it does not fit.
      #[doc(hidden)]
@@ -153,7 +154,16 @@
          self + (to - self).div_int(i32::from(count))
      }
      /// `sum_i (targets[i] - outputs[i])^2 / N`, truncated; the format's
-@@ -240,7 +314,9 @@
+     /// largest value if it does not fit (C++ `MeanSquaredErrorCalculator`).
+     #[doc(hidden)]
+-    fn mean_squared_error<const N: usize>(targets: &[Self; N], outputs: &[Self; N]) -> Self {
++    fn mean_squared_error<const N: usize>(targets: &[Self; N], outputs: &[Self; N]) -> Self
++        ensures { averages targets.now outputs.now result }
++    {
+         let mut error = Self::zero();
+         for (&target, &output) in targets.iter().zip(outputs) {
+             let delta = target - output;
+@@ -240,7 +317,9 @@
      /// (C++ `LimitedDifference`). For an error that training follows: wrapped,
      /// it has the wrong sign, and the weights move away from the target.
      #[doc(hidden)]
@@ -164,7 +174,7 @@
          self - rhs
      }
  
-@@ -250,15 +326,37 @@
+@@ -250,15 +329,37 @@
      // has to fit the format. Comparing two such sums with `>` compares the
      // half in use, as above.
  
@@ -208,7 +218,7 @@
              sum += a * b;
          }
          (0, sum)
-@@ -266,19 +364,33 @@
+@@ -266,19 +367,33 @@
      /// A [`dot_sum`](Self::dot_sum) as a value, or the nearest one the format
      /// has.
      #[doc(hidden)]
@@ -245,7 +255,7 @@
          self + rate.mul_round_nearest(gradient)
      }
  }
-@@ -344,8 +456,11 @@
+@@ -344,8 +459,11 @@
  /// floor of the exact root in raw units. Zero and negative values give zero. The
  /// Adam and RMSprop optimizers use it.
  pub trait Sqrt {
@@ -258,7 +268,7 @@
  }
  
  /// Generates everything that depends on the storage type: `$s` is the storage,
-@@ -353,14 +468,18 @@
+@@ -353,14 +471,18 @@
  /// `DivisionResultFullWidthValueType` for it (twice the width), `$uwide` its
  /// unsigned counterpart.
  macro_rules! impl_qvalue {
@@ -279,7 +289,7 @@
                  assert!(
                  FRAC >= 1 && FRAC < <$s>::BITS,
                  "QValue needs at least 1 fractional bit and fewer than the storage width"
-@@ -374,18 +493,26 @@
+@@ -374,18 +496,26 @@
                  <$s>::BITS - FRAC
              }
              /// 0.0
@@ -309,7 +319,7 @@
                  let () = Self::format_ok();
                  Self(raw)
              }
-@@ -394,7 +521,9 @@
+@@ -394,7 +524,9 @@
              /// is truncated to `FIXED_BITS`, as the C++ `fromParts` does, which is the
              /// same as shifting left and letting the high bits fall off: in Q8.8, 200
              /// becomes -56.
@@ -320,7 +330,7 @@
                  let () = Self::format_ok();
                  Self(((n as u32) << FRAC) as $s)
              }
-@@ -413,7 +542,9 @@
+@@ -413,7 +545,9 @@
              }
  
              /// Raw LSBs (C++ `getValue()`).
@@ -331,7 +341,7 @@
                  self.0
              }
  
-@@ -435,7 +566,11 @@
+@@ -435,7 +569,11 @@
              /// wrap to the storage width as `*`. SGD uses it for the momentum
              /// and acceleration terms: floored, `0.5 * (-1 LSB)` stays -1 LSB,
              /// so a delta weight no gradient refreshes would never decay.
@@ -344,7 +354,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
                  // Toward zero without a branch: a negative product gets
-@@ -451,7 +586,11 @@
+@@ -451,7 +589,11 @@
              /// for the step `learning rate * gradient`: floored, a step smaller
              /// than one LSB is 0 when positive but a whole -1 LSB when
              /// negative, so weights with small gradients drift down.
@@ -357,7 +367,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
                  // Half away from zero without a branch: adding half and then
-@@ -474,7 +613,10 @@
+@@ -474,7 +616,10 @@
              /// Divide by a whole number, truncating toward zero (C++
              /// `QValue::operator/=(int)`). This is *not* the same as dividing by
              /// `QValue::from_int(n)`.
@@ -369,7 +379,7 @@
                  if n == 0 {
                      return Self::div_by_zero(self.0);
                  }
-@@ -485,7 +627,11 @@
+@@ -485,7 +630,11 @@
              /// `(self - rhs)^2` in raw units, exact until the format's rounding
              /// drops the extra fractional bits (C++ `PrototypeArithmetic::square`
              /// of `magnitude`).
@@ -382,7 +392,7 @@
                  let () = Self::format_ok();
                  let magnitude = <$uwide>::from(self.0.abs_diff(rhs.0));
                  // A magnitude has the storage width, so its square fits.
-@@ -503,7 +649,12 @@
+@@ -503,7 +652,12 @@
              /// The sum of [`squared_difference`](Self::squared_difference)
              /// over `N` pairs, or `u64::MAX` if it does not fit (C++
              /// `PrototypeArithmetic::squaredDistance`).
@@ -396,7 +406,7 @@
                  let largest = u64::from(<$uwide>::MAX >> FRAC);
                  let mut sum = 0u64;
                  for (x, y) in pairs {
-@@ -522,7 +673,12 @@
+@@ -522,7 +676,12 @@
              /// The sum of the magnitudes of the differences, in raw units (C++
              /// `PrototypeArithmetic::absoluteDistance`). It would take 2^32
              /// pairs to leave a u64.
@@ -410,7 +420,7 @@
                  let mut sum = 0u64;
                  for (x, y) in pairs {
                      sum = sum.saturating_add(u64::from(x.0.abs_diff(y.0)));
-@@ -532,14 +688,21 @@
+@@ -532,14 +691,21 @@
  
              /// The largest value not above `sum` raw units (C++
              /// `PrototypeArithmetic::narrow`).
@@ -434,7 +444,7 @@
                  let distance = u32::from(self.0.abs_diff(to.0));
                  let step = distance.checked_div(u32::from(count)).unwrap_or(0) as $s;
                  Self(if to.0 > self.0 {
-@@ -562,10 +725,14 @@
+@@ -562,10 +728,14 @@
              /// The sum of `Scalar::dot_sum`: exact, or for a sum that could
              /// leave `i64` held at its ends after every product.
              #[inline(always)]
@@ -451,7 +461,7 @@
                  // A rounded product is at most 2^(2 * storage bits - 2 - FRAC),
                  // and so is `start`. The wide type has twice the storage bits,
                  // so 2^(1 + FRAC) - 1 of them fit it, and 2^32 times as many
-@@ -577,21 +744,23 @@
+@@ -577,21 +747,23 @@
                      // 64-bit shift per product, and N low parts below
                      // 2^(32 - FRAC) fit 32 bits.
                      let (mut high, mut low) = (0i64, 0u32);
@@ -479,7 +489,7 @@
                          sum = sum.saturating_add(i64::from(p >> FRAC));
                      }
                      sum
-@@ -600,7 +769,10 @@
+@@ -600,7 +772,10 @@
  
              /// The nearest value the format has.
              #[inline(always)]
@@ -491,7 +501,20 @@
                  // One comparison for a value that fits.
                  let narrow = raw as $s;
                  if i64::from(narrow) == raw {
-@@ -615,7 +787,11 @@
+@@ -615,7 +790,11 @@
+             /// `self * rhs` in LSBs, rounded as `*` rounds it but not wrapped: it
+             /// may be past the format.
+             #[inline(always)]
+-            pub(crate) fn product_rounded(self, rhs: Self) -> i64 {
++            pub(crate) fn product_rounded(self, rhs: Self) -> i64
++                ensures { result ≡ specs.rounded $round_up FRAC (self.field-0 *ℤ rhs.field-0) }
++                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ specs.IsFormat $bits FRAC }
++            {
+                 let () = Self::format_ok();
+                 let half: $wide = if $round_up { 1 << (FRAC - 1) } else { 0 };
+                 let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
+@@ -625,14 +804,22 @@
              /// `self * rhs`, rounded as `*` rounds it and then limited to the
              /// format instead of wrapped.
              #[inline(always)]
@@ -501,10 +524,9 @@
 +                total_if { specs.IsFormat $bits FRAC }
 +                panics_only_if { ¬ specs.IsFormat $bits FRAC }
 +            {
-                 let () = Self::format_ok();
-                 let half: $wide = if $round_up { 1 << (FRAC - 1) } else { 0 };
-                 let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
-@@ -625,7 +801,11 @@
+                 Self::limited(self.product_rounded(rhs))
+             }
+ 
              /// `self + rate * gradient`, the product rounded to nearest (as in
              /// `mul_round_nearest`) and the sum limited to the format.
              #[inline(always)]
@@ -517,7 +539,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(rate.0) * <$wide>::from(gradient.0);
                  // -1 for a negative product: ties go away from zero. For a zero
-@@ -639,7 +819,12 @@
+@@ -646,7 +833,12 @@
  
              /// The bound a quotient by zero saturates to: max for a positive dividend,
              /// min for a negative one, 0 for 0 (C++ `WrapPolicy` division case).
@@ -531,7 +553,7 @@
                  if dividend > 0 {
                      Self(<$s>::MAX)
                  } else if dividend < 0 {
-@@ -648,33 +833,59 @@
+@@ -655,33 +847,59 @@
                      Self(0)
                  }
              }
@@ -608,7 +630,7 @@
                  let () = Self::format_ok();
                  // Widen, truncate (arithmetic shift right floors toward -inf), then
                  // wrap back to the storage width.
-@@ -685,11 +896,16 @@
+@@ -692,11 +910,16 @@
                  let half: $wide = if $round_up { 1 << (FRAC - 1) } else { 0 };
                  Self(((product + half) >> FRAC) as $s)
              }
@@ -629,7 +651,7 @@
                  let () = Self::format_ok();
                  if rhs.0 == 0 {
                      return Self::div_by_zero(self.0);
-@@ -701,37 +917,123 @@
+@@ -708,37 +931,123 @@
              }
          }
  
@@ -773,7 +795,7 @@
                  Saturating($name::<$s, FRAC>::one())
              }
  
-@@ -739,7 +1041,11 @@
+@@ -746,7 +1055,11 @@
              /// `2^FRAC`, as the C++ multiplication does before its rounding
              /// policy shifts it. The scaled bounds fit the wide type: at most
              /// `2^(2 * storage bits - 2)` in magnitude.
@@ -786,7 +808,7 @@
                  let scale = (1 as $wide) << FRAC;
                  let lo = (<$s>::MIN as $wide) * scale;
                  let hi = (<$s>::MAX as $wide) * scale;
-@@ -753,7 +1059,10 @@
+@@ -760,7 +1073,10 @@
              }
  
              /// An exact value clamped to the storage type.
@@ -798,7 +820,7 @@
                  let v = if v < <$s>::MIN as i64 {
                      <$s>::MIN
                  } else if v > <$s>::MAX as i64 {
-@@ -765,14 +1074,22 @@
+@@ -772,14 +1088,22 @@
              }
  
              /// The exact product of the raw words, clamped.
@@ -823,7 +845,7 @@
                  Self::clamp_to_storage(self.0.0 as i64 * n as i64)
              }
  
-@@ -780,7 +1097,13 @@
+@@ -787,7 +1111,13 @@
              /// `QValue::operator/=(int)`), then clamp (only `MIN / -1` can
              /// overflow). A zero divisor gives the bound for the dividend's
              /// sign, 0 for 0.
@@ -838,7 +860,7 @@
                  if n == 0 {
                      return Saturating($name::<$s, FRAC>::div_by_zero(self.0.0));
                  }
-@@ -789,7 +1112,11 @@
+@@ -796,7 +1126,11 @@
  
              /// `self * rhs` with the clamped product rounded toward zero (C++
              /// `multiplyRoundTowardZero` under `MinMaxSaturatePolicy`).
@@ -851,7 +873,7 @@
                  let product = self.clamped_product(rhs);
                  // As in the wrapping form; the clamped product is no larger.
                  let bias = (product >> (<$wide>::BITS - 1)) & ((1 << FRAC) - 1);
-@@ -799,7 +1126,11 @@
+@@ -806,7 +1140,11 @@
              /// `self * rhs` with the clamped product rounded to nearest, ties
              /// away from zero (C++ `multiplyRoundNearest` under
              /// `MinMaxSaturatePolicy`).
@@ -864,7 +886,7 @@
                  let product = self.clamped_product(rhs);
                  let sign = product >> (<$wide>::BITS - 1);
                  Saturating($name::<$s, FRAC>(
-@@ -810,12 +1141,14 @@
+@@ -817,12 +1155,14 @@
  
          impl<const FRAC: u32> Add for Saturating<$name<$s, FRAC>> {
              type Output = Self;
@@ -880,7 +902,7 @@
              fn add_assign(&mut self, rhs: Self) {
                  *self = *self + rhs;
              }
-@@ -823,33 +1156,25 @@
+@@ -830,33 +1170,25 @@
  
          impl<const FRAC: u32> Sub for Saturating<$name<$s, FRAC>> {
              type Output = Self;
@@ -920,7 +942,7 @@
              }
          }
  
-@@ -857,12 +1182,49 @@
+@@ -864,12 +1196,50 @@
          /// without the policy, and the root of a non-negative value never
          /// exceeds the format's maximum except in Q1.15 and Q1.31.
          impl<const FRAC: u32> Sqrt for Saturating<$name<$s, FRAC>> {
@@ -950,6 +972,7 @@
 +            ghost moves = { λ it rate gradient after. after.field-0.field-0 ≡ saturated $bits (it.field-0.field-0 +ℤ specs.nearest FRAC (rate.field-0.field-0 *ℤ gradient.field-0.field-0)) };
 +            ghost squares = { λ one other sum. (sum.0 ≡ specs.held_total (λ it. specs.gap_squared $round_up $bits FRAC it.0.field-0.field-0 it.1.field-0.field-0) (specs.side_by_side one other)) × (sum.1.field-0.field-0 ≡ pos 0) };
 +            ghost magnitudes = { λ one other sum. (sum.0 ≡ specs.held_total (λ it. specs.gap it.0.field-0.field-0 it.1.field-0.field-0) (specs.side_by_side one other)) × (sum.1.field-0.field-0 ≡ pos 0) };
++            ghost averages = { λ targets outputs error. error.field-0.field-0 ≡ specs.mean_square $round_up $bits FRAC (λ it. it.field-0.field-0) targets outputs };
 +            ghost narrows = { λ sum it. it.field-0.field-0 ≡ pos (min sum.0 (2 ^ ($bits - 1) - 1)) };
 +            ghost is_below = { λ a b answer. answer ≡ true ↔ (a.0 < b.0) ⊎ ((a.0 ≡ b.0) × a.1.field-0.field-0 <ℤ b.1.field-0.field-0) };
 +            ghost approaches = { λ it to count after. after.field-0.field-0 ≡ specs.nearer it.field-0.field-0 to.field-0.field-0 count };
@@ -971,7 +994,7 @@
              fn zero() -> Self {
                  Self::zero()
              }
-@@ -901,10 +1263,21 @@
+@@ -908,10 +1278,21 @@
              }
              // The C++ `LimitedDot` and `LimitedStep` do not use the format's
              // saturation either: they limit once, at the end.
@@ -995,7 +1018,7 @@
                  let pairs = pairs.map(|(a, b)| (a.0, b.0));
                  ($name::<$s, FRAC>::dot::<N>(start.0, pairs), Self::zero())
              }
-@@ -917,7 +1290,11 @@
+@@ -924,7 +1305,11 @@
              fn limited_step(self, rate: Self, gradient: Self) -> Self {
                  Saturating(self.0.step_limited(rate.0, gradient.0))
              }
@@ -1008,7 +1031,7 @@
              fn mean_squared_error<const N: usize>(
                  targets: &[Self; N],
                  outputs: &[Self; N],
-@@ -928,6 +1305,41 @@
+@@ -935,6 +1320,42 @@
          }
  
          impl<const FRAC: u32> Scalar for $name<$s, FRAC> {
@@ -1029,6 +1052,7 @@
 +            ghost moves = { λ it rate gradient after. after.field-0 ≡ saturated $bits (it.field-0 +ℤ specs.nearest FRAC (rate.field-0 *ℤ gradient.field-0)) };
 +            ghost squares = { λ one other sum. (sum.0 ≡ specs.held_total (λ it. specs.gap_squared $round_up $bits FRAC it.0.field-0 it.1.field-0) (specs.side_by_side one other)) × (sum.1.field-0 ≡ pos 0) };
 +            ghost magnitudes = { λ one other sum. (sum.0 ≡ specs.held_total (λ it. specs.gap it.0.field-0 it.1.field-0) (specs.side_by_side one other)) × (sum.1.field-0 ≡ pos 0) };
++            ghost averages = { λ targets outputs error. error.field-0 ≡ specs.mean_square $round_up $bits FRAC (λ it. it.field-0) targets outputs };
 +            ghost narrows = { λ sum it. it.field-0 ≡ pos (min sum.0 (2 ^ ($bits - 1) - 1)) };
 +            ghost is_below = { λ a b answer. answer ≡ true ↔ (a.0 < b.0) ⊎ ((a.0 ≡ b.0) × a.1.field-0 <ℤ b.1.field-0) };
 +            ghost approaches = { λ it to count after. after.field-0 ≡ specs.nearer it.field-0 to.field-0 count };
@@ -1050,7 +1074,7 @@
              fn zero() -> Self {
                  Self::zero()
              }
-@@ -970,10 +1382,20 @@
+@@ -977,10 +1398,20 @@
              fn limited_difference(self, rhs: Self) -> Self {
                  Self(self.0.saturating_sub(rhs.0))
              }
@@ -1073,7 +1097,7 @@
                  (Self::dot::<N>(start, pairs), Self::zero())
              }
              fn from_dot_sum(sum: (i64, Self)) -> Self {
-@@ -1046,10 +1468,10 @@
+@@ -1053,10 +1484,10 @@
      };
  }
  
