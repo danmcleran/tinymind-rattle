@@ -8,7 +8,7 @@
 +ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ◌≤ℤ◌ };
 +ghost { from Rattle.core.specs.Numbers.Int use wrapped };
 +ghost { from Rattle.core.specs.Numbers.Int use saturated };
-+ghost { from std.List use List, [], ◌∷◌ };
++ghost { from std.List use List, [], map, ◌∷◌ };
 +ghost { from RattleIntegers.Integer use ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
  use crate::int8::conv::{tap, window_fits};
@@ -241,7 +241,21 @@
      biases.and_then(|b| b.get(i)).copied().unwrap_or(0)
  }
  
-@@ -389,7 +461,16 @@
+@@ -374,7 +446,12 @@
+ /// took 2 KB of a Cortex-M0+ image. `output` is held flat, one value per bias
+ /// at a time; `requantizers` is one per bias, or a single one for all.
+ #[inline(never)]
+-fn settle_far_biases(output: &mut [i16], biases: &[i64], requantizers: &[Requantizer]) {
++fn settle_far_biases(output: &mut [i16], biases: &[i64], requantizers: &[Requantizer])
++    ensures {
++        (olds : List (List ℤ)) → ((index : ℕ) (pixel : List ℤ) → specs.At olds index pixel → length pixel ≡ length biases.now) → output.old ≡ flattened olds
++            → output.new ≡ flattened (map (specs.settled_pixel biases.now requantizers.now) olds)
++    }
++{
+     for (f, &bias) in biases.iter().enumerate() {
+         // The top two bits differ only beyond 2^62.
+         if bias ^ (bias << 1) < 0 {
+@@ -417,7 +494,16 @@
  
  impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
      /// One forward pass.
@@ -252,14 +266,14 @@
 +                (λ output row made. made ≡
 +                    let rq = self.now.requantizer in
 +                    specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
-+                        (specs.total_64 self.now.input_zero_point input.now self.now.biases output row))
++                        (specs.sum_64 self.now.input_zero_point input.now self.now.biases output row))
 +                0 self.now.weights.now result
 +        }
 +    {
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, (y, w)) in out.iter_mut().zip(self.weights).enumerate() {
-@@ -417,7 +498,15 @@
+@@ -448,7 +534,15 @@
  
  impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
      /// One forward pass.
@@ -269,14 +283,14 @@
 +            specs.Each
 +                (λ output row made. (rq : _) → specs.At self.now.requantizers.now output rq → made ≡
 +                    specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
-+                        (specs.total_64 self.now.input_zero_point input.now self.now.biases output row))
++                        (specs.sum_64 self.now.input_zero_point input.now self.now.biases output row))
 +                0 self.now.weights.now result
 +        }
 +    {
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, ((y, w), rq)) in out
-@@ -454,7 +543,12 @@
+@@ -488,7 +582,12 @@
      stride: (usize, usize),
      pad: (usize, usize),
      requantize: impl Fn(usize, i64) -> i16,
@@ -290,7 +304,7 @@
      let zp = i32::from(zp);
      // A window of at most SUM32_TERMS products sums in i32 (exactly). Its
      // taps are gathered once per pixel, the padding as the zero point (which
-@@ -464,7 +558,12 @@
+@@ -498,7 +597,12 @@
          let n = KH * KW * C;
          let mut window = [0i16; SUM32_TERMS];
          let mut window1 = [0i16; SUM32_TERMS];
@@ -304,16 +318,16 @@
              let mut taps = window.chunks_exact_mut(C.max(1));
              for kh in 0..KH {
                  for kw in 0..KW {
-@@ -566,7 +665,7 @@
+@@ -600,7 +704,7 @@
  }
  
  macro_rules! conv_layer {
--    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr) => {
-+    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr, $rq_of:path) => {
+-    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr, $all:expr) => {
++    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr, $all:expr, $rq_of:path) => {
          $(#[$doc])*
          #[derive(Clone, Copy, Debug)]
          pub struct $name<
-@@ -612,7 +711,13 @@
+@@ -646,7 +750,13 @@
                  &self,
                  input: &[[[i16; C]; W]; H],
                  output: &mut [[[i16; F]; OW]; OH],
@@ -322,33 +336,48 @@
 +                ensures {
 +                    specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → $rq_of self.now f rq
 +                        → made ≡ specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
-+                            (specs.conv_total_64 self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW) (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
++                            (specs.conv_sum_64 self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW) (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
 +                }
 +            {
                  {
                      assert!(
                          C > 0
-@@ -645,7 +750,8 @@
-     QConv2D,
+@@ -684,7 +794,8 @@
      requantizer: Requantizer,
      "Rescales each accumulator to the output tensor's grid.",
--    |s, _f| Some(&s.requantizer)
-+    |s, _f| Some(&s.requantizer),
+     |s, _f| Some(&s.requantizer),
+-    core::slice::from_ref(&s.requantizer)
++    core::slice::from_ref(&s.requantizer),
 +    specs::SharedRq
  );
  
  conv_layer!(
-@@ -654,7 +760,8 @@
-     QConv2DPerChannel,
+@@ -694,7 +805,8 @@
      requantizers: &'a [Requantizer; F],
      "`requantizers[f]` rescales filter `f`.",
--    |s, f| s.requantizers.get(f)
-+    |s, f| s.requantizers.get(f),
+     |s, f| s.requantizers.get(f),
+-    s.requantizers
++    s.requantizers,
 +    specs::OwnRq
  );
  
  /// 16x8 depthwise 2D convolution: one `KH` x `KW` filter per channel,
-@@ -704,7 +811,13 @@
+@@ -744,7 +856,13 @@
+         &self,
+         input: &[[[i16; C]; W]; H],
+         output: &mut [[[i16; C]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                → made ≡ specs.requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.depth_sum_64 self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW) (get_or self.now.weights.now c []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+@@ -764,7 +882,13 @@
          &self,
          input: &[[[i16; C]; W]; H],
          output: &mut [[[i16; C]; OW]; OH],
@@ -360,10 +389,10 @@
 +                    (specs.depth_total_64 self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW) (get_or self.now.weights.now c []))) 0 pixel) 0 row) 0 output.new
 +        }
 +    {
-         {
-             assert!(
-                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -817,7 +930,18 @@
+         let zp = i32::from(self.input_zero_point);
+         if KH * KW <= SUM32_TERMS {
+             // Each tap looked up once per pixel, every channel summed in i32
+@@ -871,7 +995,18 @@
          &self,
          input: &[[[i16; C]; W]; H],
          output: &mut [[[i16; C]; OW]; OH],
@@ -383,7 +412,7 @@
          {
              assert!(
                  padding_fits(PH, PW, PT, PB, PL, PR)
-@@ -850,7 +974,10 @@
+@@ -904,7 +1039,10 @@
  
  /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ unpadded
  /// pools do: with `qmin > qmax` the result is `qmax`.
@@ -395,7 +424,7 @@
      let mut v = v;
      if v < i32::from(qmin) {
          v = i32::from(qmin);
-@@ -868,7 +995,10 @@
+@@ -922,7 +1060,10 @@
  /// The clamp of a padded average pool, which tests `qmin` first and stops
  /// there, as the C++ does: with `qmin > qmax` a value below `qmin` gives
  /// `qmin`, where [`saturate_pool`] gives `qmax`.
@@ -407,7 +436,7 @@
      if v < i32::from(qmin) {
          qmin
      } else if v > i32::from(qmax) {
-@@ -943,7 +1073,17 @@
+@@ -997,7 +1138,17 @@
          &self,
          input: &[[[i16; C]; W]; H],
          output: &mut [[[i16; C]; OW]; OH],
@@ -426,7 +455,7 @@
          {
              assert!(
                  C > 0
-@@ -1017,7 +1157,15 @@
+@@ -1071,7 +1222,15 @@
      pub fn forward<const H: usize, const W: usize, const C: usize>(
          &self,
          input: &[[[i16; C]; W]; H],
@@ -443,7 +472,7 @@
          {
              assert!(
                  H > 0 && W > 0 && C > 0,
-@@ -1066,8 +1214,15 @@
+@@ -1120,8 +1279,15 @@
  }
  
  impl FastAddInput {
@@ -461,7 +490,7 @@
              return None;
          }
          let zp = i64::from(zero_point);
-@@ -1091,12 +1246,28 @@
+@@ -1145,12 +1311,28 @@
      }
  
      /// The shift that rescales this input exactly, if it is a halving.
@@ -492,7 +521,7 @@
          // In range by construction: (q - zp) << (left_shift + 1) fits i32.
          let x2 = (i32::from(q) - self.zero_point).wrapping_shl(self.left_shift2);
          let negative = ((x2 as u32) >> 31) & self.negative_step;
-@@ -1135,7 +1306,17 @@
+@@ -1189,7 +1371,17 @@
  impl QAdd {
      /// `out = a + b` element by element; the three tensors have the same
      /// shape (`[i16; N]`, `[[i16; C]; W]` or `[[[i16; C]; W]; H]`).
@@ -511,7 +540,7 @@
          self.add_elements(
              out.as_flat_mut()
                  .iter_mut()
-@@ -1149,7 +1330,17 @@
+@@ -1203,7 +1395,17 @@
      /// result written over the first input, as tinymind (C++)'s generated
      /// models run an addition whose first input dies there. Each element is
      /// read before it is written, so the result equals `forward`'s.
@@ -530,7 +559,7 @@
          self.add_elements(a.as_flat_mut().iter_mut().zip(b.as_flat()).map(|(o, &y)| {
              let x = *o;
              (o, x, y)
-@@ -1158,7 +1349,17 @@
+@@ -1212,7 +1414,17 @@
  
      /// `b = a + b` element by element: [`forward`](Self::forward) with its
      /// result written over the second input.
@@ -549,7 +578,7 @@
          self.add_elements(b.as_flat_mut().iter_mut().zip(a.as_flat()).map(|(o, &x)| {
              let y = *o;
              (o, x, y)
-@@ -1171,7 +1372,16 @@
+@@ -1225,7 +1437,16 @@
      /// or one shift for the input TFLite halves exactly; otherwise the
      /// reference arithmetic. The results are the same.
      #[inline(never)]
@@ -567,7 +596,7 @@
          let rq = self.output_requantizer;
          let a = FastAddInput::new(
              self.input_a_zero_point,
-@@ -1209,9 +1419,20 @@
+@@ -1263,9 +1484,20 @@
      }
  
      /// TFLite's arithmetic for any parameters.
@@ -590,7 +619,7 @@
              multiply_by_quantized_multiplier(
                  saturating_shl(i32::from(x) - i32::from(zp), shift),
                  m,
-@@ -1243,14 +1464,20 @@
+@@ -1297,14 +1529,20 @@
  /// An int16 tensor [`QAdd`] can add: `[i16; N]`, `[[i16; C]; W]` or
  /// `[[[i16; C]; W]; H]`. Sealed.
  pub trait Tensor: sealed::Sealed {
@@ -613,7 +642,7 @@
      fn as_flat(&self) -> &[i16] {
          self
      }
-@@ -1261,6 +1488,7 @@
+@@ -1315,6 +1553,7 @@
  
  impl<const W: usize, const C: usize> sealed::Sealed for [[i16; C]; W] {}
  impl<const W: usize, const C: usize> Tensor for [[i16; C]; W] {
@@ -621,7 +650,7 @@
      fn as_flat(&self) -> &[i16] {
          self.as_flattened()
      }
-@@ -1271,6 +1499,7 @@
+@@ -1325,6 +1564,7 @@
  
  impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i16; C]; W]; H] {}
  impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i16; C]; W]; H] {
@@ -629,7 +658,7 @@
      fn as_flat(&self) -> &[i16] {
          self.as_flattened().as_flattened()
      }
-@@ -1285,7 +1514,10 @@
+@@ -1339,7 +1579,10 @@
  
  /// Two's-complement wrap to `i16`, as TFLite's int16 arithmetic does.
  #[inline]
@@ -641,7 +670,7 @@
      i32::from(v as i16)
  }
  
-@@ -1302,7 +1534,14 @@
+@@ -1356,7 +1599,14 @@
  /// let lut: [i16; LUT_SIZE] = core::array::from_fn(|i| (-32768 + 128 * i as i32).min(32767) as i16);
  /// assert_eq!(apply_lut(1234, &lut), 1234);
  /// ```
@@ -657,18 +686,18 @@
      let biased = (i32::from(x) + 32768) as u32;
      let index = (biased >> 7) as usize; // 0..=511
      let offset = (biased & 0x7F) as i32;
-@@ -1319,7 +1558,9 @@
- /// `1..=32767` and `shift` in `0..=30`; outside it the product wraps and the
- /// shift is clamped to `0..=31`, so the function is total.
+@@ -1374,7 +1624,9 @@
+ /// `i16` and the shift to `0..=31`, so that the result is defined and keeps its
+ /// sign.
  #[inline]
 -fn sigmoid_int16_input(x: i16, multiplier: i32, shift: i32) -> i32 {
 +fn sigmoid_int16_input(x: i16, multiplier: i32, shift: i32) -> i32
 +    ensures { pos 1 ≤ℤ multiplier → multiplier ≤ℤ pos 32767 → pos 0 ≤ℤ shift → shift ≤ℤ pos 30 → result ≡ specs.curve_input x multiplier (positive_part shift) }
 +{
      let shift = shift.clamp(0, 31) as u32;
+     let multiplier = multiplier.clamp(-32768, 32767);
      let round = if shift > 0 { 1i32 << (shift - 1) } else { 0 };
-     // `>>` on i32 is arithmetic: the floor the C++ writes out by hand.
-@@ -1343,7 +1584,12 @@
+@@ -1399,7 +1651,12 @@
  /// assert_eq!(sigmoid_int16(32767, 3, 0), 32757); // sigmoid(8) = 0.99966
  /// assert_eq!(sigmoid_int16(-32768, 3, 0), 11); // sigmoid(-8) = 0.00034
  /// ```
@@ -682,7 +711,7 @@
      let input = sigmoid_int16_input(x, multiplier, shift);
      let magnitude = input.unsigned_abs();
      let index = (magnitude >> 9) as usize;
-@@ -1377,7 +1623,12 @@
+@@ -1433,7 +1690,12 @@
  /// assert_eq!(tanh_int16(-32768, 6, 0), -32767); // tanh(-16)
  /// assert_eq!(tanh_int16(1, 6, 0), 16); // tanh(2^-11) = 2^-11
  /// ```
@@ -696,7 +725,7 @@
      let input = sigmoid_int16_input(x, multiplier, shift);
      let magnitude = input.unsigned_abs();
      let index = (magnitude >> 8) as usize;
-@@ -1431,7 +1682,9 @@
+@@ -1487,7 +1749,9 @@
  impl QSoftmax {
      /// The softmax of one row of `N` values into `output`, `N` in
      /// `1..65536` (checked at compile time).
@@ -707,7 +736,7 @@
          self.forward_with(input, output, &softmax_tables::RECIPROCAL);
      }
  
-@@ -1441,7 +1694,9 @@
+@@ -1497,7 +1761,9 @@
      /// Micro's reciprocal table, which it builds in float (entries 160 and
      /// 294 one step apart from TFLite's). The TFLite importer uses it for a
      /// 16x8 model, so that model matches TFLite Micro bit for bit.
@@ -718,7 +747,7 @@
          self.forward_with(input, output, &softmax_tables::RECIPROCAL_MICRO);
      }
  
-@@ -1451,9 +1706,16 @@
+@@ -1507,9 +1773,16 @@
          input: &[i16; N],
          output: &mut [i16; N],
          reciprocal_table: &[i16; LUT_SIZE],

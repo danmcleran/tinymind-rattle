@@ -57,11 +57,24 @@ abbrev pub dot : (zero_point : ℤ) (inputs weights : List ℤ) → ℤ
 dot zero_point (x ∷ inputs) (w ∷ weights) = w *ℤ (x -ℤ zero_point) +ℤ dot zero_point inputs weights
 dot _ _ _ = pos 0
 
--- One such sum for each row of weights, added to that row's start and wrapped.
-abbrev pub dots : (zero_point : ℤ) (inputs : List ℤ) (rows : List (RefValue (List ℤ))) (starts : List ℤ) → List ℤ
-dots zero_point inputs (row ∷ rows) (start ∷ starts) =
-    wrapped 32 (start +ℤ dot zero_point inputs row.now) ∷ dots zero_point inputs rows starts
-dots _ _ _ _ = []
+-- One such sum for each row of weights, wrapped.
+abbrev pub dots : (zero_point : ℤ) (inputs : List ℤ) (rows : List (RefValue (List ℤ))) → List ℤ
+dots zero_point inputs (row ∷ rows) = wrapped 32 (dot zero_point inputs row.now) ∷ dots zero_point inputs rows
+dots _ _ [] = []
+
+-- How many products a layer adds up for one output.
+abbrev pub product_of : List ℕ → ℕ
+product_of [] = 1
+product_of (size ∷ sizes) = size * product_of sizes
+
+-- No sum of so many products takes `bias` out of 32 bits: each is at most 128 * 255 in size.
+abbrev pub Roomy : (bias : ℤ) (products : ℕ) → Type 0
+Roomy bias products =
+    products ≤ 65793 → (sum : ℤ) → negative (32640 * products) ≤ℤ sum → sum ≤ℤ pos (32640 * products)
+        → saturated 32 (bias +ℤ sum) ≡ bias +ℤ sum
+
+abbrev pub Fits32 : ℤ → Type 0
+Fits32 sum = (least 32 ≤ℤ sum) × (sum ≤ℤ greatest 32)
 
 -- ---- Rescaling, as gemmlowp and TFLite do it
 
@@ -116,9 +129,9 @@ abbrev pub bias_at : (biases : Option (RefValue (List ℤ))) (output : ℕ) → 
 bias_at (some biases) output = get_or biases.now output (pos 0)
 bias_at none _ = pos 0
 
--- An output's sum, before it is rescaled.
+-- An output's sum, before it is rescaled: the exact one, or the nearest that 32 bits hold.
 abbrev pub total : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → ℤ
-total zero_point inputs biases output weights = wrapped 32 (bias_at biases output +ℤ dot zero_point inputs weights)
+total zero_point inputs biases output weights = saturated 32 (bias_at biases output +ℤ dot zero_point inputs weights)
 
 -- `Is` holds of each item and its output, counting from `first`.
 abbrev pub Each {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (first : ℕ) (items : List A) (outputs : List B) → Type ℓ
@@ -206,7 +219,7 @@ Walk nodes inputs feature value Goes (suc most) n result =
 -- wraps to 32 bits before it is clamped.
 abbrev pub normalized : (multiplier shift bias zero_in zero_out low high : ℤ) → ℤ → ℤ
 normalized multiplier shift bias zero_in zero_out low high x =
-    clipped low high (wrapped 32 (rescaled multiplier shift (x -ℤ zero_in) +ℤ bias +ℤ zero_out))
+    clipped low high (saturated 32 (saturated 32 (rescaled multiplier shift (x -ℤ zero_in) +ℤ bias) +ℤ zero_out))
 
 -- `next` is `left` if the input's item at `feature` is at most the threshold,
 -- and else `right`. Both numbers are compared as what `into` makes of them.
@@ -289,7 +302,7 @@ starting classes none = replicate classes (pos 0)
 -- The scores after a tree of `class` gave `leaf`. The sum wraps to 32 bits. A class
 -- that isn't there changes nothing.
 abbrev pub scored : (scores : List ℤ) (class leaf : ℤ) → List ℤ
-scored scores (pos class) leaf = set scores class (wrapped 32 (get_or scores class (pos 0) +ℤ leaf))
+scored scores (pos class) leaf = set scores class (saturated 32 (get_or scores class (pos 0) +ℤ leaf))
 scored scores (negsuc _) leaf = scores
 
 -- Each tree, in order, adds the leaf that it reaches to the score of its class.
@@ -494,7 +507,7 @@ broadcast f ys (x ∷ xs) at = f x (get_or ys (at % length ys) (pos 0)) ∷ broa
 
 -- The difference of two rescaled inputs, in the layer's order.
 abbrev pub difference : (reversed : Bool) (x y : ℤ) → ℤ
-difference reversed x y = cond reversed (wrapped 32 (y -ℤ x)) (wrapped 32 (x -ℤ y))
+difference reversed x y = cond reversed (saturated 32 (y -ℤ x)) (saturated 32 (x -ℤ y))
 
 abbrev pub larger_or_smaller : (larger : Bool) (x y : ℤ) → ℤ
 larger_or_smaller larger x y = cond larger (cond (leb_ℤ x y) y x) (cond (leb_ℤ x y) x y)
@@ -535,9 +548,25 @@ ahead nothing items before place = cond (leb before place) (get_or items (place 
 abbrev pub padded : (nothing : List ℤ) (rows : List (List (List ℤ))) (top left row column : ℕ) → List ℤ
 padded nothing rows top left row column = ahead nothing (ahead [] rows top row) left column
 
--- An output's sum in a 16x8 layer, which is kept in 64 bits.
+-- A bias beyond 2^62: the products' sum cannot change the output that it gives.
+abbrev pub far_bias : (bias : ℤ) → Bool
+far_bias bias = cond (leb_ℤ (pos 4611686018427387904) bias) true (ltb_ℤ bias (negsuc 4611686018427387903))
+
+-- The size of a sum of products that these layers can add to any bias without a wrap: up to 2^61, which takes more than 2^38 products.
+abbrev pub small_sum : (sum : ℤ) → Bool
+small_sum sum = cond (leb_ℤ (negsuc 2305843009213693951) sum) (leb_ℤ sum (pos 2305843009213693952)) false
+
+-- A bias and the sum of the products, added exactly. (Past the size above, which no real layer has, the sum may wrap at 64 bits.)
+abbrev pub added_64 : (bias sum : ℤ) → ℤ
+added_64 bias sum = cond (small_sum sum) (bias +ℤ sum) (cond (far_bias bias) bias (wrapped 64 (bias +ℤ sum)))
+
+-- An output's sum in the main pass of a 16x8 layer, which wraps at 64 bits.
 abbrev pub total_64 : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → ℤ
 total_64 zero_point inputs biases output weights = wrapped 64 (bias_at biases output +ℤ dot zero_point inputs weights)
+
+-- An output's sum in a 16x8 layer.
+abbrev pub sum_64 : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → ℤ
+sum_64 zero_point inputs biases output weights = added_64 (bias_at biases output) (dot zero_point inputs weights)
 
 -- ---- Layer norm
 
@@ -568,7 +597,7 @@ InverseRoot x inverse =
 abbrev pub layer_normed : (mean inverse gamma beta multiplier shift zero_point low high x : ℤ) → ℤ
 layer_normed mean inverse gamma beta multiplier shift zero_point low high x =
     let scaled = saturated 32 (floor_div ((x -ℤ mean) *ℤ inverse) 65536 *ℤ gamma) in
-    clipped low high (wrapped 32 (wrapped 32 (rescaled multiplier shift scaled +ℤ beta) +ℤ zero_point))
+    clipped low high (saturated 32 (saturated 32 (rescaled multiplier shift scaled +ℤ beta) +ℤ zero_point))
 
 abbrev pub LayerNormed : (gammas betas : List ℤ) (epsilon multiplier shift zero_point low high : ℤ) (items made : List ℤ) → Type 0
 LayerNormed gammas betas epsilon multiplier shift zero_point low high items made =
@@ -605,7 +634,7 @@ window_sum zero_point channels rows top left row column (taps ∷ filter) =
 abbrev pub conv_total : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ)
     (biases : Option (RefValue (List ℤ))) (output row column : ℕ) (filter : List (List (List ℤ))) → ℤ
 conv_total zero_point channels rows top left biases output row column filter =
-    wrapped_32 (bias_at biases output +ℤ window_sum zero_point channels rows top left row column filter)
+    saturated 32 (bias_at biases output +ℤ window_sum zero_point channels rows top left row column filter)
 
 -- An iterator that starts at `first` goes through these states, and its `n`-th item is `item_at n`, for the first `count`.
 abbrev pub HandsOut {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count : ℕ) (first : S)
@@ -655,7 +684,7 @@ AllFitIn size kernel stride count = (at : ℕ) → at < count → at * stride + 
 abbrev pub depth_total : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ)))
     (row column : ℕ) (filter : List (List ℤ)) → ℤ
 depth_total zero_point rows top left channel biases row column filter =
-    wrapped_32 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)
+    saturated 32 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)
 
 -- ---- Pooling with padding
 
@@ -842,17 +871,27 @@ softmax_16 exp reciprocal multiplier shift row =
 
 -- ---- Depthwise convolution for int16
 
--- One output's sum, with a 64-bit bias.
+-- One output's sum in the main pass, with a 64-bit bias; it wraps at 64 bits.
 abbrev pub depth_total_64 : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ))) (row column : ℕ) (filter : List (List ℤ)) → ℤ
 depth_total_64 zero_point rows top left channel biases row column filter =
     wrapped 64 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)
 
+-- One output's sum.
+abbrev pub depth_sum_64 : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ))) (row column : ℕ) (filter : List (List ℤ)) → ℤ
+depth_sum_64 zero_point rows top left channel biases row column filter =
+    added_64 (bias_at biases channel) (depth_sum zero_point rows top left channel row column filter)
+
 -- ---- Convolution for int16
 
--- One output's sum, with a 64-bit bias.
+-- One output's sum in the main pass, with a 64-bit bias; it wraps at 64 bits.
 abbrev pub conv_total_64 : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ))) → ℤ
 conv_total_64 zero_point channels rows top left biases f row column filter =
     wrapped 64 (bias_at biases f +ℤ window_sum zero_point channels rows top left row column filter)
+
+-- One output's sum.
+abbrev pub conv_sum_64 : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ))) → ℤ
+conv_sum_64 zero_point channels rows top left biases f row column filter =
+    added_64 (bias_at biases f) (window_sum zero_point channels rows top left row column filter)
 
 -- The pixels under one row of a window, and under all of its rows. `blank` is a pixel of the padding.
 abbrev pub pixel_row : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column width : ℕ) → List (List ℤ)
@@ -930,7 +969,7 @@ fft scale cos sin (suc bits) sample index =
 
 -- The conjugate in 16 bits, where the negative of the least number is itself.
 abbrev pub conjugate : ℤ × ℤ → ℤ × ℤ
-conjugate z = (z.0 , wrapped 16 (pos 0 -ℤ z.1))
+conjugate z = (z.0 , saturated 16 (pos 0 -ℤ z.1))
 
 -- The squared magnitude, up to the most that fits 32 bits.
 abbrev pub power : (real imag : ℤ) → ℤ
@@ -1363,10 +1402,57 @@ DifferencesGive {A} Minus items others results =
     (index : ℕ) (result : A) → At results index result → (item other : A) × At items index item × At others index other × Minus item other result
 
 -- What the softmax head trains on: each target less its class's probability.
-abbrev pub SoftmaxLoses : {A : Type 0} (Minus Adds Over : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Exps : A → A → Type 0)
+abbrev pub SoftmaxLoses : {A : Type 0} (Minus Adds Over Leaves : A → A → A → Type 0) (Above Differs : A → A → Bool → Type 0) (IsZero : A → Type 0) (Exps : A → A → Type 0)
     (logits targets deltas : List A) → Type 0
-SoftmaxLoses {A} Minus Adds Over Above Differs IsZero Exps logits targets deltas =
-    (probabilities : List A) × SoftmaxGives Minus Adds Over Above Differs IsZero Exps logits probabilities × DifferencesGive Minus targets probabilities deltas
+SoftmaxLoses {A} Minus Adds Over Leaves Above Differs IsZero Exps logits targets deltas =
+    (probabilities : List A) × SoftmaxGives Minus Adds Over Above Differs IsZero Exps logits probabilities × DifferencesGive Leaves targets probabilities deltas
+
+-- ---- Sums that are limited to a format only at the end
+
+-- Two lists side by side, as far as both go.
+abbrev pub side_by_side : {A : Type 0} (xs ys : List A) → List (A × A)
+side_by_side [] ys = []
+side_by_side (x ∷ xs) [] = []
+side_by_side (x ∷ xs) (y ∷ ys) = (x , y) ∷ side_by_side xs ys
+
+-- The values at one place of each row, from the rows that have it.
+abbrev pub column_of : {A : Type 0} (rows : List (List A)) (index : ℕ) → List A
+column_of [] index = []
+column_of (row ∷ rows) index = elim (get_elem? row index) [ some x ↦ x ∷ column_of rows index | none ↦ column_of rows index ]
+
+-- `start` plus each product, in order.
+abbrev pub PairsTo : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (pairs : List (A × A)) (total : A) → Type 0
+PairsTo {A} Times Adds start [] total = total ≡ start
+PairsTo {A} Times Adds start (pair ∷ pairs) total = (product next : A) × Times pair.0 pair.1 product × Adds start product next × PairsTo Times Adds next pairs total
+
+-- The same in raw units, the sum held at the ends of `i64` after every product. `raw` reads a value.
+abbrev pub held_dot : {A : Type 0} (raw : A → ℤ) (times : ℤ → ℤ → ℤ) (start : ℤ) (pairs : List (A × A)) → ℤ
+held_dot raw times start [] = start
+held_dot raw times start (pair ∷ pairs) = held_dot raw times (saturated 64 (start +ℤ times (raw pair.0) (raw pair.1))) pairs
+
+-- How far two whole numbers are apart.
+abbrev pub gap : (a b : ℤ) → ℕ
+gap a b = positive_part (a -ℤ b) + positive_part (b -ℤ a)
+
+-- The square of it without the `frac` extra fractional bits. A format that rounds up does so up to a quarter of the range of
+-- the unsigned type that is twice as wide, and rounds down above that.
+abbrev pub gap_squared : (up : Bool) (bits frac : ℕ) (a b : ℤ) → ℕ
+gap_squared up bits frac a b =
+    let square = gap a b * gap a b in
+    (square + cond up (cond (leb square ((2 ^ (2 * bits) - 1) / 4)) (2 ^ (frac - 1)) 0) 0) / 2 ^ frac
+
+-- The sum of one number per item, or the largest `u64` if it is above that.
+abbrev pub total_of : {A : Type 0} (measure : A → ℕ) (items : List A) → ℕ
+total_of measure [] = 0
+total_of measure (item ∷ items) = measure item + total_of measure items
+
+abbrev pub held_total : {A : Type 0} (measure : A → ℕ) (items : List A) → ℕ
+held_total measure items = min (total_of measure items) (2 ^ 64 - 1)
+
+-- `it` moved toward `to` by the difference over `count`, rounded toward zero. It stays where it is for a count of 0.
+abbrev pub nearer : (it to : ℤ) (count : ℕ) → ℤ
+nearer it to zero = it
+nearer it to (suc less) = it +ℤ quotient (to -ℤ it) (pos (suc less))
 
 -- ---- The largest of a list, and clipping
 
@@ -1404,41 +1490,59 @@ Along R (o ∷ olds) [] news = ⊥
 Along R (o ∷ olds) (m ∷ mids) [] = ⊥
 Along R (o ∷ olds) (m ∷ mids) (n ∷ news) = R o m n × Along R olds mids news
 
+-- `Along`, for what a caller's own function promises.
+abbrev pub AlongCalls {ℓ} : {A B C : Type 0} (R : A → B → C → Type ℓ) (olds : List A) (mids : List B) (news : List C) → Type ℓ
+AlongCalls R [] mids [] = Lift ⊤
+AlongCalls R [] mids (n ∷ news) = Lift ⊥
+AlongCalls R (o ∷ olds) [] news = Lift ⊥
+AlongCalls R (o ∷ olds) (m ∷ mids) [] = Lift ⊥
+AlongCalls R (o ∷ olds) (m ∷ mids) (n ∷ news) = R o m n × AlongCalls R olds mids news
+
 -- ---- The dense head
 
--- `start` plus each weight times its input, in order.
+-- `start` plus each term, in order.
 abbrev pub DotTo : {A : Type 0} (Times Adds : A → A → A → Type 0) (start : A) (row inputs : List A) (total : A) → Type 0
 DotTo {A} Times Adds start [] inputs total = total ≡ start
 DotTo {A} Times Adds start (w ∷ row) [] total = total ≡ start
 DotTo {A} Times Adds start (w ∷ row) (x ∷ inputs) total = (product next : A) × Times w x product × Adds start product next × DotTo Times Adds next row inputs total
 
--- Its logits: for each output, the bias plus each of its weights times the input.
-abbrev pub HeadGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (weights : List (List A)) (biases inputs logits : List A) → Type 0
-HeadGives {A} Times Adds weights biases inputs logits = Along (λ bias row logit. DotTo Times Adds bias row inputs logit) biases weights logits
+-- For each output, its bias plus each of its weights times the input: the sum before it is limited to the format, in a
+-- wider type. `Dots` adds up at most `count` products, and `Settles` limits a sum.
+abbrev pub HeadSums : {A Wide : Type 0} (Dots : ℕ → A → List (A × A) → Wide → Type 0) (count : ℕ) (weights : List (List A)) (biases inputs : List A) (sums : List Wide) → Type 0
+HeadSums {A} Dots count weights biases inputs sums = Along (λ bias row sum. Dots count bias (side_by_side row inputs) sum) biases weights sums
+
+-- The head's logits.
+abbrev pub HeadGives : {A Wide : Type 0} (Dots : ℕ → A → List (A × A) → Wide → Type 0) (Settles : Wide → A → Type 0) (count : ℕ) (weights : List (List A)) (biases inputs logits : List A) → Type 0
+HeadGives {A} {Wide} Dots Settles count weights biases inputs logits =
+    Along (λ bias row logit. (sum : Wide) × Dots count bias (side_by_side row inputs) sum × Settles sum logit) biases weights logits
 
 -- What goes back to each input: the sum over the outputs, from zero, of its weight times the output's delta.
-abbrev pub HeadReturns : {A : Type 0} (Times Adds : A → A → A → Type 0) (IsZero : A → Type 0) (weights : List (List A)) (deltas results : List A) → Type 0
-HeadReturns {A} Times Adds IsZero weights deltas results =
-    (index : ℕ) (result : A) → At results index result → (none_ : A) × IsZero none_ × SumsTo (λ delta weight product. Times weight delta product) Adds index deltas weights none_ result
+abbrev pub HeadReturns : {A Wide : Type 0} (Down : A → List (List A) → ℕ → List A → Wide → Type 0) (Settles : Wide → A → Type 0) (IsZero : A → Type 0) (weights : List (List A)) (deltas results : List A) → Type 0
+HeadReturns {A} {Wide} Down Settles IsZero weights deltas results =
+    (index : ℕ) (result : A) → At results index result
+        → (none_ : A) × (sum : Wide) × IsZero none_ × Down none_ weights index deltas sum × Settles sum result
 
 -- One step of training. A weight moves by the rate times the product of its output's delta and its input, and a bias by the
--- rate times the delta. `Steps` is the product that rounds to nearest.
-abbrev pub WeightMoves : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (rate delta weight input after : A) → Type 0
-WeightMoves {A} Times Steps Adds rate delta weight input after = (product step : A) × Times delta input product × Steps rate product step × Adds weight step after
+-- rate times the delta. `Moves old rate gradient new` rounds that product to nearest and adds it.
+abbrev pub WeightMoves : {A : Type 0} (Times : A → A → A → Type 0) (Moves : A → A → A → A → Type 0) (rate delta weight input after : A) → Type 0
+WeightMoves {A} Times Moves rate delta weight input after = (product : A) × Times delta input product × Moves weight rate product after
 
-abbrev pub HeadMoves : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (rate : A) (deltas inputs : List A)
+abbrev pub HeadMoves : {A : Type 0} (Times : A → A → A → Type 0) (Moves : A → A → A → A → Type 0) (rate : A) (deltas inputs : List A)
     (weights : List (List A)) (biases : List A) (weights_after : List (List A)) (biases_after : List A) → Type 0
-HeadMoves {A} Times Steps Adds rate deltas inputs weights biases weights_after biases_after =
-    Along (λ row delta after. Along (WeightMoves Times Steps Adds rate delta) row inputs after) weights deltas weights_after
-        × Along (λ bias delta after. (step : A) × Steps rate delta step × Adds bias step after) biases deltas biases_after
+HeadMoves {A} Times Moves rate deltas inputs weights biases weights_after biases_after =
+    Along (λ row delta after. Along (WeightMoves Times Moves rate delta) row inputs after) weights deltas weights_after
+        × Along (λ bias delta after. Moves bias rate delta after) biases deltas biases_after
 
--- Training on one sample: the prediction and the deltas are those of the head as it was, and so is what goes back.
-abbrev pub HeadTrains : {A : Type 0} (Times Steps Adds : A → A → A → Type 0) (Above : A → A → Bool → Type 0) (IsZero : A → Type 0) (Loses : List A → List A → List A → Type 0)
+-- Training on one sample: the prediction and the deltas are those of the head as it was, and so is what goes back. The
+-- prediction compares the sums before they are limited.
+abbrev pub HeadTrains : {A Wide : Type 0} (Dots : ℕ → A → List (A × A) → Wide → Type 0) (Down : ℕ → A → List (List A) → ℕ → List A → Wide → Type 0) (Settles : Wide → A → Type 0) (Exceeds : Wide → Wide → Bool → Type 0)
+    (Times : A → A → A → Type 0) (Moves : A → A → A → A → Type 0) (IsZero : A → Type 0) (Loses : List A → List A → List A → Type 0)
     (rate : A) (inputs targets : List A) (weights : List (List A)) (biases : List A) (weights_after : List (List A)) (biases_after : List A) (returned : Option (List A)) (predicted : ℕ) → Type 0
-HeadTrains {A} Times Steps Adds Above IsZero Loses rate inputs targets weights biases weights_after biases_after returned predicted =
-    (logits deltas : List A) × HeadGives Times Adds weights biases inputs logits × ArgmaxGives Above logits predicted × Loses logits targets deltas
-        × HeadMoves Times Steps Adds rate deltas inputs weights biases weights_after biases_after
-        × elim returned [ some results ↦ HeadReturns Times Adds IsZero weights deltas results | none ↦ ⊤ ]
+HeadTrains {A} {Wide} Dots Down Settles Exceeds Times Moves IsZero Loses rate inputs targets weights biases weights_after biases_after returned predicted =
+    (sums : List Wide) × (logits deltas : List A) × HeadSums Dots (length inputs) weights biases inputs sums × ArgmaxGives Exceeds sums predicted
+        × Pairwise Settles sums logits × Loses logits targets deltas
+        × HeadMoves Times Moves rate deltas inputs weights biases weights_after biases_after
+        × elim returned [ some results ↦ HeadReturns (Down (length weights)) Settles IsZero weights deltas results | none ↦ ⊤ ]
 
 -- What a caller's list receives, if the caller gives one.
 abbrev pub returned_to : {A : Type 0} (target : Option (MutValue (List A))) → Option (List A)
@@ -1450,7 +1554,13 @@ abbrev pub OneHot : {A : Type 0} (IsZero IsOne : A → Type 0) (count class : �
 OneHot {A} IsZero IsOne count class targets =
     (length targets ≡ count) × ((index : ℕ) (target : A) → At targets index target → ((index ≡ class) × IsOne target) ⊎ ((index ≡ class → ⊥) × IsZero target))
 
--- The head's logits as whole numbers: `fit` wraps to the format once, at the end.
+-- The target of the sample's own class: 1, or where the format has no 1 and it reads as less than 0, what 0 less it is.
+abbrev pub TargetOne : {A : Type 0} (IsZero IsOne : A → Type 0) (Above : A → A → Bool → Type 0) (Leaves : A → A → A → Type 0) (it : A) → Type 0
+TargetOne {A} IsZero IsOne Above Leaves it =
+    (none_ one : A) × IsZero none_ × IsOne one
+        × ((Above none_ one true × ((from again : A) × IsZero from × IsOne again × Leaves from again it)) ⊎ (Above none_ one false × IsOne it))
+
+-- The head's logits as whole numbers: `fit` limits each to the format once, at the end.
 abbrev pub dot_of : (times : ℤ → ℤ → ℤ) (row inputs : List ℤ) → ℤ
 dot_of times [] inputs = pos 0
 dot_of times (w ∷ row) [] = pos 0
@@ -1485,31 +1595,28 @@ DistanceGives {A} Term Adds IsZero one other distance = (start : A) × IsZero st
 
 -- The nearest prototype from place `at` on, if `best` is the nearest before it, at `distance`. `classes` stands for none yet.
 -- One whose count is 0 is passed over, and only a nearer one takes over.
-abbrev pub NearestFrom : {A : Type 0} (Measures : List A → List A → A → Type 0) (Above : A → A → Bool → Type 0) (classes : ℕ) (input : List A)
-    (best : ℕ) (distance : A) (at : ℕ) (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → Type 0
-NearestFrom {A} Measures Above classes input best distance at [] counts result = result ≡ best
-NearestFrom {A} Measures Above classes input best distance at (prototype ∷ prototypes) [] result = result ≡ best
-NearestFrom {A} Measures Above classes input best distance at (prototype ∷ prototypes) (count ∷ counts) result =
-    ((count ≡ 0) × NearestFrom Measures Above classes input best distance (suc at) prototypes counts result)
-        ⊎ ((count ≡ 0 → ⊥) × ((here : A) × Measures input prototype here
-            × ((((best ≡ classes) ⊎ Above distance here true) × NearestFrom Measures Above classes input at here (suc at) prototypes counts result)
-                ⊎ ((best ≡ classes → ⊥) × Above distance here false × NearestFrom Measures Above classes input best distance (suc at) prototypes counts result))))
+abbrev pub NearestFrom : {A D : Type 0} (Measures : List A → List A → D → Type 0) (Below : D → D → Bool → Type 0) (classes : ℕ) (input : List A)
+    (best : ℕ) (distance : D) (at : ℕ) (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → Type 0
+NearestFrom {A} {D} Measures Below classes input best distance at [] counts result = result ≡ best
+NearestFrom {A} {D} Measures Below classes input best distance at (prototype ∷ prototypes) [] result = result ≡ best
+NearestFrom {A} {D} Measures Below classes input best distance at (prototype ∷ prototypes) (count ∷ counts) result =
+    ((count ≡ 0) × NearestFrom Measures Below classes input best distance (suc at) prototypes counts result)
+        ⊎ ((count ≡ 0 → ⊥) × ((here : D) × Measures input prototype here
+            × ((((best ≡ classes) ⊎ Below here distance true) × NearestFrom Measures Below classes input at here (suc at) prototypes counts result)
+                ⊎ ((best ≡ classes → ⊥) × Below here distance false × NearestFrom Measures Below classes input best distance (suc at) prototypes counts result))))
 
 -- The count after one more, up to the cap.
 abbrev pub counted : (cap count : ℕ) → ℕ
 counted cap count = cond (ltb count cap) (count + 1) count
 
--- Learning one input: the class's count goes up by one unless it has reached the cap, and its prototype moves by the
--- difference over the count. Nothing else changes.
-abbrev pub PrototypeMoves : {A : Type 0} (Minus : A → A → A → Type 0) (Shares : A → ℤ → A → Type 0) (Adds : A → A → A → Type 0) (count : ℤ) (old input new : A) → Type 0
-PrototypeMoves {A} Minus Shares Adds count old input new = (difference share : A) × Minus input old difference × Shares difference count share × Adds old share new
-
-abbrev pub PrototypeLearns : {A : Type 0} (Minus : A → A → A → Type 0) (Shares : A → ℤ → A → Type 0) (Adds : A → A → A → Type 0) (cap : ℕ) (input : List A) (class : ℕ)
+-- Learning one input: the class's count goes up by one unless it has reached the cap, and its prototype moves toward the
+-- input by the difference over the count. Nothing else changes.
+abbrev pub PrototypeLearns : {A : Type 0} (Approaches : A → A → ℕ → A → Type 0) (cap : ℕ) (input : List A) (class : ℕ)
     (prototypes : List (List A)) (counts : List ℕ) (prototypes_after : List (List A)) (counts_after : List ℕ) → Type 0
-PrototypeLearns {A} Minus Shares Adds cap input class prototypes counts prototypes_after counts_after =
+PrototypeLearns {A} Approaches cap input class prototypes counts prototypes_after counts_after =
     (old new : List A) × (count : ℕ) × At prototypes class old × At counts class count
         × (counts_after ≡ set counts class (counted cap count)) × (prototypes_after ≡ set prototypes class new)
-        × Along (PrototypeMoves Minus Shares Adds (pos (counted cap count))) old input new
+        × Along (λ it to after. Approaches it to (counted cap count) after) old input new
 
 abbrev pub at_least_one : (count : ℕ) → ℕ
 at_least_one count = cond (ltb count 1) 1 count
@@ -1922,6 +2029,21 @@ abbrev pub tabled : {A : Type 0} (f : ℕ → A) (first count : ℕ) → List A
 tabled f first zero = []
 tabled f first (suc count) = f first ∷ tabled f (suc first) count
 
+-- An output's requantizer in a list that may hold a single one for all.
+abbrev pub own_or_first : (requantizers : List int16x8-Requantizer) (output : ℕ) → Option int16x8-Requantizer
+own_or_first requantizers output = elim (get_elem? requantizers output) [ some own ↦ some own | none ↦ get_elem? requantizers 0 ]
+
+-- What an output becomes in the last pass, which redoes those with such a bias from the bias alone.
+abbrev pub settled_output : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (output : ℕ) (made : ℤ) → ℤ
+settled_output biases requantizers output made =
+    let bias = get_or biases output (pos 0) in
+    cond (far_bias bias)
+        (elim (own_or_first requantizers output) [ some rq ↦ requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax bias | none ↦ pos 0 ])
+        made
+
+abbrev pub settled_pixel : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (pixel : List ℤ) → List ℤ
+settled_pixel biases requantizers pixel = tabled (λ f. settled_output biases requantizers f (get_or pixel f (pos 0))) 0 (length pixel)
+
 -- What each row has at a column.
 abbrev pub column : (rows : List (List ℤ)) (index : ℕ) → List ℤ
 column rows index = map (λ row. get_or row index (pos 0)) rows
@@ -1971,11 +2093,11 @@ key_values rescale key_zero value_zero size keys values =
 
 -- One row times each column of a table, each sum rescaled.
 abbrev pub times_columns : (rescale : ℤ → ℤ) (row_zero table_zero : ℤ) (size : ℕ) (table : List (List ℤ)) (row : List ℤ) → List ℤ
-times_columns rescale row_zero table_zero size table row = tabled (λ j. rescale (wrapped 32 (products row_zero table_zero row (column table j)))) 0 size
+times_columns rescale row_zero table_zero size table row = tabled (λ j. rescale (saturated 32 (products row_zero table_zero row (column table j)))) 0 size
 
 -- One query row against every key row, each sum rescaled.
 abbrev pub scores_of : (rescale : ℤ → ℤ) (query_zero key_zero : ℤ) (keys : List (List ℤ)) (row : List ℤ) → List ℤ
-scores_of rescale query_zero key_zero keys row = map (λ key. rescale (wrapped 32 (products query_zero key_zero row key))) keys
+scores_of rescale query_zero key_zero keys row = map (λ key. rescale (saturated 32 (products query_zero key_zero row key))) keys
 
 -- One head of linear attention, from its input rows to its output rows.
 abbrev pub linear_attention : (head : int8-attention-QAttention1D) (size : ℕ) (input : List (List ℤ)) → List (List ℤ)

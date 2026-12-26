@@ -9,8 +9,8 @@
 +
  use crate::activation::lookup;
  use crate::lut::{EXP_Q8_8, EXP_Q16_16};
- use crate::neuralnet::argmax;
-@@ -74,6 +77,8 @@
+ use crate::qformat::{Q8_8, Q16_16, Scalar};
+@@ -73,6 +76,8 @@
  /// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
  /// `std` or `libm`).
  pub trait SoftmaxExp: Scalar {
@@ -19,7 +19,7 @@
      /// The most classes whose `exp`s, up to 1 each, always add up without
      /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
      /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
-@@ -82,14 +87,19 @@
+@@ -81,14 +86,19 @@
      const MAX_CLASSES: usize = usize::MAX;
  
      /// `exp(self)` for `self <= 0`.
@@ -41,7 +41,7 @@
              Q16_16::zero()
          } else {
              lookup(self, &EXP_Q16_16)
-@@ -98,10 +108,12 @@
+@@ -97,10 +107,12 @@
  }
  
  impl SoftmaxExp for Q8_8 {
@@ -55,7 +55,7 @@
              Q8_8::zero()
          } else {
              lookup(self, &EXP_Q8_8)
-@@ -109,40 +121,27 @@
+@@ -108,40 +120,27 @@
      }
  }
  
@@ -100,7 +100,7 @@
  }
  
  /// Softmax over the logits with cross-entropy loss, the usual classifier head
-@@ -186,7 +185,12 @@
+@@ -185,7 +184,12 @@
      /// rounded by the format, so they need not sum to exactly 1.
      ///
      /// Does not compile for more than [`SoftmaxExp::MAX_CLASSES`] logits.
@@ -114,7 +114,7 @@
          {
              assert!(
                  N <= V::MAX_CLASSES,
-@@ -198,7 +202,7 @@
+@@ -197,7 +201,7 @@
              None => return *logits,
          };
          for &z in logits.iter().skip(1) {
@@ -123,7 +123,7 @@
                  largest = z;
              }
          }
-@@ -210,7 +214,7 @@
+@@ -209,7 +213,7 @@
              // `z <= largest`, so this is above 0 only when the difference is too
              // large for the format and wrapped. The class is then far more than
              // 6 behind.
@@ -132,7 +132,7 @@
                  V::zero()
              } else {
                  behind.softmax_exp()
-@@ -219,7 +223,7 @@
+@@ -218,7 +222,7 @@
          }
  
          // exp(0) = 1 is in the sum, so it is never 0.
@@ -141,11 +141,11 @@
              for p in &mut probabilities {
                  *p = *p / sum;
              }
-@@ -229,6 +233,8 @@
+@@ -228,6 +232,8 @@
  }
  
  impl<V: SoftmaxExp> HeadLoss<V> for SoftmaxCrossEntropyLoss {
-+    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero V-SoftmaxExp.exps };
++    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.leaves V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero V-SoftmaxExp.exps };
 +
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = Self::probabilities(logits);
@@ -154,62 +154,90 @@
  pub struct SquaredErrorLoss;
  
  impl<V: Scalar> HeadLoss<V> for SquaredErrorLoss {
-+    ghost loses = { λ logits targets deltas. specs.DifferencesGive V-Sub.gives targets logits deltas };
++    ghost loses = { λ logits targets deltas. specs.DifferencesGive V-Scalar.leaves targets logits deltas };
 +
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = *targets;
          for (d, &z) in deltas.iter_mut().zip(logits) {
-@@ -339,7 +347,9 @@
-     }
+@@ -346,15 +354,19 @@
  
-     /// `logits[o] = bias[o] + sum_i weight[o][i] x input[i]`.
+     /// `logits[o] = bias[o] + sum_i weight[o][i] x input[i]`, or the nearest
+     /// value a Q format has.
 -    pub fn forward(&self, input: &[V; IN]) -> [V; OUT] {
 +    pub fn forward(&self, input: &[V; IN]) -> [V; OUT]
-+        ensures { specs.HeadGives V-Mul.gives V-AddAssign.gives self.now.weights self.now.biases input.now result }
++        ensures { specs.HeadGives V-Scalar.dots V-Scalar.settles IN self.now.weights self.now.biases input.now result }
 +    {
-         let mut logits = self.biases;
-         for (z, row) in logits.iter_mut().zip(&self.weights) {
-             let mut sum = *z;
-@@ -352,7 +362,12 @@
+         let mut logits = { let z = V::zero(); [z; OUT] };
+-        self.evaluate(input, |z, sum| *z = V::from_dot_sum(sum), &mut logits);
++        self.evaluate(input, |z, sum| ensures { V-Scalar.settles sum z.new } { *z = V::from_dot_sum(sum) }, &mut logits);
+         logits
      }
  
-     /// The index of the largest logit (the first one on a tie).
+     /// The index of the largest logit (the first one on a tie). Logits too
+     /// large for a Q format still compare correctly.
 -    pub fn predict(&self, input: &[V; IN]) -> usize {
 +    pub fn predict(&self, input: &[V; IN]) -> usize
-+        ensures {
-+            (logits : List V) × specs.HeadGives V-Mul.gives V-AddAssign.gives self.now.weights self.now.biases input.now logits
-+                × specs.ArgmaxGives V-Scalar.is_above logits result
-+        }
++        ensures { (sums : List (ℤ × V)) × specs.HeadSums V-Scalar.dots IN self.now.weights self.now.biases input.now sums × specs.ArgmaxGives V-Scalar.exceeds sums result }
 +    {
-         argmax(&self.forward(input))
+         self.evaluate(input, |(), _| {}, &mut [(); OUT])
      }
  
-@@ -360,7 +375,9 @@
-     /// weights as they are now: the gradient with respect to the embedding
-     /// (times -1, the same delta convention), for a caller that also adapts
-     /// what lies in front of the head. Call it before [`update`](Self::update).
--    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN] {
-+    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN]
-+        ensures { specs.HeadReturns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero self.now.weights output_deltas.now result }
+@@ -365,13 +377,19 @@
+         input: &[V; IN],
+         each: impl Fn(&mut T, (i64, V)),
+         outputs: &mut [T; OUT],
+-    ) -> usize {
++    ) -> usize
++        ensures {
++            (sums : List (ℤ × V)) × specs.HeadSums V-Scalar.dots IN self.now.weights self.now.biases input.now sums
++                × specs.ArgmaxGives V-Scalar.exceeds sums result
++                × (length outputs.new ≡ OUT → specs.AlongCalls (λ old sum new. impl-Fn-Fn.post each (record { old = old; new = new } , sum) tt) outputs.old sums outputs.new)
++        }
 +    {
-         let mut input_deltas = { let z = V::zero(); [z; IN] };
-         for (row, &delta) in self.weights.iter().zip(output_deltas) {
-             for (d, &w) in input_deltas.iter_mut().zip(row) {
-@@ -373,7 +390,12 @@
+         let mut best = 0;
+         let mut largest = (0, V::zero());
+         let rows = self.weights.iter().zip(&self.biases).zip(outputs);
+         for (o, ((row, &bias), output)) in rows.enumerate() {
+             let sum = row_sum(bias, row, input);
+-            if o == 0 || sum > largest {
++            if o == 0 || V::dot_above(sum, largest) {
+                 largest = sum;
+                 best = o;
+             }
+@@ -385,22 +403,22 @@
+     /// gradient with respect to the embedding (times -1, the same delta
+     /// convention), for a caller that also adapts what lies in front of the
+     /// head. Call it before [`update`](Self::update).
+-    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN] {
+-        core::array::from_fn(|i| {
+-            let column = self
+-                .weights
+-                .iter()
+-                .map(|row| row.get(i).copied().unwrap_or(V::zero()));
+-            let pairs = column.zip(output_deltas.iter().copied());
+-            V::from_dot_sum(V::dot_sum::<OUT>(V::zero(), pairs))
+-        })
++    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN]
++        ensures { specs.HeadReturns (V-Scalar.dots_down OUT IN) V-Scalar.settles V-Scalar.is_zero self.now.weights output_deltas.now result }
++    {
++        core::array::from_fn(|i| V::from_dot_sum(V::dot_sum_column::<OUT, IN>(V::zero(), &self.weights, i, output_deltas)))
+     }
+ 
      /// One SGD step: `weight[o][i] += learning rate x (delta[o] x input[i])`
      /// and `bias[o] += learning rate x delta[o]`, each product with the
-     /// learning rate rounded to nearest.
+     /// learning rate rounded to nearest. In a Q format `delta x input` and the
+     /// new parameters are limited to the format.
 -    pub fn update(&mut self, output_deltas: &[V; OUT], input: &[V; IN], learning_rate: V) {
 +    pub fn update(&mut self, output_deltas: &[V; OUT], input: &[V; IN], learning_rate: V)
 +        ensures {
-+            specs.HeadMoves V-Mul.gives V-Scalar.steps V-AddAssign.gives learning_rate output_deltas.now input.now
++            specs.HeadMoves V-Scalar.multiplies V-Scalar.moves learning_rate output_deltas.now input.now
 +                self.old.weights self.old.biases self.new.weights self.new.biases
 +        }
 +    {
          for ((row, b), &delta) in self
              .weights
              .iter_mut()
-@@ -389,7 +411,9 @@
+@@ -416,7 +434,9 @@
  impl<V: Scalar, const IN: usize, const OUT: usize, L: HeadLoss<V>> DenseHead<V, IN, OUT, L> {
      /// The output deltas (`t - y` under the loss) for logits from
      /// [`forward`](Self::forward).
@@ -220,84 +248,110 @@
          L::output_deltas(logits, targets)
      }
  
-@@ -403,7 +427,12 @@
+@@ -430,9 +450,14 @@
          targets: &[V; OUT],
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
 -    ) -> usize {
 +    ) -> usize
 +        ensures {
-+            specs.HeadTrains V-Mul.gives V-Scalar.steps V-AddAssign.gives V-Scalar.is_above V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets.now
++            specs.HeadTrains V-Scalar.dots (λ count. V-Scalar.dots_down count IN) V-Scalar.settles V-Scalar.exceeds V-Scalar.multiplies V-Scalar.moves V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets.now
 +                self.old.weights self.old.biases self.new.weights self.new.biases (specs.returned_to input_deltas) result
 +        }
 +    {
-         let logits = self.forward(input);
-         let predicted = argmax(&logits);
+         let mut logits = { let z = V::zero(); [z; OUT] };
+-        let predicted = self.evaluate(input, |z, sum| *z = V::from_dot_sum(sum), &mut logits);
++        let predicted = self.evaluate(input, |z, sum| ensures { V-Scalar.settles sum z.new } { *z = V::from_dot_sum(sum) }, &mut logits);
          let deltas = L::output_deltas(&logits, targets);
-@@ -422,7 +451,13 @@
+         if let Some(input_deltas) = input_deltas {
+             *input_deltas = self.backward(&deltas);
+@@ -450,10 +475,16 @@
          class: usize,
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
 -    ) -> usize {
 +    ) -> usize
 +        ensures {
-+            (targets : List V) × specs.OneHot V-Scalar.is_zero V-Scalar.is_one OUT class targets
-+                × specs.HeadTrains V-Mul.gives V-Scalar.steps V-AddAssign.gives V-Scalar.is_above V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets
++            (targets : List V) × specs.OneHot V-Scalar.is_zero (specs.TargetOne V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_above V-Scalar.leaves) OUT class targets
++                × specs.HeadTrains V-Scalar.dots (λ count. V-Scalar.dots_down count IN) V-Scalar.settles V-Scalar.exceeds V-Scalar.multiplies V-Scalar.moves V-Scalar.is_zero L-HeadLoss.loses learning_rate input.now targets
 +                    self.old.weights self.old.biases self.new.weights self.new.biases (specs.returned_to input_deltas) result
 +        }
 +    {
-         let targets = core::array::from_fn(|o| if o == class { V::one() } else { V::zero() });
-         self.train(input, &targets, learning_rate, input_deltas)
-     }
-@@ -437,7 +472,9 @@
+         // Where 1.0 does not fit, `ONE` wrapped to -1.0, and 0 - -1.0 is
+         // limited to the largest value.
+-        let one = if V::one() < V::zero() {
++        let one = if V::zero().above(V::one()) {
+             V::zero().limited_difference(V::one())
+         } else {
+             V::one()
+@@ -466,8 +497,10 @@
+ /// `bias + sum weight x input`, not yet limited to the format. Kept out of
+ /// line: `forward`, `predict` and `train` would each carry an unrolled copy.
+ #[inline(never)]
+-fn row_sum<V: Scalar, const IN: usize>(bias: V, row: &[V; IN], input: &[V; IN]) -> (i64, V) {
+-    V::dot_sum::<IN>(bias, row.iter().copied().zip(input.iter().copied()))
++fn row_sum<V: Scalar, const IN: usize>(bias: V, row: &[V; IN], input: &[V; IN]) -> (i64, V)
++    ensures { V-Scalar.dots IN bias (specs.side_by_side row.now input.now) result }
++{
++    V::dot_sum::<IN>(bias, row, input)
+ }
+ 
+ /// One row of [`DenseHead::update`]. Never inlined: inlined, LLVM unrolls
+@@ -479,7 +512,9 @@
      input: &[V; IN],
      delta: V,
      learning_rate: V,
 -) {
 +)
-+    ensures { specs.Along (specs.WeightMoves V-Mul.gives V-Scalar.steps V-AddAssign.gives learning_rate delta) row.old input.now row.new }
++    ensures { specs.Along (specs.WeightMoves V-Scalar.multiplies V-Scalar.moves learning_rate delta) row.old input.now row.new }
 +{
      for (w, &x) in row.iter_mut().zip(input) {
-         *w += learning_rate.mul_round_nearest(delta * x);
+         *w = w.limited_step(learning_rate, delta.limited_product(x));
      }
-@@ -445,8 +482,11 @@
- 
- /// The distance a [`PrototypeHead`] compares embeddings with.
+@@ -494,14 +529,20 @@
+ /// [`distance`](Self::distance) returns; keeping that inside the format is up
+ /// to the implementation.
  pub trait Distance<V> {
 +    ghost measures: { List V → List V → V → Type 0 } = { λ _ _ _. ⊤ };
++    ghost compares: { List V → List V → ℕ × V → Type 0 } = { λ a b sum. (sum.0 ≡ 0) × measures a b sum.1 };
 +
      /// The distance between `a` and `b`.
 -    fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V;
 +    fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V
 +        ensures { measures a.now b.now result };
- }
  
- /// `sum_i (a[i] - b[i])^2`, the usual nearest-class-mean distance (C++
-@@ -455,6 +495,8 @@
+     /// What `PrototypeHead::predict` compares, with `<`: the distance, or for
+     /// the two distances of this module the sum before it is narrowed to `V`
+     /// (C++ `PrototypeComparison`).
+     #[doc(hidden)]
+-    fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V) {
++    fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V)
++        ensures { compares a.now b.now result }
++    {
+         (0, Self::distance(a, b))
+     }
+ }
+@@ -512,6 +553,9 @@
  pub struct SquaredEuclideanDistance;
  
  impl<V: Scalar> Distance<V> for SquaredEuclideanDistance {
-+    ghost measures = { specs.DistanceGives (specs.SquareOf V-Sub.gives V-Mul.gives) V-AddAssign.gives V-Scalar.is_zero };
++    ghost measures = { λ a b distance. (sum : ℕ × V) × V-Scalar.squares a b sum × V-Scalar.narrows sum distance };
++    ghost compares = { V-Scalar.squares };
 +
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
-         let mut sum = V::zero();
-         for (&x, &y) in a.iter().zip(b) {
-@@ -471,11 +513,13 @@
+         V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
+     }
+@@ -527,6 +571,9 @@
  pub struct ManhattanDistance;
  
  impl<V: Scalar> Distance<V> for ManhattanDistance {
-+    ghost measures = { specs.DistanceGives (specs.MagnitudeOf V-Sub.gives V-Scalar.is_above V-Scalar.is_zero) V-AddAssign.gives V-Scalar.is_zero };
++    ghost measures = { λ a b distance. (sum : ℕ × V) × V-Scalar.magnitudes a b sum × V-Scalar.narrows sum distance };
++    ghost compares = { V-Scalar.magnitudes };
 +
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
-         let mut sum = V::zero();
-         for (&x, &y) in a.iter().zip(b) {
-             let difference = x - y;
--            sum += if difference < V::zero() {
-+            sum += if V::zero().above(difference) {
-                 V::zero() - difference
-             } else {
-                 difference
-@@ -528,7 +572,9 @@
+         V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
+     }
+@@ -583,7 +630,9 @@
  
  impl<V: Scalar, const IN: usize, const CLASSES: usize, D> PrototypeHead<V, IN, CLASSES, D> {
      /// A head that knows no class, with the cap at `u16::MAX`.
@@ -308,7 +362,7 @@
          Self {
              prototypes: { let z = V::zero(); [[z; IN]; CLASSES] },
              counts: [0; CLASSES],
-@@ -538,13 +584,22 @@
+@@ -593,13 +642,22 @@
      }
  
      /// Forget every class (the cap is kept).
@@ -333,14 +387,14 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = { let z = V::zero(); [z; IN] };
              *c = 0;
-@@ -552,7 +607,14 @@
+@@ -607,7 +665,14 @@
      }
  
      /// Fold one labelled embedding into its class's prototype.
 -    pub fn learn(&mut self, input: &[V; IN], class: usize) {
 +    pub fn learn(&mut self, input: &[V; IN], class: usize)
 +        ensures learned {
-+            class < CLASSES → specs.PrototypeLearns V-Sub.gives V-Scalar.shares V-AddAssign.gives self.old.maximum_count input.now class
++            class < CLASSES → specs.PrototypeLearns V-Scalar.approaches self.old.maximum_count input.now class
 +                self.old.prototypes self.old.counts self.new.prototypes self.new.counts
 +        }
 +        ensures ignored { CLASSES ≤ class → (self.new.prototypes ≡ self.old.prototypes) × (self.new.counts ≡ self.old.counts) }
@@ -349,7 +403,7 @@
          let (Some(prototype), Some(count)) =
              (self.prototypes.get_mut(class), self.counts.get_mut(class))
          else {
-@@ -570,7 +632,11 @@
+@@ -623,7 +688,11 @@
  
      /// The cap on a class's count (at least 1; 0 is taken as 1). Counts
      /// above the new cap are lowered to it.
@@ -362,7 +416,7 @@
          self.maximum_count = maximum_count.max(1);
          for c in &mut self.counts {
              if *c > self.maximum_count {
-@@ -580,23 +646,34 @@
+@@ -633,23 +702,34 @@
      }
  
      /// The cap on a class's count.
@@ -401,10 +455,10 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = *prototype;
              *c = count.min(self.maximum_count);
-@@ -609,13 +686,20 @@
+@@ -662,13 +742,20 @@
  {
-     /// The distance from `input` to a class's prototype, or `None` for a
-     /// class index out of range.
+     /// The distance from `input` to a class's prototype (at most the largest
+     /// value of a Q format), or `None` for a class index out of range.
 -    pub fn distance(&self, input: &[V; IN], class: usize) -> Option<V> {
 +    pub fn distance(&self, input: &[V; IN], class: usize) -> Option<V>
 +        ensures { specs.DistanceTo D-Distance.measures input.now class self.now.prototypes result }
@@ -417,19 +471,19 @@
 -    pub fn predict(&self, input: &[V; IN]) -> usize {
 +    pub fn predict(&self, input: &[V; IN]) -> usize
 +        ensures {
-+            (start : V) × V-Scalar.is_zero start
-+                × specs.NearestFrom D-Distance.measures V-Scalar.is_above CLASSES input.now CLASSES start 0 self.now.prototypes self.now.counts result
++            (start : ℕ × V) × (start.0 ≡ 0) × V-Scalar.is_zero start.1
++                × specs.NearestFrom D-Distance.compares V-Scalar.is_below CLASSES input.now CLASSES start 0 self.now.prototypes self.now.counts result
 +        }
 +    {
          let mut best = CLASSES;
-         let mut best_distance = V::zero();
+         let mut best_distance = (0, V::zero());
          for (c, (p, &count)) in self.prototypes.iter().zip(&self.counts).enumerate() {
-@@ -623,7 +707,7 @@
+@@ -676,7 +763,7 @@
                  continue;
              }
-             let d = D::distance(input, p);
+             let d = D::comparison(input, p);
 -            if best == CLASSES || d < best_distance {
-+            if best == CLASSES || best_distance.above(d) {
++            if best == CLASSES || V::distance_below(d, best_distance) {
                  best = c;
                  best_distance = d;
              }

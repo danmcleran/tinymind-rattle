@@ -27,7 +27,7 @@ git clone https://github.com/danmcleran/tinymind-rs.git
 git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
-This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `v0.4.12`. Rattle isn't maintained, so check out that commit if a later one breaks something.
+This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `v0.5.0`. Rattle isn't maintained, so check out that commit if a later one breaks something.
 
 ## Build Rattle's compiler
 
@@ -45,7 +45,7 @@ It may print notes such as "`f` stays a call in `g`": the optimizer chose not to
 ```sh
 cd tinymind-rattle
 ./sync.sh                             # copy and rewrite tinymind-rs
-bazel test //tinymind:tinymind_test   # prove the crate and run its 135 tests
+bazel test //tinymind:tinymind_test   # prove the crate and run its 142 tests
 bazel test --jobs=4 //itests:self_contained   # 51 integration tests, 42 proved
 ./compare.sh                          # Rattle's smoke program against rustc's
 ```

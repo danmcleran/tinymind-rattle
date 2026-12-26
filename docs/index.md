@@ -25,25 +25,25 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on x86-64 Linux:
 
 | | |
 |---|---|
-| **The whole crate builds proved** | About 34,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 135 unit tests pass under Rattle** | The same 135 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **The whole crate builds proved** | About 36,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
+| **All 142 unit tests pass under Rattle** | The same 142 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **51 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
 | **Exact integer math is proved** | The roots and rounded quotients that feature extraction, the audio front end and test-time adaptation use return the exact result, rounded as documented, and never panic. |
-| **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact for vectors of any length, wrapped to 32 bits, and can't wrap with up to 65,793 inputs. The faster form, four rows at a time, gives the same sums. |
+| **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact with up to 65,793 inputs, the most that tinymind-rs now compiles. The faster form, four rows at a time, gives the same sums. |
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
 | **Int8 addition, subtraction and multiplication are proved** | Each element is what the definition gives, for any size and every setting: from lookup tables or directly, written over an input, and with a smaller second input that repeats. |
 | **Uncertainty scores are proved** | The two scores are what their definitions say, for any number of classes. The histogram's total is always the sum of its bins, and the conformal threshold is the first bin that holds enough scores. |
 | **Concatenation and padding are proved** | `QConcat`, `QConcatSlice` and `QPad2D`, of any size, put every channel and pixel in the right place, and leave the other channels as they were. |
 | **Checksums and packed weights are proved** | The CRC-32 matches its definition for data of any length. Weights packed as 4-bit numbers come back as they were, and a dense layer computes the exact result from them. |
 | **The int16 rescaling is proved** | The step that turns a 64-bit sum into a 16-bit output has four forms in the code, for different sums and processors. All four give the exact result that TFLite defines, for every sum and every setting. |
-| **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, rescaled as above. No row is skipped, and no bias or scale is one place off. |
+| **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, held within 32 bits and rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Batch normalization is proved** | `QBatchNorm1D` and `QBatchNorm2D`, of any size, rescale, offset and clamp every value with its own channel's parameters. |
 | **The int16 dense layers are proved** | `int16x8::QDense` and `QDensePerChannel`, of any size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32 bits never overflows. |
 | **Convolution is proved** | `QConv2D` and `QConv2DPerChannel`, for any size, channels, kernel, stride and padding, give the bias plus each window's products, rescaled. |
@@ -68,10 +68,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on x86-64 Linux:
 | **The tables of tanh and sigmoid are proved** | In every Q format that has them, `Tanh` and `Sigmoid` give the exact interpolation between two entries of their table, for every input. A larger input never gives a smaller output. |
 | **`Relu` and the softmax's `exp` are proved** | In the Q formats, `Relu` gives `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from -6 down. Writing that contract turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#the-softmax-of-the-classification-head), fixed in 0.4.12: for logits very far apart, the softmax gave wrong probabilities. |
 | **The classification head's softmax is proved** | For Q8.8 with up to 127 classes and Q16.16 with up to 32,767, `probabilities` gives exactly each `exp` over the sum of them all, however far apart the logits are. Each is from 0 to 1, a larger logit never gets a smaller one, and together they are at most 1. |
-| **The dense head is proved, training included** | For any size, `DenseHead`'s `forward` gives each bias plus its weights times the inputs, `predict` the first largest of those, and `train` moves every weight and bias as the documentation says, by the deltas of the head as it was. |
+| **The dense head is proved, training included** | For any size, `DenseHead`'s `forward` gives each bias plus its weights times the inputs, limited to the format once at the end, `predict` the first largest of the exact sums, even where they don't fit the format, and `train` moves every weight and bias as the documentation says, by the deltas of the head as it was. |
 | **`argmax` and `clip_gradient` are proved** | In every Q format, `argmax` gives the place of the largest value, the first one on a tie, and `clip_gradient` the gradient cut off at its two bounds. |
 | **The predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks. |
-| **The prototype head is proved** | `PrototypeHead::predict` gives the learned class whose prototype is nearest, the first one on a tie. `learn` moves one prototype toward the input by the difference over the count, and changes nothing else. |
+| **The prototype head is proved** | `PrototypeHead::predict` gives the learned class whose prototype is nearest, the first one on a tie, also where a distance doesn't fit the format. `learn` moves one prototype toward the input by the difference over the count, never past it or away from it, and changes nothing else. |
 | **Training the feed-forward network is proved** | For any size, one call of `MultilayerPerceptron::train` gives every neuron the delta and every weight the gradient that back-propagation defines, then clips, decays and moves each weight once, by the optimizer's rule. |
 | **Training the recurrent networks is proved** | The same for `ElmanNetwork`, `LstmNetwork` and `GruNetwork`, of any size: `train` gives every neuron, cell and gate the delta that the written equations say, every weight its gradient, and then updates each weight once. |
 | **Training a network of any depth up to eight layers is proved** | The same for `NeuralNetwork`, a stack of one to eight dense layers of any size: the forward pass, every layer's deltas from the layer after it, every gradient, and one update of each weight. |

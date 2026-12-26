@@ -10,10 +10,11 @@ from Rattle.core.specs.Sequences.Slice.Chunks use CuttingExactly, CuttingExactly
 from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
 from Rattle.tinymind.crate.proofs.Dots use Fits
 from RattleLanguage.Syntax use i32
+from Rattle.core.specs.Numbers.Int use saturated
 from Rattle.tinymind.specs use Each, Every, At, HandsOut, bias_at, dot, sum_of, total, wrapped_32
 from Rattle.tinymind.crate.proofs.Convolution use SomeMade, all_made
 from Rattle.tinymind.crate.proofs.Gather use Deep, Wide, flat_wide, folded_in, length-++
-from Rattle.tinymind.crate.proofs.Dense use bias_added
+from Rattle.tinymind.crate.proofs.Dense use Exact as ExactRows, bias_added
 from native.List use drop, get_elem?, get_or, length, length-drop, replicate, set, take, take-append-drop
 from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
 from RattleOwnership.References use MutValue, RefValue
@@ -233,7 +234,8 @@ rows_beside Is width first at (x ∷ inputs) (y ∷ outputs) (x_long , wide) (y_
 -- With the zero point folded into the bias, a filter's sums are those of a dense layer.
 pub sums_as : (zero_point bias folded : ℤ) (channels : ℕ) (inputs weights : List (List ℤ)) (biases : Option (RefValue (List ℤ))) (f : ℕ) (w : List ℤ)
     → Wide channels inputs → length w ≡ channels → get_or weights f [] ≡ w → bias ≡ bias_at biases f → folded ≡ wrapped_32 (bias -ℤ zero_point *ℤ sum_of w)
-    → (i : ℕ) → i < length inputs → wrapped_32 (folded +ℤ dot (pos 0) (get_or inputs i []) w) ≡ total zero_point (get_or inputs i []) biases f (get_or weights f [])
+    → (i : ℕ) → i < length inputs → wrapped_32 (folded +ℤ dot (pos 0) (get_or inputs i []) w)
+        ≡ wrapped_32 (bias_at biases f +ℤ dot zero_point (get_or inputs i []) (get_or weights f []))
 sums_as zero_point bias folded channels inputs weights biases f w wide w_long w_is bias_is folded_is i inside =
     sym (bias_added folded (dot (pos 0) (get_or inputs i []) w))
         ∙ folded_in bias zero_point (get_or inputs i []) w folded (wrapped_32 (dot (pos 0) (get_or inputs i []) w)) (grind only (wide_at inputs wide i inside, w_long)) folded_is refl
@@ -390,15 +392,15 @@ four_summed (a ∷ b ∷ c ∷ d ∷ e ∷ more) x r0 r1 r2 r3 long fits i0 i1 i
 
 -- Outputs that are right for the sums are right for the rows.
 pub from_rows : (rescale : ℕ → ℤ → ℤ) (zero_point : ℤ) (x xs : List ℤ) (biases : Option (RefValue (List ℤ))) → ((ws : List ℤ) → dot (pos 0) x ws ≡ dot zero_point xs ws)
-    → (at : ℕ) (rows : List (List ℤ)) (outputs : List ℤ)
-    → Each {0} (λ f sum made. made ≡ rescale f (wrapped_32 (bias_at biases f +ℤ sum))) at (map (λ r. wrapped_32 (dot (pos 0) x r)) rows) outputs
+    → (at : ℕ) (rows : List (List ℤ)) (outputs : List ℤ) → ExactRows zero_point xs rows
+    → Each {0} (λ f sum made. made ≡ rescale f (saturated 32 (bias_at biases f +ℤ sum))) at (map (λ r. wrapped_32 (dot (pos 0) x r)) rows) outputs
     → Each {0} (λ f row made. made ≡ rescale f (total zero_point xs biases f row)) at rows outputs
-from_rows rescale zero_point x xs biases same at [] [] each = record { lower = tt }
-from_rows rescale zero_point x xs biases same at [] (y ∷ outputs) each = absurd each.lower
-from_rows rescale zero_point x xs biases same at (row ∷ rows) [] each = absurd each.lower
-from_rows rescale zero_point x xs biases same at (row ∷ rows) (y ∷ outputs) (is , each) =
-    (is ∙ ap (rescale at) (bias_added (bias_at biases at) (dot (pos 0) x row) ∙ ap (λ it. wrapped_32 (bias_at biases at +ℤ it)) (same row))
-        , from_rows rescale zero_point x xs biases same (suc at) rows outputs each)
+from_rows rescale zero_point x xs biases same at [] [] _ each = record { lower = tt }
+from_rows rescale zero_point x xs biases same at [] (y ∷ outputs) _ each = absurd each.lower
+from_rows rescale zero_point x xs biases same at (row ∷ rows) [] _ each = absurd each.lower
+from_rows rescale zero_point x xs biases same at (row ∷ rows) (y ∷ outputs) (exact , exacts) (is , each) =
+    (is ∙ ap (λ it. rescale at (saturated 32 (bias_at biases at +ℤ it))) (ap wrapped_32 (same row) ∙ exact)
+        , from_rows rescale zero_point x xs biases same (suc at) rows outputs exacts each)
 
 pub no_sum : (get_or (replicate 4 (pos 0)) 0 (pos 0) ≡ pos 0) × (get_or (replicate 4 (pos 0)) 1 (pos 0) ≡ pos 0)
     × (get_or (replicate 4 (pos 0)) 2 (pos 0) ≡ pos 0) × (get_or (replicate 4 (pos 0)) 3 (pos 0) ≡ pos 0)
@@ -485,3 +487,10 @@ whole_image Is in_pixel out_pixel inputs outputs inputs_is outputs_is is =
 pub zip_there : {A B : Type 0} (left : Option A) (right : Option B) (zipped : Option (A × B)) (a : A) (b : B) → zipped ≡ zipped_with left right → left ≡ some a → right ≡ some b → zipped ≡ some (a , b)
 zip_there left right zipped a b is left_is right_is = is ∙ ap (λ l. zipped_with l right) left_is ∙ ap (λ r. zipped_with (some a) r) right_is
 
+
+-- The same for a filter by itself.
+pub sum_as : (zero_point bias folded : ℤ) (channels : ℕ) (inputs : List (List ℤ)) (w : List ℤ)
+    → Wide channels inputs → length w ≡ channels → folded ≡ wrapped_32 (bias -ℤ zero_point *ℤ sum_of w)
+    → (i : ℕ) → i < length inputs → wrapped_32 (folded +ℤ dot (pos 0) (get_or inputs i []) w) ≡ wrapped_32 (bias +ℤ dot zero_point (get_or inputs i []) w)
+sum_as zero_point bias folded channels inputs w wide long folded_is =
+    sums_as zero_point bias folded channels inputs (w ∷ []) (some (record { now = bias ∷ [] })) 0 w wide long refl refl folded_is

@@ -1,0 +1,155 @@
+-- A bias that can take a sum out of range, for int8/conv.rt: the outputs are made with sums that wrap,
+-- and those of such a filter are made again, with the sum held.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, ltb, refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from Rattle.tinymind.crate.proofs.Convolution use blank_nothing
+from Rattle.tinymind.crate.proofs.Gather use pixel_tapped, set_elsewhere, set_here
+from Rattle.tinymind.specs use Each, Every, Fits32, Tapped, bias_at, dot, padded_pixel, row_products, window_sum
+from native.List use get_or, get_or-eq_default, length, replicate, set
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A sum, held once its filter has been seen to.
+abbrev pub half_held : (seen : Bool) (sum : ℤ) → ℤ
+half_held seen sum = cond seen (saturated 32 sum) (wrapped 32 sum)
+
+-- One filter's sum at a window, wrapped: what the loops make.
+abbrev pub wrapped_total : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (output row column : ℕ)
+    (filter : List (List (List ℤ))) → ℤ
+wrapped_total zero_point channels rows top left biases output row column filter =
+    wrapped 32 (bias_at biases output +ℤ window_sum zero_point channels rows top left row column filter)
+
+abbrev pub Pixels : (value_ : ℕ → ℕ → ℕ → ℤ) (first : ℕ) (rows : List (List (List ℤ))) → Type 0
+Pixels value_ first rows = Every {0} (λ oh row. Every {0} (λ ow pixel. Every {0} (λ f made. made ≡ value_ oh ow f) 0 pixel) 0 row) first rows
+
+-- What `conv2d_large_bias` does to the rows.
+abbrev pub Remade : (value_ : ℕ → ℕ → ℤ) (at first : ℕ) (olds news : List (List (List ℤ))) → Type 0
+Remade value_ at first olds news = Each {0} (λ oh old_row new_row. Each {0} (λ ow old new. new ≡ set old at (value_ oh ow)) 0 old_row new_row) first olds news
+
+every_as : {B : Type 0} (Is So : ℕ → B → Type 0) → ((index : ℕ) (made : B) → Is index made → So index made) → (first : ℕ) (outputs : List B) → Every {0} Is first outputs → Every {0} So first outputs
+every_as Is So so first [] _ = record { lower = tt }
+every_as Is So so first (output ∷ outputs) (is , are) = (so first output is , every_as Is So so (suc first) outputs are)
+
+pub same_pixels : (value_ value_' : ℕ → ℕ → ℕ → ℤ) → ((oh ow f : ℕ) → value_ oh ow f ≡ value_' oh ow f) → (first : ℕ) (rows : List (List (List ℤ))) → Pixels value_ first rows → Pixels value_' first rows
+same_pixels value_ value_' same first rows made =
+    every_as _ _ (λ oh row. every_as _ _ (λ ow pixel. every_as _ _ (λ f made is. is ∙ same oh ow f) 0 pixel) 0 row) first rows made
+
+one_set : (value_ value_' : ℕ → ℤ) (from at : ℕ) (pixel : List ℤ) → ((f : ℕ) → (f ≡ from + at) ⊎ (value_ f ≡ value_' f))
+    → Every {0} (λ f made. made ≡ value_ f) from pixel → Every {0} (λ f made. made ≡ value_' f) from (set pixel at (value_' (from + at)))
+one_set value_ value_' from at [] same made = record { lower = tt }
+one_set value_ value_' from zero (x ∷ pixel) same (is , made) =
+    (ap value_' (omega) , later (suc from) pixel (omega) made)
+  where
+    later : (here : ℕ) (pixel : List ℤ) → from < here → Every {0} (λ f made. made ≡ value_ f) here pixel → Every {0} (λ f made. made ≡ value_' f) here pixel
+    later here [] past made = record { lower = tt }
+    later here (x ∷ pixel) past (is , made) = (is ∙ elim (same here) [ inl it ↦ absurd (omega (it, past)) | inr it ↦ it ] , later (suc here) pixel (omega past) made)
+one_set value_ value_' from (suc at) (x ∷ pixel) same (is , made) =
+    (is ∙ elim (same from) [ inl it ↦ absurd (omega it) | inr it ↦ it ]
+        , subst (λ n. Every {0} (λ f made. made ≡ value_' f) (suc from) (set pixel at (value_' n))) (omega)
+            (one_set value_ value_' (suc from) at pixel (λ f. elim (same f) [ inl it ↦ inl (omega it) | inr it ↦ inr it ]) made))
+
+-- One filter's outputs are made again, and the others stay.
+pub remade_pixels : (value_ value_' : ℕ → ℕ → ℕ → ℤ) (at : ℕ) → ((oh ow f : ℕ) → (f ≡ at) ⊎ (value_ oh ow f ≡ value_' oh ow f))
+    → (first : ℕ) (olds news : List (List (List ℤ))) → Pixels value_ first olds → Remade (λ oh ow. value_' oh ow at) at first olds news → Pixels value_' first news
+remade_pixels value_ value_' at same first [] [] made each = record { lower = tt }
+remade_pixels value_ value_' at same first [] (new ∷ news) made each = absurd each.lower
+remade_pixels value_ value_' at same first (old ∷ olds) [] made each = absurd each.lower
+remade_pixels value_ value_' at same first (old ∷ olds) (new ∷ news) (row_made , made) (row , each) =
+    (one_row 0 old new row_made row , remade_pixels value_ value_' at same (suc first) olds news made each)
+  where
+    one_row : (ow : ℕ) (olds news : List (List ℤ)) → Every {0} (λ ow pixel. Every {0} (λ f made. made ≡ value_ first ow f) 0 pixel) ow olds
+        → Each {0} (λ ow old new. new ≡ set old at (value_' first ow at)) ow olds news → Every {0} (λ ow pixel. Every {0} (λ f made. made ≡ value_' first ow f) 0 pixel) ow news
+    one_row ow [] [] made each = record { lower = tt }
+    one_row ow [] (new ∷ news) made each = absurd each.lower
+    one_row ow (old ∷ olds) [] made each = absurd each.lower
+    one_row ow (old ∷ olds) (new ∷ news) (is , made) (new_is , each) =
+        (subst (Every {0} (λ f made. made ≡ value_' first ow f) 0) (sym new_is)
+            (subst (λ n. Every {0} (λ f made. made ≡ value_' first ow f) 0 (set old at (value_' first ow n))) (omega)
+                (one_set (value_ first ow) (value_' first ow) 0 at old (λ f. elim (same first ow f) [ inl it ↦ inl (omega it) | inr it ↦ inr it ]) is))
+            , one_row (suc ow) olds news made each)
+
+-- What the tap at a position does to the sum.
+abbrev pub TapAdds : (zero_point : ℤ) (tap : List ℤ) (sum after : ℤ) (it : Option (RefValue (List ℤ))) → Type 0
+TapAdds zero_point tap sum after (some x) = after ≡ wrapped 32 (sum +ℤ dot zero_point x.now tap)
+TapAdds zero_point tap sum after none = after ≡ sum
+
+-- One tap more is added: in the padding it is the zero point, which adds nothing.
+pub tap_added : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (it : Option (RefValue (List ℤ))) (tap : List ℤ) (sum after rest : ℤ)
+    → Tapped map_ row column top left it → TapAdds zero_point tap sum after it
+    → wrapped 32 (after +ℤ rest) ≡ wrapped 32 (sum +ℤ (dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row column) tap +ℤ rest))
+tap_added zero_point channels map_ top left row column (some x) tap sum after rest there is =
+    ap (λ n. wrapped 32 (n +ℤ rest)) is ∙ once sum (dot zero_point x.now tap) rest
+        ∙ ap (λ p. wrapped 32 (sum +ℤ (dot zero_point p tap +ℤ rest))) (pixel_tapped (replicate channels zero_point) map_ row column top left (some x) x there refl)
+  where
+    once : (a b c : ℤ) → wrapped 32 (wrapped 32 (a +ℤ b) +ℤ c) ≡ wrapped 32 (a +ℤ (b +ℤ c))
+    once a b c = grind integers
+tap_added zero_point channels map_ top left row column none tap sum after rest there is =
+    let blank = replicate channels zero_point in
+    let none_ : dot zero_point (padded_pixel blank map_ top left row column) tap ≡ pos 0 =
+            ap (λ p. dot zero_point p tap) (sym (pixel_tapped blank map_ row column top left none (record { now = blank }) there refl)) ∙ blank_nothing zero_point channels tap in
+    ap (λ n. wrapped 32 (n +ℤ rest)) is ∙ ap (λ n. wrapped 32 (sum +ℤ n)) (nothing_more rest) ∙ ap (λ n. wrapped 32 (sum +ℤ (n +ℤ rest))) (sym none_)
+  where
+    nothing_more : (n : ℤ) → n ≡ pos 0 +ℤ n
+    nothing_more n = grind integers
+
+-- The taps that are left, with one of them taken off.
+pub row_goes_on : (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column count next : ℕ) (source later : List (List ℤ)) (tap : List ℤ)
+    (it : Option (RefValue (List ℤ))) (sum after rest whole : ℤ) → source ≡ tap ∷ later → next ≡ count + 1 → Tapped map_ row (column + count) top left it
+    → TapAdds zero_point tap sum after it
+    → wrapped 32 (sum +ℤ (row_products zero_point channels map_ top left row (column + count) source +ℤ rest)) ≡ whole
+    → wrapped 32 (after +ℤ (row_products zero_point channels map_ top left row (column + next) later +ℤ rest)) ≡ whole
+row_goes_on zero_point channels map_ top left row column count next source later tap it sum after rest whole source_is next_is there is so_far =
+    let left_ = row_products zero_point channels map_ top left row (suc (column + count)) later in
+    let first = dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row (column + count)) tap in
+    let at_is : column + next ≡ suc (column + count) = omega next_is in
+    ap (λ n. wrapped 32 (after +ℤ (row_products zero_point channels map_ top left row n later +ℤ rest))) at_is
+        ∙ tap_added zero_point channels map_ top left row (column + count) it tap sum after (left_ +ℤ rest) there is
+        ∙ ap (λ n. wrapped 32 (sum +ℤ n)) (grouped first left_ rest)
+        ∙ ap (λ l. wrapped 32 (sum +ℤ (row_products zero_point channels map_ top left row (column + count) l +ℤ rest))) (sym source_is) ∙ so_far
+  where
+    grouped : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ (a +ℤ b) +ℤ c
+    grouped a b c = grind integers
+
+-- All the taps are added: the sum is the window's.
+pub window_added : (sum window_ : ℤ) → (least 32 ≤ℤ sum) × (sum ≤ℤ greatest 32) → Fits32 window_ → wrapped 32 (sum +ℤ pos 0) ≡ wrapped 32 window_ → sum ≡ window_
+window_added sum window_ in_sum in_window is = grind (integers, in_sum, in_window, is)
+
+-- After the filter at `at`, whose sums are held now, or never leave the range.
+pub next_held : (at next f : ℕ) (sum : ℤ) → next ≡ suc at → (f ≡ at) ⊎ (half_held (ltb f at) sum ≡ half_held (ltb f next) sum)
+next_held at next f sum next_is = pick (ltb f at) (ltb f next) (grind only (next_is))
+  where
+    pick : (a b : Bool) → (f ≡ at) ⊎ (a ≡ b) → (f ≡ at) ⊎ (half_held a sum ≡ half_held b sum)
+    pick a b (inl it) = inl it
+    pick a b (inr it) = inr (ap (λ v. half_held v sum) it)
+
+pub held_now : (at next : ℕ) (sum : ℤ) → next ≡ suc at → half_held (ltb at next) sum ≡ saturated 32 sum
+held_now at next sum next_is =
+    let seen : ltb at next ≡ true = grind only (next_is) in ap (λ v. half_held v sum) seen
+
+pub held_anyway : (at next f : ℕ) (sum : ℤ) → next ≡ suc at → (f ≡ at → wrapped 32 sum ≡ saturated 32 sum) → half_held (ltb f at) sum ≡ half_held (ltb f next) sum
+held_anyway at next f sum next_is same = pick (ltb f at) (ltb f next) (grind only (next_is))
+  where
+    pick : (a b : Bool) → (a ≡ b) ⊎ ((a ≡ false) × (b ≡ true) × (f ≡ at)) → half_held a sum ≡ half_held b sum
+    pick a b (inl it) = ap (λ v. half_held v sum) it
+    pick a b (inr (low , high , it)) = ap (λ v. half_held v sum) low ∙ same it ∙ ap (λ v. half_held v sum) (sym high)
+
+-- In the end every filter is seen to; one that isn't there has no sum.
+pub all_held : (count filters f : ℕ) (sum : ℤ) → filters ≤ count → (filters ≤ f → sum ≡ pos 0) → half_held (ltb f count) sum ≡ saturated 32 sum
+all_held count filters f sum ended none_ = pick (ltb f count) (grind only (ended))
+  where
+    pick : (a : Bool) → (a ≡ true) ⊎ (filters ≤ f) → half_held a sum ≡ saturated 32 sum
+    pick a (inl it) = ap (λ v. half_held v sum) it
+    pick true (inr it) = refl
+    pick false (inr it) = ap (wrapped 32) (none_ it) ∙ grind integers ∙ ap (saturated 32) (sym (none_ it))
+
+-- A bias past the last one is zero.
+pub no_bias : (biases : Option (RefValue (List ℤ))) (filters f : ℕ) → ((it : RefValue (List ℤ)) → biases ≡ some it → length it.now ≡ filters) → filters ≤ f → bias_at biases f +ℤ pos 0 ≡ pos 0
+no_bias none filters f long past = refl
+no_bias (some it) filters f long past = ap (λ n. n +ℤ pos 0) (get_or-eq_default it.now (pos 0) (omega (long it refl, past)))

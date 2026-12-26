@@ -210,22 +210,21 @@ Fifteen breaks were refused, among them a tie that is missed, bits read from the
 
 ## The int8 dot product
 
-Every int8 dense layer comes down to one sum: each weight times its input, less the input's zero point. `dot_with_zero_point`, in `int8.rs`, computes it for one row of weights, and is proved to return the exact sum, wrapped to 32 bits, for vectors of any length:
+Every int8 dense layer comes down to one sum: each weight times its input, less the input's zero point. `dot_with_zero_point`, in `int8.rs`, computes it for one row of weights, and is proved to return the exact sum, for vectors of up to 65,793 inputs:
 
 ```rust
-#[never_panics]
 pub(crate) fn dot_with_zero_point<const N: usize>(x: &[i8; N], w: &[i8; N], zero_point: i8) -> i32
-    ensures wraps { result ≡ wrapped 32 (specs.dot zero_point x.now w.now) }
-    ensures exact { N ≤ 65793 → result ≡ specs.dot zero_point x.now w.now }
+    panics_only_if { 65793 < N }
+    ensures { result ≡ specs.dot zero_point x.now w.now }
 ```
 
-The second clause says when wrapping doesn't matter. A term is at most 128 · 255 = 32,640 in size, so 65,793 of them can't pass 2³¹ - 1. A comment in tinymind-rs said that overflow "needs vectors far longer than any layer here"; this is the number.
+A term is at most 128 · 255 = 32,640 in size, so 65,793 of them can't pass 2³¹ - 1. Up to 0.4.12, tinymind-rs had no check of this. A comment said that overflow "needs vectors far longer than any layer here", and this proof put a number on it. Since 0.5.0 a larger layer doesn't compile. In this repository's copy the check runs when the function is called, since [Rattle has no constants that depend on a generic parameter]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). So the contract says that it panics only for more inputs than that.
 
-`dot_rows4` computes four rows at once, which is faster on larger cores. It is proved to give the four sums that `dots` in `tinymind/specs/Lib.antt` describes, each of them the row's start plus its exact dot product, wrapped. So the fast form and the simple one agree. tinymind-rs has a Kani proof of that agreement for vectors of two; this one is for any length.
+`dot_rows4` computes four rows at once, which is faster on larger cores. It is proved to give the four sums that `dots` in `tinymind/specs/Lib.antt` describes, each of them the row's exact dot product, wrapped to 32 bits, which up to that size changes nothing. So the fast form and the simple one agree. tinymind-rs has a Kani proof of that agreement for vectors of two; this one is for any length.
 
 `dot` is five lines, and recurs on the two lists. The simple form uses `zip` and `fold`, whose contracts in Rattle's library say that the result is a fold over the list of pairs, so the proof is an induction on that list. The fast form is a loop, whose invariant says that each sum, with the dot product of what the vectors have left, is the whole. Both are in `proofs/Dots.antt`.
 
-`#[never_panics]` promises less than `#[total]`: it leaves out that the function ends, which the library doesn't promise of `fold`.
+`panics_only_if` promises less than `#[total]`: it leaves out that the function ends, which the library doesn't promise of `fold`. So does `#[never_panics]`, which many contracts below have.
 
 Four breaks were refused: a zero point that is added, a row that uses another's weights, two results swapped, and the bound of the second clause raised by one.
 
@@ -296,10 +295,9 @@ Twelve breaks were refused, among them a half that is twice too large or in the 
 
 ## The int8 dense layer
 
-`QDense` is a whole fully connected layer: for each output it takes the dot product of the inputs with a row of weights, adds that output's bias, and rescales. Its `forward` is proved to do this for every output, for a layer of any size, and never to panic:
+`QDense` is a whole fully connected layer: for each output it takes the dot product of the inputs with a row of weights, adds that output's bias, and rescales. Its `forward` is proved to do this for every output, for a layer of any size that tinymind-rs compiles:
 
 ```rust
-#[never_panics]
 pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
     ensures {
         specs.Each
@@ -309,15 +307,16 @@ pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
                 (specs.total self.now.input_zero_point input.now self.now.biases output row))
             0 self.now.weights.now result
     }
+    panics_only_if { 65793 < IN }
 ```
 
 `Each` goes through the rows of weights and the outputs together, counting from 0, and says that there are as many of one as of the other and what holds of each pair. `requantized` is the rescaling above, and `total` is the sum before it:
 
 ```
-total zero_point inputs biases output weights = wrapped 32 (bias_at biases output +ℤ dot zero_point inputs weights)
+total zero_point inputs biases output weights = saturated 32 (bias_at biases output +ℤ dot zero_point inputs weights)
 ```
 
-`bias_at` is 0 for a layer without biases. There is no condition on the sizes: a sum that passes 32 bits wraps, and the contract says so.
+`bias_at` is 0 for a layer without biases. A bias near the end of its range can take the sum past 32 bits. The sum is then held at the end of the range, and the contract says so. Up to tinymind-rs 0.4.12 it wrapped, and an output that should have been the largest could come out as the smallest.
 
 `QDensePerChannel` has a requantizer for each output, as TFLite's per-channel layers do. Its contract is the same, but that each output is rescaled by its own requantizer.
 
@@ -329,7 +328,7 @@ The outputs are written through mutable slices that are cut into blocks, and the
 
 ### One choice of rounding, made once
 
-`forward` looks at its requantizer once and then runs the loop with either the short form, which rounds once, or the general one. The per-channel layer takes the short form only if `all` of its requantizers allow it. The proof uses the contracts of both forms, and what `all` returned for each requantizer. tinymind-rs has Kani proofs that the two forms agree for a requantizer, and that four rows give the same as one, in a layer of 16 inputs and 5 outputs. This one is for layers of any size, and says what the outputs are.
+`forward` looks at its requantizer once and then runs the loop with either the short form, which rounds once, or the general one. The per-channel layer takes the short form only if `all` of its requantizers allow it. The proof uses the contracts of both forms, and what `all` returned for each requantizer. tinymind-rs has Kani proofs that the two forms agree for a requantizer, and that four rows give the same as one, in a layer of 16 inputs and 5 outputs. This one is for layers of any size up to that limit, and says what the outputs are.
 
 Its loops had to be written another way for this: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#hand-patches). They do the same work in the same order.
 
@@ -337,7 +336,9 @@ Eight breaks were refused: a bias one place off, a counter that doesn't advance,
 
 ### The same with 16-bit inputs
 
-`int16x8::QDense` and `int16x8::QDensePerChannel` take 16-bit inputs, 8-bit weights and 64-bit biases. Their contracts are the same but for the widths: every output is the dot product plus its bias, wrapped to 64 bits, and then rescaled as [above](#the-int16-rescaling). They hold for layers of any size.
+`int16x8::QDense` and `int16x8::QDensePerChannel` take 16-bit inputs, 8-bit weights and 64-bit biases. Their contracts are the same but for the widths: every output is the dot product plus its bias, added exactly, and then rescaled as [above](#the-int16-rescaling). They hold for layers of any size. The definition, `added_64`, also says what happens to a sum of products beyond 2⁶¹, which takes more than 2³⁸ inputs: there it may wrap.
+
+Since 0.5.0 the code adds in 64 bits first and goes back over the outputs whose bias is beyond 2⁶². For those, no real layer's products can change the output, so the bias alone gives it. The proof shows that too.
 
 The code adds up 255 products at a time in 32 bits, and those sums in 64. That is meant to change nothing: a product is at most 128 × 65535 in size, so 255 of them stay just below 2³¹. The proof shows this, for `dot32`, and then that the pieces add up to the whole, for `dot`. With 257 at a time it would be wrong, and is refused.
 
@@ -352,7 +353,7 @@ Nine breaks were refused, among them a zero point left out, a limit that is far 
 The contract doesn't mention tables. Whichever path runs, element by element, the output is
 
 ```
-requantized … (wrapped 32 (add_input … x + add_input … y))
+requantized … (saturated 32 (add_input … x + add_input … y))
 ```
 
 for tensors of one, two or three dimensions, of any size, and for every setting of the layer. `add_input` is the difference from the zero point, scaled up with saturation and then rescaled. So a layer gives the same numbers when it grows past 256 elements, and also when the output's rescaling can't take the faster form that is prepared once.
@@ -369,7 +370,7 @@ Six breaks were refused: a difference instead of a sum on the direct path, a sec
 
 | Function | What it is proved to give for each element |
 |---|---|
-| `QSub::forward` and its two in-place forms | the rescaled difference, wrapped to 32 bits before the last rescaling |
+| `QSub::forward` and its two in-place forms | the rescaled difference, limited to 32 bits before the last rescaling |
 | `QMul::forward` and its two in-place forms | the product of the differences from the zero points, rescaled |
 | `QAdd`'s two in-place forms | what `QAdd::forward` gives |
 | `QAddBroadcast`, `QSubBroadcast`, `QMulBroadcast`, both forms | the same with `b[i % n]`, where `n` is the size of `b` |
@@ -440,7 +441,7 @@ crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 3988292384) (c / 2)
 | `pack_int4` | Pack two numbers per byte. Every number from -8 to 7 comes back when it is unpacked, for any count |
 | `palette_index` | Give the `k`-th group of bits, highest bit first, also where it crosses from one byte to the next |
 | `pack_palette_indices` | Pack indices of 1 to 7 bits without gaps. Each one comes back when it is unpacked, for any count whose bits fit a machine word, cut to its number of bits. It is proved bit by bit: the packed stream has the indices' bits, in order |
-| `QDenseInt4::forward` | Give each output from the exact sum over that row's packed weights, wrapped to 32 bits and rescaled, for any size and also where a row starts in the middle of a byte |
+| `QDenseInt4::forward` | Give each output from the exact sum over that row's packed weights plus its bias, limited to 32 bits and rescaled, for any size and also where a row starts in the middle of a byte |
 
 A machine's word can have 32 or 64 bits here, and these contracts hold for both. That matters for `palette_index`: it gives `None` if the number of bits in the data doesn't fit a word, which on a 32-bit processor is at 512 MiB, and the contract says so.
 
@@ -468,7 +469,7 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 
 ## Convolution
 
-`QConv2D::forward` and `QConv2DPerChannel::forward` are proved, whatever the size of the input and the kernel, the number of channels and filters, the strides and the padding. Every output is the filter's bias plus the products of the window's inputs, less the zero point, with its weights, wrapped to 32 bits and [rescaled](#the-int8-rescaling). The specification says it in a few lines:
+`QConv2D::forward` and `QConv2DPerChannel::forward` are proved, whatever the size of the input and the kernel, the number of channels and filters, the strides and the padding. Every output is the filter's bias plus the products of the window's inputs, less the zero point, with its weights, limited to 32 bits and [rescaled](#the-int8-rescaling). The specification says it in a few lines:
 
 ```
 row_products zero_point channels rows top left row column (tap ∷ taps) =
@@ -486,7 +487,9 @@ The code doesn't work that way, and it has two paths. With two or more input cha
 
 The requantizers come from an iterator of any type. The contracts of the two inner functions, `conv2d_band` and `conv2d_gather`, ask of it only that a clone is the same as the original, and that it hands out a known item at each step. The two layers show that for `repeat` and for a slice's iterator.
 
-Layers with a single input channel take the other path. It copies each window into an array, with the zero point in the padding, and runs the filters over it in pairs. The zero point comes off the bias beforehand, times the sum of the filter's weights, so the products are of the inputs as they are. The proof shows that this folding is exact in 32-bit arithmetic that wraps, that both filters of a pair get their own sum, bias and requantizer, and that an odd last filter gets its output too.
+Layers with a single input channel take the other path. It copies each window into an array, with the zero point in the padding, and runs the filters over it in pairs. The zero point comes off the bias beforehand, times the sum of the filter's weights, so the products are of the inputs as they are. The proof shows that this folding, in 32-bit arithmetic that wraps, gives the exact sum, that both filters of a pair get their own sum, bias and requantizer, and that an odd last filter gets its output too.
+
+A bias so large that a sum could leave 32 bits is rare. The code finds such a filter after the loops and computes its outputs once more, with the sum held at the end of the range. The proof covers that second pass, and that no other filter needs it.
 
 The filter's weights reach their sum through three calls of `flatten`. Rattle's library specifies `flatten` but has no lemmas about it, so `proofs/Flatten.antt` proves the one that is needed: it yields the items of the rows in order, and then ends.
 
@@ -496,7 +499,7 @@ Eleven breaks were refused, among them one product used twice, strides or paddin
 
 ### Depthwise convolution
 
-`QDepthwiseConv2D::forward` is proved for the same range of sizes. Each output channel has a filter of its own, which reads only the input channel of the same number: the output is the channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights, wrapped to 32 bits and rescaled with the channel's own requantizer.
+`QDepthwiseConv2D::forward` is proved for the same range of sizes. Each output channel has a filter of its own, which reads only the input channel of the same number: the output is the channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights, limited to 32 bits and rescaled with the channel's own requantizer.
 
 The code picks one of three ways to add up a window:
 
@@ -535,7 +538,7 @@ Fourteen breaks were refused, among them the sum of one pixel used for the other
 3. The inverse square root of the variance plus `epsilon_q`, by the contract [above](#the-inverse-square-root). A sum below zero counts as zero.
 4. For each item: its difference from the mean times that inverse, without the lowest 16 bits, times the item's `gamma`, limited to 32 bits, [rescaled](#the-int8-rescaling), plus the item's `beta` and the zero point, clamped to the layer's range.
 
-The code converts to `i32` twice on the way, for the mean and for the product without its 16 bits. The proof shows that neither conversion loses anything. The two additions at the end can wrap, and the contract says so.
+The code converts to `i32` twice on the way, for the mean and for the product without its 16 bits. The proof shows that neither conversion loses anything. The two additions at the end are each held within 32 bits, and the contract says so.
 
 What it doesn't say is how close this comes to a layer norm in real numbers.
 
@@ -574,7 +577,7 @@ pub fn forward<const L: usize>(&self, input: &[[i8; C]; L], output: &mut [[i8; C
     panics_only_if { ¬ ((0 < C) × (0 < L)) }
 ```
 
-`Each` is the one of the dense layer, here one inside the other: every row, and in it every channel, with that channel's parameters. `normalized` is the rescaling above, then the two offsets, wrapped to 32 bits, then the clamp. The 2D form has one more `Each` around it. The last clause says that nothing but an empty tensor makes it panic, which tinymind-rs refuses at compile time.
+`Each` is the one of the dense layer, here one inside the other: every row, and in it every channel, with that channel's parameters. `normalized` is the rescaling above, then the two offsets, the sum held within 32 bits after each, then the clamp. The 2D form has one more `Each` around it. The last clause says that nothing but an empty tensor makes it panic, which tinymind-rs refuses at compile time.
 
 As for the dense layer, the invariants say that if what is left comes out right, then all does. The loops had to name the output first: see [What Rattle needed]({{ site.baseurl }}/what-rattle-needed#hand-patches).
 
@@ -724,7 +727,7 @@ Boosted Reaches (root ∷ roots) (class ∷ classes) scores result =
     (leaf : ℤ) × Reaches root leaf × Boosted Reaches roots classes (scored scores class leaf) result
 ```
 
-`Reaches` is the walk above. `scored` adds a leaf to the score of a class, wrapped to 32 bits, which the C++ leaves undefined. A tree whose class doesn't exist changes nothing.
+`Reaches` is the walk above. `scored` adds a leaf to the score of a class and holds it within 32 bits. A tree whose class doesn't exist changes nothing.
 
 `predict` is proved to give the class with the greatest of those scores, and the first one on a tie.
 
@@ -773,7 +776,7 @@ Twelve breaks were refused: a lower pixel past the last one, another offset for 
 The code has four loops for this. One follows the definition. The other three use `FastAddInput`, which rounds once: one for when the second input needs only a shift, one for the first input, and one for when neither does. All four are proved to write what the definition says, for every element, tensors of any size and every setting:
 
 ```rust
-made ≡ specs.combined (λ x y. wrapped 32 (x +ℤ y))
+made ≡ specs.combined (λ x y. saturated 32 (x +ℤ y))
     (specs.add_input input_a_zero_point left_shift input_a_multiplier input_a_shift)
     (specs.add_input input_b_zero_point left_shift input_b_multiplier input_b_shift)
     multiplier shift zero_point qmin qmax x y
@@ -841,7 +844,7 @@ One loop was changed for this: the row's greatest value was `input.iter().copied
 
 ## Depthwise convolution for int16
 
-`QDepthwiseConv2D::forward` in `int16x8.rs` has 16-bit inputs, 8-bit weights and 64-bit biases. It is proved for every size, stride and padding that its size check accepts. Each output is its channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights. The sum wraps at 64 bits, and the channel's own requantizer rescales it.
+`QDepthwiseConv2D::forward` in `int16x8.rs` has 16-bit inputs, 8-bit weights and 64-bit biases. It is proved for every size, stride and padding that its size check accepts. Each output is its channel's bias plus the products of that channel's inputs in the window, less the zero point, with the filter's weights. They are added exactly, as [in the dense layer](#the-same-with-16-bit-inputs), and the channel's own requantizer rescales the sum.
 
 The code has two ways to add up a window:
 
@@ -856,7 +859,7 @@ Six breaks were refused: a zero point that is added, a tap's row and column swap
 
 ## Convolution for int16
 
-`QConv2D::forward` and `QConv2DPerChannel::forward` in `int16x8.rs` are proved for every size, stride and padding that their size check accepts, and any number of channels and filters. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's weights, as [for int8](#convolution). The sum wraps at 64 bits, and [the int16 rescaling](#the-int16-rescaling) follows.
+`QConv2D::forward` and `QConv2DPerChannel::forward` in `int16x8.rs` are proved for every size, stride and padding that their size check accepts, and any number of channels and filters. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's weights, as [for int8](#convolution). They are added exactly, as [in the dense layer](#the-same-with-16-bit-inputs), and [the int16 rescaling](#the-int16-rescaling) follows.
 
 The code has several ways to get there:
 
@@ -881,7 +884,7 @@ A palettized layer stores each weight as an index of 1 to 7 bits into a table of
 | `decode_run` | Write any run of weights to a slice, starting anywhere in the stream. It takes the weights up to a multiple of 8 one at a time, then groups of eight, whose indices fill whole bytes and fit one 64-bit word, and then the rest. Every weight is the right one |
 | `BitReader` | Give the indices one after the other, from any place on. It holds at most 7 bits of the last byte |
 | `Palette::table`, `Palette::reader`, `Palette::decode` | Start at the right table and the right bit |
-| `QDensePalettized::forward` | Give each output from the exact sum over that row's weights, wrapped to 32 bits and rescaled |
+| `QDensePalettized::forward` | Give each output from the exact sum over that row's weights plus its bias, limited to 32 bits and rescaled |
 
 The dense layer has two passes. For up to 1024 inputs it decodes a row and sums that. For more, it reads the indices as it sums. Both have the same contract:
 
@@ -902,7 +905,7 @@ Thirteen breaks were refused: tables at the wrong distance, a reader that starts
 
 ## Convolutions with packed weights
 
-A filter's weights can be packed as well: `QConv2DInt4` and `QDepthwiseConv2DInt4` keep two per byte, and `QConv2DPalettized` and `QDepthwiseConv2DPalettized` keep indices into a table, with one table for all filters or one each. All four are proved for every size, stride and padding that their size check accepts. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's unpacked weights, wrapped to 32 bits and rescaled, as [for plain int8 weights](#convolution).
+A filter's weights can be packed as well: `QConv2DInt4` and `QDepthwiseConv2DInt4` keep two per byte, and `QConv2DPalettized` and `QDepthwiseConv2DPalettized` keep indices into a table, with one table for all filters or one each. All four are proved for every size, stride and padding that their size check accepts. Each output is its filter's bias plus the products of the window's inputs, less the zero point, with the filter's unpacked weights, limited to 32 bits and rescaled, as [for plain int8 weights](#convolution).
 
 Each layer has two ways to get there, and picks one by its number of weights:
 
@@ -938,7 +941,7 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
-**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the sum wrapped to 32 bits. Both hold for whatever the two iterators yield. That the layers pass the right columns is proved in [the section on attention](#attention). Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
+**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the same. Both hold for whatever the two iterators yield. That the layers pass the right columns is proved in [the section on attention](#attention). Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
 
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
@@ -971,7 +974,7 @@ pub fn forward(&self, real: &mut [i16; N], imag: &mut [i16; N])
 
 - **The order.** Each stage runs twiddle by twiddle, where the C++ code runs block by block. The proof goes through the code's order and shows that no butterfly reads what another one of its stage has written.
 - **A shortcut that changes nothing.** On processors without 32-bit atomics, such as the Cortex-M0+, a butterfly skips the four saturations if both products fit in 16 bits. The contract holds with and without it, so it never changes a result.
-- **`inverse`** is proved to give the conjugate of the unscaled transform of the conjugate, where the negative of -32,768 is itself.
+- **`inverse`** is proved to give the conjugate of the unscaled transform of the conjugate, where the negative of -32,768 is 32,767. Up to tinymind-rs 0.4.12 it was -32,768 itself.
 - **`magnitude_squared`** is proved to give the sum of the two squares, up to 2³¹ - 1.
 
 The proof holds for every power of two up to 2³¹ and for any twiddle tables. The limit is the code's own: its list of stages ends there, as a comment says, since a longer array doesn't fit in 32 bits of address space. On a 64-bit machine a longer one would come out unfinished, if anyone had the memory. The proof is in [`Fourier.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fourier.antt).
@@ -1051,7 +1054,7 @@ Because the later rows of `input` don't occur in a token's part of either causal
 
 Forty-seven breaks were refused, and so were ten false contracts. Among the breaks are keys and values swapped, a table that is transposed, a head that is placed one off or left out, a greatest score that starts at 0, a half that isn't added before the division, running sums that wrap or start again, a state or a cache that isn't reset, a token that isn't remembered, and scores of earlier tokens that are read again.
 
-Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The sums that make a row of scores or of the output wrap at 32 bits, as in the code. That takes more than 33,025 products in one sum.
+Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The contracts ask for at most 2⁴⁷ rows and columns, so that the 64-bit sums can't overflow. The sums that make a row of scores or of the output are held within 32 bits. Up to tinymind-rs 0.4.12 they wrapped, which took more than 33,025 products in one sum.
 
 ## The trainable network and its inference copy
 
@@ -1133,7 +1136,7 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 - A class whose logit is no less than another's never gets a smaller probability.
 - Together they are at most 1, and less than one step per class short of it. A step is the format's smallest: 1/256 in Q8.8.
 
-`output_deltas`, which training uses, is proved to give each target less its class's probability. For targets from 0 to 1 that difference is exact. The deltas of the other loss, `SquaredErrorLoss`, are proved to be each target less its logit, wrapped to the format.
+`output_deltas`, which training uses, is proved to give each target less its class's probability. For targets from 0 to 1 that difference is exact. The deltas of the other loss, `SquaredErrorLoss`, are proved to be each target less its logit, limited to the format. Up to tinymind-rs 0.4.12 that difference wrapped, and one too large for the format trained the head away from its target.
 
 **Two bugs were found on the way.** Both are fixed in tinymind-rs 0.4.12, and in tinymind (C++) 28.4.
 
@@ -1148,20 +1151,22 @@ Not proved: how close the table's `exp` is to the true one, so nor how close the
 
 `DenseHead` is the classifier that these probabilities train. All of its arithmetic now has contracts, for any number of inputs and outputs and for every number type:
 
-- **`forward`** gives, for each output, the bias plus each of its weights times the input, added in order.
-- **`predict`** gives the place that `argmax` picks from those logits.
-- **`backward`** gives, for each input, the sum over the outputs of the weight times the output's delta.
-- **`update`** moves every weight by the learning rate times the product of its output's delta and its input, and every bias by the learning rate times the delta. The product with the learning rate is rounded to nearest.
+- **`forward`** gives, for each output, the bias plus each of its weights times the input, added in order in 64 bits, and limited to the format at the end.
+- **`predict`** gives the place of the first largest of those sums, before they are limited. So it tells two logits apart that are both beyond the format's largest value.
+- **`backward`** gives, for each input, the sum over the outputs of the weight times the output's delta, limited once in the same way.
+- **`update`** moves every weight by the learning rate times the product of its output's delta and its input, and every bias by the learning rate times the delta. The product with the learning rate is rounded to nearest, and each result is limited to the format.
 - **`train`** does all of it on one sample. The prediction, the deltas and what goes back to the input are those of the head as it was before the update.
-- **`train_class`** does the same with 1 as the target of the class and 0 for the others. For a class that doesn't exist, all are 0.
+- **`train_class`** does the same with 1 as the target of the class and 0 for the others. A format that has no 1, such as Q1.15, takes its largest value instead. For a class that doesn't exist, all are 0.
 
-In the Q formats that wrap, more follows. The code wraps after each product and each sum. The proof shows that this is the same as wrapping once at the end:
+In the Q formats, those that saturate included, more follows. The 64-bit sum is held at the ends of its range too, but for a head of any likely size it never gets there. So each logit is the exact sum of the rounded products, limited once:
 
 ```
 logits_of fit times (row ∷ weights) (b ∷ biases) inputs = fit (b +ℤ dot_of times row inputs) ∷ logits_of fit times weights biases inputs
 ```
 
-So a sum that leaves the format on the way and comes back still gives the exact logit. `predict` gives the place of the first largest of exactly these numbers. The theorems are in [`Heads.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Heads.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for 16 and 32 bits, rounding down or up, with any number of fractional bits. The formats that saturate don't have this, since there the order of the sums matters.
+So a sum that leaves the format on the way and comes back still gives the exact logit. `predict` gives the place of the first largest of exactly these sums, and there nothing is limited at all. This holds for up to 131,071 inputs in Q16.16 and 2⁴¹ - 1 in Q8.8. For other formats the theorems state the limit, which gets smaller with fewer fractional bits. They are in [`Unlimited.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Unlimited.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for all eight kinds of Q format, 16 or 32 bits, rounding down or up, wrapping or saturating.
+
+Up to tinymind-rs 0.4.12, all of this was computed in the format itself. A logit of 200 became -56 in Q8.8, and another class won. The contracts of that version said so: they gave the exact sum, wrapped.
 
 Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
 
@@ -1196,15 +1201,17 @@ Five breaks were refused, among them picking from the activations instead, in ea
 - **`set_maximum_count`** sets the cap, at least 1, and lowers the counts above it.
 - **`set_prototype`** stores one class's prototype and count, with the count lowered to the cap. **`forget`** sets both to 0 for one class, and **`clear`** for all, as **`new`** does. For a class that doesn't exist, the first two change nothing. `prototype`, `count` and `maximum_count` read what is stored.
 
-The two distances, the sum of the squared differences and the sum of their magnitudes, are proved to be that. In the Q formats that wrap, each is the sum of its terms, wrapped once at the end, and `predict` gives the first class with the smallest of exactly these numbers.
+The two distances, the sum of the squared differences and the sum of their magnitudes, are proved to be that. In the Q formats, those that saturate included, the terms are added in 64 bits and the sum stops at the largest such number. `predict` gives the first class with the smallest of these sums, and `distance` gives the sum limited to the format.
 
-There, `learn` also moves a prototype the right way: each new value lies between the old one and the input's. This asks that their difference fits the format. If it doesn't, it wraps, and the prototype can move away.
+There, `learn` also moves a prototype the right way: each new value lies between the old one and the input's, for any two values of the format.
 
-The theorems are in [`Choices.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Choices.antt), and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for 16 and 32 bits, rounding down or up. Seventeen breaks were refused, among them the farthest class, the last one on a tie, a distance that isn't kept, a class that was never shown, a move by the whole difference or the wrong way, a count that passes the cap, and a cap of 0.
+Up to tinymind-rs 0.4.12, both had a gap. A distance was added up in the format itself, where it could wrap and make a far prototype look near. And if the difference between a prototype and an input didn't fit the format, the prototype could move away from the input. This page listed the first as not proved, and the second as a condition of the theorem.
+
+The theorems are in [`Choices.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Choices.antt) and `Unlimited.antt`, and [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) has them for the same eight kinds of format. Seventeen breaks were refused, among them the farthest class, the last one on a tie, a distance that isn't kept, a class that was never shown, a move by the whole difference or the wrong way, a count that passes the cap, and a cap of 0.
 
 One change was accepted, and rightly: lowering a count that already equals the cap changes nothing. Three more breaks were refused in `clear` and `forget`, such as a count that is kept.
 
-Not proved: that a distance doesn't wrap, which can make a far prototype look near. tinymind-rs says in its documentation which values are safe. That a prototype is the exact mean isn't proved either, and it isn't one: each step rounds.
+Not proved: that a prototype is the exact mean, and it isn't one, since each step rounds. A distance beyond 64 bits counts as the largest, so two prototypes that far away tie, and the first one wins.
 
 ### One step of gradient descent
 
@@ -1224,7 +1231,7 @@ This is one step of one connection, for plain gradient descent. The next section
 
 `MultilayerPerceptron::train` takes one step of training towards the targets, after a forward pass. Its contract says what every neuron and every connection becomes, for any number of inputs, hidden neurons and outputs, and for any number type, activations and optimizer:
 
-- **An output neuron's delta** is its target less its output, times the slope of its activation.
+- **An output neuron's delta** is its target less its output, limited to the format, times the slope of its activation.
 - **A hidden neuron's delta** is the sum, over the outputs, of its weight to each times that output's delta, times the slope. The weights are those from before the step.
 - **A connection's gradient** is the output that it carries times the delta of the neuron that it leads to. A bias neuron's connections follow the same rule.
 - **Then each connection is updated exactly once.** Its gradient is cut off at the bounds, if there are any. Its weight loses the learning rate times lambda times itself, if the optimizer has weight decay, but not if it is a bias weight. Then the optimizer takes its step.
@@ -1444,6 +1451,14 @@ A definition can be wrong as well as code can. So this one was also written out 
 The contract also shows a limit. A generator counts its draws in a `usize`, and when that is full the next draw panics, or, in a release build by rustc, the sequence goes wrong. On a 64-bit machine nobody will see this. On a 32-bit one it comes after about 4.3 billion draws.
 
 Six breaks were refused: a wrong constant in Schrage's method, a wrong correction of its negative results, a seed of 0 left as it is, 309 numbers thrown away in place of 310, a lag of 4 in place of 3, and a low bit that isn't dropped.
+
+## The move to tinymind-rs 0.5.0
+
+tinymind-rs 0.5.0 replaced many sums that could wrap with sums that stop at the end of their range. The contracts here described the old behavior, so they no longer held and were changed with the code: in the dense, convolution, normalization, addition and attention layers, the decision trees, the FFT, the two heads and training.
+
+For the changed code, 54 breaks were refused, and so were 16 false contracts. Among the breaks are a sum that wraps again, a second pass over large biases that is missing or takes the wrong requantizer, a size check that looks at the wrong size, a tie that goes to the later class, and a 64-bit sum that is one bit off. The false contracts include the old ones, with sums that wrap.
+
+One break was accepted, and rightly: if the check for a large bias takes every negative bias for one, those outputs are computed twice, with the same result.
 
 ## What is trusted
 

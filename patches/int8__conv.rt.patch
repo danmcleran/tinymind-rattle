@@ -1,6 +1,6 @@
 --- a/int8/conv.rt
 +++ b/int8/conv.rt
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,12 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
 +ghost { from native.List use get_or, length, set };
@@ -9,10 +9,11 @@
 +ghost { from RattleGenerated.Prelude use eqb };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
 +ghost { from Rattle.core.specs.Traits.Iterator use Drains };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
  //! Int8 convolutions over NHWC tensors, ported from tinymind (C++)
  //! `cpp/qconv2d.hpp`, `cpp/qdepthwiseconv2d.hpp` and `cpp/qpointwiseconv2d.hpp`.
  //! Re-exported from [`int8`](super); the conventions are in its module docs.
-@@ -16,7 +23,9 @@
+@@ -19,7 +27,9 @@
      before: usize,
      after: usize,
      out: usize,
@@ -23,7 +24,7 @@
      let Some(padded) = input.checked_add(before) else {
          return false;
      };
-@@ -29,13 +38,16 @@
+@@ -32,13 +42,16 @@
  /// The input element at padded position (`row`, `column`), or `None` in the
  /// padding.
  #[inline]
@@ -41,7 +42,7 @@
      let r = row.checked_sub(pad_top)?;
      let c = column.checked_sub(pad_left)?;
      input.get(r)?.get(c)
-@@ -43,7 +55,9 @@
+@@ -46,7 +59,9 @@
  
  /// `biases[i]`, or 0 without biases.
  #[inline]
@@ -52,7 +53,23 @@
      biases.map_or(0, |b| b.get(i).copied().unwrap_or(0))
  }
  
-@@ -85,15 +99,24 @@
+@@ -54,7 +69,14 @@
+ /// `None` sends the filter to its general form, which holds a sum that a very
+ /// large bias takes out of range ([`held_total`]).
+ #[inline]
+-fn prepared(rq: &Requantizer, bias: i32, products: usize) -> Option<FastRequantizer> {
++fn prepared(rq: &Requantizer, bias: i32, products: usize) -> Option<FastRequantizer>
++    ensures {
++        (fast : _) → result ≡ Some fast
++            → specs.Prepared rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                    fast.multiplier fast.nudge_high fast.high_shift fast.qmin fast.qmax
++                × specs.Roomy bias products
++    }
++{
+     FastRequantizer::new(rq).filter(|_| bias_never_overflows(bias, products))
+ }
+ 
+@@ -96,15 +118,25 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -68,6 +85,7 @@
      window: Window,
 -) {
 +)
++    requires few { KH * KW * C ≤ 65793 }
 +    ensures {
 +        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives I-Clone.is_clone F rqs state_at item_at
 +            → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized
@@ -79,7 +97,24 @@
      let folded: [i32; F] = core::array::from_fn(|f| {
          let taps = weights
              .get(f)
-@@ -158,7 +181,9 @@
+@@ -191,7 +223,15 @@
+     zero_point: i8,
+     rq: &Requantizer,
+     window: Window,
+-) {
++)
++    requires few { KH * KW * C ≤ 65793 }
++    ensures {
++        specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. new ≡ set old f
++            (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                (saturated 32 (bias +ℤ specs.window_sum zero_point C input.now window.pad_top window.pad_left (oh * window.stride_h) (ow * window.stride_w) filter.now))))
++            0 old_row new_row) 0 output.old output.new
++    }
++{
+     for (oh, out_row) in output.iter_mut().enumerate() {
+         for (ow, out_pixel) in out_row.iter_mut().enumerate() {
+             let (top, left) = (oh * window.stride_h, ow * window.stride_w);
+@@ -223,7 +263,9 @@
  /// of adjacent `i16` products into one `SMLAD`, whose sum wraps like
  /// `wrapping_add`.
  #[inline(always)]
@@ -90,7 +125,7 @@
      let n = x.len().min(w.len());
      let mut i = 0;
      while i + 1 < n && i + 1 < x.len() && i + 1 < w.len() {
-@@ -194,15 +219,24 @@
+@@ -259,15 +301,25 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -106,6 +141,7 @@
      window: Window,
 -) {
 +)
++    requires few { KH * KW * C ≤ 65793 }
 +    ensures {
 +        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives I-Clone.is_clone F rqs state_at item_at
 +            → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized
@@ -117,21 +153,22 @@
      let mut band = [[[0i16; C]; W]; KH];
      let mut valid = [false; KH];
      let mut wide = [[[0i16; C]; KW]; KH];
-@@ -268,7 +302,12 @@
+@@ -333,7 +385,13 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          rq: &Requantizer,
 -    ) {
 +    )
 +        ensures {
-+            specs.Each (λ ow old new. new ≡ set old f (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
-+                (specs.band_total self.now.bias self.now.window.pad_left self.now.window.stride_w ow self.now.valid.now self.now.band.now self.now.wide.now))) 0 out_row.old out_row.new
++            ((ow : ℕ) → specs.Fits32 (specs.band_sum self.now.window.pad_left (ow * self.now.window.stride_w) self.now.valid.now self.now.band.now self.now.wide.now))
++                → specs.Each (λ ow old new. new ≡ set old f (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                (saturated 32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left (ow * self.now.window.stride_w) self.now.valid.now self.now.band.now self.now.wide.now)))) 0 out_row.old out_row.new
 +        }
 +    {
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let acc = self.edge(ow * self.window.stride_w);
              if let Some(out) = pixel.get_mut(f) {
-@@ -280,7 +319,12 @@
+@@ -345,7 +403,12 @@
      /// `bias + sum over the window` at padded column `left`, tap by tap: for
      /// windows reaching into the padding.
      #[inline(always)]
@@ -145,7 +182,7 @@
          let mut acc = self.bias;
          for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
              if !ok {
-@@ -304,7 +348,11 @@
+@@ -369,7 +432,11 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          requantize: impl Fn(i32) -> i8,
@@ -158,7 +195,7 @@
          let pad_left = self.window.pad_left;
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let left = ow * self.window.stride_w;
-@@ -399,7 +447,13 @@
+@@ -464,7 +531,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -173,7 +210,7 @@
          {
              assert!(
                  C > 0
-@@ -485,7 +539,13 @@
+@@ -554,7 +627,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -188,7 +225,7 @@
          {
              assert!(
                  C > 0
-@@ -583,7 +643,13 @@
+@@ -656,7 +735,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -203,26 +240,27 @@
          {
              assert!(
                  C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -654,7 +720,17 @@
+@@ -731,7 +816,18 @@
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
          rq: Requantizer,
 -    ) {
 +    )
++        requires few { KH * KW ≤ 65793 }
 +        ensures {
 +            self.now.c < C → self.now.folded ≡ cond (eqb (OH * OW) 1) self.now.bias
 +                    (specs.wrapped_32 (self.now.bias -ℤ self.now.zero_point *ℤ specs.sum_of (flattened self.now.taps.now)))
 +                → (self.now.window.padded ≡ false → (self.now.window.pad_top ≡ 0) × (self.now.window.pad_left ≡ 0)
 +                    × specs.AllFitIn H KH self.now.window.stride_h OH × specs.AllFitIn W KW self.now.window.stride_w OW)
 +                → specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. new ≡ set old self.now.c (specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
-+                    (specs.wrapped_32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
++                    (saturated 32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
 +                    self.now.c (oh * self.now.window.stride_h) (ow * self.now.window.stride_w) self.now.taps.now)))) 0 old_row new_row) 0 output.old output.new
 +        }
 +    {
-         self.run(input, output, |acc| rq.apply(acc));
+         self.run(input, output, |acc| rq.apply(held_total(acc, self.bias)));
      }
  
-@@ -668,7 +744,17 @@
+@@ -745,7 +841,17 @@
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
          requantize: impl Fn(i32) -> i8,
@@ -241,7 +279,7 @@
          let Window {
              stride_h,
              stride_w,
-@@ -742,7 +828,9 @@
+@@ -819,7 +925,9 @@
  /// `sum w * x` in `i32`, wrapping. With the zero point folded into the bias
  /// (see [`folded_bias`]) this is the whole per-output dot product.
  #[inline]
@@ -252,7 +290,7 @@
      x.iter().zip(w).fold(0i32, |acc, (&x, &w)| {
          acc.wrapping_add(i32::from(w) * i32::from(x))
      })
-@@ -753,7 +841,13 @@
+@@ -830,7 +938,13 @@
  /// multiply-accumulate. `i32` arithmetic wraps, so the two forms are equal
  /// modulo 2^32, as the C++'s are.
  #[inline]
@@ -267,7 +305,7 @@
      let sum = weights
          .into_iter()
          .fold(0i32, |s, w| s.wrapping_add(i32::from(w)));
-@@ -764,20 +858,28 @@
+@@ -841,20 +955,29 @@
  /// dense layer applied to every pixel. Filter by filter, as the C++ runs it:
  /// each filter's weights, folded bias and requantizer stay in registers or on
  /// the stack across the pixels.
@@ -282,6 +320,7 @@
 -) {
 +    rqs: I,
 +)
++    requires few { C ≤ 65793 }
 +    ensures {
 +        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives (λ _ _. ⊥) F rqs state_at item_at
 +            → specs.Each (λ _ in_row out_row. specs.Each (λ _ in_pixel out_pixel. specs.Each (λ f row made. made ≡ specs.requantized (item_at f).now.multiplier (item_at f).now.shift (item_at f).now.zero_point (item_at f).now.qmin (item_at f).now.qmax
@@ -303,7 +342,7 @@
          if let Some((out_pixel, in_pixel)) = pixel {
              pointwise_pixel(in_pixel, out_pixel, weights, biases, zero_point, rqs);
          }
-@@ -840,14 +942,20 @@
+@@ -917,14 +1040,21 @@
  /// rows keep the per-output loop: on the KWS-shaped network's 16-input dense
  /// head the widened form took 27% more cycles on the F411 and 13% on the L031.
  #[inline(always)]
@@ -318,6 +357,7 @@
 -) {
 +    mut rqs: I,
 +)
++    requires few { C ≤ 65793 }
 +    ensures {
 +        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives (λ _ _. ⊥) F rqs state_at item_at
 +            → specs.Each (λ f row made. made ≡ specs.requantized (item_at f).now.multiplier (item_at f).now.shift (item_at f).now.zero_point (item_at f).now.qmin (item_at f).now.qmax
@@ -327,7 +367,7 @@
      if C < PAIR_MIN_CHANNELS {
          let filters = out_pixel.iter_mut().zip(weights).zip(rqs);
          for (f, ((out, row), rq)) in filters.enumerate() {
-@@ -863,7 +971,9 @@
+@@ -940,7 +1070,9 @@
      let mut outs = out_pixel.chunks_exact_mut(4);
      let mut rows = weights.chunks_exact(4);
      let mut f = 0;
@@ -338,14 +378,14 @@
          let mut acc = [0i32; 4];
          if let [r0, r1, r2, r3] = rows4 {
              for (c, &x) in x.iter().enumerate() {
-@@ -874,18 +984,14 @@
+@@ -951,18 +1083,14 @@
                  acc[3] = acc[3].wrapping_add(w(r3) * x);
              }
          }
 -        for (out, acc) in out4.iter_mut().zip(acc) {
 +        for (out, acc) in core::iter::zip(out4, acc) {
              if let Some(rq) = rqs.next() {
-                 *out = rq.apply(bias_of(biases, f).wrapping_add(acc));
+                 *out = rq.apply(bias_of(biases, f).saturating_add(acc));
              }
              f += 1;
          }
@@ -359,21 +399,22 @@
      for ((out, row), rq) in filters {
          let dot = row
              .iter()
-@@ -913,7 +1019,12 @@
-     w: &[i8; C],
+@@ -991,7 +1119,13 @@
      bias: i32,
+     zero_point: i8,
      rq: &Requantizer,
 -) {
 +)
++    requires few { C ≤ 65793 }
 +    ensures {
-+        f < F → specs.Each (λ i old new. new ≡ set old f (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax (specs.wrapped_32 (bias +ℤ specs.dot (pos 0) (get_or (flattened input.now) i []) w.now))))
++        f < F → specs.Each (λ i old new. new ≡ set old f (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax (saturated 32 (bias +ℤ specs.dot zero_point (get_or (flattened input.now) i []) w.now))))
 +            0 (flattened output.old) (flattened output.new)
 +    }
 +{
-     match FastRequantizer::new(rq) {
-         Some(fast) => pointwise_filter(input, output, f, w, bias, |acc| fast.apply(acc)),
-         None => pointwise_filter_general(input, output, f, w, bias, *rq),
-@@ -926,17 +1037,28 @@
+     let folded = folded_bias(bias, zero_point, *w);
+     match prepared(rq, bias, C) {
+         Some(fast) => pointwise_filter(input, output, f, w, folded, |acc| fast.apply(acc)),
+@@ -1005,17 +1139,28 @@
  fn pointwise_filter_pair<const H: usize, const W: usize, const C: usize, const F: usize>(
      input: &[[[i8; C]; W]; H],
      output: &mut [[[i8; F]; W]; H],
@@ -407,7 +448,7 @@
          if let ([o0, o1], [x0, x1]) = (out_pair, in_pair) {
              let [a00, a01, a10, a11] = dot2x2(x0, x1, w0, w1);
              if let Some(out) = o0.get_mut(f0) {
-@@ -953,7 +1075,7 @@
+@@ -1032,7 +1177,7 @@
              }
          }
      }
@@ -416,7 +457,7 @@
          let (a0, a1) = dot2(in_pixel, w0, w1);
          if let Some(out) = out_pixel.get_mut(f0) {
              *out = requantize0(bias0.wrapping_add(a0));
-@@ -967,7 +1089,12 @@
+@@ -1046,7 +1191,12 @@
  /// `[sum w0 * x0, sum w0 * x1, sum w1 * x0, sum w1 * x1]`, wrapping: two
  /// pixels against two filters.
  #[inline(always)]
@@ -430,21 +471,30 @@
      x0.iter().zip(x1).zip(w0.iter().zip(w1)).fold(
          [0i32; 4],
          |[a00, a01, a10, a11], ((&x0, &x1), (&w0, &w1))| {
-@@ -993,7 +1120,12 @@
+@@ -1070,9 +1220,20 @@
+     output: &mut [[[i8; F]; W]; H],
+     f: usize,
      w: &[i8; C],
-     bias: i32,
+-    (bias, folded): (i32, i32),
++    biases: (i32, i32),
      rq: Requantizer,
 -) {
 +)
++    requires few { C ≤ 65793 }
 +    ensures {
-+        f < F → specs.Each (λ i old new. new ≡ set old f (specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (specs.wrapped_32 (bias +ℤ specs.dot (pos 0) (get_or (flattened input.now) i []) w.now))))
++        f < F → (zero_point : ℤ) → specs.IsInt8 zero_point
++            → biases.1 ≡ specs.wrapped_32 (biases.0 -ℤ zero_point *ℤ specs.sum_of w.now)
++            → specs.Each (λ i old new. new ≡ set old f (specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (saturated 32 (biases.0 +ℤ specs.dot zero_point (get_or (flattened input.now) i []) w.now))))
 +            0 (flattened output.old) (flattened output.new)
 +    }
 +{
-     pointwise_filter(input, output, f, w, bias, |acc| rq.apply(acc));
- }
- 
-@@ -1008,12 +1140,19 @@
++    // Upstream takes the pair apart in the parameter list, where Rattle allows no
++    // pattern beside a contract.
++    let (bias, folded) = biases;
+     pointwise_filter(input, output, f, w, folded, |acc| {
+         rq.apply(held_total(acc, bias))
+     });
+@@ -1089,12 +1250,19 @@
      w: &[i8; C],
      bias: i32,
      requantize: impl Fn(i32) -> i8,
@@ -466,7 +516,7 @@
          if let ([o0, o1], [x0, x1]) = (out_pair, in_pair) {
              let (a0, a1) = dot2_pixels(x0, x1, w);
              if let Some(out) = o0.get_mut(f) {
-@@ -1024,7 +1163,7 @@
+@@ -1105,7 +1273,7 @@
              }
          }
      }
@@ -475,7 +525,7 @@
          if let Some(out) = out_pixel.get_mut(f) {
              *out = requantize(bias.wrapping_add(dot(in_pixel, w)));
          }
-@@ -1033,7 +1172,11 @@
+@@ -1114,7 +1282,11 @@
  
  /// `(sum x0 * w, sum x1 * w)`, wrapping: two pixels against one filter.
  #[inline(always)]
@@ -488,7 +538,7 @@
      x0.iter()
          .zip(x1)
          .zip(w)
-@@ -1049,7 +1192,12 @@
+@@ -1130,7 +1302,12 @@
  /// `(sum x * w0, sum x * w1)` over the shortest of the three, wrapping: one
  /// window against two filters (an odd last filter passes itself twice).
  #[inline(always)]
@@ -502,7 +552,7 @@
      x.iter()
          .zip(w0)
          .zip(w1)
-@@ -1085,7 +1233,12 @@
+@@ -1166,7 +1343,12 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; W]; H],
@@ -516,7 +566,7 @@
          {
              assert!(
                  H > 0 && W > 0 && C > 0 && F > 0,
-@@ -1125,7 +1278,12 @@
+@@ -1210,7 +1392,12 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; W]; H],

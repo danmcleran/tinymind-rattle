@@ -1,0 +1,469 @@
+-- The last pass of the 16x8 layers, for int16x8.rt: outputs whose bias is beyond 2^62 come from the bias alone.
+from RattleGenerated.Prelude use refl, ltb, ⊤, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Prim.Native.Nat use bit_xor, suc, zero, ◌%◌, ◌/◌, ◌^◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Value use from_bits, to_bits
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i64
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from native.Bits use bit_xor-div-two-pow
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from Rattle.tinymind.specs use At, Each, Every, added_64, bias_at, clipped, drop_16, far_bias, reduced, rounded, small_sum, own_or_first, requantized_16, settled_output, settled_pixel, tabled
+from Rattle.tinymind.types use int16x8-Requantizer
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt, LendsHalves
+from Rattle.core.specs.Sequences.Slice.Chunks use CutsMut, CuttingExactlyMut, ExactlyMut
+from Rattle.core.specs.Traits.Iterator use Lifted
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from Rattle.tinymind.crate.proofs.Attending use tabled_is
+from Rattle.tinymind.crate.proofs.Gather use length-++, nothing_after
+from Rattle.tinymind.crate.proofs.Training use set_long
+from Rattle.tinymind.crate.proofs.Convolution use rows_same
+from Rattle.tinymind.crate.proofs.Pooling use every
+from Rattle.tinymind.crate.proofs.Copies use point
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, get_or, length, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- One pixel, after the biases before `n`
+
+abbrev pub Pixels : (size : ℕ) (rows : List (List ℤ)) → Type 0
+Pixels size rows = (index : ℕ) (pixel : List ℤ) → At rows index pixel → length pixel ≡ size
+
+abbrev pub one_settled : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (pixel : List ℤ) (f : ℕ) → ℤ
+one_settled biases requantizers n pixel f = cond (ltb f n) (settled_output biases requantizers f (get_or pixel f (pos 0))) (get_or pixel f (pos 0))
+
+abbrev pub settled_to : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (pixel : List ℤ) → List ℤ
+settled_to biases requantizers n pixel = tabled (one_settled biases requantizers n pixel) 0 (length pixel)
+
+pub tabled_long : {A : Type 0} (f : ℕ → A) (first count : ℕ) → length (tabled f first count) ≡ count
+tabled_long f first zero = refl
+tabled_long f first (suc count) = ap suc (tabled_long f (suc first) count)
+
+pub tabled_at : {A : Type 0} (f : ℕ → A) (default : A) (first count p : ℕ) → p < count → get_or (tabled f first count) p default ≡ f (first + p)
+tabled_at f default first zero p inside = absurd (grind only (inside))
+tabled_at f default first (suc count) zero inside = ap f omega
+tabled_at f default first (suc count) (suc p) inside = tabled_at f default (suc first) count p (omega inside) ∙ ap f omega
+
+pub tabled_same : {A : Type 0} (f g : ℕ → A) (first count : ℕ) → ((p : ℕ) → p < count → f (first + p) ≡ g (first + p)) → tabled f first count ≡ tabled g first count
+tabled_same f g first zero same = refl
+tabled_same f g first (suc count) same =
+    ap (◌∷ tabled f (suc first) count) (ap f omega ∙ same 0 omega ∙ ap g omega)
+        ∙ ap (g first ∷◌) (tabled_same f g (suc first) count (λ p inside. ap f omega ∙ same (suc p) (omega inside) ∙ ap g omega))
+
+pub none_settled : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (pixel : List ℤ) → settled_to biases requantizers 0 pixel ≡ pixel
+none_settled biases requantizers pixel =
+    sym (tabled_is (one_settled biases requantizers 0 pixel) (pos 0) 0 (length pixel) pixel refl (λ p inside. ap (λ q. get_or pixel q (pos 0)) {x = p} {y = 0 + p} omega
+        ∙ never (0 + p) (settled_output biases requantizers (0 + p) (get_or pixel (0 + p) (pos 0))) (get_or pixel (0 + p) (pos 0))))
+  where
+    never : (f : ℕ) (a b : ℤ) → b ≡ cond (ltb f 0) a b
+    never f a b = grind
+
+pub all_settled : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (pixel : List ℤ) → length pixel ≤ n → settled_to biases requantizers n pixel ≡ settled_pixel biases requantizers pixel
+all_settled biases requantizers n pixel enough =
+    tabled_same (one_settled biases requantizers n pixel) (λ f. settled_output biases requantizers f (get_or pixel f (pos 0))) 0 (length pixel)
+        (λ p inside. chosen (0 + p) n (settled_output biases requantizers (0 + p) (get_or pixel (0 + p) (pos 0))) (get_or pixel (0 + p) (pos 0)) (omega (inside, enough)))
+  where
+    chosen : (f n : ℕ) (a b : ℤ) → f < n → cond (ltb f n) a b ≡ a
+    chosen f n a b less = grind only (less)
+
+-- A bias that is not far leaves its outputs.
+pub left_alone : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (pixel : List ℤ) → far_bias (get_or biases n (pos 0)) ≡ false
+    → settled_to biases requantizers (n + 1) pixel ≡ settled_to biases requantizers n pixel
+left_alone biases requantizers n pixel near =
+    tabled_same (one_settled biases requantizers (n + 1) pixel) (one_settled biases requantizers n pixel) 0 (length pixel) (λ p inside. at (0 + p))
+  where
+    here : (f : ℕ) (a b : ℤ) → (f ≡ n → a ≡ b) → cond (ltb f (n + 1)) a b ≡ cond (ltb f n) a b
+    here f a b same = grind
+    kept : (far : Bool) (a b : ℤ) → far ≡ false → cond far a b ≡ b
+    kept far a b is = grind only (is)
+    at : (f : ℕ) → one_settled biases requantizers (n + 1) pixel f ≡ one_settled biases requantizers n pixel f
+    at f = here f (settled_output biases requantizers f (get_or pixel f (pos 0))) (get_or pixel f (pos 0))
+            (λ is. kept (far_bias (get_or biases f (pos 0))) _ (get_or pixel f (pos 0)) (ap (λ m. far_bias (get_or biases m (pos 0))) is ∙ near))
+
+-- What a far bias gives, for all of its outputs.
+abbrev pub answer_of : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (output : ℕ) → ℤ
+answer_of biases requantizers output =
+    elim (own_or_first requantizers output) [ some rq ↦ requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or biases output (pos 0)) | none ↦ pos 0 ]
+
+pub set_at : (xs : List ℤ) (at p : ℕ) (made : ℤ) → p < length xs → (p ≡ at → get_or (set xs at made) p (pos 0) ≡ made) × (p ≢ at → get_or (set xs at made) p (pos 0) ≡ get_or xs p (pos 0))
+set_at [] at p made inside = absurd (grind only (inside))
+set_at (x ∷ xs) zero zero made inside = ((λ _. refl) , λ not. absurd (not refl))
+set_at (x ∷ xs) zero (suc p) made inside = ((λ is. absurd (grind only (is))) , λ _. refl)
+set_at (x ∷ xs) (suc at) zero made inside = ((λ is. absurd (grind only (is))) , λ _. refl)
+set_at (x ∷ xs) (suc at) (suc p) made inside =
+    let (same , other) = set_at xs at p made (omega inside) in
+    ((λ is. same (omega is)) , λ not. other (λ is. not (omega is)))
+
+pub put_there : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (pixel : List ℤ) (y : ℤ) → far_bias (get_or biases n (pos 0)) ≡ true → y ≡ answer_of biases requantizers n
+    → set (settled_to biases requantizers n pixel) n y ≡ settled_to biases requantizers (n + 1) pixel
+put_there biases requantizers n pixel y far is =
+    let before = settled_to biases requantizers n pixel in
+    let long : length before ≡ length pixel = tabled_long (one_settled biases requantizers n pixel) 0 (length pixel) in
+    tabled_is (one_settled biases requantizers (n + 1) pixel) (pos 0) 0 (length pixel) (set before n y) (set_long before n y ∙ long)
+        (λ p inside. at p (set_at before n p y (subst (λ m. p < m) (sym long) inside)) (tabled_at (one_settled biases requantizers n pixel) (pos 0) 0 (length pixel) p inside) ∙ ap (one_settled biases requantizers (n + 1) pixel) omega)
+  where
+    chosen : (far : Bool) (a b : ℤ) → far ≡ true → cond far a b ≡ a
+    chosen far a b is = grind only (is)
+    joined : (p : ℕ) (got old a b : ℤ) → (p ≡ n → got ≡ a) → (p ≢ n → got ≡ old) → old ≡ cond (ltb p n) a b → got ≡ cond (ltb p (n + 1)) a b
+    joined p got old a b same other old_is = grind
+    at : (p : ℕ) → (p ≡ n → get_or (set (settled_to biases requantizers n pixel) n y) p (pos 0) ≡ y)
+            × (p ≢ n → get_or (set (settled_to biases requantizers n pixel) n y) p (pos 0) ≡ get_or (settled_to biases requantizers n pixel) p (pos 0))
+        → get_or (settled_to biases requantizers n pixel) p (pos 0) ≡ one_settled biases requantizers n pixel (0 + p)
+        → get_or (set (settled_to biases requantizers n pixel) n y) p (pos 0) ≡ one_settled biases requantizers (n + 1) pixel p
+    at p (same , other) old =
+        joined p _ (get_or (settled_to biases requantizers n pixel) p (pos 0)) (settled_output biases requantizers p (get_or pixel p (pos 0))) (get_or pixel p (pos 0))
+            (λ p_is. same p_is ∙ is ∙ ap (answer_of biases requantizers) (sym p_is)
+                ∙ sym (chosen (far_bias (get_or biases p (pos 0))) (answer_of biases requantizers p) (get_or pixel p (pos 0)) (ap (λ m. far_bias (get_or biases m (pos 0))) p_is ∙ far)))
+            other (old ∙ ap (one_settled biases requantizers n pixel) omega)
+
+-- ---- All pixels, one after another
+
+pub map_alike : {A B : Type 0} (g h : A → B) (xs : List A) → ((index : ℕ) (x : A) → At xs index x → g x ≡ h x) → map g xs ≡ map h xs
+map_alike g h [] same = refl
+map_alike g h (x ∷ xs) same = ap (◌∷ map g xs) (same 0 x refl) ∙ ap (h x ∷◌) (map_alike g h xs (λ i. same (suc i)))
+
+pub map_twice : {A B C : Type 0} (h : B → C) (g : A → B) (xs : List A) → map h (map g xs) ≡ map (λ x. h (g x)) xs
+map_twice h g [] = refl
+map_twice h g (x ∷ xs) = ap (h (g x) ∷◌) (map_twice h g xs)
+
+pub map_nothing : {A : Type 0} (g : A → A) (xs : List A) → ((x : A) → g x ≡ x) → map g xs ≡ xs
+map_nothing g [] same = refl
+map_nothing g (x ∷ xs) same = ap (◌∷ map g xs) (same x) ∙ ap (x ∷◌) (map_nothing g xs same)
+
+pub mapped_pixels : (g : List ℤ → List ℤ) (size : ℕ) (rows : List (List ℤ)) → ((pixel : List ℤ) → length (g pixel) ≡ length pixel) → Pixels size rows → Pixels size (map g rows)
+mapped_pixels g size [] keeps long index pixel at = absurd (grind only (at))
+mapped_pixels g size (row ∷ rows) keeps long zero pixel at = subst (λ p. length p ≡ size) (grind only (at)) (keeps row ∙ long 0 row refl)
+mapped_pixels g size (row ∷ rows) keeps long (suc index) pixel at = mapped_pixels g size rows keeps (λ i. long (suc i)) index pixel at
+
+pub flat_size : (size : ℕ) (rows : List (List ℤ)) → Pixels size rows → length (flattened rows) ≡ length rows * size
+flat_size size [] long = omega
+flat_size size (row ∷ rows) long = length-++ row (flattened rows) ∙ ap (λ n. n + length (flattened rows)) (long 0 row refl) ∙ ap (λ n. size + n) (flat_size size rows (λ i. long (suc i))) ∙ one_more size (length rows)
+  where
+    one_more : (size n : ℕ) → size + n * size ≡ suc n * size
+    one_more size n = grind
+
+-- What is left of the pixels in the pass over them, and what the whole then is.
+abbrev pub FlatLeft : (g : List ℤ → List ℤ) (size : ℕ) (first now : MutValue (List ℤ)) → Type 0
+FlatLeft g size first now = (olds : List (List ℤ)) → Pixels size olds → first.old ≡ flattened olds
+    → (left : List (List ℤ)) × Pixels size left × (now.old ≡ flattened left) × (now.new ≡ flattened (map g left) → first.new ≡ flattened (map g olds))
+
+pub begun : (g : List ℤ → List ℤ) (size : ℕ) (first now : MutValue (List ℤ)) → now ≡ first → FlatLeft g size first now
+begun g size first now is olds long are = (olds , long , ap (λ (m : MutValue (List ℤ)). m.old) is ∙ are , λ made. ap (λ (m : MutValue (List ℤ)). m.new) (sym is) ∙ made)
+
+pub split_there : {A : Type 0} (size : ℕ) (row rest : List A) → length row ≡ size → (take size (row ++ rest) ≡ row) × (drop size (row ++ rest) ≡ rest)
+split_there zero [] rest long = (refl , refl)
+split_there zero (x ∷ row) rest long = absurd (grind only (long))
+split_there (suc size) [] rest long = absurd (grind only (long))
+split_there (suc size) (x ∷ row) rest long = let (front , back) = split_there size row rest (omega long) in (ap (x ∷◌) front , back)
+
+pub one_pixel : (g : List ℤ → List ℤ) (size : ℕ) (first before after slot : MutValue (List ℤ)) → slot.old ≡ take size before.old → after.old ≡ drop size before.old → before.new ≡ slot.new ++ after.new → 0 < length before.old
+    → (length slot.old ≡ size → slot.new ≡ g slot.old) → FlatLeft g size first before → FlatLeft g size first after
+one_pixel g size first before after slot front rest all some_ made so_far olds long are = on (so_far olds long are)
+  where
+    on : (left : List (List ℤ)) × Pixels size left × (before.old ≡ flattened left) × (before.new ≡ flattened (map g left) → first.new ≡ flattened (map g olds))
+        → (left : List (List ℤ)) × Pixels size left × (after.old ≡ flattened left) × (after.new ≡ flattened (map g left) → first.new ≡ flattened (map g olds))
+    on ([] , wide , old_is , whole) = absurd (grind only (some_, old_is))
+    on (pixel ∷ left , wide , old_is , whole) =
+        let (one , others) = split_there size pixel (flattened left) (wide 0 pixel refl) in
+        let slot_is : slot.old ≡ pixel = front ∙ ap (take size) old_is ∙ one in
+        (left , (λ i. wide (suc i)) , rest ∙ ap (drop size) old_is ∙ others
+            , λ done_. whole (all ∙ ap (λ s. s ++ after.new) (made (ap length slot_is ∙ wide 0 pixel refl) ∙ ap g slot_is) ∙ ap (λ r. g pixel ++ r) done_))
+
+-- After the last of them.
+pub all_pixels : (g : List ℤ → List ℤ) (size : ℕ) (first last : MutValue (List ℤ)) → 0 < size → length last.old ≡ 0 → last.new ≡ last.old → FlatLeft g size first last
+    → (olds : List (List ℤ)) → Pixels size olds → first.old ≡ flattened olds → first.new ≡ flattened (map g olds)
+all_pixels g size first last some_ none_ kept so_far olds long are = on (so_far olds long are)
+  where
+    on : (left : List (List ℤ)) × Pixels size left × (last.old ≡ flattened left) × (last.new ≡ flattened (map g left) → first.new ≡ flattened (map g olds)) → first.new ≡ flattened (map g olds)
+    on ([] , wide , old_is , whole) = whole (kept ∙ old_is)
+    on (pixel ∷ left , wide , old_is , whole) = absurd (omega (some_, none_, ap length old_is ∙ length-++ pixel (flattened left), wide 0 pixel refl))
+
+-- The pass takes whole pixels, so that nothing remains.
+pub nothing_over : (g : List ℤ → List ℤ) (size : ℕ) (whole first over : MutValue (List ℤ)) → 0 < size → LendsHalves whole (length whole.old - length whole.old % size) first over → length whole.new ≡ length whole.old
+    → ((pixel : List ℤ) → length (g pixel) ≡ length pixel)
+    → ((olds : List (List ℤ)) → Pixels size olds → first.old ≡ flattened olds → first.new ≡ flattened (map g olds))
+    → (olds : List (List ℤ)) → Pixels size olds → whole.old ≡ flattened olds → whole.new ≡ flattened (map g olds)
+nothing_over g size whole first over some_ (front , back , all) kept keeps done_ olds long are =
+    let count : length whole.old ≡ length olds * size = ap length are ∙ flat_size size olds long in
+    let none_ : length whole.old % size ≡ 0 = ap (λ n. n % size) count ∙ times (length olds) size some_ in
+    let first_is : first.old ≡ whole.old = front ∙ take_all (length whole.old - length whole.old % size) whole.old (omega none_) in
+    let made : first.new ≡ flattened (map g olds) = done_ olds long (first_is ∙ are) in
+    let same : length first.new ≡ length whole.old = ap length made ∙ flat_size size (map g olds) (mapped_pixels g size olds keeps long) ∙ ap (λ n. n * size) (map_count g olds) ∙ sym count in
+    let over_none : over.new ≡ [] = no_more over.new (omega (ap length all ∙ length-++ first.new over.new, kept, same)) in
+    all ∙ ap (λ o. first.new ++ o) over_none ∙ nothing_after first.new ∙ made
+  where
+    times : (n size : ℕ) → 0 < size → (n * size) % size ≡ 0
+    times n size some_ = grind
+    take_all : (n : ℕ) (xs : List ℤ) → n ≡ length xs → take n xs ≡ xs
+    take_all zero [] is = refl
+    take_all zero (x ∷ xs) is = absurd (grind only (is))
+    take_all (suc n) [] is = absurd (grind only (is))
+    take_all (suc n) (x ∷ xs) is = ap (x ∷◌) (take_all n xs (omega is))
+    no_more : (xs : List ℤ) → length xs ≡ 0 → xs ≡ []
+    no_more [] is = refl
+    no_more (x ∷ xs) is = absurd (grind only (is))
+    map_count : (g : List ℤ → List ℤ) (xs : List (List ℤ)) → length (map g xs) ≡ length xs
+    map_count g [] = refl
+    map_count g (x ∷ xs) = ap suc (map_count g xs)
+
+pub chunks_kept {ℓ} : (before after : CuttingExactlyMut ℤ) (it : Option (MutValue (List ℤ))) → Lifted {ℓ} (ExactlyMut CutsMut) before it after → it ≡ none → before.chunks.rest.new ≡ before.chunks.rest.old
+chunks_kept before after (some it) made is = absurd (grind only (is))
+chunks_kept before after none made is = made.lower.0.1
+
+-- ---- The pass over the biases
+
+abbrev pub Settled : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (first now : List ℤ) → Type 0
+Settled biases requantizers n first now = (olds : List (List ℤ)) → Pixels (length biases) olds → first ≡ flattened olds → now ≡ flattened (map (settled_to biases requantizers n) olds)
+
+pub settled_none : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (first : List ℤ) → Settled biases requantizers 0 first first
+settled_none biases requantizers first olds long are = are ∙ ap flattened (sym (map_nothing (settled_to biases requantizers 0) olds (none_settled biases requantizers)))
+
+pub settled_near : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n next : ℕ) (first now : List ℤ) → next ≡ n + 1 → far_bias (get_or biases n (pos 0)) ≡ false
+    → Settled biases requantizers n first now → Settled biases requantizers next first now
+settled_near biases requantizers n next first now next_is near so_far olds long are =
+    so_far olds long are ∙ ap flattened (map_alike (settled_to biases requantizers n) (settled_to biases requantizers next) olds
+        (λ _ pixel _. sym (left_alone biases requantizers n pixel near) ∙ ap (λ m. settled_to biases requantizers m pixel) (sym next_is)))
+
+pub settled_far : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n next : ℕ) (first now after : List ℤ) (y : ℤ) → next ≡ n + 1 → far_bias (get_or biases n (pos 0)) ≡ true → y ≡ answer_of biases requantizers n
+    → ((olds : List (List ℤ)) → Pixels (length biases) olds → now ≡ flattened olds → after ≡ flattened (map (λ pixel. set pixel n y) olds))
+    → Settled biases requantizers n first now → Settled biases requantizers next first after
+settled_far biases requantizers n next first now after y next_is far is pass so_far olds long are =
+    let to = settled_to biases requantizers n in
+    pass (map to olds) (mapped_pixels to (length biases) olds (λ pixel. tabled_long (one_settled biases requantizers n pixel) 0 (length pixel)) long) (so_far olds long are)
+        ∙ ap flattened (map_twice (λ pixel. set pixel n y) to olds
+            ∙ map_alike (λ pixel. set (to pixel) n y) (settled_to biases requantizers next) olds
+                (λ _ pixel _. put_there biases requantizers n pixel y far is ∙ ap (λ m. settled_to biases requantizers m pixel) (sym next_is)))
+
+pub settled_whole : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (n : ℕ) (first now : List ℤ) → length biases ≤ n → Settled biases requantizers n first now
+    → (olds : List (List ℤ)) → Pixels (length biases) olds → first ≡ flattened olds → now ≡ flattened (map (settled_pixel biases requantizers) olds)
+settled_whole biases requantizers n first now enough so_far olds long are =
+    so_far olds long are ∙ ap flattened (map_alike (settled_to biases requantizers n) (settled_pixel biases requantizers) olds
+        (λ index pixel at. all_settled biases requantizers n pixel (subst (λ m. m ≤ n) (sym (long index pixel at)) enough)))
+
+-- ---- The test: the top two bits differ
+
+pub test_is : (bias tested : ℤ) → Fits i64 bias → tested ≡ from_bits i64 (bit_xor (to_bits i64 bias) (to_bits i64 (wrap i64 (bias *ℤ pos 2)))) → far_bias bias ≡ ltb_ℤ tested (pos 0)
+test_is bias tested fit is =
+    let a = to_bits i64 bias in
+    let b = to_bits i64 (wrap i64 (bias *ℤ pos 2)) in
+    let top : bit_xor a b / 2 ^ 63 ≡ bit_xor (a / 2 ^ 63) (b / 2 ^ 63) = bit_xor-div-two-pow 63 a b in
+    let over : bit_xor a b / 2 ^ 64 ≡ bit_xor (a / 2 ^ 64) (b / 2 ^ 64) = bit_xor-div-two-pow 64 a b in
+    let a_top : a / 2 ^ 63 ≡ cond (ltb_ℤ bias (pos 0)) 1 0 = grind only (integers, fit) in
+    let zeros : (a / 2 ^ 64 ≡ 0) × (b / 2 ^ 64 ≡ 0) = grind only (integers, fit) in
+    grind (integers, fit, is, top, over, a_top, zeros)
+
+-- ---- Which requantizer, and what it gives
+
+past : {A : Type 0} (items : List A) (at : ℕ) → (at < length items → ⊥) → get_elem? items at ≡ none
+past [] at out = refl
+past (x ∷ items) zero out = absurd (out omega)
+past (x ∷ items) (suc at) out = past items at (λ inside. out (omega inside))
+
+pub own_or_first_is : {A : Type 0} (items : List A) (output : ℕ) (got first chosen : Option (RefValue A)) → Gets (output < length items) (λ v. HasAt items output v.now) got
+    → Gets (0 < length items) (λ v. HasAt items 0 v.now) first → chosen ≡ elim got [ some it ↦ some it | none ↦ first ]
+    → elim chosen [ some it ↦ some it.now | none ↦ none ] ≡ elim (get_elem? items output) [ some own ↦ some own | none ↦ get_elem? items 0 ]
+own_or_first_is items output (some it) first chosen (_ , there) first_is is =
+    ap (λ (c : Option (RefValue _)). elim c [ some it ↦ some it.now | none ↦ none ]) is ∙ sym (ap (λ o. elim o [ some own ↦ some own | none ↦ get_elem? items 0 ]) there)
+own_or_first_is items output none (some it) chosen gone (_ , there) is =
+    ap (λ (c : Option (RefValue _)). elim c [ some it ↦ some it.now | none ↦ none ]) is ∙ sym there ∙ sym (ap (λ o. elim o [ some own ↦ some own | none ↦ get_elem? items 0 ]) (past items output gone))
+own_or_first_is items output none none chosen gone none_first is =
+    ap (λ (c : Option (RefValue _)). elim c [ some it ↦ some it.now | none ↦ none ]) is ∙ sym (past items 0 none_first) ∙ sym (ap (λ o. elim o [ some own ↦ some own | none ↦ get_elem? items 0 ]) (past items output gone))
+
+pub answer_is {ℓ} : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (f : ℕ) (bias y : ℤ) (chosen : Option (RefValue int16x8-Requantizer)) (Some_ : RefValue int16x8-Requantizer → Type ℓ) (None_ : Type ℓ)
+    → elim chosen [ some it ↦ some it.now | none ↦ none ] ≡ own_or_first requantizers f → get_or biases f (pos 0) ≡ bias
+    → ((it : RefValue int16x8-Requantizer) → Some_ it → y ≡ requantized_16 it.now.multiplier it.now.shift it.now.zero_point it.now.qmin it.now.qmax bias) → (None_ → y ≡ pos 0)
+    → elim chosen [ some it ↦ Some_ it | none ↦ None_ ] → y ≡ answer_of biases requantizers f
+answer_is biases requantizers f bias y (some it) Some_ None_ own bias_is some_gives none_gives gave =
+    some_gives it gave ∙ ap (requantized_16 it.now.multiplier it.now.shift it.now.zero_point it.now.qmin it.now.qmax) (sym bias_is)
+        ∙ ap (λ (o : Option int16x8-Requantizer). elim o [ some rq ↦ requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or biases f (pos 0)) | none ↦ pos 0 ]) own
+answer_is biases requantizers f bias y none Some_ None_ own bias_is some_gives none_gives gave =
+    none_gives gave ∙ ap (λ (o : Option int16x8-Requantizer). elim o [ some rq ↦ requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or biases f (pos 0)) | none ↦ pos 0 ]) own
+
+-- ---- What the last pass makes of a wrapped sum
+
+pub far_sum : (bias sum : ℤ) → far_bias bias ≡ true → small_sum sum ≡ true → clipped (negsuc 140737488355327) (pos 140737488355327) (bias +ℤ sum) ≡ clipped (negsuc 140737488355327) (pos 140737488355327) bias
+far_sum bias sum far small = grind (integers, far, small)
+
+pub near_sum : (bias sum : ℤ) → far_bias bias ≡ false → small_sum sum ≡ true → wrapped 64 (bias +ℤ sum) ≡ bias +ℤ sum
+near_sum bias sum near small = grind (integers, near, small)
+
+pub settled_sum : (multiplier shift zero_point low high : ℤ) (bias sum made settled : ℤ) → made ≡ requantized_16 multiplier shift zero_point low high (wrapped 64 (bias +ℤ sum))
+    → settled ≡ cond (far_bias bias) (requantized_16 multiplier shift zero_point low high bias) made → settled ≡ requantized_16 multiplier shift zero_point low high (added_64 bias sum)
+settled_sum multiplier shift zero_point low high bias sum made settled made_is settled_is = on (far_bias bias) refl (small_sum sum) refl
+  where
+    Rq : ℤ → ℤ
+    Rq sum = requantized_16 multiplier shift zero_point low high sum
+    pick : {A : Type 0} (b : Bool) (x y : A) → (b ≡ true → cond b x y ≡ x) × (b ≡ false → cond b x y ≡ y)
+    pick b x y = ((λ is. grind only (is)) , λ is. grind only (is))
+    on : (far : Bool) → far_bias bias ≡ far → (small : Bool) → small_sum sum ≡ small → settled ≡ Rq (added_64 bias sum)
+    on true far true small = settled_is ∙ (pick (far_bias bias) (Rq bias) made).0 far
+        ∙ sym (ap (λ s. clipped low high (saturated 32 (rounded true (drop_16 shift) (s *ℤ reduced multiplier)) +ℤ zero_point)) (far_sum bias sum far small)) ∙ ap Rq (sym ((pick (small_sum sum) (bias +ℤ sum) _).0 small))
+    on true far false large = settled_is ∙ (pick (far_bias bias) (Rq bias) made).0 far
+        ∙ ap Rq (sym ((pick (small_sum sum) (bias +ℤ sum) _).1 large ∙ (pick (far_bias bias) bias (wrapped 64 (bias +ℤ sum))).0 far))
+    on false near true small = settled_is ∙ (pick (far_bias bias) (Rq bias) made).1 near ∙ made_is ∙ ap Rq (near_sum bias sum near small ∙ sym ((pick (small_sum sum) (bias +ℤ sum) _).0 small))
+    on false near false large = settled_is ∙ (pick (far_bias bias) (Rq bias) made).1 near ∙ made_is
+        ∙ ap Rq (sym ((pick (small_sum sum) (bias +ℤ sum) _).1 large ∙ (pick (far_bias bias) bias (wrapped 64 (bias +ℤ sum))).1 near))
+
+-- ---- Whole layers
+
+pub map_flat : (g : List ℤ → List ℤ) (xs : List (List (List ℤ))) → map g (flattened xs) ≡ flattened (map (map g) xs)
+map_flat g [] = refl
+map_flat g (x ∷ xs) = joined x (flattened xs) ∙ ap (λ r. map g x ++ r) (map_flat g xs)
+  where
+    joined : (a b : List (List ℤ)) → map g (a ++ b) ≡ map g a ++ map g b
+    joined [] b = refl
+    joined (r ∷ a) b = ap (g r ∷◌) (joined a b)
+
+map_long : {A B : Type 0} (g : A → B) (xs : List A) → length (map g xs) ≡ length xs
+map_long g [] = refl
+map_long g (x ∷ xs) = ap suc (map_long g xs)
+
+-- The outputs that were flattened twice, changed pixel by pixel and put together again.
+pub nested_settled : (g : List ℤ → List ℤ) (size wide : ℕ) (before after : List (List (List ℤ))) (mid mid_after : List (List ℤ)) (flat_after : List ℤ)
+    → ((pixel : List ℤ) → length (g pixel) ≡ length pixel) → Pixels size mid → ((index : ℕ) (row : List (List ℤ)) → At before index row → length row ≡ wide)
+    → mid ≡ flattened before → after ≡ rows wide (length before) mid_after → mid_after ≡ rows size (length mid) flat_after → flat_after ≡ flattened (map g mid)
+    → after ≡ map (map g) before
+nested_settled g size wide before after mid mid_after flat_after keeps long tall mid_is after_is mid_after_is flat_is =
+    let inner : mid_after ≡ map g mid = mid_after_is ∙ ap (rows size (length mid)) flat_is ∙ ap (λ n. rows size n (flattened (map g mid))) (sym (map_long g mid))
+            ∙ rows_same size (map g mid) (mapped_pixels g size mid keeps long) in
+    after_is ∙ ap (rows wide (length before)) (inner ∙ ap (map g) mid_is ∙ map_flat g before) ∙ ap (λ n. rows wide n (flattened (map (map g) before))) (sym (map_long (map g) before))
+        ∙ rows_same wide (map (map g) before) (mapped_rows before tall)
+  where
+    mapped_rows : (xs : List (List (List ℤ))) → ((index : ℕ) (row : List (List ℤ)) → At xs index row → length row ≡ wide) → (index : ℕ) (row : List (List ℤ)) → At (map (map g) xs) index row → length row ≡ wide
+    mapped_rows [] tall_ index row at = absurd (grind only (at))
+    mapped_rows (x ∷ xs) tall_ zero row at = subst (λ r. length r ≡ wide) (grind only (at)) (map_long g x ∙ tall_ 0 x refl)
+    mapped_rows (x ∷ xs) tall_ (suc index) row at = mapped_rows xs (λ i. tall_ (suc i)) index row at
+
+pub every_tabled : (Is : ℕ → ℤ → Type 0) (f : ℕ → ℤ) (first count : ℕ) → ((p : ℕ) → p < count → Is (first + p) (f (first + p))) → Every Is first (tabled f first count)
+every_tabled Is f first zero is = record { lower = tt }
+every_tabled Is f first (suc count) is =
+    (subst (λ n. Is n (f n)) {x = first + 0} {y = first} omega (is 0 omega) , every_tabled Is f (suc first) count (λ p inside. subst (λ n. Is n (f n)) {x = first + suc p} {y = suc first + p} omega (is (suc p) (omega inside))))
+
+pub every_mapped : {A B : Type 0} (Is : ℕ → A → Type 0) (So : ℕ → B → Type 0) (g : A → B) (first : ℕ) (xs : List A)
+    → ((index : ℕ) (x : A) → At xs index x → Is (first + index) x → So (first + index) (g x)) → Every Is first xs → Every So first (map g xs)
+every_mapped Is So g first [] so are = record { lower = tt }
+every_mapped Is So g first (x ∷ xs) so (is , are) =
+    (subst (λ n. So n (g x)) {x = first + 0} {y = first} omega (so 0 x refl (subst (λ n. Is n x) {x = first} {y = first + 0} omega is))
+    , every_mapped Is So g (suc first) xs (λ i y at is_. subst (λ n. So n (g y)) {x = first + suc i} {y = suc first + i} omega (so (suc i) y at (subst (λ n. Is n y) {x = suc first + i} {y = first + suc i} omega is_))) are)
+
+abbrev pub Rq16 : int16x8-Requantizer → ℤ → ℤ
+Rq16 rq sum = requantized_16 rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax sum
+
+-- What the last pass leaves of a pixel, or of all outputs, if there are biases.
+abbrev pub Redone : {A : Type 0} (lift : (List ℤ → List ℤ) → A → A) (biases : Option (RefValue (List ℤ))) (requantizers : List int16x8-Requantizer) (before after : A) → Type 0
+Redone lift biases requantizers before after = elim biases [ some it ↦ after ≡ lift (settled_pixel it.now requantizers) before | none ↦ after ≡ before ]
+
+pub pixel_redone : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (Is : ℕ → int16x8-Requantizer → Type 0) (sums : ℕ → ℤ) (pixel : List ℤ)
+    → ((f : ℕ) (rq : int16x8-Requantizer) → f < length pixel → Is f rq → own_or_first requantizers f ≡ some rq)
+    → Every (λ f made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (wrapped 64 (get_or biases f (pos 0) +ℤ sums f))) 0 pixel
+    → Every (λ f made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (added_64 (get_or biases f (pos 0)) (sums f))) 0 (settled_pixel biases requantizers pixel)
+pixel_redone biases requantizers Is sums pixel owns are =
+    every_tabled _ (λ f. settled_output biases requantizers f (get_or pixel f (pos 0))) 0 (length pixel) (λ p inside rq is.
+        settled_sum rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or biases (0 + p) (pos 0)) (sums (0 + p)) (get_or pixel (0 + p) (pos 0)) _
+            (ap (λ q. get_or pixel q (pos 0)) {x = 0 + p} {y = p} omega ∙ point _ 0 pixel p (pos 0) are inside rq is)
+            (ap (λ (o : Option int16x8-Requantizer). cond (far_bias (get_or biases (0 + p) (pos 0)))
+                (elim o [ some it ↦ Rq16 it (get_or biases (0 + p) (pos 0)) | none ↦ pos 0 ]) (get_or pixel (0 + p) (pos 0))) (owns (0 + p) rq (omega inside) is)))
+
+-- Without a bias the sum is as it was.
+pub no_bias_sum : (rq : int16x8-Requantizer) (sum made : ℤ) → made ≡ Rq16 rq (wrapped 64 (pos 0 +ℤ sum)) → made ≡ Rq16 rq (added_64 (pos 0) sum)
+no_bias_sum rq sum made is = settled_sum rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (pos 0) sum made made is refl
+
+pub layer_redone : (biases : Option (RefValue (List ℤ))) (requantizers : List int16x8-Requantizer) (Is : ℕ → int16x8-Requantizer → Type 0) (sums : ℕ → ℕ → ℕ → ℤ) (size : ℕ) (before after : List (List (List ℤ)))
+    → ((f : ℕ) (rq : int16x8-Requantizer) → f < size → Is f rq → own_or_first requantizers f ≡ some rq)
+    → ((i : ℕ) (row : List (List ℤ)) → At before i row → Pixels size row)
+    → Redone (λ g. map (map g)) biases requantizers before after
+    → Every (λ oh row. Every (λ ow pixel. Every (λ f made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (wrapped 64 (bias_at biases f +ℤ sums oh ow f))) 0 pixel) 0 row) 0 before
+    → Every (λ oh row. Every (λ ow pixel. Every (λ f made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (added_64 (bias_at biases f) (sums oh ow f))) 0 pixel) 0 row) 0 after
+layer_redone (some it) requantizers Is sums size before after owns long redone are =
+    subst (Every _ 0) (sym redone)
+        (every_mapped _ _ (map (settled_pixel it.now requantizers)) 0 before (λ oh row at_row. every_mapped _ _ (settled_pixel it.now requantizers) 0 row (λ ow pixel at_pixel.
+            pixel_redone it.now requantizers Is (sums (0 + oh) (0 + ow)) pixel (λ f rq inside. owns f rq (subst (λ n. f < n) (long oh row at_row ow pixel at_pixel) inside)))) are)
+layer_redone none requantizers Is sums size before after owns long redone are =
+    subst (Every _ 0) (sym redone)
+        (every _ _ (λ oh row. every _ _ (λ ow pixel. every _ _ (λ f made is_ rq is. no_bias_sum rq (sums oh ow f) made (is_ rq is)) 0 pixel) 0 row) 0 before are)
+
+-- A dense layer's outputs, one to a row of weights.
+pub outputs_redone : (biases : Option (RefValue (List ℤ))) (requantizers : List int16x8-Requantizer) (Is : ℕ → int16x8-Requantizer → Type 0) (sums : ℕ → List ℤ → ℤ) (rows_ : List (List ℤ)) (before after : List ℤ)
+    → ((f : ℕ) (rq : int16x8-Requantizer) → f < length rows_ → Is f rq → own_or_first requantizers f ≡ some rq)
+    → Redone (λ g. g) biases requantizers before after
+    → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (wrapped 64 (bias_at biases f +ℤ sums f row))) 0 rows_ before
+    → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (added_64 (bias_at biases f) (sums f row))) 0 rows_ after
+outputs_redone (some it) requantizers Is sums rows_ before after owns redone are =
+    subst (Each _ 0 rows_) (sym redone) (go 0 rows_ before (λ p. get_or before p (pos 0)) (λ p _. ap (λ q. get_or before q (pos 0)) omega) (λ f rq inside. owns f rq (omega inside)) are)
+  where
+    go : (first : ℕ) (rows_ : List (List ℤ)) (outs : List ℤ) (all_ : ℕ → ℤ) → ((p : ℕ) → p < length outs → all_ (first + p) ≡ get_or outs p (pos 0))
+        → ((f : ℕ) (rq : int16x8-Requantizer) → f < first + length rows_ → Is f rq → own_or_first requantizers f ≡ some rq)
+        → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (wrapped 64 (get_or it.now f (pos 0) +ℤ sums f row))) first rows_ outs
+        → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (added_64 (get_or it.now f (pos 0)) (sums f row))) first rows_ (tabled (λ f. settled_output it.now requantizers f (all_ f)) first (length outs))
+    go first [] [] all_ same owns_ _ = record { lower = tt }
+    go first [] (_ ∷ _) all_ same owns_ are_ = absurd are_.lower
+    go first (_ ∷ _) [] all_ same owns_ are_ = absurd are_.lower
+    go first (row ∷ rows_) (out ∷ outs) all_ same owns_ (is_ , are_) =
+        ((λ rq is. settled_sum rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or it.now first (pos 0)) (sums first row) (all_ first) _
+            (ap all_ {x = first} {y = first + 0} omega ∙ same 0 omega ∙ is_ rq is)
+            (ap (λ (o : Option int16x8-Requantizer). cond (far_bias (get_or it.now first (pos 0))) (elim o [ some own ↦ Rq16 own (get_or it.now first (pos 0)) | none ↦ pos 0 ]) (all_ first)) (owns_ first rq omega is)))
+        , go (suc first) rows_ outs all_ (λ p inside. ap all_ {x = suc first + p} {y = first + suc p} omega ∙ same (suc p) (omega inside)) (λ f rq inside. owns_ f rq (omega inside)) are_)
+outputs_redone none requantizers Is sums rows_ before after owns redone are =
+    subst (Each _ 0 rows_) (sym redone) (go 0 rows_ before are)
+  where
+    go : (first : ℕ) (rows_ : List (List ℤ)) (outs : List ℤ)
+        → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (wrapped 64 (pos 0 +ℤ sums f row))) first rows_ outs
+        → Each (λ f row made. (rq : int16x8-Requantizer) → Is f rq → made ≡ Rq16 rq (added_64 (pos 0) (sums f row))) first rows_ outs
+    go first [] [] _ = record { lower = tt }
+    go first [] (_ ∷ _) are_ = absurd are_.lower
+    go first (_ ∷ _) [] are_ = absurd are_.lower
+    go first (row ∷ rows_) (out ∷ outs) (is_ , are_) = ((λ rq is. no_bias_sum rq (sums first row) out (is_ rq is)) , go (suc first) rows_ outs are_)
+
+-- The last pass over outputs that are one pixel.
+pub single_pixel : (biases before after : List ℤ) (requantizers : List int16x8-Requantizer) → length before ≡ length biases
+    → ((olds : List (List ℤ)) → Pixels (length biases) olds → before ≡ flattened olds → after ≡ flattened (map (settled_pixel biases requantizers) olds)) → after ≡ settled_pixel biases requantizers before
+single_pixel biases before after requantizers long pass =
+    pass (before ∷ []) only (sym (nothing_after before)) ∙ nothing_after (settled_pixel biases requantizers before)
+  where
+    only : Pixels (length biases) (before ∷ [])
+    only zero pixel at = subst (λ r. length r ≡ length biases) (grind only (at)) long
+    only (suc index) pixel at = absurd (grind only (at))
+
+pub shared_own : (rq own : int16x8-Requantizer) (f : ℕ) → own ≡ rq → own_or_first (rq ∷ []) f ≡ some own
+shared_own rq own zero is = ap some (sym is)
+shared_own rq own (suc f) is = ap some (sym is)
+
+pub each_with : (rq : int16x8-Requantizer) (Is : ℕ → List ℤ → ℤ → Type 0) (So : ℕ → List ℤ → ℤ → Type 0) → ((f : ℕ) (row : List ℤ) (made : ℤ) → Is f row made → So f row made)
+    → {first : ℕ} {rows_ : List (List ℤ)} {outs : List ℤ} → Each Is first rows_ outs → Each So first rows_ outs
+each_with rq Is So so {first} {rows_} {outs} are = go first rows_ outs are
+  where
+    go : (first : ℕ) (rows_ : List (List ℤ)) (outs : List ℤ) → Each Is first rows_ outs → Each So first rows_ outs
+    go first [] [] _ = record { lower = tt }
+    go first [] (_ ∷ _) are_ = absurd are_.lower
+    go first (_ ∷ _) [] are_ = absurd are_.lower
+    go first (row ∷ rows_) (out ∷ outs) (is_ , are_) = (so first row out is_ , go (suc first) rows_ outs are_)
+
+pub each_all : (rq : int16x8-Requantizer) {So : ℕ → List ℤ → ℤ → int16x8-Requantizer → Type 0} {rows_ : List (List ℤ)} {outs : List ℤ}
+    → Each (λ f row made. (own : int16x8-Requantizer) → own ≡ rq → So f row made own) 0 rows_ outs → Each (λ f row made. So f row made rq) 0 rows_ outs
+each_all rq are = each_with rq _ _ (λ f row made is. is rq refl) are
+
+pub own_there : (requantizers : List int16x8-Requantizer) (f : ℕ) (own : int16x8-Requantizer) → At requantizers f own → own_or_first requantizers f ≡ some own
+own_there requantizers f own at = ap (λ (o : Option int16x8-Requantizer). elim o [ some it ↦ some it | none ↦ get_elem? requantizers 0 ]) at
+
+pub redone_with : {A : Type 0} (lift : (List ℤ → List ℤ) → A → A) (biases : Option (RefValue (List ℤ))) (it : RefValue (List ℤ)) (requantizers : List int16x8-Requantizer) (before after : A)
+    → biases ≡ some it → after ≡ lift (settled_pixel it.now requantizers) before → Redone lift biases requantizers before after
+redone_with lift biases it requantizers before after is made = subst (λ b. Redone lift b requantizers before after) (sym is) made
+
+pub not_redone : {A : Type 0} (lift : (List ℤ → List ℤ) → A → A) (biases : Option (RefValue (List ℤ))) (requantizers : List int16x8-Requantizer) (before after : A)
+    → biases ≡ none → after ≡ before → Redone lift biases requantizers before after
+not_redone lift biases requantizers before after is made = subst (λ b. Redone lift b requantizers before after) (sym is) made
+
+-- The last pass over a layer's outputs, from what it says of the flattened ones.
+pub flat_redone : (biases : List ℤ) (requantizers : List int16x8-Requantizer) (size wide : ℕ) (before after : List (List (List ℤ))) (mid mid_after : List (List ℤ)) (flat flat_after : List ℤ)
+    → length biases ≡ size → Pixels size mid → ((index : ℕ) (row : List (List ℤ)) → At before index row → length row ≡ wide)
+    → mid ≡ flattened before → after ≡ rows wide (length before) mid_after → flat ≡ flattened mid → mid_after ≡ rows size (length mid) flat_after
+    → ((olds : List (List ℤ)) → Pixels (length biases) olds → flat ≡ flattened olds → flat_after ≡ flattened (map (settled_pixel biases requantizers) olds))
+    → after ≡ map (map (settled_pixel biases requantizers)) before
+flat_redone biases requantizers size wide before after mid mid_after flat flat_after count long tall mid_is after_is flat_is mid_after_is pass =
+    nested_settled (settled_pixel biases requantizers) size wide before after mid mid_after flat_after
+        (λ pixel. tabled_long (λ f. settled_output biases requantizers f (get_or pixel f (pos 0))) 0 (length pixel)) long tall mid_is after_is mid_after_is
+        (pass mid (λ i pixel at. long i pixel at ∙ sym count) flat_is)

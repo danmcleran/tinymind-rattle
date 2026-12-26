@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.4.12`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.5.0`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,13 +84,13 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.5.0`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 135 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 142 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **51 of tinymind-rs's integration tests pass**, so what Rattle builds matches
@@ -149,9 +149,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   extraction, the audio front end and test-time adaptation use return the exact
   result, rounded as documented, and never panic.
 - **The int8 dot product is proved.** `dot_with_zero_point`, the sum that every
-  int8 dense layer rests on, never panics and returns the exact sum for vectors
-  of any length, wrapped to 32 bits. With up to 65,793 inputs it can't wrap.
-  `dot_rows4`, which does four rows at a time, gives the same four sums.
+  int8 dense layer rests on, returns the exact sum for up to 65,793 inputs, the
+  most that tinymind-rs compiles, and never panics for those. `dot_rows4`, which
+  does four rows at a time, gives the same four sums.
 - **The int8 rescaling is proved.** `Requantizer::apply`, which turns a layer's
   32-bit sum into its 8-bit output, never panics and returns what gemmlowp's two
   roundings, the zero point and the clamp give, for every sum and every
@@ -169,8 +169,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   output has four forms in the code, for different sums and processors. All four
   give the exact result that TFLite defines.
 - **Whole int8 dense layers are proved.** `QDense::forward` and
-  `QDensePerChannel::forward`, for layers of any size, never panic and return for
-  every output the dot product plus its bias, rescaled as above.
+  `QDensePerChannel::forward`, for layers of any size up to that limit, never
+  panic and return for every output the dot product plus its bias, held within 32
+  bits and rescaled as above.
 - **Batch normalization is proved.** `QBatchNorm1D` and `QBatchNorm2D`, of any
   size, rescale, offset and clamp every value with its channel's parameters.
 - **The int16 dense layers are proved.** `int16x8::QDense` and `QDensePerChannel`, of any
@@ -241,9 +242,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   over the sum of them all, however far apart the logits are. Each is from 0 to
   1, a larger logit never gets a smaller one, and together they are at most 1.
 - **The dense head is proved, training included.** For any size, `DenseHead`'s
-  `forward` gives each bias plus its weights times the inputs, `predict` the
-  first largest of those, and `train` moves every weight and bias as the
-  documentation says, by the deltas of the head as it was.
+  `forward` gives each bias plus its weights times the inputs, limited to the
+  format once at the end, `predict` the first largest of the exact sums, and
+  `train` moves every weight and bias as the documentation says, by the deltas of
+  the head as it was.
 - **`argmax` and `clip_gradient` are proved.** In every Q format, `argmax` gives
   the place of the largest value, the first one on a tie, and `clip_gradient`
   the gradient cut off at its two bounds.
@@ -251,8 +253,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.4.12`, on a 16-core machine:
   first largest of the output layer's sums, taken before the activation, for the
   feed-forward, Elman, LSTM and GRU networks.
 - **The prototype head is proved.** `PrototypeHead::predict` gives the learned
-  class whose prototype is nearest, the first one on a tie, and `learn` moves one
-  prototype toward the input by the difference over the count.
+  class whose prototype is nearest, the first one on a tie, also where a distance
+  doesn't fit the format, and `learn` moves one prototype toward the input by the
+  difference over the count.
 - **Training the feed-forward network is proved.** For any size, one call of
   `MultilayerPerceptron::train` gives every neuron the delta and every weight the
   gradient that back-propagation defines, then clips, decays and moves each
@@ -324,7 +327,7 @@ What it took:
   the other layers and of `tree.rs` do the like.
 
 With those two constructors changed too, the rewritten sources still compile with
-rustc, and pass the same 135 tests.
+rustc, and pass the same 142 tests.
 
 ## License
 

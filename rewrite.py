@@ -40,6 +40,7 @@ CONSTANTS = {
     "UNPACKS_WEIGHTS": "unpacks_weights",
     "DECODES_WEIGHTS": "decodes_weights",
     "FORMAT": "format",  # The tests' sweeps/oracle.rs.
+    "SAFE_SAMPLES": "safe_samples",
 }
 
 NAMES = "|".join(CONSTANTS)

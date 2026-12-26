@@ -1,0 +1,255 @@
+-- Which items an iterator hands out, in order: what `Drains` says that somebody got, this says that anybody gets.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌^◌, min
+from RattleGenerated.Prelude use Lift, refl, inl, inr, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌
+from RattleIntegers.Integer use ℤ, ◌+ℤ◌
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Traits.Iterator use Copies, Drains, Lifted, Mapping, Maps, Steps, YieldsFirstRef, Zipping, Zips
+from Rattle.tinymind.specs use At, column_of, held_dot, held_total, side_by_side, total_of
+from native.List use get_elem?, length
+from std.List use List, map, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Hands {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (source : S) (items : List A) → Type ℓ
+Hands {S} {A} steps source [] = (it : Option A) (after : S) → steps source it after → Lift {0, ℓ} (it ≡ none)
+Hands {S} {A} steps source (item ∷ items) = (it : Option A) (after : S) → steps source it after → (Lift {0, ℓ} (it ≡ some item)) × Hands steps after items
+
+pub all_handed {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (source : S) (items got : List A) → Hands steps source items → Drains steps source got → got ≡ items
+all_handed steps source [] [] hands drained = refl
+all_handed steps source [] (y ∷ got) hands (next , step , drained) = absurd (grind only ((hands (some y) next step).lower))
+all_handed steps source (x ∷ items) [] hands (after , step) = absurd (grind only ((hands none after step).0.lower))
+all_handed steps source (x ∷ items) (y ∷ got) hands (next , step , drained) =
+    let (is , rest) = hands (some y) next step in
+    let same : y ≡ x = grind only (is.lower) in
+    ap (λ a. a ∷ got) same ∙ ap (λ l. x ∷ l) (all_handed steps next items got rest drained)
+
+pub slice_copied {ℓ} : {A : Type 0} (xs : List A) → Hands (Copies (Lifted {ℓ} YieldsFirstRef)) xs xs
+slice_copied [] = λ it after step. record { lower = ends it after step }
+  where
+    ends : {A : Type 0} (it : Option A) (after : List A) → Copies (Lifted {ℓ} YieldsFirstRef) [] it after → it ≡ none
+    ends (some x) after step = absurd (grind only (step.lower))
+    ends none after step = refl
+slice_copied {A} (x ∷ xs) = λ it after step.
+    let (it_is , after_is) = gives it after step in
+    (record { lower = it_is } , subst (λ l. Hands (Copies (Lifted {ℓ} YieldsFirstRef)) l xs) (sym after_is) (slice_copied xs))
+  where
+    gives : (it : Option A) (after : List A) → Copies (Lifted {ℓ} YieldsFirstRef) (x ∷ xs) it after → (it ≡ some x) × (after ≡ xs)
+    gives (some y) after step = grind only (step.lower)
+    gives none after step = absurd (grind only (step.lower))
+
+abbrev pub refs : {A : Type 0} → List A → List (RefValue A)
+refs [] = []
+refs (x ∷ xs) = record { now = x } ∷ refs xs
+
+pub slice_lent {ℓ} : {A : Type 0} (xs : List A) → Hands (Lifted {ℓ} YieldsFirstRef) xs (refs xs)
+slice_lent [] = λ it after step. record { lower = ends it after step.lower }
+  where
+    ends : {A : Type 0} (it : Option (RefValue A)) (after : List A) → YieldsFirstRef [] it after → it ≡ none
+    ends (some x) after step = absurd (grind only (step))
+    ends none after step = refl
+slice_lent {A} (x ∷ xs) = λ it after step.
+    let (it_is , after_is) = gives it after step.lower in
+    (record { lower = it_is } , subst (λ l. Hands (Lifted {ℓ} YieldsFirstRef) l (refs xs)) (sym after_is) (slice_lent xs))
+  where
+    gives : (it : Option (RefValue A)) (after : List A) → YieldsFirstRef (x ∷ xs) it after → (it ≡ some (record { now = x })) × (after ≡ xs)
+    gives (some y) after step = grind only (step)
+    gives none after step = absurd (grind only (step))
+
+pub zip_hands {ℓ} : {L R A : Type 0} (left : Steps {ℓ} L A) (right : Steps {ℓ} R A) (xs ys : List A) (before : Zipping L R)
+    → Hands left before.left xs → Hands right before.right ys → Hands (Zips left right) before (side_by_side xs ys)
+zip_hands left right [] ys before lefts rights = λ it after step. ends it after step
+  where
+    ends : (it : Option (_ × _)) (after : Zipping _ _) → Zips left right before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some pair) after (one , two) = absurd (grind only ((lefts (some pair.0) after.left one).lower))
+zip_hands left right (x ∷ xs) [] before lefts rights = λ it after step. ends it after step
+  where
+    ends : (it : Option (_ × _)) (after : Zipping _ _) → Zips left right before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some pair) after (one , two) = absurd (grind only ((rights (some pair.1) after.right two).lower))
+zip_hands {L} {R} {A} left right (x ∷ xs) (y ∷ ys) before lefts rights = λ it after step. gives (λ next more_xs more_ys. zip_hands left right xs ys next more_xs more_ys) it after step
+  where
+    gives : ((next : Zipping L R) → Hands left next.left xs → Hands right next.right ys → Hands (Zips left right) next (side_by_side xs ys))
+        → (it : Option (A × A)) (after : Zipping L R) → Zips left right before it after → (Lift {0, ℓ} (it ≡ some (x , y))) × Hands (Zips left right) after (side_by_side xs ys)
+    gives go none after (inl (one , _)) = absurd (grind only ((lefts none after.left one).0.lower))
+    gives go none after (inr (_ , _ , two)) = absurd (grind only ((rights none after.right two).0.lower))
+    gives go (some pair) after (one , two) =
+        let (x_is , more_xs) = lefts (some pair.0) after.left one in
+        let (y_is , more_ys) = rights (some pair.1) after.right two in
+        (record { lower = grind only (x_is.lower, y_is.lower) } , go after more_xs more_ys)
+
+-- A function that keeps its own state gives each item's value.
+pub map_hands {ℓ} : {S F A B : Type 0} (steps : Steps {ℓ} S A) (post : F → A → B → F → Type ℓ) (value : A → B)
+    → ((f : F) (x : A) (y : B) (f' : F) → post f x y f' → y ≡ value x) → (xs : List A) (before : Mapping S F) → Hands steps before.source xs → Hands (Maps steps post) before (map value xs)
+map_hands steps post value each [] before hands = λ it after step. ends it after step
+  where
+    ends : (it : Option _) (after : Mapping _ _) → Maps steps post before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some y) after (x , step , _) = absurd (grind only ((hands (some x) after.source step).lower))
+map_hands {S} {F} {A} {B} steps post value each (x ∷ xs) before hands = λ it after step. gives (λ next rest. map_hands steps post value each xs next rest) it after step
+  where
+    gives : ((next : Mapping S F) → Hands steps next.source xs → Hands (Maps steps post) next (map value xs)) → (it : Option B) (after : Mapping S F) → Maps steps post before it after → (Lift {0, ℓ} (it ≡ some (value x))) × Hands (Maps steps post) after (map value xs)
+    gives go none after (step , _) = absurd (grind only ((hands none after.source step).0.lower))
+    gives go (some y) after (x' , step , made) =
+        let (is , rest) = hands (some x') after.source step in
+        let same : x' ≡ x = grind only (is.lower) in
+        (record { lower = ap (λ v. some v) (each before.function x' y after.function made ∙ ap value same) } , go after rest)
+
+-- One place of each row. The function finds it where the row is long enough, and stays as it was.
+pub column_hands {ℓ} : {S F A : Type 0} (steps : Steps {ℓ} S (RefValue (List A))) (post : F → RefValue (List A) → A → F → Type ℓ) (index : ℕ) (f : F)
+    → ((row : RefValue (List A)) (y : A) (f' : F) → post f row y f' → (index < length row.now → get_elem? row.now index ≡ some y) × (f' ≡ f))
+    → (rows : List (List A)) → ((at : ℕ) (row : List A) → At rows at row → index < length row) → (before : Mapping S F) → before.function ≡ f
+    → Hands steps before.source (refs rows) → Hands (Maps steps post) before (column_of rows index)
+column_hands steps post index f each [] long before is hands = λ it after step. ends it after step
+  where
+    ends : (it : Option _) (after : Mapping _ _) → Maps steps post before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some y) after (x , step , _) = absurd (grind only ((hands (some x) after.source step).lower))
+column_hands {S} {F} {A} steps post index f each (row ∷ rows) long before is hands =
+    let (there , found) = get_there row index (long 0 row refl) in
+    subst (Hands (Maps steps post) before) (sym (column_more row rows index there found)) (λ it after step. gives there found (λ next stays rest. column_hands steps post index f each rows (λ at r there_. long (suc at) r there_) next stays rest) it after step)
+  where
+    same_now : {a : RefValue (List A)} {b : List A} → some a ≡ some (record { now = b }) → a.now ≡ b
+    same_now is = grind only (is)
+    get_there : (row : List A) (index : ℕ) → index < length row → (there : A) × (get_elem? row index ≡ some there)
+    get_there [] index inside = absurd (omega inside)
+    get_there (x ∷ row) zero inside = (x , refl)
+    get_there (x ∷ row) (suc index) inside = get_there row index (omega inside)
+    column_more : (row : List A) (rows : List (List A)) (index : ℕ) (there : A) → get_elem? row index ≡ some there → column_of (row ∷ rows) index ≡ there ∷ column_of rows index
+    column_more row rows index there found = ap (λ o. elim o [ some x ↦ x ∷ column_of rows index | none ↦ column_of rows index ]) found
+    gives : (there : A) → get_elem? row index ≡ some there
+        → ((next : Mapping S F) → next.function ≡ f → Hands steps next.source (refs rows) → Hands (Maps steps post) next (column_of rows index)) → (it : Option A) (after : Mapping S F) → Maps steps post before it after
+        → (Lift {0, ℓ} (it ≡ some there)) × Hands (Maps steps post) after (column_of rows index)
+    gives there found go none after (step , _) = absurd (grind only ((hands none after.source step).0.lower))
+    gives there found go (some y) after (row' , step , made) =
+        let (is_row , rest) = hands (some row') after.source step in
+        let same : row'.now ≡ row = same_now is_row.lower in
+        let (finds , stays) = each row' y after.function (subst (λ g. post g row' y after.function) is made) in
+        let here : get_elem? row index ≡ some y = subst (λ r. get_elem? r index ≡ some y) same (finds (subst (λ r. index < length r) (sym same) (long 0 row refl))) in
+        (record { lower = sym here ∙ found } , go after stays rest)
+
+pub side_length : {A : Type 0} (xs ys : List A) → length (side_by_side xs ys) ≤ length xs
+side_length [] ys = omega
+side_length (x ∷ xs) [] = omega
+side_length (x ∷ xs) (y ∷ ys) = omega (side_length xs ys)
+
+pub column_length : {A : Type 0} (rows : List (List A)) (index : ℕ) → length (column_of rows index) ≤ length rows
+column_length [] index = omega
+column_length (row ∷ rows) index = more (get_elem? row index) (column_length rows index)
+  where
+    more : {A : Type 0} (o : Option A) {rest : List A} {n : ℕ} → length rest ≤ n → length (elim o [ some x ↦ x ∷ rest | none ↦ rest ]) ≤ suc n
+    more (some x) few = omega few
+    more none few = omega few
+
+pub side_mapped : {A B : Type 0} (value : A × A → B) (xs ys : List A) → map (λ p. value (p.0.now , p.1.now)) (side_by_side (refs xs) (refs ys)) ≡ map value (side_by_side xs ys)
+side_mapped value [] ys = refl
+side_mapped value (x ∷ xs) [] = refl
+side_mapped value (x ∷ xs) (y ∷ ys) = ap (λ l. value (x , y) ∷ l) (side_mapped value xs ys)
+
+pub dot_mapped : {A B : Type 0} (value : A × A → B × B) (raw : B → ℤ) (raw' : A → ℤ) (times : ℤ → ℤ → ℤ) → ((x : A × A) → (raw (value x).0 ≡ raw' x.0) × (raw (value x).1 ≡ raw' x.1))
+    → (start : ℤ) (items : List (A × A)) → held_dot raw times start (map value items) ≡ held_dot raw' times start items
+dot_mapped value raw raw' times same start [] = refl
+dot_mapped value raw raw' times same start (x ∷ items) =
+    ap (λ s. held_dot raw times s (map value items)) (ap (λ n. saturated 64 (start +ℤ times n (raw (value x).1))) (same x).0 ∙ ap (λ n. saturated 64 (start +ℤ times (raw' x.0) n)) (same x).1)
+        ∙ dot_mapped value raw raw' times same (saturated 64 (start +ℤ times (raw' x.0) (raw' x.1))) items
+
+pub total_mapped : {A B : Type 0} (value : A → B) (measure : B → ℕ) (items : List A) → held_total measure (map value items) ≡ held_total (λ x. measure (value x)) items
+total_mapped {A} value measure items = ap (λ n. min n (2 ^ 64 - 1)) (totals items)
+  where
+    totals : (items : List A) → total_of measure (map value items) ≡ total_of (λ x. measure (value x)) items
+    totals [] = refl
+    totals (x ∷ items) = ap (λ n. measure (value x) + n) (totals items)
+
+pub mapped_length : {A B : Type 0} (value : A → B) (items : List A) → length (map value items) ≡ length items
+mapped_length value [] = refl
+mapped_length value (x ∷ items) = ap (λ n. suc n) (mapped_length value items)
+
+-- ---- The iterators that qformat.rt makes
+
+pub both_copied {ℓ} : {A : Type 0} (before : Zipping (List A) (List A)) (xs ys : List A) → before.left ≡ xs → before.right ≡ ys
+    → Hands (Zips (Copies (Lifted {ℓ} YieldsFirstRef)) (Copies (Lifted {ℓ} YieldsFirstRef))) before (side_by_side xs ys)
+both_copied before xs ys left_is right_is =
+    zip_hands (Copies (Lifted {ℓ} YieldsFirstRef)) (Copies (Lifted {ℓ} YieldsFirstRef)) xs ys before
+        (subst (λ s. Hands (Copies (Lifted {ℓ} YieldsFirstRef)) s xs) (sym left_is) (slice_copied xs)) (subst (λ s. Hands (Copies (Lifted {ℓ} YieldsFirstRef)) s ys) (sym right_is) (slice_copied ys))
+
+
+pub both_lent {ℓ} : {A : Type 0} (before : Zipping (List A) (List A)) (xs ys : List A) → before.left ≡ xs → before.right ≡ ys
+    → Hands (Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)) before (side_by_side (refs xs) (refs ys))
+both_lent before xs ys left_is right_is =
+    zip_hands (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef) (refs xs) (refs ys) before
+        (subst (λ s. Hands (Lifted {ℓ} YieldsFirstRef) s (refs xs)) (sym left_is) (slice_lent xs)) (subst (λ s. Hands (Lifted {ℓ} YieldsFirstRef) s (refs ys)) (sym right_is) (slice_lent ys))
+
+pub column_copied {ℓ} : {F A : Type 0} (post : F → RefValue (List A) → A → F → Type ℓ) (before : Zipping (Mapping (List (List A)) F) (List A)) (rows : List (List A)) (ys : List A) (index : ℕ) (f : F)
+    → before.left ≡ record { source = rows; function = f } → before.right ≡ ys
+    → ((row : RefValue (List A)) (y : A) (f' : F) → post f row y f' → (index < length row.now → get_elem? row.now index ≡ some y) × (f' ≡ f))
+    → ((at : ℕ) (row : List A) → At rows at row → index < length row)
+    → Hands (Zips (Maps (Lifted {ℓ} YieldsFirstRef) post) (Copies (Lifted {ℓ} YieldsFirstRef))) before (side_by_side (column_of rows index) ys)
+column_copied post before rows ys index f left_is right_is each long =
+    zip_hands (Maps (Lifted {ℓ} YieldsFirstRef) post) (Copies (Lifted {ℓ} YieldsFirstRef)) (column_of rows index) ys before
+        (subst (λ s. Hands (Maps (Lifted {ℓ} YieldsFirstRef) post) s (column_of rows index)) (sym left_is)
+            (column_hands (Lifted {ℓ} YieldsFirstRef) post index f each rows long (record { source = rows; function = f }) refl (slice_lent rows)))
+        (subst (λ s. Hands (Copies (Lifted {ℓ} YieldsFirstRef)) s ys) (sym right_is) (slice_copied ys))
+
+pub first_copied {ℓ} : {A : Type 0} (before after : List A) (x : A) → Copies (Lifted {ℓ} YieldsFirstRef) before (some x) after → before ≡ x ∷ after
+first_copied before after x step = grind only (step.lower)
+
+pub none_copied {ℓ} : {A : Type 0} (before after : List A) → Copies (Lifted {ℓ} YieldsFirstRef) before none after → before ≡ []
+none_copied before after step = grind only (step.lower)
+
+pub row_lent {ℓ} : {A : Type 0} (before after : List A) (x : RefValue A) → Lifted {ℓ} YieldsFirstRef before (some x) after → before ≡ x.now ∷ after
+row_lent before after x step = grind only (step.lower)
+
+pub no_row {ℓ} : {A : Type 0} (before after : List A) → Lifted {ℓ} YieldsFirstRef before none after → before ≡ []
+no_row before after step = grind only (step.lower)
+
+-- `map` over an iterator, as the call that made it says.
+pub map_made {ℓ} : {S F A B : Type 0} (steps : Steps {ℓ} S A) (post : F → A → B → F → Type ℓ) (value : A → B)
+    → ((f : F) (x : A) (y : B) (f' : F) → post f x y f' → y ≡ value x) → (xs : List A) (before : Mapping S F) (source : S) (f : F) → before ≡ record { source = source; function = f }
+    → Hands steps source xs → Hands (Maps steps post) before (map value xs)
+map_made steps post value each xs before source f is hands = map_hands steps post value each xs before (subst (λ s. Hands steps s xs) (sym (ap (λ (b : Mapping _ _). b.source) is)) hands)
+
+-- `items.get(index).copied().unwrap_or(default)`, where there is such an item.
+pub found_at : {A : Type 0} (items : List A) (index : ℕ) (got : Option (RefValue A)) (held : Option A) (y default : A) → Gets (index < length items) (λ it. HasAt items index it.now) got
+    → held ≡ elim got [ some value ↦ some value.now | none ↦ none ] → y ≡ elim held [ some value ↦ value | none ↦ default ] → index < length items → get_elem? items index ≡ some y
+found_at items index none held y default got_is held_is y_is inside = absurd (got_is inside)
+found_at items index (some x) held y default got_is held_is y_is inside =
+    let same : y ≡ x.now = y_is ∙ ap (λ (o : Option _). elim o [ some value ↦ value | none ↦ default ]) held_is in
+    grind only (got_is.1, same)
+
+pub pairs_first : {A : Type 0} {xs xs' ys ys' : List A} {x y : A} → xs ≡ x ∷ xs' → ys ≡ y ∷ ys' → side_by_side xs ys ≡ (x , y) ∷ side_by_side xs' ys'
+pairs_first {A} {xs} {xs'} {ys} {ys'} {x} {y} one two = ap (λ l. side_by_side l ys) one ∙ ap (λ l. side_by_side (x ∷ xs') l) two
+
+pub both_sides : {A : Type 0} {xs xs' ys ys' : List A} → xs ≡ xs' → ys ≡ ys' → side_by_side xs ys ≡ side_by_side xs' ys'
+both_sides {A} {xs} {xs'} {ys} {ys'} one two = ap (λ l. side_by_side l ys) one ∙ ap (λ l. side_by_side xs' l) two
+
+nothing_right : {A : Type 0} (xs : List A) → side_by_side xs [] ≡ []
+nothing_right [] = refl
+nothing_right (x ∷ xs) = refl
+
+pub pairs_ended {ℓ} : {A : Type 0} (before after : Zipping (List A) (List A)) → Zips (Copies (Lifted {ℓ} YieldsFirstRef)) (Copies (Lifted {ℓ} YieldsFirstRef)) before none after
+    → side_by_side before.left before.right ≡ []
+pairs_ended before after (inl (one , _)) = ap (λ l. side_by_side l before.right) (none_copied before.left after.left one)
+pairs_ended before after (inr (_ , _ , two)) = ap (λ l. side_by_side before.left l) (none_copied before.right after.right two) ∙ nothing_right before.left
+
+pub column_step {ℓ} : {F A : Type 0} (post : F → RefValue (List A) → A → F → Type ℓ) (before after : Zipping (Mapping (List (List A)) F) (List A)) (it : Option (A × A)) (x : A × A) (index : ℕ)
+    → it ≡ some x → Zips (Maps (Lifted {ℓ} YieldsFirstRef) post) (Copies (Lifted {ℓ} YieldsFirstRef)) before it after
+    → ((row : RefValue (List A)) (y : A) (f' : F) → post before.left.function row y f' → (index < length row.now → get_elem? row.now index ≡ some y) × (f' ≡ before.left.function))
+    → (row : List A) × (before.left.source ≡ row ∷ after.left.source) × (before.right ≡ x.1 ∷ after.right) × (index < length row → get_elem? row index ≡ some x.0) × (after.left.function ≡ before.left.function)
+column_step post before after none x index is step each = absurd (grind only (is))
+column_step post before after (some x') x index is ((row , step , made) , two) each =
+    let same : x' ≡ x = grind only (is) in
+    let (finds , stays) = each row x'.0 after.left.function made in
+    (row.now , row_lent before.left.source after.left.source row step , first_copied before.right after.right x'.1 two ∙ ap (λ (p : _ × _). p.1 ∷ after.right) same
+        , (λ inside. finds inside ∙ ap (λ (p : _ × _). some p.0) same) , stays)
+
+pub column_ended {ℓ} : {F A : Type 0} (post : F → RefValue (List A) → A → F → Type ℓ) (before after : Zipping (Mapping (List (List A)) F) (List A)) (it : Option (A × A)) (index : ℕ)
+    → it ≡ none → Zips (Maps (Lifted {ℓ} YieldsFirstRef) post) (Copies (Lifted {ℓ} YieldsFirstRef)) before it after → side_by_side (column_of before.left.source index) before.right ≡ []
+column_ended post before after (some x) index is step = absurd (grind only (is))
+column_ended post before after none index is (inl ((one , _) , _)) = ap (λ l. side_by_side (column_of l index) before.right) (no_row before.left.source after.left.source one)
+column_ended post before after none index is (inr (_ , _ , two)) = ap (λ l. side_by_side (column_of before.left.source index) l) (none_copied before.right after.right two) ∙ nothing_right (column_of before.left.source index)
+
+pub column_first : {A : Type 0} (rows rows' : List (List A)) (row : List A) (index : ℕ) (x : A) → rows ≡ row ∷ rows' → get_elem? row index ≡ some x → column_of rows index ≡ x ∷ column_of rows' index
+column_first rows rows' row index x is found = ap (λ l. column_of l index) is ∙ ap (λ o. elim o [ some it ↦ it ∷ column_of rows' index | none ↦ column_of rows' index ]) found

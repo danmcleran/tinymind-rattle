@@ -58,7 +58,7 @@ A constant that was inherent becomes a `const fn`, and one in a trait or a trait
 
 ### `const { .. }` blocks become plain blocks
 
-tinymind-rs checks shapes at compile time, 113 times, with inline `const` blocks:
+tinymind-rs checks shapes at compile time, 118 times, with inline `const` blocks:
 
 ```rust
 // tinymind-rs
@@ -114,6 +114,16 @@ The patch of `activation.rs` settles build choices as well. It keeps the `f32` a
 
 `Scalar` has three methods more than in tinymind-rs. One is `at_most_zero`, for [the proof of `Relu`]({{ site.baseurl }}/what-is-proved#relu). It gives `self <= Self::zero()`, which is what `Relu` had there, and the Q formats give the same answer by comparing raw values, as their derived `<=` does. The other two are `above` and `differs_from`, which give `self > other` and `self != other` in the same way. `argmax`, `clip_gradient`, the softmax, the prototype head, Q-learning and Adam call them where the original has `>` or `!=`, or `<` with the two sides swapped. So `argmax` asks for a `Scalar` here, not just for something that can be compared, and all of its callers have one. `clip_gradient` takes its two bounds apart in its body, since a function with a contract can't do that in its parameters, and `update_connection` does the same with its three rates. The patch of `head.rs` settles the same build choices as that of `activation.rs`, and compares raw values too, where `softmax_exp` compares with -6. The patch of `recurrent.rs` adds contracts.
 
+The dot products and distances in 64 bits, which came with tinymind-rs 0.5.0, need a few more changes in `qformat.rs` and `head.rs`:
+
+- `Scalar::dot_sum` takes an iterator of pairs there. A trait's method can't say here what an iterator that it is given will yield, so this copy has two methods, `dot_sum` for two arrays and `dot_sum_column` for one column of the weights. Each makes the same iterator that its caller made, and hands it to the same private function.
+- That function, `dot`, multiplies inside its three loops, in place of a `map` over the iterator before them.
+- Two sums are compared with `dot_above` and `distance_below`, in place of `>` and `<` on pairs, as above.
+- `limited_difference` is written out for the formats that saturate, with the body of the trait's default. Its contract isn't the default's.
+- The closures that `forward` and `train` hand to `evaluate` have contracts.
+
+In `int8.rs`, the closure that adds up `dot_with_zero_point` takes its pair apart in its body, for the reason given above. The closures that hand a sum to a requantizer say in a contract that they panic only if the requantizer does. The 16x8 layers with a 32-bit accumulator, in `int16x8/acc32.rs`, have one contract: the zero point of `dot_held` fits 16 bits, which the function that it calls asks for.
+
 The patch of `optimizer.rs` gives the private trait of the optimizers four ghost members, one for each of its methods. It settles the build choices for floats like that of `activation.rs`. The macro in `activation.rs` that writes `Tanh` and `Sigmoid` takes two more parameters, which only their contracts read.
 
 The patch of `network.rs` moves one method. Rattle refuses a generic method of a trait if its bound is a trait with ghost members, and `train`, in the private trait of the stacks, is generic over the optimizer. So it has a trait of its own here, `TrainsWith`, with the optimizer as a parameter of the trait. Code that names its layers trains them as before. Generic code that trains any stack, which tinymind-rs allows, can't be written against this copy, since that trait is private. Only the test `float_mlp` does so, and it is left out anyway. The macro that wrote a whole `impl` for each depth now writes only the functions in it, since the contract of each depth is spelled out next to them. The closure in `back_signal` has a contract too.
@@ -136,4 +146,4 @@ tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBD
 
 Under rustc, an invalid format such as `QValue<i32, 40>`, or a tree with no nodes, fails to compile. In what Rattle builds, the same check runs when the code does, and aborts. That's why these changes live in the experiment, not in tinymind-rs.
 
-With the two constructors in `int8/uncertainty.rs` changed too, the rewritten sources still compile with rustc and pass the same 135 unit tests, so the rewrite changes no result.
+With the two constructors in `int8/uncertainty.rs` changed too, the rewritten sources still compile with rustc and pass the same 142 unit tests, so the rewrite changes no result.

@@ -1,0 +1,625 @@
+-- Sums over whatever an iterator gives, for qformat.rt: a run of machine steps, and what it comes to in exact numbers.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, min
+from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, ltb
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ-+ℤ, *ℤ_comm
+from Rattle.core.specs.Traits.Iterator use Drains, Steps
+from RattleLanguage.Operators use wrap
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from RattleLanguage.Value use from_bits, to_bits
+from RattleLanguage.Syntax use i16, i32, i64
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negative, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.tinymind.crate.proofs.Rescaling use parts
+from Rattle.tinymind.crate.proofs.Rounding use floor_ge, floor_lt
+from Rattle.tinymind.crate.proofs.Wide use floor_add
+from Rattle.core.specs.Numbers.Int use magnitude
+from Rattle.tinymind.specs use AllAre, At, gap, gap_squared, held_dot, held_total, nearest, rounded, symmetric, total_of
+from native.List use length
+from native.Nat use div-add-mod, div-le_self, mod-lt, div-lt_iff_lt-mul, div-mul-le_self, mul-le-mul_right, pow-add
+from native.Bits use bit_xor-div-two-pow, two-pow-le-two-pow
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub all_none : {A : Type 0} {Is : A → Type 0} → AllAre Is []
+all_none index item at = absurd (grind only (at))
+
+pub all_with : {A : Type 0} {Is : A → Type 0} {x : A} {items : List A} → Is x → AllAre Is items → AllAre Is (x ∷ items)
+all_with {A} {Is} first rest zero item at = subst Is (grind only (at)) first
+all_with first rest (suc index) item at = rest index item at
+
+pub all_first : {A : Type 0} {Is : A → Type 0} {x : A} {items : List A} → AllAre Is (x ∷ items) → Is x
+all_first {A} {Is} {x} all = all 0 x refl
+
+pub all_rest : {A : Type 0} {Is : A → Type 0} {x : A} {items : List A} → AllAre Is (x ∷ items) → AllAre Is items
+all_rest all index item at = all (suc index) item at
+
+pub all_same : {A : Type 0} {Is So : A → Type 0} → ((x : A) → Is x → So x) → {items : List A} → AllAre Is items → AllAre So items
+all_same so all index item at = so item (all index item at)
+
+-- The value after a loop's steps over some items.
+abbrev pub run : {A R : Type 0} (step : R → A → R) (here : R) (items : List A) → R
+run step here [] = here
+run step here (x ∷ items) = run step (step here x) items
+
+-- Whatever is left of the iterator, the whole of it gives some items, and the loop's value so far leads where all the steps
+-- over them lead from the first value. `Good` holds of every item that the loop has seen.
+abbrev pub Walked {ℓ} : {S A R : Type 0} (steps : Steps {ℓ} S A) (Good : A → Type 0) (step : R → A → R) (start : S) (first : R) (now_ : S) (here : R) → Type ℓ
+Walked {S} {A} steps Good step start first now_ here =
+    (rest : List A) → Drains steps now_ rest → AllAre Good rest → (all : List A) × Drains steps start all × AllAre Good all × (run step here rest ≡ run step first all)
+
+pub walked_from {ℓ} : {S A R : Type 0} (steps : Steps {ℓ} S A) (Good : A → Type 0) (step : R → A → R) (start : S) (first : R) → Walked steps Good step start first start first
+walked_from steps Good step start first rest drains good = (rest , drains , good , refl)
+
+pub walked_on {ℓ} : {S A R : Type 0} (steps : Steps {ℓ} S A) (Good : A → Type 0) (step : R → A → R) (start : S) (first : R) (before after : S) (here next : R) (x : A)
+    → Walked steps Good step start first before here → steps before (some x) after → Good x → next ≡ step here x → Walked steps Good step start first after next
+walked_on steps Good step start first before after here next x walked one good_ is rest drains good =
+    let (all , all_drain , all_good , same) = walked (x ∷ rest) (after , one , drains) (all_with good_ good) in
+    (all , all_drain , all_good , ap (λ r. run step r rest) is ∙ same)
+
+pub walked_out {ℓ} : {S A R : Type 0} (steps : Steps {ℓ} S A) (Good : A → Type 0) (step : R → A → R) (start : S) (first : R) (before after : S) (here : R)
+    → Walked steps Good step start first before here → steps before none after → (all : List A) × Drains steps start all × AllAre Good all × (here ≡ run step first all)
+walked_out steps Good step start first before after here walked ended = walked [] (after , ended) all_none
+
+-- ---- The steps of the loops in qformat.rt
+
+-- Squares: `few` says that no sum of at most `N` of them can leave a `u64`, and then the addition wraps.
+abbrev pub square_step : {A : Type 0} (few : Bool) (measure : A → ℕ) → ℕ → A → ℕ
+square_step few measure sum x = cond few ((sum + measure x) % 2 ^ 64) (min (sum + measure x) (2 ^ 64 - 1))
+
+abbrev pub gap_step : {A : Type 0} (measure : A → ℕ) → ℕ → A → ℕ
+gap_step measure sum x = min (sum + measure x) (2 ^ 64 - 1)
+
+-- Products, before the format's extra fractional bits are dropped: in two words, in the wide type, and held at the ends of `i64`.
+abbrev pub split_step : {A : Type 0} (frac : ℕ) (product : A → ℤ) → ℤ × ℕ → A → ℤ × ℕ
+split_step frac product sums x =
+    (wrapped 64 (sums.0 +ℤ floor_div (product x) (2 ^ 32)) , (sums.1 + modulo (product x) (2 ^ 32) / 2 ^ frac) % 2 ^ 32)
+
+abbrev pub wide_step : {A : Type 0} (bits frac : ℕ) (product : A → ℤ) → ℤ → A → ℤ
+wide_step bits frac product sum x = wrapped bits (sum +ℤ floor_div (product x) (2 ^ frac))
+
+abbrev pub long_step : {A : Type 0} (frac : ℕ) (product : A → ℤ) → ℤ → A → ℤ
+long_step frac product sum x = saturated 64 (sum +ℤ floor_div (product x) (2 ^ frac))
+
+-- ---- What a run comes to when nothing leaves the type
+
+abbrev pub terms : {A : Type 0} (term : A → ℤ) (items : List A) → ℤ
+terms term [] = pos 0
+terms term (x ∷ items) = term x +ℤ terms term items
+
+pub positive : (n : ℕ) → 0 < 2 ^ n
+positive n = grind
+
+times_more : (n most : ℕ) → suc n * most ≡ most + n * most
+times_more n most = grind
+
+-- Sums that stay between the ends are exact, so the way they are limited doesn't matter.
+pub exact_run : {A : Type 0} (fit : ℤ → ℤ) (end_ : ℕ) → ((n : ℤ) → negative end_ ≤ℤ n → n ≤ℤ pos end_ → fit n ≡ n)
+    → (term : A → ℤ) (most reached : ℕ) (start : ℤ) (items : List A) → AllAre (λ x. (negative most ≤ℤ term x) × (term x ≤ℤ pos most)) items
+    → (negative reached ≤ℤ start) × (start ≤ℤ pos reached) → reached + length items * most ≤ end_
+    → run (λ sum x. fit (sum +ℤ term x)) start items ≡ start +ℤ terms term items
+exact_run fit end_ fits term most reached start [] good (low , high) room = grind integers
+exact_run fit end_ fits term most reached start (x ∷ items) good (low , high) room =
+    let (x_low , x_high) = all_first good in
+    let room' : (reached + most) + length items * most ≤ end_ = grind only (room, times_more (length items) most) in
+    let up : (negative (reached + most) ≤ℤ start +ℤ term x) × (start +ℤ term x ≤ℤ pos (reached + most)) = (grind only (integers, low, x_low) , grind only (integers, high, x_high)) in
+    let is : fit (start +ℤ term x) ≡ start +ℤ term x = fits (start +ℤ term x) (grind only (integers, up.0, room')) (grind only (integers, up.1, room')) in
+    ap (λ s. run (λ sum x. fit (sum +ℤ term x)) s items) is
+        ∙ exact_run fit end_ fits term most (reached + most) (start +ℤ term x) items (all_rest good) up room' ∙ grind integers
+
+-- The two words of a sum of products. `count` products have gone into them, and `scale` of the low word's unit make one of
+-- the high word's.
+pub split_run : {A : Type 0} (frac scale : ℕ) (product : A → ℤ) → scale * 2 ^ frac ≡ 2 ^ 32 → 2 ^ frac ≤ 2 ^ 31
+    → (count : ℕ) (high : ℤ) (low : ℕ) (items : List A) → AllAre (λ x. (negative (2 ^ 62) ≤ℤ product x) × (product x ≤ℤ pos (2 ^ 62 + 2 ^ 30))) items
+    → count + length items ≤ 2 ^ frac → (negative (count * 2 ^ 30) ≤ℤ high) × (high ≤ℤ pos (count * 2 ^ 30)) → low + count ≤ count * scale
+    → let sums = run (split_step frac product) (high , low) items in
+        (sums.0 *ℤ pos scale +ℤ pos sums.1 ≡ high *ℤ pos scale +ℤ pos low +ℤ terms (λ x. floor_div (product x) (2 ^ frac)) items)
+            × (negative (2 ^ frac * 2 ^ 30) ≤ℤ sums.0) × (sums.0 ≤ℤ pos (2 ^ frac * 2 ^ 30))
+split_run frac scale product whole few count high low [] good room (h_low , h_high) l_high =
+    let most : count * 2 ^ 30 ≤ 2 ^ frac * 2 ^ 30 = omega room in
+    (grind integers , grind only (integers, h_low, most) , grind only (integers, h_high, most))
+split_run frac scale product whole few count high low (x ∷ items) good room (h_low , h_high) l_high =
+    let p = product x in
+    let (p_low , p_high) = all_first good in
+    let up = floor_div p (2 ^ 32) in
+    let down = modulo p (2 ^ 32) / 2 ^ frac in
+    let up_low : negative (2 ^ 30) ≤ℤ up = floor_ge (negative (2 ^ 30)) p (2 ^ 32) omega (grind only (integers, p_low)) in
+    let up_high : up ≤ℤ pos (2 ^ 30) = grind only (integers, floor_lt (pos (2 ^ 30 + 1)) p (2 ^ 32) omega (grind only (integers, p_high))) in
+    let down_less : down < scale = (div-lt_iff_lt-mul (positive frac)).1 (subst (λ n. modulo p (2 ^ 32) < n) (sym whole) (modulo_less p (2 ^ 32) omega)) in
+    let inside : suc count ≤ 2 ^ frac = omega room in
+    let many : suc count * scale ≤ 2 ^ 32 = subst (λ n. suc count * scale ≤ n) (mul_comm (2 ^ frac) scale ∙ whole) (mul_mono (suc count) (2 ^ frac) scale inside) in
+    let split_count : suc count * scale ≡ scale + count * scale = grind in
+    let high' : wrapped 64 (high +ℤ up) ≡ high +ℤ up = grind only (integers, h_low, h_high, up_low, up_high, inside, few) in
+    let low_room : low + down + suc count ≤ suc count * scale = omega (split_count, l_high, down_less) in
+    let low' : (low + down) % 2 ^ 32 ≡ low + down = mod_small (low + down) (2 ^ 32) (omega (low_room, many)) in
+    let term_is : floor_div p (2 ^ frac) ≡ up *ℤ pos scale +ℤ pos down = whole_and_rest p frac scale whole in
+    let (is , b_low , b_high) = split_run frac scale product whole few (suc count) (high +ℤ up) (low + down) items (all_rest good) (omega room)
+            (grind only (integers, h_low, up_low) , grind only (integers, h_high, up_high)) low_room in
+    subst (λ (sums : ℤ × ℕ). (sums.0 *ℤ pos scale +ℤ pos sums.1 ≡ high *ℤ pos scale +ℤ pos low +ℤ terms (λ x. floor_div (product x) (2 ^ frac)) (x ∷ items))
+            × (negative (2 ^ frac * 2 ^ 30) ≤ℤ sums.0) × (sums.0 ≤ℤ pos (2 ^ frac * 2 ^ 30)))
+        (ap (λ (sums : ℤ × ℕ). run (split_step frac product) sums items) (sym (pair_same high' low')))
+        (is ∙ regroup high up (pos scale) low down (terms (λ x. floor_div (product x) (2 ^ frac)) items) ∙ ap (λ t. high *ℤ pos scale +ℤ pos low +ℤ (t +ℤ terms (λ x. floor_div (product x) (2 ^ frac)) items)) (sym term_is) , b_low , b_high)
+  where
+    pair_same : {h h' : ℤ} {l l' : ℕ} → h ≡ h' → l ≡ l' → ◌≡◌ {A = ℤ × ℕ} (h , l) (h' , l')
+    pair_same one two = grind only (one, two)
+    modulo_less : (p : ℤ) (n : ℕ) → 0 < n → modulo p n < n
+    modulo_less p n some_ = grind (integers, some_)
+    mul_comm : (a b : ℕ) → a * b ≡ b * a
+    mul_comm a b = grind
+    mul_mono : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+    mul_mono a b c less = grind
+    mod_small : (a b : ℕ) → a < b → a % b ≡ a
+    mod_small a b less = grind
+    gathered : (a b : ℤ) (l d : ℕ) (t : ℤ) → (a +ℤ b) +ℤ pos (l + d) +ℤ t ≡ a +ℤ pos l +ℤ ((b +ℤ pos d) +ℤ t)
+    gathered a b l d t = grind integers
+    regroup : (h u k : ℤ) (l d : ℕ) (t : ℤ) → (h +ℤ u) *ℤ k +ℤ pos (l + d) +ℤ t ≡ h *ℤ k +ℤ pos l +ℤ ((u *ℤ k +ℤ pos d) +ℤ t)
+    regroup h u k l d t = ap (λ n. n +ℤ pos (l + d) +ℤ t) (*ℤ_comm (h +ℤ u) k ∙ *ℤ-+ℤ k h u ∙ ap (λ n. n +ℤ k *ℤ u) (*ℤ_comm k h) ∙ ap (λ n. h *ℤ k +ℤ n) (*ℤ_comm k u))
+        ∙ gathered (h *ℤ k) (u *ℤ k) l d t
+    whole_and_rest : (p : ℤ) (frac scale : ℕ) → scale * 2 ^ frac ≡ 2 ^ 32 → floor_div p (2 ^ frac) ≡ floor_div p (2 ^ 32) *ℤ pos scale +ℤ pos (modulo p (2 ^ 32) / 2 ^ frac)
+    whole_and_rest p frac scale whole =
+        ap (λ n. floor_div n (2 ^ frac)) (parts p (2 ^ 32) omega ∙ ap (λ n. floor_div p (2 ^ 32) *ℤ pos n +ℤ pos (modulo p (2 ^ 32))) (sym whole) ∙ grind integers)
+            ∙ floor_add (floor_div p (2 ^ 32) *ℤ pos scale) (modulo p (2 ^ 32)) (2 ^ frac) (positive frac)
+
+-- ---- Totals
+
+pub gap_run : {A : Type 0} (measure : A → ℕ) (start : ℕ) (items : List A) → start ≤ 2 ^ 64 - 1 → run (gap_step measure) start items ≡ min (start + total_of measure items) (2 ^ 64 - 1)
+gap_run measure start [] few = grind
+gap_run measure start (x ∷ items) few =
+    gap_run measure (min (start + measure x) (2 ^ 64 - 1)) items (grind) ∙ joined start (measure x) (total_of measure items)
+  where
+    joined : (a b c : ℕ) → min (min (a + b) (2 ^ 64 - 1) + c) (2 ^ 64 - 1) ≡ min (a + (b + c)) (2 ^ 64 - 1)
+    joined a b c = grind
+
+pub square_run : {A : Type 0} (few : Bool) (measure : A → ℕ) (most start : ℕ) (items : List A) → AllAre (λ x. measure x ≤ most) items → start ≤ 2 ^ 64 - 1
+    → (few ≡ true → start + length items * most ≤ 2 ^ 64 - 1) → run (square_step few measure) start items ≡ min (start + total_of measure items) (2 ^ 64 - 1)
+square_run false measure most start items good low room = gap_run measure start items low
+square_run true measure most start [] good low room = grind
+square_run true measure most start (x ∷ items) good low room =
+    let room' : (start + most) + length items * most ≤ 2 ^ 64 - 1 = grind only (room refl, times_more (length items) most) in
+    let small = all_first good in
+    let is : (start + measure x) % 2 ^ 64 ≡ start + measure x = small_mod (start + measure x) (omega (room', small)) in
+    let left : (start + measure x) + length items * most ≤ 2 ^ 64 - 1 = omega (room', small) in
+    ap (λ s. run (square_step true measure) s items) is
+        ∙ square_run true measure most (start + measure x) items (all_rest good) (omega left) (λ _. left) ∙ ap (λ n. min n (2 ^ 64 - 1)) omega
+  where
+    small_mod : (n : ℕ) → n ≤ 2 ^ 64 - 1 → n % 2 ^ 64 ≡ n
+    small_mod n less = grind
+
+-- ---- The sum of a format's products
+
+-- `rounded`, as a term of the sum.
+abbrev pub rounded_term : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) → A × A → ℤ
+rounded_term raw up frac x = rounded up frac (raw x.0 *ℤ raw x.1)
+
+-- The product with the half that rounds it.
+abbrev pub half_product : {A : Type 0} (raw : A → ℤ) (half : ℤ) → A × A → ℤ
+half_product raw half x = raw x.0 *ℤ raw x.1 +ℤ half
+
+abbrev pub Between : (low high : ℤ) → ℤ → Type 0
+Between low high n = (low ≤ℤ n) × (n ≤ℤ high)
+
+abbrev pub Pair : {A : Type 0} (raw : A → ℤ) (low high : ℤ) → A × A → Type 0
+Pair raw low high x = Between low high (raw x.0) × Between low high (raw x.1)
+
+pub held_run : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) (start : ℤ) (items : List (A × A))
+    → held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items ≡ run (λ sum x. saturated 64 (sum +ℤ rounded_term raw up frac x)) start items
+held_run raw up frac start [] = refl
+held_run raw up frac start (x ∷ items) = held_run raw up frac (saturated 64 (start +ℤ rounded_term raw up frac x)) items
+
+-- A sum that is held at the ends of `i64` after every product, as it is.
+pub long_run : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) (half start : ℤ) (items : List (A × A)) → half ≡ pos (cond up (2 ^ (frac - 1)) 0)
+    → run (long_step frac (half_product raw half)) start items ≡ held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items
+long_run raw up frac half start items is = ap (λ h. run (long_step frac (half_product raw h)) start items) is ∙ sym (held_run raw up frac start items)
+
+-- `unit` is the most that a rounded product can be, and `2 ^ frac` of them make `quarter`, the most that an exact one can.
+mod _ {A : Type 0} (raw : A → ℤ) (up : Bool) (frac unit quarter reach : ℕ) (whole : 2 ^ frac * unit ≡ quarter) (some_ : 1 ≤ frac) (small : reach ≤ unit) (large : 1 ≤ unit) where
+
+    pub term_between : (x : A × A) → Between (negative quarter) (pos quarter) (raw x.0 *ℤ raw x.1) → Between (negative unit) (pos unit) (rounded_term raw up frac x)
+    term_between x (low , high) =
+        let half = cond up (2 ^ (frac - 1)) 0 in
+        let doubled : 2 * 2 ^ (frac - 1) ≡ 2 ^ frac = two_halves frac some_ in
+        let half_less : half < 2 ^ frac = half_under up (2 ^ (frac - 1)) (2 ^ frac) doubled (positive frac) in
+        let bottom : negative unit *ℤ pos (2 ^ frac) ≡ negative quarter = grind only (integers, whole, times_swapped unit (2 ^ frac)) in
+        let top : pos (unit + 1) *ℤ pos (2 ^ frac) ≡ pos (quarter + 2 ^ frac) = grind only (integers, whole, one_more unit (2 ^ frac)) in
+        (floor_ge (negative unit) (raw x.0 *ℤ raw x.1 +ℤ pos half) (2 ^ frac) (positive frac) (subst (λ n. n ≤ℤ raw x.0 *ℤ raw x.1 +ℤ pos half) (sym bottom) (grind only (integers, low)))
+            , grind only (integers, floor_lt (pos (unit + 1)) (raw x.0 *ℤ raw x.1 +ℤ pos half) (2 ^ frac) (positive frac) (subst (λ n. raw x.0 *ℤ raw x.1 +ℤ pos half <ℤ n) (sym top) (grind only (integers, high, half_less)))))
+      where
+        two_halves : (f : ℕ) → 1 ≤ f → 2 * 2 ^ (f - 1) ≡ 2 ^ f
+        two_halves zero some_ = absurd (omega some_)
+        two_halves (suc f) some_ = grind
+        half_under : (up : Bool) (h whole : ℕ) → 2 * h ≡ whole → 0 < whole → cond up h 0 < whole
+        half_under true h whole is more = omega (is, more)
+        half_under false h whole is more = more
+        times_swapped : (a b : ℕ) → a * b ≡ b * a
+        times_swapped a b = grind
+        one_more : (a b : ℕ) → (a + 1) * b ≡ b * a + b
+        one_more a b = grind
+
+    -- As many as fit: `2 * 2 ^ frac - 2` of them and a start.
+    few_fit : (count : ℕ) → count + 2 ≤ 2 * 2 ^ frac → reach + count * unit ≤ 2 * quarter - 1
+    few_fit count few =
+        let most : (count + 2) * unit ≤ (2 * 2 ^ frac) * unit = less_times (count + 2) (2 * 2 ^ frac) unit few in
+        let left : (count + 2) * unit ≡ count * unit + 2 * unit = grind in
+        let right : (2 * 2 ^ frac) * unit ≡ 2 * quarter = grind only (twice (2 ^ frac) unit, whole) in
+        omega (most, left, right, small, large)
+      where
+        less_times : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+        less_times a b c less = grind
+        twice : (a b : ℕ) → (2 * a) * b ≡ 2 * (a * b)
+        twice a b = grind
+
+    held_exact : (start : ℤ) (items : List (A × A)) → AllAre (λ x. Between (negative quarter) (pos quarter) (raw x.0 *ℤ raw x.1)) items
+        → Between (negative reach) (pos reach) start → length items + 2 ≤ 2 * 2 ^ frac → 2 * quarter - 1 ≤ 2 ^ 63 - 1
+        → held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items ≡ start +ℤ terms (rounded_term raw up frac) items
+    held_exact start items good fits few wide =
+        held_run raw up frac start items ∙ exact_run (saturated 64) (2 ^ 63 - 1) (λ n low high. kept n low high) (rounded_term raw up frac) unit reach start items
+            (all_same term_between good) fits (omega (few_fit (length items) few, wide))
+      where
+        kept : (n : ℤ) → negative (2 ^ 63 - 1) ≤ℤ n → n ≤ℤ pos (2 ^ 63 - 1) → saturated 64 n ≡ n
+        kept n low high = grind only (integers, low, high)
+
+    wide_run : (bits : ℕ) → ((n : ℤ) → negative (2 * quarter - 1) ≤ℤ n → n ≤ℤ pos (2 * quarter - 1) → wrapped bits n ≡ n) → (half start : ℤ) (items : List (A × A))
+        → half ≡ pos (cond up (2 ^ (frac - 1)) 0) → AllAre (λ x. Between (negative quarter) (pos quarter) (raw x.0 *ℤ raw x.1)) items
+        → Between (negative reach) (pos reach) start → length items + 2 ≤ 2 * 2 ^ frac → 2 * quarter - 1 ≤ 2 ^ 63 - 1
+        → run (wide_step bits frac (half_product raw half)) start items ≡ held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items
+    wide_run bits kept half start items is good fits few wide =
+        ap (λ h. run (wide_step bits frac (half_product raw h)) start items) is
+            ∙ exact_run (wrapped bits) (2 * quarter - 1) kept (rounded_term raw up frac) unit reach start items (all_same term_between good) fits (few_fit (length items) few)
+            ∙ sym (held_exact start items good fits few wide)
+
+-- ---- The two storage widths
+
+pub product_32 : (a b : ℤ) → Between (negsuc 2147483647) (pos 2147483647) a → Between (negsuc 2147483647) (pos 2147483647) b → Between (negative (2 ^ 62)) (pos (2 ^ 62)) (a *ℤ b)
+product_32 a b (a_low , a_high) (b_low , b_high) = (grind only (integers, a_low, a_high, b_low, b_high) , grind only (integers, a_low, a_high, b_low, b_high))
+
+pub product_16 : (a b : ℤ) → Between (negsuc 32767) (pos 32767) a → Between (negsuc 32767) (pos 32767) b → Between (negative (2 ^ 30)) (pos (2 ^ 30)) (a *ℤ b)
+product_16 a b (a_low , a_high) (b_low , b_high) = (grind only (integers, a_low, a_high, b_low, b_high) , grind only (integers, a_low, a_high, b_low, b_high))
+
+pub pow_split : (a b whole : ℕ) → a + b ≡ whole → 2 ^ a * 2 ^ b ≡ 2 ^ whole
+pow_split a b whole is = sym (pow-add 2 a b) ∙ ap (λ n. 2 ^ n) is
+
+mod _ {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) (some_ : 1 ≤ frac) (half start : ℤ) (half_is : half ≡ pos (cond up (2 ^ (frac - 1)) 0)) (items : List (A × A)) where
+
+    pub wide_32 : frac < 32 → AllAre (Pair raw (negsuc 2147483647) (pos 2147483647)) items → Between (negsuc 2147483647) (pos 2147483647) start → length items < 2 * 2 ^ frac - 1
+        → run (wide_step 64 frac (half_product raw half)) start items ≡ held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items
+    wide_32 less good (low , high) few =
+        wide_run raw up frac (2 ^ (62 - frac)) (2 ^ 62) (2 ^ 31) (pow_split frac (62 - frac) 62 (omega less)) some_ (two-pow-le-two-pow 31 (62 - frac) (omega less)) (positive (62 - frac))
+            64 (λ n low high. kept n low high) half start items half_is (all_same (λ x both. product_32 (raw x.0) (raw x.1) both.0 both.1) good)
+            (grind only (integers, low) , grind only (integers, high)) (omega few) omega
+      where
+        kept : (n : ℤ) → negative (2 * 2 ^ 62 - 1) ≤ℤ n → n ≤ℤ pos (2 * 2 ^ 62 - 1) → wrapped 64 n ≡ n
+        kept n low high = grind only (integers, low, high)
+
+    pub wide_16 : frac < 16 → AllAre (Pair raw (negsuc 32767) (pos 32767)) items → Between (negsuc 32767) (pos 32767) start → length items < 2 * 2 ^ frac - 1
+        → run (wide_step 32 frac (half_product raw half)) start items ≡ held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items
+    wide_16 less good (low , high) few =
+        wide_run raw up frac (2 ^ (30 - frac)) (2 ^ 30) (2 ^ 15) (pow_split frac (30 - frac) 30 (omega less)) some_ (two-pow-le-two-pow 15 (30 - frac) (omega less)) (positive (30 - frac))
+            32 (λ n low high. kept n low high) half start items half_is (all_same (λ x both. product_16 (raw x.0) (raw x.1) both.0 both.1) good)
+            (grind only (integers, low) , grind only (integers, high)) (omega few) omega
+      where
+        kept : (n : ℤ) → negative (2 * 2 ^ 30 - 1) ≤ℤ n → n ≤ℤ pos (2 * 2 ^ 30 - 1) → wrapped 32 n ≡ n
+        kept n low high = grind only (integers, low, high)
+
+    pub split_32 : frac < 32 → AllAre (Pair raw (negsuc 2147483647) (pos 2147483647)) items → Between (negsuc 2147483647) (pos 2147483647) start → length items ≤ 2 ^ frac
+        → (high value : ℤ) (low : ℕ) → (high , low) ≡ run (split_step frac (half_product raw half)) (pos 0 , 0) items
+        → value ≡ wrapped 64 (high *ℤ pos (2 ^ (32 - frac))) +ℤ pos low +ℤ start → value ≡ held_dot raw (λ a b. rounded up frac (a *ℤ b)) start items
+    split_32 less good (low_ , high_) few high value low sums_are value_is =
+        let half_small : 2 ^ (frac - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (frac - 1) 30 (omega less) in
+        let half_between : Between (pos 0) (pos (2 ^ 30)) half = subst (Between (pos 0) (pos (2 ^ 30))) (sym half_is) (at_most_half up (2 ^ (frac - 1)) half_small) in
+        let whole : 2 ^ (32 - frac) * 2 ^ frac ≡ 2 ^ 32 = pow_split (32 - frac) frac 32 (omega less) in
+        let one : 2 ^ 1 ≤ 2 ^ frac = two-pow-le-two-pow 1 frac some_ in
+        let (total , bottom , top) = split_run frac (2 ^ (32 - frac)) (half_product raw half) whole (two-pow-le-two-pow frac 31 (omega less)) 0 (pos 0) 0 items
+                (all_same (λ x both. with_half (raw x.0 *ℤ raw x.1) half (product_32 (raw x.0) (raw x.1) both.0 both.1) half_between) good) (omega few)
+                (grind integers , grind integers) omega in
+        let sums = run (split_step frac (half_product raw half)) (pos 0 , 0) items in
+        let total' : high *ℤ pos (2 ^ (32 - frac)) +ℤ pos low ≡ terms (λ x. floor_div (half_product raw half x) (2 ^ frac)) items =
+                ap (λ (s : ℤ × ℕ). s.0 *ℤ pos (2 ^ (32 - frac)) +ℤ pos s.1) sums_are ∙ total ∙ none_before (pos (2 ^ (32 - frac))) (terms (λ x. floor_div (half_product raw half x) (2 ^ frac)) items) in
+        let bottom' : negative (2 ^ frac * 2 ^ 30) ≤ℤ high = subst (λ (s : ℤ × ℕ). negative (2 ^ frac * 2 ^ 30) ≤ℤ s.0) (sym sums_are) bottom in
+        let top' : high ≤ℤ pos (2 ^ frac * 2 ^ 30) = subst (λ (s : ℤ × ℕ). s.0 ≤ℤ pos (2 ^ frac * 2 ^ 30)) (sym sums_are) top in
+        let fits : wrapped 64 (high *ℤ pos (2 ^ (32 - frac))) ≡ high *ℤ pos (2 ^ (32 - frac)) = shifted high (2 ^ frac * 2 ^ 30) (2 ^ (32 - frac)) (times_unit (2 ^ frac) (2 ^ (32 - frac)) whole) bottom' top' in
+        value_is ∙ ap (λ n. n +ℤ pos low +ℤ start) fits ∙ ap (λ n. n +ℤ start) total' ∙ swapped (terms (λ x. floor_div (half_product raw half x) (2 ^ frac)) items) start
+            ∙ ap (λ h. start +ℤ terms (λ x. floor_div (half_product raw h x) (2 ^ frac)) items) half_is
+            ∙ sym (held_exact raw up frac (2 ^ (62 - frac)) (2 ^ 62) (2 ^ 31) (pow_split frac (62 - frac) 62 (omega less)) some_ (two-pow-le-two-pow 31 (62 - frac) (omega less)) (positive (62 - frac))
+                start items (all_same (λ x both. product_32 (raw x.0) (raw x.1) both.0 both.1) good) (grind only (integers, low_) , grind only (integers, high_)) (omega (few, one)) omega)
+      where
+        at_most_half : (up : Bool) (h : ℕ) → h ≤ 2 ^ 30 → Between (pos 0) (pos (2 ^ 30)) (pos (cond up h 0))
+        at_most_half true h small = (grind integers , grind only (integers, small))
+        at_most_half false h small = (grind integers , grind integers)
+        with_half : (p h : ℤ) → Between (negative (2 ^ 62)) (pos (2 ^ 62)) p → Between (pos 0) (pos (2 ^ 30)) h → (negative (2 ^ 62) ≤ℤ p +ℤ h) × (p +ℤ h ≤ℤ pos (2 ^ 62 + 2 ^ 30))
+        with_half p h (p_low , p_high) (h_low , h_high) = (grind only (integers, p_low, h_low) , grind only (integers, p_high, h_high))
+        none_before : (k t : ℤ) → pos 0 *ℤ k +ℤ pos 0 +ℤ t ≡ t
+        none_before k t = grind integers
+        swapped : (a b : ℤ) → a +ℤ b ≡ b +ℤ a
+        swapped a b = grind integers
+        times_unit : (d k : ℕ) → k * d ≡ 2 ^ 32 → (d * 2 ^ 30) * k ≡ 2 ^ 62
+        times_unit d k is = grind only (is, regrouped d k)
+          where
+            regrouped : (d k : ℕ) → (d * 2 ^ 30) * k ≡ (k * d) * 2 ^ 30
+            regrouped d k = grind
+        shifted : (h : ℤ) (most k : ℕ) → most * k ≡ 2 ^ 62 → negative most ≤ℤ h → h ≤ℤ pos most → wrapped 64 (h *ℤ pos k) ≡ h *ℤ pos k
+        shifted h most k is low high =
+            let bottom : negative (2 ^ 62) ≤ℤ h *ℤ pos k = subst (λ n. negative n ≤ℤ h *ℤ pos k) is (times_low h most k low) in
+            let top : h *ℤ pos k ≤ℤ pos (2 ^ 62) = subst (λ n. h *ℤ pos k ≤ℤ pos n) is (times_high h most k high) in
+            grind only (integers, bottom, top)
+          where
+            times_low : (h : ℤ) (most k : ℕ) → negative most ≤ℤ h → negative (most * k) ≤ℤ h *ℤ pos k
+            times_low h most k low = grind (integers, low)
+            times_high : (h : ℤ) (most k : ℕ) → h ≤ℤ pos most → h *ℤ pos k ≤ℤ pos (most * k)
+            times_high h most k high = grind (integers, high)
+
+-- ---- Distances
+
+div_less_both : {a b : ℕ} (c : ℕ) → a ≤ b → a / c ≤ b / c
+div_less_both zero less = grind
+div_less_both {a} {b} (suc c) less =
+    let whole : b ≡ suc c * (b / suc c) + b % suc c = sym (div-add-mod b (suc c)) in
+    let left : b % suc c < suc c = mod-lt b omega in
+    let bound : a < (b / suc c + 1) * suc c = omega (less, whole, left, next_ (b / suc c) (suc c)) in
+    omega ((div-lt_iff_lt-mul {k = suc c} {x = a} {y = b / suc c + 1} omega).1 bound)
+  where
+    next_ : (q d : ℕ) → (q + 1) * d ≡ d * q + d
+    next_ q d = grind
+
+square_under : (g most : ℕ) → g ≤ most → g * g ≤ most * most
+square_under g most less = grind
+
+-- The largest square that a storage width allows, without the extra fractional bits.
+pub square_32 : (up : Bool) (frac : ℕ) (a b : ℤ) → frac < 64 → Between (negsuc 2147483647) (pos 2147483647) a → Between (negsuc 2147483647) (pos 2147483647) b
+    → gap_squared up 32 frac a b ≤ (2 ^ 64 - 1) / 2 ^ frac
+square_32 up frac a b less (a_low , a_high) (b_low , b_high) =
+    let apart : gap a b ≤ 2 ^ 32 - 1 = grind only (integers, a_low, a_high, b_low, b_high) in
+    let small : gap a b * gap a b ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) = square_under (gap a b) (2 ^ 32 - 1) apart in
+    div_less_both (2 ^ frac) (added up (gap a b * gap a b) (2 ^ (frac - 1)) (omega small) (two-pow-le-two-pow (frac - 1) 62 (omega less)))
+  where
+    added : (up : Bool) (s h : ℕ) → s ≤ 2 ^ 64 - 1 → h ≤ 2 ^ 62 → s + cond up (cond (leb s ((2 ^ 64 - 1) / 4)) h 0) 0 ≤ 2 ^ 64 - 1
+    added false s h small half = omega small
+    added true s h small half = grind only (small, half)
+
+pub square_16 : (up : Bool) (frac : ℕ) (a b : ℤ) → frac < 32 → Between (negsuc 32767) (pos 32767) a → Between (negsuc 32767) (pos 32767) b
+    → gap_squared up 16 frac a b ≤ (2 ^ 32 - 1) / 2 ^ frac
+square_16 up frac a b less (a_low , a_high) (b_low , b_high) =
+    let apart : gap a b ≤ 2 ^ 16 - 1 = grind only (integers, a_low, a_high, b_low, b_high) in
+    let small : gap a b * gap a b ≤ (2 ^ 16 - 1) * (2 ^ 16 - 1) = square_under (gap a b) (2 ^ 16 - 1) apart in
+    div_less_both (2 ^ frac) (added up (gap a b * gap a b) (2 ^ (frac - 1)) (omega small) (two-pow-le-two-pow (frac - 1) 30 (omega less)))
+  where
+    added : (up : Bool) (s h : ℕ) → s ≤ 2 ^ 32 - 1 → h ≤ 2 ^ 30 → s + cond up (cond (leb s ((2 ^ 32 - 1) / 4)) h 0) 0 ≤ 2 ^ 32 - 1
+    added false s h small half = omega small
+    added true s h small half = grind only (small, half)
+
+-- What the loop over squares ends with.
+pub squares_held : {A : Type 0} (measure : A → ℕ) (count largest : ℕ) (items : List A) → AllAre (λ x. measure x ≤ largest) items → length items ≤ count
+    → run (square_step (leb count ((2 ^ 64 - 1) / largest)) measure) 0 items ≡ held_total measure items
+squares_held measure count largest items good few =
+    square_run (leb count ((2 ^ 64 - 1) / largest)) measure largest 0 items good omega (λ is. room (count_under is)) ∙ ap (λ n. min n (2 ^ 64 - 1)) omega
+  where
+    count_under : leb count ((2 ^ 64 - 1) / largest) ≡ true → count ≤ (2 ^ 64 - 1) / largest
+    count_under is = grind only (is)
+    room : count ≤ (2 ^ 64 - 1) / largest → 0 + length items * largest ≤ 2 ^ 64 - 1
+    room under =
+        let one : length items * largest ≤ ((2 ^ 64 - 1) / largest) * largest = mul-le-mul_right largest (omega (few, under)) in
+        omega (one, div-mul-le_self (2 ^ 64 - 1) largest)
+
+pub gap_magnitude : (a b : ℤ) → magnitude (a -ℤ b) ≡ gap a b
+gap_magnitude a b = grind integers
+
+pub gap_added : (sum bits result from difference : ℕ) (x y : ℤ) → bits ≡ 64 → result ≡ min (sum + from) (2 ^ bits - 1) → from ≡ difference → difference ≡ magnitude (x -ℤ y)
+    → result ≡ min (sum + gap x y) (2 ^ 64 - 1)
+gap_added sum bits result from difference x y wide is from_is difference_is =
+    is ∙ ap (λ n. min (sum + from) (2 ^ n - 1)) wide ∙ ap (λ n. min (sum + n) (2 ^ 64 - 1)) (from_is ∙ difference_is ∙ gap_magnitude x y)
+
+-- ---- What the loops of `dot` do, as the steps above
+
+pub sum_step_is : {A : Type 0} (fit : ℤ → ℤ) (raw : A → ℤ) (half : ℤ) (frac shift : ℕ) (x : A × A) (sum a b p next : ℤ) → shift ≡ frac → a ≡ raw x.0 → b ≡ raw x.1 → p ≡ a *ℤ b +ℤ half
+    → next ≡ fit (sum +ℤ floor_div p (2 ^ shift)) → next ≡ fit (sum +ℤ floor_div (half_product raw half x) (2 ^ frac))
+sum_step_is fit raw half frac shift x sum a b p next shift_is a_is b_is p_is is =
+    is ∙ ap (λ s. fit (sum +ℤ floor_div p (2 ^ s))) shift_is ∙ ap (λ n. fit (sum +ℤ floor_div n (2 ^ frac))) (p_is ∙ ap (λ n. n *ℤ b +ℤ half) a_is ∙ ap (λ n. raw x.0 *ℤ n +ℤ half) b_is)
+
+pub split_is : {A : Type 0} (raw : A → ℤ) (half : ℤ) (frac shift : ℕ) (x : A × A) (high : ℤ) (low : ℕ) (a b p top next : ℤ) (next_low : ℕ) → shift ≡ frac → a ≡ raw x.0 → b ≡ raw x.1
+    → p ≡ a *ℤ b +ℤ half → (negative (2 ^ 63) ≤ℤ p) × (p ≤ℤ pos (2 ^ 63 - 1)) → top ≡ wrapped 32 (floor_div p (2 ^ 32)) → next ≡ wrapped 64 (high +ℤ top)
+    → next_low ≡ (low + modulo p (2 ^ 32) / 2 ^ shift) % 2 ^ 32 → ◌≡◌ {A = ℤ × ℕ} (next , next_low) (split_step frac (half_product raw half) (high , low) x)
+split_is raw half frac shift x high low a b p top next next_low shift_is a_is b_is p_is (p_low , p_high) top_is next_is low_is =
+    let whole : p ≡ half_product raw half x = p_is ∙ ap (λ n. n *ℤ b +ℤ half) a_is ∙ ap (λ n. raw x.0 *ℤ n +ℤ half) b_is in
+    let bottom : negative (2 ^ 31) ≤ℤ floor_div p (2 ^ 32) = floor_ge (negative (2 ^ 31)) p (2 ^ 32) omega (grind only (integers, p_low)) in
+    let above : floor_div p (2 ^ 32) <ℤ pos (2 ^ 31) = floor_lt (pos (2 ^ 31)) p (2 ^ 32) omega (grind only (integers, p_high)) in
+    let kept : wrapped 32 (floor_div p (2 ^ 32)) ≡ floor_div p (2 ^ 32) = grind only (integers, bottom, above) in
+    both_same (next_is ∙ ap (λ n. wrapped 64 (high +ℤ n)) (top_is ∙ kept) ∙ ap (λ n. wrapped 64 (high +ℤ floor_div n (2 ^ 32))) whole)
+        (low_is ∙ ap (λ s. (low + modulo p (2 ^ 32) / 2 ^ s) % 2 ^ 32) shift_is ∙ ap (λ n. (low + modulo n (2 ^ 32) / 2 ^ frac) % 2 ^ 32) whole)
+  where
+    both_same : {h h' : ℤ} {l l' : ℕ} → h ≡ h' → l ≡ l' → ◌≡◌ {A = ℤ × ℕ} (h , l) (h' , l')
+    both_same one two = grind only (one, two)
+
+pub half_is_32 : (frac shift : ℕ) (half : ℤ) → shift ≡ frac → frac < 32 → half ≡ wrapped 64 (pos 1 *ℤ pos (2 ^ (shift - 1))) → half ≡ pos (2 ^ (frac - 1))
+half_is_32 frac shift half shift_is less is =
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 31 = two-pow-le-two-pow (frac - 1) 31 (omega less) in
+    is ∙ ap (λ s. wrapped 64 (pos 1 *ℤ pos (2 ^ (s - 1)))) shift_is ∙ grind only (integers, small)
+
+pub half_is_16 : (frac shift : ℕ) (half : ℤ) → shift ≡ frac → frac < 16 → half ≡ wrapped 32 (pos 1 *ℤ pos (2 ^ (shift - 1))) → half ≡ pos (2 ^ (frac - 1))
+half_is_16 frac shift half shift_is less is =
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 15 = two-pow-le-two-pow (frac - 1) 15 (omega less) in
+    is ∙ ap (λ s. wrapped 32 (pos 1 *ℤ pos (2 ^ (s - 1)))) shift_is ∙ grind only (integers, small)
+
+-- What the two comparisons of `N` say.
+pub few_wide : (frac shift n : ℕ) → shift ≡ frac → frac < 32 → ltb n ((2 * 2 ^ shift) % 2 ^ 64 - 1) ≡ true → n < 2 * 2 ^ frac - 1
+few_wide frac shift n shift_is less is =
+    let small : 2 ^ frac ≤ 2 ^ 31 = two-pow-le-two-pow frac 31 (omega less) in
+    let exact : (2 * 2 ^ frac) % 2 ^ 64 ≡ 2 * 2 ^ frac = remains (2 * 2 ^ frac) (omega small) in
+    let is' : ltb n (2 * 2 ^ frac - 1) ≡ true = subst (λ k. ltb n (k - 1) ≡ true) exact (subst (λ s. ltb n ((2 * 2 ^ s) % 2 ^ 64 - 1) ≡ true) shift_is is) in
+    grind only (is')
+  where
+    remains : (n : ℕ) → n < 2 ^ 64 → n % 2 ^ 64 ≡ n
+    remains n small = grind
+
+pub few_split : (frac shift n : ℕ) → shift ≡ frac → frac < 32 → n ≤ (1 * 2 ^ shift) % 2 ^ 64 → n ≤ 2 ^ frac
+few_split frac shift n shift_is less is =
+    let small : 2 ^ frac ≤ 2 ^ 31 = two-pow-le-two-pow frac 31 (omega less) in
+    let exact : (1 * 2 ^ frac) % 2 ^ 64 ≡ 2 ^ frac = remains (2 ^ frac) (omega small) in
+    subst (λ k. n ≤ k) exact (subst (λ s. n ≤ (1 * 2 ^ s) % 2 ^ 64) shift_is is)
+  where
+    remains : (n : ℕ) → n < 2 ^ 64 → (1 * n) % 2 ^ 64 ≡ n
+    remains n small = grind
+
+pub cast_64 : (n : ℤ) → wrap i64 n ≡ wrapped 64 n
+cast_64 n = grind integers
+
+pub cast_32 : (n : ℤ) → wrap i32 n ≡ wrapped 32 n
+cast_32 n = grind integers
+
+-- ---- One step of the weights
+
+-- The sign word of two factors: -1 where one of them is negative and the other isn't.
+abbrev pub sign_word : (a b : ℤ) → ℤ
+sign_word a b = cond (ltb_ℤ a (pos 0)) (cond (ltb_ℤ b (pos 0)) (pos 0) (negsuc 0)) (cond (ltb_ℤ b (pos 0)) (negsuc 0) (pos 0))
+
+pub sign_32 : (a b : ℤ) → Fits i32 a → Fits i32 b → floor_div (from_bits i32 (bit_xor (to_bits i32 a) (to_bits i32 b))) (2 ^ 31) ≡ sign_word a b
+sign_32 a b a_fits b_fits =
+    let x = to_bits i32 a in
+    let y = to_bits i32 b in
+    let top : bit_xor x y / 2 ^ 31 ≡ bit_xor (x / 2 ^ 31) (y / 2 ^ 31) = bit_xor-div-two-pow 31 x y in
+    let over : bit_xor x y / 2 ^ 32 ≡ bit_xor (x / 2 ^ 32) (y / 2 ^ 32) = bit_xor-div-two-pow 32 x y in
+    let x_top : x / 2 ^ 31 ≡ cond (ltb_ℤ a (pos 0)) 1 0 = grind only (integers, a_fits) in
+    let y_top : y / 2 ^ 31 ≡ cond (ltb_ℤ b (pos 0)) 1 0 = grind only (integers, b_fits) in
+    let zeros : (x / 2 ^ 32 ≡ 0) × (y / 2 ^ 32 ≡ 0) = grind only (integers, a_fits, b_fits) in
+    grind (integers, top, over, x_top, y_top, zeros)
+
+pub sign_16 : (a b : ℤ) → Fits i16 a → Fits i16 b → floor_div (from_bits i16 (bit_xor (to_bits i16 a) (to_bits i16 b))) (2 ^ 15) ≡ sign_word a b
+sign_16 a b a_fits b_fits =
+    let x = to_bits i16 a in
+    let y = to_bits i16 b in
+    let top : bit_xor x y / 2 ^ 15 ≡ bit_xor (x / 2 ^ 15) (y / 2 ^ 15) = bit_xor-div-two-pow 15 x y in
+    let over : bit_xor x y / 2 ^ 16 ≡ bit_xor (x / 2 ^ 16) (y / 2 ^ 16) = bit_xor-div-two-pow 16 x y in
+    let x_top : x / 2 ^ 15 ≡ cond (ltb_ℤ a (pos 0)) 1 0 = grind only (integers, a_fits) in
+    let y_top : y / 2 ^ 15 ≡ cond (ltb_ℤ b (pos 0)) 1 0 = grind only (integers, b_fits) in
+    let zeros : (x / 2 ^ 16 ≡ 0) × (y / 2 ^ 16 ≡ 0) = grind only (integers, a_fits, b_fits) in
+    grind (integers, top, over, x_top, y_top, zeros)
+
+-- Half of the unit and the sign word added, then floored: the nearest whole number, ties away from zero.
+pub floored_nearest : (p sign : ℤ) (half n : ℕ) → 2 * half ≡ n → 0 < half → (sign ≡ pos 0) × (pos 0 ≤ℤ p) ⊎ (sign ≡ negsuc 0) × (p ≤ℤ pos 0)
+    → floor_div (p +ℤ (pos half +ℤ sign)) n ≡ symmetric half n p
+floored_nearest (pos m) sign half n whole some_ (inl (is , above)) = ap (λ s. floor_div (pos m +ℤ (pos half +ℤ s)) n) is ∙ plain m half n
+  where
+    plain : (m half n : ℕ) → floor_div (pos m +ℤ (pos half +ℤ pos 0)) n ≡ pos ((m + half) / n)
+    plain m half n = refl_after (m + (half + 0)) (m + half) omega
+      where
+        refl_after : (a b : ℕ) → a ≡ b → pos (a / n) ≡ pos (b / n)
+        refl_after a b is = ap (λ k. pos (k / n)) is
+floored_nearest (pos zero) sign half n whole some_ (inr (is , below)) =
+    ap (λ s. floor_div (pos 0 +ℤ (pos half +ℤ s)) n) is ∙ ap (λ a. floor_div a n) (less_one half some_)
+        ∙ ap pos (small_div (half - 1) n (omega (whole, some_)) ∙ sym (small_div (0 + half) n (omega (whole, some_))))
+  where
+    less_one : (half : ℕ) → 0 < half → pos 0 +ℤ (pos half +ℤ negsuc 0) ≡ pos (half - 1)
+    less_one half some_ = grind (integers, some_)
+    small_div : (a n : ℕ) → a < n → a / n ≡ 0
+    small_div a n less = grind
+floored_nearest (pos (suc m)) sign half n whole some_ (inr (is , below)) = absurd (grind only (integers, below))
+floored_nearest (negsuc m) sign half n whole some_ (inl (is , above)) = absurd (grind only (integers, above))
+floored_nearest (negsuc m) sign half n whole some_ (inr (is , below)) =
+    let q = (suc m + half) / n in
+    let split : (suc m + half) ≡ n * q + (suc m + half) % n = sym (div-add-mod (suc m + half) n) in
+    let left : (suc m + half) % n < n = mod-lt (suc m + half) (omega (whole, some_)) in
+    let a = negsuc m +ℤ (pos half +ℤ negsuc 0) in
+    let bottom : negative q *ℤ pos n ≤ℤ a = subst (λ k. k ≤ℤ a) (sym (times_negative q n)) (at_least m half n (n * q) ((suc m + half) % n) whole split left) in
+    let top : a <ℤ (negative q +ℤ pos 1) *ℤ pos n = subst (λ k. a <ℤ k) (sym (times_next q n)) (at_most m half n (n * q) ((suc m + half) % n) whole split) in
+    ap (λ s. floor_div (negsuc m +ℤ (pos half +ℤ s)) n) is
+        ∙ squeezed (floor_div a n) (negative q) (floor_ge (negative q) a n (omega (whole, some_)) bottom) (floor_lt (negative q +ℤ pos 1) a n (omega (whole, some_)) top)
+  where
+    times_negative : (q n : ℕ) → negative q *ℤ pos n ≡ negative (n * q)
+    times_negative q n = grind integers
+    times_next : (q n : ℕ) → (negative q +ℤ pos 1) *ℤ pos n ≡ negative (n * q) +ℤ pos n
+    times_next q n = *ℤ_comm (negative q +ℤ pos 1) (pos n) ∙ *ℤ-+ℤ (pos n) (negative q) (pos 1) ∙ ap (λ k. k +ℤ pos n *ℤ pos 1) (*ℤ_comm (pos n) (negative q) ∙ times_negative q n) ∙ ap (λ k. negative (n * q) +ℤ k) (one_time n)
+      where
+        one_time : (n : ℕ) → pos n *ℤ pos 1 ≡ pos n
+        one_time n = grind integers
+    at_least : (m half n whole_ rest : ℕ) → 2 * half ≡ n → suc m + half ≡ whole_ + rest → rest < n → negative whole_ ≤ℤ negsuc m +ℤ (pos half +ℤ negsuc 0)
+    at_least m half n whole_ rest whole split left = grind (integers, whole, split, left)
+    at_most : (m half n whole_ rest : ℕ) → 2 * half ≡ n → suc m + half ≡ whole_ + rest → negsuc m +ℤ (pos half +ℤ negsuc 0) <ℤ negative whole_ +ℤ pos n
+    at_most m half n whole_ rest whole split = grind (integers, whole, split)
+    squeezed : (x y : ℤ) → y ≤ℤ x → x <ℤ y +ℤ pos 1 → x ≡ y
+    squeezed x y low high = grind (integers, low, high)
+
+pub sign_of : (a b : ℤ) → (sign_word a b ≡ pos 0) × (pos 0 ≤ℤ a *ℤ b) ⊎ (sign_word a b ≡ negsuc 0) × (a *ℤ b ≤ℤ pos 0)
+sign_of (pos a) (pos b) = inl (grind integers , grind integers)
+sign_of (pos a) (negsuc b) = inr (grind integers , grind integers)
+sign_of (negsuc a) (pos b) = inr (grind integers , grind integers)
+sign_of (negsuc a) (negsuc b) = inl (grind integers , grind integers)
+
+pub floor_within : (low high a : ℤ) (n : ℕ) → 0 < n → low ≤ℤ pos 0 → pos 0 ≤ℤ high → low ≤ℤ a → a ≤ℤ high → (low ≤ℤ floor_div a n) × (floor_div a n ≤ℤ high)
+floor_within low high a n some_ low_is high_is low_a a_high = (lower low a n some_ low_is low_a , upper high a n some_ high_is a_high)
+  where
+    lower : (low a : ℤ) (n : ℕ) → 0 < n → low ≤ℤ pos 0 → low ≤ℤ a → low ≤ℤ floor_div a n
+    lower low a n some_ low_is low_a = floor_ge low a n some_ (grind (integers, some_, low_is, low_a))
+    upper : (high a : ℤ) (n : ℕ) → 0 < n → pos 0 ≤ℤ high → a ≤ℤ high → floor_div a n ≤ℤ high
+    upper high a n some_ high_is a_high = grind (integers, some_, high_is, a_high)
+
+pub nearest_within : (p : ℤ) (half n most least_ : ℕ) → 0 < n → half ≤ least_ → negative most ≤ℤ p → p ≤ℤ pos most → (negative (most + least_) ≤ℤ symmetric half n p) × (symmetric half n p ≤ℤ pos (most + least_))
+nearest_within (pos m) half n most least_ some_ small low high =
+    let under : (m + half) / n ≤ m + half = div-le_self (m + half) n in
+    let m_high : m ≤ most = grind only (integers, high) in
+    (grind integers , grind only (integers, under, m_high, small))
+nearest_within (negsuc m) half n most least_ some_ small low high =
+    let under : (suc m + half) / n ≤ suc m + half = div-le_self (suc m + half) n in
+    let m_high : suc m ≤ most = grind only (integers, low) in
+    (grind only (integers, under, m_high, small) , grind integers)
+
+-- What `step_limited` adds to a weight.
+
+pub change_32 : (frac shift : ℕ) (a b a' b' product sign half half' change : ℤ) → shift ≡ frac → (1 ≤ frac) × (frac < 32) → Fits i32 a → Fits i32 b → a' ≡ a → b' ≡ b → product ≡ a' *ℤ b'
+    → sign ≡ floor_div (from_bits i32 (bit_xor (to_bits i32 a) (to_bits i32 b))) (2 ^ 31) → half ≡ wrap i32 (pos 1 *ℤ pos (2 ^ (shift - 1))) +ℤ sign → half' ≡ half
+    → change ≡ floor_div (product +ℤ half') (2 ^ shift) → change ≡ nearest frac (a *ℤ b)
+change_32 frac shift a b a' b' product sign half half' change shift_is (some_ , less) a_fits b_fits a_is b_is product_is sign_is half_is same_half change_is =
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (frac - 1) 30 (omega less) in
+    let unit : wrap i32 (pos 1 *ℤ pos (2 ^ (shift - 1))) ≡ pos (2 ^ (frac - 1)) = ap (λ s. wrap i32 (pos 1 *ℤ pos (2 ^ (s - 1)))) shift_is ∙ kept (2 ^ (frac - 1)) small in
+    let word : sign ≡ sign_word a b = sign_is ∙ sign_32 a b a_fits b_fits in
+    change_is ∙ ap (λ s. floor_div (product +ℤ half') (2 ^ s)) shift_is
+        ∙ ap (λ h. floor_div (product +ℤ h) (2 ^ frac)) (same_half ∙ half_is ∙ ap (λ u. u +ℤ sign) unit ∙ ap (λ s. pos (2 ^ (frac - 1)) +ℤ s) word)
+        ∙ ap (λ q. floor_div (q +ℤ (pos (2 ^ (frac - 1)) +ℤ sign_word a b)) (2 ^ frac)) (product_is ∙ ap (λ n. n *ℤ b') a_is ∙ ap (λ n. a *ℤ n) b_is)
+        ∙ floored_nearest (a *ℤ b) (sign_word a b) (2 ^ (frac - 1)) (2 ^ frac) (doubled frac some_) (positive (frac - 1)) (sign_of a b)
+  where
+    kept : (n : ℕ) → n ≤ 2 ^ 30 → wrap i32 (pos 1 *ℤ pos n) ≡ pos n
+    kept n small = grind (integers, small)
+    doubled : (f : ℕ) → 1 ≤ f → 2 * 2 ^ (f - 1) ≡ 2 ^ f
+    doubled zero some_ = absurd (omega some_)
+    doubled (suc f) some_ = grind
+
+-- It leaves room for one more value.
+pub step_room_32 : (frac : ℕ) (it it' a b change : ℤ) → (1 ≤ frac) × (frac < 32) → Fits i32 it → Fits i32 a → Fits i32 b → it' ≡ it → change ≡ nearest frac (a *ℤ b)
+    → (negsuc (2 ^ 63 - 1) ≤ℤ it' +ℤ change) × (it' +ℤ change ≤ℤ pos (2 ^ 63 - 1))
+step_room_32 frac it it' a b change (some_ , less) (it_low , it_high) (a_low , a_high) (b_low , b_high) same is =
+    let (p_low , p_high) = product_32 a b (a_low , a_high) (b_low , b_high) in
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (frac - 1) 30 (omega less) in
+    let (low , high) = nearest_within (a *ℤ b) (2 ^ (frac - 1)) (2 ^ frac) (2 ^ 62) (2 ^ 30) (positive frac) small p_low p_high in
+    let change_low : negative (2 ^ 62 + 2 ^ 30) ≤ℤ change = subst (λ n. negative (2 ^ 62 + 2 ^ 30) ≤ℤ n) (sym is) low in
+    let change_high : change ≤ℤ pos (2 ^ 62 + 2 ^ 30) = subst (λ n. n ≤ℤ pos (2 ^ 62 + 2 ^ 30)) (sym is) high in
+    (grind only (integers, same, it_low, change_low) , grind only (integers, same, it_high, change_high))
+
+pub change_16 : (frac shift : ℕ) (a b a' b' product sign half half' change : ℤ) → shift ≡ frac → (1 ≤ frac) × (frac < 16) → Fits i16 a → Fits i16 b → a' ≡ a → b' ≡ b → product ≡ a' *ℤ b'
+    → sign ≡ floor_div (from_bits i16 (bit_xor (to_bits i16 a) (to_bits i16 b))) (2 ^ 15) → half ≡ wrap i16 (pos 1 *ℤ pos (2 ^ (shift - 1))) +ℤ sign → half' ≡ half
+    → change ≡ floor_div (product +ℤ half') (2 ^ shift) → change ≡ nearest frac (a *ℤ b)
+change_16 frac shift a b a' b' product sign half half' change shift_is (some_ , less) a_fits b_fits a_is b_is product_is sign_is half_is same_half change_is =
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 14 = two-pow-le-two-pow (frac - 1) 14 (omega less) in
+    let unit : wrap i16 (pos 1 *ℤ pos (2 ^ (shift - 1))) ≡ pos (2 ^ (frac - 1)) = ap (λ s. wrap i16 (pos 1 *ℤ pos (2 ^ (s - 1)))) shift_is ∙ kept (2 ^ (frac - 1)) small in
+    let word : sign ≡ sign_word a b = sign_is ∙ sign_16 a b a_fits b_fits in
+    change_is ∙ ap (λ s. floor_div (product +ℤ half') (2 ^ s)) shift_is
+        ∙ ap (λ h. floor_div (product +ℤ h) (2 ^ frac)) (same_half ∙ half_is ∙ ap (λ u. u +ℤ sign) unit ∙ ap (λ s. pos (2 ^ (frac - 1)) +ℤ s) word)
+        ∙ ap (λ q. floor_div (q +ℤ (pos (2 ^ (frac - 1)) +ℤ sign_word a b)) (2 ^ frac)) (product_is ∙ ap (λ n. n *ℤ b') a_is ∙ ap (λ n. a *ℤ n) b_is)
+        ∙ floored_nearest (a *ℤ b) (sign_word a b) (2 ^ (frac - 1)) (2 ^ frac) (doubled frac some_) (positive (frac - 1)) (sign_of a b)
+  where
+    kept : (n : ℕ) → n ≤ 2 ^ 14 → wrap i16 (pos 1 *ℤ pos n) ≡ pos n
+    kept n small = grind (integers, small)
+    doubled : (f : ℕ) → 1 ≤ f → 2 * 2 ^ (f - 1) ≡ 2 ^ f
+    doubled zero some_ = absurd (omega some_)
+    doubled (suc f) some_ = grind
+
+-- It leaves room for one more value.
+pub step_room_16 : (frac : ℕ) (it it' a b change : ℤ) → (1 ≤ frac) × (frac < 16) → Fits i16 it → Fits i16 a → Fits i16 b → it' ≡ it → change ≡ nearest frac (a *ℤ b)
+    → (negsuc (2 ^ 31 - 1) ≤ℤ it' +ℤ change) × (it' +ℤ change ≤ℤ pos (2 ^ 31 - 1))
+step_room_16 frac it it' a b change (some_ , less) (it_low , it_high) (a_low , a_high) (b_low , b_high) same is =
+    let (p_low , p_high) = product_16 a b (a_low , a_high) (b_low , b_high) in
+    let small : 2 ^ (frac - 1) ≤ 2 ^ 14 = two-pow-le-two-pow (frac - 1) 14 (omega less) in
+    let (low , high) = nearest_within (a *ℤ b) (2 ^ (frac - 1)) (2 ^ frac) (2 ^ 30) (2 ^ 14) (positive frac) small p_low p_high in
+    let change_low : negative (2 ^ 30 + 2 ^ 14) ≤ℤ change = subst (λ n. negative (2 ^ 30 + 2 ^ 14) ≤ℤ n) (sym is) low in
+    let change_high : change ≤ℤ pos (2 ^ 30 + 2 ^ 14) = subst (λ n. n ≤ℤ pos (2 ^ 30 + 2 ^ 14)) (sym is) high in
+    (grind only (integers, same, it_low, change_low) , grind only (integers, same, it_high, change_high))

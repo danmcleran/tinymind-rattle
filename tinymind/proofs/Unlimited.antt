@@ -1,0 +1,151 @@
+-- What the heads give in exact numbers, for formats whose sums are held in 64 bits. Instances.antt has the formats.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌*◌, ◌-◌, ◌^◌
+from RattleGenerated.Prelude use refl, inl, inr, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, ◌↔◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Integer use negative, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.Choices use nearest_exact
+from Rattle.tinymind.crate.proofs.Heads use first_mapped
+from Rattle.tinymind.crate.proofs.Held use Between, all_first, all_rest, all_same, all_none, all_with, exact_run, held_run, pow_split, rounded_term, term_between, terms
+from Rattle.tinymind.crate.proofs.Winners use argmax_exact
+from Rattle.tinymind.specs use AllAre, ArgmaxGives, At, FirstLargest, FirstNearest, HeadGives, HeadSums, NearestFrom, Winner, dot_of, gap, gap_squared, held_dot, held_total, logits_of, rounded, side_by_side
+from native.Bits use two-pow-le-two-pow
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+side_length_right : {A : Type 0} (xs ys : List A) → length (side_by_side xs ys) ≤ length ys
+side_length_right [] ys = omega
+side_length_right (x ∷ xs) [] = omega
+side_length_right (x ∷ xs) (y ∷ ys) = omega (side_length_right xs ys)
+
+pairs_are : {A : Type 0} {Is : A → Type 0} (xs ys : List A) → AllAre Is xs → AllAre Is ys → AllAre (λ (p : A × A). Is p.0 × Is p.1) (side_by_side xs ys)
+pairs_are [] ys all_x all_y = all_none
+pairs_are (x ∷ xs) [] all_x all_y = all_none
+pairs_are (x ∷ xs) (y ∷ ys) all_x all_y = all_with (all_first all_x , all_first all_y) (pairs_are xs ys (all_rest all_x) (all_rest all_y))
+
+terms_are : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) (row inputs : List A) → terms (rounded_term raw up frac) (side_by_side row inputs) ≡ dot_of (λ a b. rounded up frac (a *ℤ b)) (map raw row) (map raw inputs)
+terms_are raw up frac [] inputs = refl
+terms_are raw up frac (w ∷ row) [] = refl
+terms_are raw up frac (w ∷ row) (x ∷ inputs) = ap (λ n. rounded up frac (raw w *ℤ raw x) +ℤ n) (terms_are raw up frac row inputs)
+
+-- A sum whose second half is nothing, as every sum of a Q format is.
+abbrev Zeroed : {A : Type 0} (raw : A → ℤ) → Type 0
+Zeroed {A} raw = (s : ℤ × A) × (raw s.1 ≡ pos 0)
+
+-- `reach` is the most that a value can be, and `most` the exponent of the most that a product of two can be.
+mod _ {A : Type 0} (raw : A → ℤ) (up : Bool) (frac most reach : ℕ) (some_ : 1 ≤ frac) (under : frac ≤ most) (small : reach ≤ 2 ^ (most - frac))
+    (products : (a b : ℤ) → Between (negative reach) (pos reach) a → Between (negative reach) (pos reach) b → Between (negative (2 ^ most)) (pos (2 ^ most)) (a *ℤ b)) where
+
+    abbrev Fits : A → Type 0
+    Fits x = Between (negative reach) (pos reach) (raw x)
+
+    abbrev times : ℤ → ℤ → ℤ
+    times a b = rounded up frac (a *ℤ b)
+
+    -- No sum of this many products and a bias comes to an end of `i64`, so it is held nowhere.
+    abbrev pub Room : ℕ → Type 0
+    Room count = reach + count * 2 ^ (most - frac) ≤ 2 ^ 63 - 1
+
+    one_sum : (bias : A) (row inputs : List A) → Fits bias → AllAre Fits row → AllAre Fits inputs → Room (length inputs)
+        → held_dot raw times (raw bias) (side_by_side row inputs) ≡ raw bias +ℤ dot_of times (map raw row) (map raw inputs)
+    one_sum bias row inputs bias_fits row_fits inputs_fit room =
+        held_run raw up frac (raw bias) (side_by_side row inputs)
+            ∙ exact_run (saturated 64) (2 ^ 63 - 1) kept (rounded_term raw up frac) (2 ^ (most - frac)) reach (raw bias) (side_by_side row inputs)
+                (all_same (λ (p : A × A) both. term_between raw up frac (2 ^ (most - frac)) (2 ^ most) reach (pow_split frac (most - frac) most (omega under)) some_ small (positive (most - frac)) p
+                    (products (raw p.0) (raw p.1) both.0 both.1)) (pairs_are row inputs row_fits inputs_fit))
+                bias_fits (fewer (length (side_by_side row inputs)) (length inputs) (2 ^ (most - frac)) (side_length_right row inputs) room)
+            ∙ ap (λ n. raw bias +ℤ n) (terms_are raw up frac row inputs)
+      where
+        kept : (n : ℤ) → negative (2 ^ 63 - 1) ≤ℤ n → n ≤ℤ pos (2 ^ 63 - 1) → saturated 64 n ≡ n
+        kept n low high = grind only (integers, low, high)
+        positive : (n : ℕ) → 1 ≤ 2 ^ n
+        positive n = grind
+        fewer : (a b u : ℕ) → a ≤ b → reach + b * u ≤ 2 ^ 63 - 1 → reach + a * u ≤ 2 ^ 63 - 1
+        fewer a b u less room = omega (times_less a b u less, room)
+          where
+            times_less : (a b u : ℕ) → a ≤ b → a * u ≤ b * u
+            times_less a b u less = grind
+
+    mod _ (Dots : ℕ → A → List (A × A) → ℤ × A → Type 0) (count : ℕ)
+        (adds : (bias : A) (pairs : List (A × A)) (sum : ℤ × A) → Dots count bias pairs sum → (length pairs ≤ count → sum.0 ≡ held_dot raw times (raw bias) pairs) × (raw sum.1 ≡ pos 0)) where
+
+        sum_is : (bias : A) (row inputs : List A) (sum : ℤ × A) → Fits bias → AllAre Fits row → AllAre Fits inputs → length inputs ≤ count → Room (length inputs)
+            → Dots count bias (side_by_side row inputs) sum → sum.0 ≡ raw bias +ℤ dot_of times (map raw row) (map raw inputs)
+        sum_is bias row inputs sum bias_fits row_fits inputs_fit few room gives =
+            (adds bias (side_by_side row inputs) sum gives).0 (omega (side_length_right row inputs, few)) ∙ one_sum bias row inputs bias_fits row_fits inputs_fit room
+
+        -- Each logit is its exact sum, limited to the format once.
+        pub logits_exact : (fit : ℤ → ℤ) (Settles : ℤ × A → A → Type 0) → ((sum : ℤ × A) (it : A) → Settles sum it → raw it ≡ fit sum.0)
+            → (weights : List (List A)) (biases inputs logits : List A) → AllAre (AllAre Fits) weights → AllAre Fits biases → AllAre Fits inputs → length inputs ≤ count → Room (length inputs)
+            → HeadGives Dots Settles count weights biases inputs logits → map raw logits ≡ logits_of fit times (map (map raw) weights) (map raw biases) (map raw inputs)
+        logits_exact fit Settles settled [] [] inputs [] rows ends all few room gives = refl
+        logits_exact fit Settles settled (w ∷ weights) [] inputs [] rows ends all few room gives = refl
+        logits_exact fit Settles settled weights [] inputs (l ∷ logits) rows ends all few room gives = absurd (gives)
+        logits_exact fit Settles settled [] (b ∷ biases) inputs logits rows ends all few room gives = absurd (gives)
+        logits_exact fit Settles settled (w ∷ weights) (b ∷ biases) inputs [] rows ends all few room gives = absurd (gives)
+        logits_exact fit Settles settled (w ∷ weights) (b ∷ biases) inputs (l ∷ logits) rows ends all few room ((sum , here , settles) , rest) =
+            let first : raw l ≡ fit (raw b +ℤ dot_of times (map raw w) (map raw inputs)) = settled sum l settles ∙ ap fit (sum_is b w inputs sum (all_first ends) (all_first rows) all few room here) in
+            ap (λ n. n ∷ map raw logits) first ∙ ap (λ l'. fit (raw b +ℤ dot_of times (map raw w) (map raw inputs)) ∷ l') (logits_exact fit Settles settled weights biases inputs logits (all_rest rows) (all_rest ends) all few room rest)
+
+        sums_exact : (weights : List (List A)) (biases inputs : List A) (sums : List (ℤ × A)) → AllAre (AllAre Fits) weights → AllAre Fits biases → AllAre Fits inputs → length inputs ≤ count → Room (length inputs)
+            → HeadSums Dots count weights biases inputs sums → (map (λ (s : ℤ × A). s.0) sums ≡ logits_of (λ n. n) times (map (map raw) weights) (map raw biases) (map raw inputs)) × AllAre (λ (s : ℤ × A). raw s.1 ≡ pos 0) sums
+        sums_exact [] [] inputs [] rows ends all few room gives = (refl , all_none)
+        sums_exact (w ∷ weights) [] inputs [] rows ends all few room gives = (refl , all_none)
+        sums_exact weights [] inputs (s ∷ sums) rows ends all few room gives = absurd (gives)
+        sums_exact [] (b ∷ biases) inputs sums rows ends all few room gives = absurd (gives)
+        sums_exact (w ∷ weights) (b ∷ biases) inputs [] rows ends all few room gives = absurd (gives)
+        sums_exact (w ∷ weights) (b ∷ biases) inputs (s ∷ sums) rows ends all few room (here , rest) =
+            let (same , none_) = sums_exact weights biases inputs sums (all_rest rows) (all_rest ends) all few room rest in
+            (ap (λ n. n ∷ map (λ (s : ℤ × A). s.0) sums) (sum_is b w inputs s (all_first ends) (all_first rows) all few room here)
+                ∙ ap (λ l. (raw b +ℤ dot_of times (map raw w) (map raw inputs)) ∷ l) same , all_with (adds b (side_by_side w inputs) s here).1 none_)
+
+        -- The class is the first of the largest exact sums, whether or not a logit is limited.
+        pub predicts_exact : (Exceeds : ℤ × A → ℤ × A → Bool → Type 0)
+            → ((a b : ℤ × A) (answer : Bool) → Exceeds a b answer → (answer ≡ true) ↔ ((b.0 <ℤ a.0) ⊎ ((a.0 ≡ b.0) × (raw b.1 <ℤ raw a.1))))
+            → (weights : List (List A)) (biases inputs : List A) (sums : List (ℤ × A)) (result : ℕ) → 0 < length biases → AllAre (AllAre Fits) weights → AllAre Fits biases → AllAre Fits inputs → length inputs ≤ count → Room (length inputs)
+            → HeadSums Dots count weights biases inputs sums → ArgmaxGives Exceeds sums result
+            → FirstLargest (λ n. n) (logits_of (λ n. n) times (map (map raw) weights) (map raw biases) (map raw inputs)) result
+        predicts_exact Exceeds exceeds weights [] inputs sums result more rows ends all few room made wins = absurd (omega more)
+        predicts_exact Exceeds exceeds [] (b ∷ biases) inputs sums result more rows ends all few room made wins = absurd (made)
+        predicts_exact Exceeds exceeds (w ∷ weights) (b ∷ biases) inputs [] result more rows ends all few room made wins = absurd (made)
+        predicts_exact Exceeds exceeds (w ∷ weights) (b ∷ biases) inputs (s ∷ sums) result more rows ends all few room made wins =
+            let (same , none_) = sums_exact (w ∷ weights) (b ∷ biases) inputs (s ∷ sums) rows ends all few room made in
+            let known = argmax_exact (λ (d : Zeroed raw). d.0.0) (λ a b. Exceeds a.0 b.0) above (s , all_first none_) (with_zero sums (all_rest none_)) result (won sums (all_rest none_) 0 s (all_first none_) 1 result wins) in
+            subst (λ l. FirstLargest (λ n. n) l result) (values (s ∷ sums) none_ ∙ same) (first_mapped (λ (d : Zeroed raw). d.0.0) ((s , all_first none_) ∷ with_zero sums (all_rest none_)) result known)
+          where
+            above : (a b : Zeroed raw) (answer : Bool) → Exceeds a.0 b.0 answer → (answer ≡ true) ↔ (b.0.0 <ℤ a.0.0)
+            above (a , a_none) (b , b_none) answer is =
+                let known = exceeds a b answer is in
+                ((λ yes. elim (known.0 yes) [ inl less ↦ less | inr (_ , less) ↦ absurd (grind only (integers, less, a_none, b_none)) ]) , λ less. known.1 (inl less))
+            with_zero : (sums : List (ℤ × A)) → AllAre (λ (s : ℤ × A). raw s.1 ≡ pos 0) sums → List (Zeroed raw)
+            with_zero [] none_ = []
+            with_zero (s ∷ sums) none_ = (s , all_first none_) ∷ with_zero sums (all_rest none_)
+            values : (sums : List (ℤ × A)) (none_ : AllAre (λ (s : ℤ × A). raw s.1 ≡ pos 0) sums) → map (λ (d : Zeroed raw). d.0.0) (with_zero sums none_) ≡ map (λ (s : ℤ × A). s.0) sums
+            values [] none_ = refl
+            values (s ∷ sums) none_ = ap (λ l. s.0 ∷ l) (values sums (all_rest none_))
+            won : (sums : List (ℤ × A)) (none_ : AllAre (λ (s : ℤ × A). raw s.1 ≡ pos 0) sums) (best : ℕ) (most_ : ℤ × A) (most_none : raw most_.1 ≡ pos 0) (at result : ℕ)
+                → Winner Exceeds best most_ at sums result → Winner (λ a b. Exceeds a.0 b.0) best (most_ , most_none) at (with_zero sums none_) result
+            won [] none_ best most_ most_none at result is = is
+            won (s ∷ sums) none_ best most_ most_none at result (inl (higher , rest)) = inl (higher , won sums (all_rest none_) at s (all_first none_) (suc at) result rest)
+            won (s ∷ sums) none_ best most_ most_none at result (inr (lower_ , rest)) = inr (lower_ , won sums (all_rest none_) best most_ most_none (suc at) result rest)
+
+-- The nearest prototype, by distances that are exact until they would pass the end of `u64`.
+pub nearest_held : {A : Type 0} (raw : A → ℤ) (measure : A × A → ℕ) (Measures : List A → List A → ℕ × A → Type 0) (Below : ℕ × A → ℕ × A → Bool → Type 0) (classes : ℕ) (input : List A)
+    → ((prototype : List A) (sum : ℕ × A) → Measures input prototype sum → (sum.0 ≡ held_total measure (side_by_side input prototype)) × (raw sum.1 ≡ pos 0))
+    → ((a b : ℕ × A) (answer : Bool) → Below a b answer → (answer ≡ true) ↔ ((a.0 < b.0) ⊎ ((a.0 ≡ b.0) × (raw a.1 <ℤ raw b.1))))
+    → (start : ℕ × A) → raw start.1 ≡ pos 0 → (prototypes : List (List A)) (counts : List ℕ) (result : ℕ) → length prototypes ≤ classes
+    → NearestFrom Measures Below classes input classes start 0 prototypes counts result → FirstNearest (λ prototype. pos (held_total measure (side_by_side input prototype))) classes prototypes counts result
+nearest_held {A} raw measure Measures Below classes input measured below start start_none =
+    nearest_exact (λ (d : ℕ × A). pos d.0) (λ (d : ℕ × A). raw d.1 ≡ pos 0) Measures Below classes input (λ prototype. pos (held_total measure (side_by_side input prototype)))
+        (λ a b answer a_none b_none is.
+            let known = below a b answer is in
+            ((λ yes. elim (known.0 yes) [ inl less ↦ up a.0 b.0 less | inr (_ , less) ↦ absurd (grind only (integers, less, a_none, b_none)) ]) , λ less. known.1 (inl (down a.0 b.0 less))))
+        (λ prototype sum is. let known = measured prototype sum is in (known.1 , ap pos known.0)) start start_none
+  where
+    up : (a b : ℕ) → a < b → pos a <ℤ pos b
+    up a b less = grind only (integers, less)
+    down : (a b : ℕ) → pos a <ℤ pos b → a < b
+    down a b less = grind only (integers, less)

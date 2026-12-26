@@ -1,0 +1,348 @@
+-- How large a layer's sum can get, so that only a large bias takes it out of range.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Option, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negsuc, negative, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i8, i16
+from RattleGenerated.Prelude use Some
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.tinymind.crate.proofs.Dense use Exact as ExactRows
+from Rattle.tinymind.crate.proofs.Dots use Fits, never_wraps
+from Rattle.tinymind.crate.proofs.Gather use Deep, Wide
+from Rattle.tinymind.crate.proofs.Streams use streamed_long
+from Rattle.tinymind.specs use bias_at, column, index_in, nibble_at, nibbles, palette_weight, signed_4, streamed, streamed_filter, streamed_rows
+from Rattle.tinymind.specs use Fits32, Roomy, depth_row, depth_sum, dot, padded_input, padded_pixel, product_of, row_products, window_sum
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from native.List use drop, drop_of_length-le, get_elem?, get_or, length, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- At most `most` in size, on either side of zero.
+abbrev pub Small : (most : ℕ) (sum : ℤ) → Type 0
+Small most sum = (negative most ≤ℤ sum) × (sum ≤ℤ pos most)
+
+pub small_sum : (a b c : ℕ) (x y : ℤ) → Small a x → Small b y → a + b ≡ c → Small c (x +ℤ y)
+small_sum a b c x y x_small y_small is = grind (integers, x_small, y_small, is)
+
+pub small_none : (most : ℕ) → Small most (pos 0)
+small_none most = grind integers
+
+pub smaller : (a b : ℕ) (x : ℤ) → a ≤ b → Small a x → Small b x
+smaller a b x less small = grind (integers, less, small)
+
+-- Every item, as the checker's facts about an array's items say it.
+abbrev pub All : (Good : ℤ → Type 0) (items : List ℤ) → Type 0
+All Good items = (i : ℕ) (item : ℤ) → get_elem? items i ≡ Some item → Good item
+
+abbrev pub All2 : (Good : ℤ → Type 0) (rows : List (List ℤ)) → Type 0
+All2 Good rows = (i : ℕ) (row : List ℤ) → get_elem? rows i ≡ Some row → All Good row
+
+abbrev pub All3 : (Good : ℤ → Type 0) (rows : List (List (List ℤ))) → Type 0
+All3 Good rows = (i : ℕ) (row : List (List ℤ)) → get_elem? rows i ≡ Some row → All2 Good row
+
+pub got_good {ℓ} : {A : Type 0} (Good : A → Type ℓ) (items : List A) (at : ℕ) (default : A)
+    → ((i : ℕ) (item : A) → get_elem? items i ≡ Some item → Good item) → Good default → Good (get_or items at default)
+got_good Good [] at default all it = it
+got_good Good (x ∷ items) zero default all it = all 0 x refl
+got_good Good (x ∷ items) (suc at) default all it = got_good Good items at default (λ i. all (suc i)) it
+
+pub none_bad : {A : Type 0} (Good : A → Type 0) (i : ℕ) (item : A) → get_elem? [] i ≡ Some item → Good item
+none_bad Good i item is = absurd (grind only (is))
+
+pub all_same : (Good : ℤ → Type 0) (size : ℕ) (value_ : ℤ) → Good value_ → All Good (replicate size value_)
+unfolding replicate
+all_same Good zero value_ good i item is = none_bad Good i item is
+all_same Good (suc size) value_ good zero item is = subst Good (grind only (is)) good
+all_same Good (suc size) value_ good (suc i) item is = all_same Good size value_ good i item is
+
+pub padded_good : (Good : ℤ → Type 0) (blank : List ℤ) (map_ : List (List (List ℤ))) (top left row column : ℕ) → All Good blank → All3 Good map_
+    → All Good (padded_pixel blank map_ top left row column)
+padded_good Good blank map_ top left row column blank_good good = pick (ltb row top) (ltb column left)
+  where
+    pick : (a b : Bool) → All Good (cond a blank (cond b blank (get_or (get_or map_ (row - top) []) (column - left) blank)))
+    pick true b = blank_good
+    pick false true = blank_good
+    pick false false = got_good (All Good) (get_or map_ (row - top) []) (column - left) blank
+            (got_good (All2 Good) map_ (row - top) [] good (none_bad (All Good))) blank_good
+
+-- What bounds each product.
+abbrev pub Terms : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) → Type 0
+Terms Input most zero_point = (weight input : ℤ) → Fits i8 weight → Input input → Small most (weight *ℤ (input -ℤ zero_point))
+
+pub terms_8 : (zero_point : ℤ) → Fits i8 zero_point → Terms (Fits i8) 32640 zero_point
+terms_8 zero_point in_z weight input in_w in_x = grind integers
+
+pub terms_16 : (zero_point : ℤ) → Fits i16 zero_point → Terms (Fits i16) 8388480 zero_point
+terms_16 zero_point in_z weight input in_w in_x = grind integers
+
+pub dot_most : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) (inputs weights : List ℤ) → Terms Input most zero_point → All Input inputs → All (Fits i8) weights
+    → Small (length weights * most) (dot zero_point inputs weights)
+dot_most Input most zero_point [] weights terms good_x good_w = small_none (length weights * most)
+dot_most Input most zero_point (x ∷ inputs) [] terms good_x good_w = small_none (0 * most)
+dot_most Input most zero_point (x ∷ inputs) (w ∷ weights) terms good_x good_w =
+    small_sum most (length weights * most) (suc (length weights) * most) _ _ (terms w x (good_w 0 w refl) (good_x 0 x refl))
+        (dot_most Input most zero_point inputs weights terms (λ i. good_x (suc i)) (λ i. good_w (suc i))) (grind)
+
+pub row_most : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) (channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (taps : List (List ℤ))
+    → Terms Input most zero_point → Input zero_point → All3 Input map_ → All2 (Fits i8) taps → Wide channels taps
+    → Small (length taps * (channels * most)) (row_products zero_point channels map_ top left row column taps)
+row_most Input most zero_point channels map_ top left row column [] terms zero_good good_x good_w wide = small_none (0 * (channels * most))
+row_most Input most zero_point channels map_ top left row column (tap ∷ taps) terms zero_good good_x good_w (tap_wide , wide) =
+    let one = dot_most Input most zero_point (padded_pixel (replicate channels zero_point) map_ top left row column) tap terms
+            (padded_good Input (replicate channels zero_point) map_ top left row column (all_same Input channels zero_point zero_good) good_x) (good_w 0 tap refl) in
+    small_sum (channels * most) (length taps * (channels * most)) (suc (length taps) * (channels * most)) _ _
+        (subst (λ n. Small (n * most) (dot zero_point (padded_pixel (replicate channels zero_point) map_ top left row column) tap)) tap_wide one)
+        (row_most Input most zero_point channels map_ top left row (suc column) taps terms zero_good good_x (λ i. good_w (suc i)) wide) (grind)
+
+pub window_most : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) (width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (filter : List (List (List ℤ)))
+    → Terms Input most zero_point → Input zero_point → All3 Input map_ → All3 (Fits i8) filter → Deep width channels filter
+    → Small (length filter * (width * (channels * most))) (window_sum zero_point channels map_ top left row column filter)
+window_most Input most zero_point width channels map_ top left row column [] terms zero_good good_x good_w deep = small_none (0 * (width * (channels * most)))
+window_most Input most zero_point width channels map_ top left row column (taps ∷ filter) terms zero_good good_x good_w (long , wide , deep) =
+    small_sum (width * (channels * most)) (length filter * (width * (channels * most))) (suc (length filter) * (width * (channels * most))) _ _
+        (subst (λ n. Small (n * (channels * most)) (row_products zero_point channels map_ top left row column taps)) long
+            (row_most Input most zero_point channels map_ top left row column taps terms zero_good good_x (good_w 0 taps refl) wide))
+        (window_most Input most zero_point width channels map_ top left (suc row) column filter terms zero_good good_x (λ i. good_w (suc i)) deep) (grind)
+
+pub depth_row_most : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) (map_ : List (List (List ℤ))) (top left channel row column : ℕ) (taps : List ℤ)
+    → Terms Input most zero_point → Input zero_point → All3 Input map_ → All (Fits i8) taps
+    → Small (length taps * most) (depth_row zero_point map_ top left channel row column taps)
+depth_row_most Input most zero_point map_ top left channel row column [] terms zero_good good_x good_w = small_none (0 * most)
+depth_row_most Input most zero_point map_ top left channel row column (w ∷ taps) terms zero_good good_x good_w =
+    small_sum most (length taps * most) (suc (length taps) * most) _ _
+        (terms w (padded_input zero_point map_ top left row column channel) (good_w 0 w refl)
+            (got_good Input (padded_pixel [] map_ top left row column) channel zero_point (padded_good Input [] map_ top left row column (none_bad Input) good_x) zero_good))
+        (depth_row_most Input most zero_point map_ top left channel row (suc column) taps terms zero_good good_x (λ i. good_w (suc i))) (grind)
+
+pub depth_most : (Input : ℤ → Type 0) (most : ℕ) (zero_point : ℤ) (width : ℕ) (map_ : List (List (List ℤ))) (top left channel row column : ℕ) (filter : List (List ℤ))
+    → Terms Input most zero_point → Input zero_point → All3 Input map_ → All2 (Fits i8) filter → Wide width filter
+    → Small (length filter * (width * most)) (depth_sum zero_point map_ top left channel row column filter)
+depth_most Input most zero_point width map_ top left channel row column [] terms zero_good good_x good_w wide = small_none (0 * (width * most))
+depth_most Input most zero_point width map_ top left channel row column (taps ∷ filter) terms zero_good good_x good_w (long , wide) =
+    small_sum (width * most) (length filter * (width * most)) (suc (length filter) * (width * most)) _ _
+        (subst (λ n. Small (n * most) (depth_row zero_point map_ top left channel row column taps)) long
+            (depth_row_most Input most zero_point map_ top left channel row column taps terms zero_good good_x (good_w 0 taps refl)))
+        (depth_most Input most zero_point width map_ top left channel (suc row) column filter terms zero_good good_x (λ i. good_w (suc i)) wide) (grind)
+
+-- ---- In 32 bits
+
+-- Up to 65,793 products of bytes.
+pub fits_32 : (products : ℕ) (sum : ℤ) → products ≤ 65793 → Small (32640 * products) sum → Fits32 sum
+fits_32 products sum few small = grind (integers, few, small)
+
+-- With such a bias, the wrapped total is the exact one, and so the held one.
+pub wrapped_is_held : (bias : ℤ) (products : ℕ) (sum : ℤ) → products ≤ 65793 → Roomy bias products → Small (32640 * products) sum
+    → wrapped 32 (bias +ℤ sum) ≡ saturated 32 (bias +ℤ sum)
+wrapped_is_held bias products sum few roomy small = inside (bias +ℤ sum) (roomy few sum small.0 small.1)
+  where
+    inside : (x : ℤ) → saturated 32 x ≡ x → wrapped 32 x ≡ saturated 32 x
+    inside x is = grind (integers, is)
+
+pub window_small : (zero_point : ℤ) (height width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (filter : List (List (List ℤ)))
+    → Fits i8 zero_point → All3 (Fits i8) map_ → All3 (Fits i8) filter → length filter ≡ height → Deep width channels filter
+    → Small (32640 * (height * width * channels)) (window_sum zero_point channels map_ top left row column filter)
+window_small zero_point height width channels map_ top left row column filter zero_good good_x good_w tall deep =
+    let is : length filter * (width * (channels * 32640)) ≡ 32640 * (height * width * channels) = ap (λ n. n * (width * (channels * 32640))) tall ∙ grind in
+    subst (λ n. Small n (window_sum zero_point channels map_ top left row column filter)) is
+        (window_most (Fits i8) 32640 zero_point width channels map_ top left row column filter (terms_8 zero_point zero_good) zero_good good_x good_w deep)
+
+pub depth_small : (zero_point : ℤ) (height width : ℕ) (map_ : List (List (List ℤ))) (top left channel row column : ℕ) (filter : List (List ℤ))
+    → Fits i8 zero_point → All3 (Fits i8) map_ → All2 (Fits i8) filter → length filter ≡ height → Wide width filter
+    → Small (32640 * (height * width)) (depth_sum zero_point map_ top left channel row column filter)
+depth_small zero_point height width map_ top left channel row column filter zero_good good_x good_w tall wide =
+    let is : length filter * (width * 32640) ≡ 32640 * (height * width) = ap (λ n. n * (width * 32640)) tall ∙ grind in
+    subst (λ n. Small n (depth_sum zero_point map_ top left channel row column filter)) is
+        (depth_most (Fits i8) 32640 zero_point width map_ top left channel row column filter (terms_8 zero_point zero_good) zero_good good_x good_w wide)
+
+pub dot_little : (zero_point : ℤ) (inputs weights : List ℤ) (size : ℕ) → Fits i8 zero_point → All (Fits i8) inputs → All (Fits i8) weights → length weights ≡ size
+    → Small (32640 * size) (dot zero_point inputs weights)
+dot_little zero_point inputs weights size zero_good good_x good_w long =
+    subst (λ n. Small n (dot zero_point inputs weights)) (ap (λ n. n * 32640) long ∙ grind)
+        (dot_most (Fits i8) 32640 zero_point inputs weights (terms_8 zero_point zero_good) good_x good_w)
+
+-- ---- How many products
+
+-- The sizes that the loop still has to multiply in.
+pub one_size_more : (sizes : List ℕ) (at products size after next : ℕ) → products * product_of (drop at sizes) ≡ product_of sizes
+    → get_elem? sizes at ≡ Some size → after ≡ products * size → next ≡ suc at → after * product_of (drop next sizes) ≡ product_of sizes
+one_size_more sizes at products size after next so_far is after_is next_is =
+    ap (λ n. n * product_of (drop next sizes)) after_is ∙ ap (λ n. (products * size) * product_of (drop n sizes)) next_is
+        ∙ grouped products size (product_of (drop (suc at) sizes)) ∙ ap (λ l. products * product_of l) (sym (first_left sizes at size is)) ∙ so_far
+  where
+    grouped : (a b c : ℕ) → (a * b) * c ≡ a * (b * c)
+    grouped a b c = grind
+    first_left : (sizes : List ℕ) (at size : ℕ) → get_elem? sizes at ≡ Some size → drop at sizes ≡ size ∷ drop (suc at) sizes
+    first_left [] at size is = none_bad (λ size. drop at [] ≡ size ∷ drop (suc at) []) at size is
+    first_left (x ∷ sizes) zero size is = grind only (is)
+    first_left (x ∷ sizes) (suc at) size is = first_left sizes at size is
+
+pub all_sizes : (sizes : List ℕ) (at products : ℕ) → products * product_of (drop at sizes) ≡ product_of sizes → length sizes ≤ at → products ≡ product_of sizes
+all_sizes sizes at products so_far ended = times_one products ∙ ap (λ l. products * product_of l) (sym (drop_of_length-le sizes ended)) ∙ so_far
+  where
+    times_one : (n : ℕ) → n ≡ n * 1
+    times_one n = omega
+
+-- No row's sum wraps, for few inputs.
+pub exact_rows : (zero_point : ℤ) (inputs : List ℤ) (size : ℕ) (rows : List (List ℤ)) → Fits i8 zero_point → All (Fits i8) inputs → All2 (Fits i8) rows
+    → length inputs ≡ size → size ≤ 65793 → ExactRows zero_point inputs rows
+exact_rows zero_point inputs size [] zero_good good_x good_w long few = tt
+exact_rows zero_point inputs size (row ∷ rows) zero_good good_x good_w long few =
+    (never_wraps zero_point inputs row zero_good good_x (good_w 0 row refl) (omega (long, few))
+        , exact_rows zero_point inputs size rows zero_good good_x (λ i. good_w (suc i)) long few)
+
+-- What a layer's assertion says.
+pub few_enough : {sizes : List ℕ} {fits : Bool} (products : ℕ) → (fits ≡ true → product_of sizes ≤ 65793) → fits ≡ true → product_of sizes ≡ products → products ≤ 65793
+few_enough products bounds fine is = subst (λ n. n ≤ 65793) is (bounds fine)
+
+-- A sum that started at one of the zeros of an array.
+pub from_zero : (size at : ℕ) (start sum after : ℤ) → get_elem? (replicate size (pos 0)) at ≡ Some start → after ≡ wrapped 32 (start +ℤ sum) → after ≡ wrapped 32 sum
+from_zero size at start sum after start_is is =
+    let zero_ : start ≡ pos 0 = all_same (λ n. n ≡ pos 0) size (pos 0) refl at start start_is in
+    is ∙ ap (λ n. wrapped 32 (n +ℤ sum)) zero_ ∙ ap (wrapped 32) (plain sum)
+  where
+    plain : (n : ℤ) → pos 0 +ℤ n ≡ n
+    plain n = grind integers
+
+-- The checker's facts about nested arrays' lengths, as the lemmas have them.
+pub window_fits : (zero_point : ℤ) (height width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ) (filter : List (List (List ℤ)))
+    → Fits i8 zero_point → All3 (Fits i8) map_ → All3 (Fits i8) filter → length filter ≡ height → Deep width channels filter → height * width * channels ≤ 65793
+    → Fits32 (window_sum zero_point channels map_ top left row column filter)
+window_fits zero_point height width channels map_ top left row column filter zero_good good_x good_w tall deep few =
+    fits_32 (height * width * channels) (window_sum zero_point channels map_ top left row column filter) few
+        (window_small zero_point height width channels map_ top left row column filter zero_good good_x good_w tall deep)
+
+pub one_more_good : (Good : ℤ → Type 0) (x : List ℤ) (xs : List (List ℤ)) → All Good x → All2 Good xs → All2 Good (x ∷ xs)
+one_more_good Good x xs good_x good_xs zero row is = subst (All Good) (grind only (is)) good_x
+one_more_good Good x xs good_x good_xs (suc i) row is = good_xs i row is
+
+pub joined_good : (Good : ℤ → Type 0) (xs ys : List (List ℤ)) → All2 Good xs → All2 Good ys → All2 Good (xs ++ ys)
+joined_good Good [] ys good_xs good_ys = good_ys
+joined_good Good (x ∷ xs) ys good_xs good_ys = one_more_good Good x (xs ++ ys) (good_xs 0 x refl) (joined_good Good xs ys (λ i. good_xs (suc i)) good_ys)
+
+pub flat_good : (Good : ℤ → Type 0) (rows : List (List (List ℤ))) → All3 Good rows → All2 Good (flattened rows)
+flat_good Good [] good = λ i row is. absurd (grind only (is))
+flat_good Good (x ∷ rows) good = joined_good Good x (flattened rows) (good 0 x refl) (flat_good Good rows (λ i. good (suc i)))
+
+-- One pixel's products with one filter.
+pub pixel_little : (zero_point : ℤ) (channels i : ℕ) (inputs : List (List ℤ)) (w : List ℤ) → Fits i8 zero_point → All2 (Fits i8) inputs → All (Fits i8) w → length w ≡ channels
+    → Small (32640 * channels) (dot zero_point (get_or inputs i []) w)
+pixel_little zero_point channels i inputs w zero_good good_x good_w long =
+    dot_little zero_point (get_or inputs i []) w channels zero_good (got_good (All (Fits i8)) inputs i [] good_x (none_bad (Fits i8))) good_w long
+
+pub pixel_fits : (zero_point : ℤ) (channels i : ℕ) (inputs : List (List ℤ)) (w : List ℤ) → Fits i8 zero_point → All2 (Fits i8) inputs → All (Fits i8) w → length w ≡ channels
+    → channels ≤ 65793 → Fits32 (dot zero_point (get_or inputs i []) w)
+pixel_fits zero_point channels i inputs w zero_good good_x good_w long few =
+    fits_32 channels (dot zero_point (get_or inputs i []) w) few (pixel_little zero_point channels i inputs w zero_good good_x good_w long)
+
+pub single_is : (row one : List ℤ) (i : ℕ) → get_elem? (row ∷ []) i ≡ Some one → row ≡ one
+single_is row one zero is = grind only (is)
+single_is row one (suc i) is = absurd (grind only (is))
+
+-- ---- Weights that are read one by one
+
+pub nibble_good : (packed : List ℕ) (k : ℕ) → Fits i8 (nibble_at packed k)
+nibble_good packed k = signed_small (get_or packed (k / 2) 0 / 16 ^ (k % 2))
+  where
+    signed_small : (n : ℕ) → Fits i8 (signed_4 n)
+    signed_small n = let less : n % 16 < 16 = omega in grind (integers, less)
+
+pub palette_good : (values : List ℤ) (table : ℕ) (packed : List ℕ) (bits k : ℕ) → All (Fits i8) values → Fits i8 (palette_weight values table packed bits k)
+palette_good values table packed bits k good = got_good (Fits i8) values (table + index_in packed bits k) (pos 0) good (grind integers)
+
+pub streamed_good : (Good : ℤ → Type 0) (weight : ℕ → ℤ) (first count : ℕ) → ((k : ℕ) → Good (weight k)) → All Good (streamed weight first count)
+streamed_good Good weight first zero good i item is = none_bad Good i item is
+streamed_good Good weight first (suc count) good zero item is = subst Good (grind only (is)) (good first)
+streamed_good Good weight first (suc count) good (suc i) item is = streamed_good Good weight (suc first) count good i item is
+
+pub streamed_rows_good : (Good : ℤ → Type 0) (weight : ℕ → ℤ) (first count width : ℕ) → ((k : ℕ) → Good (weight k)) → All2 Good (streamed_rows weight first count width)
+streamed_rows_good Good weight first zero width good = λ i row is. absurd (grind only (is))
+streamed_rows_good Good weight first (suc count) width good =
+    one_more_good Good (streamed weight first width) (streamed_rows weight (first + width) count width) (streamed_good Good weight first width good)
+        (streamed_rows_good Good weight (first + width) count width good)
+
+pub streamed_filter_good : (Good : ℤ → Type 0) (weight : ℕ → ℤ) (first height width channels : ℕ) → ((k : ℕ) → Good (weight k))
+    → All3 Good (streamed_filter weight first height width channels)
+streamed_filter_good Good weight first zero width channels good i row is = absurd (grind only (is))
+streamed_filter_good Good weight first (suc height) width channels good zero row is =
+    subst (All2 Good) (grind only (is)) (streamed_rows_good Good weight first width channels good)
+streamed_filter_good Good weight first (suc height) width channels good (suc i) row is =
+    streamed_filter_good Good weight (first + width * channels) height width channels good i row is
+
+pub streamed_wide : (weight : ℕ → ℤ) (first count width : ℕ) → Wide width (streamed_rows weight first count width)
+streamed_wide weight first zero width = tt
+streamed_wide weight first (suc count) width = (streamed_long weight first width , streamed_wide weight (first + width) count width)
+
+pub streamed_tall : (weight : ℕ → ℤ) (first count width : ℕ) → length (streamed_rows weight first count width) ≡ count
+streamed_tall weight first zero width = refl
+streamed_tall weight first (suc count) width = ap suc (streamed_tall weight (first + width) count width)
+
+pub streamed_deep : (weight : ℕ → ℤ) (first height width channels : ℕ) → Deep width channels (streamed_filter weight first height width channels)
+streamed_deep weight first zero width channels = tt
+streamed_deep weight first (suc height) width channels =
+    (streamed_tall weight first width channels , streamed_wide weight first width channels , streamed_deep weight (first + width * channels) height width channels)
+
+pub streamed_high : (weight : ℕ → ℤ) (first height width channels : ℕ) → length (streamed_filter weight first height width channels) ≡ height
+streamed_high weight first zero width channels = refl
+streamed_high weight first (suc height) width channels = ap suc (streamed_high weight (first + width * channels) height width channels)
+
+-- What a filter that is read weight by weight sums to.
+pub stream_fits : (weight : ℕ → ℤ) (zero_point : ℤ) (first height width channels : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ)
+    → ((k : ℕ) → Fits i8 (weight k)) → Fits i8 zero_point → All3 (Fits i8) map_ → height * width * channels ≤ 65793
+    → Fits32 (window_sum zero_point channels map_ top left row column (streamed_filter weight first height width channels))
+stream_fits weight zero_point first height width channels map_ top left row column good_w zero_good good_x few =
+    window_fits zero_point height width channels map_ top left row column (streamed_filter weight first height width channels) zero_good good_x
+        (streamed_filter_good (Fits i8) weight first height width channels good_w) (streamed_high weight first height width channels) (streamed_deep weight first height width channels) few
+
+pub depth_stream_fits : (weight : ℕ → ℤ) (zero_point : ℤ) (first height width : ℕ) (map_ : List (List (List ℤ))) (top left channel row column : ℕ)
+    → ((k : ℕ) → Fits i8 (weight k)) → Fits i8 zero_point → All3 (Fits i8) map_ → height * width ≤ 65793
+    → Fits32 (depth_sum zero_point map_ top left channel row column (streamed_rows weight first height width))
+depth_stream_fits weight zero_point first height width map_ top left channel row column good_w zero_good good_x few =
+    fits_32 (height * width) _ few
+        (depth_small zero_point height width map_ top left channel row column (streamed_rows weight first height width) zero_good good_x
+            (streamed_rows_good (Fits i8) weight first height width good_w) (streamed_tall weight first height width) (streamed_wide weight first height width))
+
+pub product_small : (a b : ℤ) → Small 8 a → Small 255 b → Small 2040 (a *ℤ b)
+product_small a b a_small b_small = grind (integers, a_small, b_small)
+
+-- Half a byte's weights are smaller, so that more of them fit.
+pub nibbles_fit : (zero_point : ℤ) (inputs : List ℤ) (packed : List ℕ) (first count : ℕ) → Fits i8 zero_point → All (Fits i8) inputs → count < 1048576
+    → Fits32 (dot zero_point inputs (nibbles packed first count))
+nibbles_fit zero_point inputs packed first count zero_good good_x few = grind (integers, few, little inputs first count good_x)
+  where
+    one : (n : ℕ) (x : ℤ) → Fits i8 x → Small 2040 (signed_4 n *ℤ (x -ℤ zero_point))
+    one n x x_good =
+        let less : n % 16 < 16 = omega in
+        let eight : Small 8 (signed_4 n) = grind (integers, less) in
+        product_small (signed_4 n) (x -ℤ zero_point) eight (grind (integers, x_good, zero_good))
+    little : (inputs : List ℤ) (first count : ℕ) → All (Fits i8) inputs → Small (count * 2040) (dot zero_point inputs (nibbles packed first count))
+    little [] first count good_x = small_none (count * 2040)
+    little (x ∷ inputs) first zero good_x = small_none (0 * 2040)
+    little (x ∷ inputs) first (suc count) good_x =
+        small_sum 2040 (count * 2040) (suc count * 2040) _ _ (one (get_or packed (first / 2) 0 / 16 ^ (first % 2)) x (good_x 0 x refl)) (little inputs (suc first) count (λ i. good_x (suc i))) (grind)
+
+-- The bias goes on at the end, held at the limits, to a sum that started at zero.
+pub bias_last : (biases : Option (RefValue (List ℤ))) (output : ℕ) (bias total_ sum made : ℤ) → bias ≡ bias_at biases output → total_ ≡ wrapped 32 (pos 0 +ℤ sum) → Fits32 sum
+    → made ≡ saturated 32 (bias +ℤ total_) → made ≡ saturated 32 (bias_at biases output +ℤ sum)
+bias_last biases output bias total_ sum made bias_is total_is fits made_is =
+    let plain_ : wrapped 32 (pos 0 +ℤ sum) ≡ sum = grind (integers, fits) in
+    made_is ∙ ap (λ b. saturated 32 (b +ℤ total_)) bias_is ∙ ap (λ s. saturated 32 (bias_at biases output +ℤ s)) (total_is ∙ plain_)
+
+pub held_32 : (sum : ℤ) → Fits32 sum → wrapped 32 sum ≡ sum
+held_32 sum fits = grind (integers, fits)
+
+pub column_good : (rows : List (List ℤ)) (at : ℕ) → All2 (Fits i8) rows → All (Fits i8) (column rows at)
+column_good [] at good i item is = none_bad (Fits i8) i item is
+column_good (row ∷ rows) at good zero item is = subst (Fits i8) (grind only (is)) (got_good (Fits i8) row at (pos 0) (good 0 row refl) (grind integers))
+column_good (row ∷ rows) at good (suc i) item is = column_good rows at (λ i. good (suc i)) i item is
+
+pub column_long : (rows : List (List ℤ)) (at : ℕ) → length (column rows at) ≡ length rows
+column_long [] at = refl
+column_long (row ∷ rows) at = ap suc (column_long rows at)
+
+pub column_exact : (zero_point : ℤ) (inputs : List ℤ) (rows : List (List ℤ)) (size at : ℕ) → Fits i8 zero_point → All (Fits i8) inputs → All2 (Fits i8) rows → length rows ≡ size → size ≤ 65793
+    → wrapped 32 (dot zero_point inputs (column rows at)) ≡ dot zero_point inputs (column rows at)
+column_exact zero_point inputs rows size at zero_good good_x good_w long few =
+    held_32 _ (fits_32 size _ few (dot_little zero_point inputs (column rows at) size zero_good good_x (column_good rows at good_w) (column_long rows at ∙ long)))

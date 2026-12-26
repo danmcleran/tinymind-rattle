@@ -7,11 +7,11 @@
 +ghost { from native.List use get_or, length };
 +ghost { from std.List use List };
 +ghost { from RattleIntegers.Integer use modulo, ℤ, ◌+ℤ◌, ◌-ℤ◌ };
-+ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
  use super::{FastRequantizer, Requantizer, multiply_by_quantized_multiplier, saturating_shl};
  
- // The sum of the two rescaled inputs wraps where the C++ sum would overflow
+ // The sum of the two rescaled inputs is held at the ends of `i32`, where the C++
 @@ -98,7 +103,18 @@
      /// 256 int8 values (2 KB of stack), so an element costs two table reads, an
      /// add and the requantizer: about a ninth of the cycles on a Cortex-M4.
@@ -23,7 +23,7 @@
 +                → T-Tensor.flat out.new ≡ specs.paired
 +                    (λ x y. specs.requantized self.now.output_requantizer.multiplier self.now.output_requantizer.shift
 +                        self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax
-+                        (wrapped 32
++                        (saturated 32
 +                            (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift x
 +                                +ℤ specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift y)))
 +                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
@@ -39,12 +39,12 @@
 -        let sums = a.iter().zip(b).map(|(&x, &y)| {
 +        let sums = a.iter().zip(b).map(|pair| -> i32
 +            ensures {
-+                result ≡ wrapped 32 (get_or table_a.now (modulo pair.0.now 256) (pos 0) +ℤ get_or table_b.now (modulo pair.1.now 256) (pos 0))
++                result ≡ saturated 32 (get_or table_a.now (modulo pair.0.now 256) (pos 0) +ℤ get_or table_b.now (modulo pair.1.now 256) (pos 0))
 +            }
 +        {
 +            // Upstream has `|(&x, &y)|`. Beside a contract, a parameter is a name.
 +            let (&x, &y) = pair;
-             table_a[usize::from(x as u8)].wrapping_add(table_b[usize::from(y as u8)])
+             table_a[usize::from(x as u8)].saturating_add(table_b[usize::from(y as u8)])
          });
          match FastRequantizer::new(&self.output_requantizer) {
 @@ -150,7 +172,17 @@
@@ -56,7 +56,7 @@
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
 +                → T-Tensor.flat a.new ≡ specs.paired
-+                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -75,7 +75,7 @@
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
 +                → T-Tensor.flat b.new ≡ specs.paired
-+                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -93,14 +93,14 @@
 +    fn add_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, n: usize, elements: I)
 +        ensures {
 +            specs.Fills I-Iterator.next_gives
-+                (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                (specs.combined (λ x y. saturated 32 (x +ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
 +                elements
 +        }
 +    {
-         self.combine_elements(n, elements, i32::wrapping_add);
+         self.combine_elements(n, elements, i32::saturating_add);
      }
  
 @@ -190,12 +241,22 @@
@@ -198,7 +198,7 @@
 +        ensures {
 +            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat out.new ≡ specs.broadcast
-+                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
 +                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -217,7 +217,7 @@
 +        ensures {
 +            0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat a.new ≡ specs.broadcast
-+                    (specs.combined (λ x y. wrapped 32 (x +ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
 +                        (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                        (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                        self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -276,7 +276,7 @@
 +        ensures {
 +            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
 +                → T-Tensor.flat out.new ≡ specs.paired
-+                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x -ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -295,7 +295,7 @@
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
 +                → T-Tensor.flat a.new ≡ specs.paired
-+                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x -ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -314,7 +314,7 @@
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
 +                → T-Tensor.flat b.new ≡ specs.paired
-+                    (specs.combined (λ x y. wrapped 32 (x -ℤ y))
++                    (specs.combined (λ x y. saturated 32 (x -ℤ y))
 +                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
 +                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
 +                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
@@ -353,7 +353,7 @@
 +        ensures { result ≡ specs.difference REVERSED sa sb }
 +    {
          if REVERSED {
-             sb.wrapping_sub(sa)
+             sb.saturating_sub(sa)
          } else {
 @@ -576,7 +743,17 @@
      /// `out[i] = a[i] - b[i % NB]` (`b[i % NB] - a[i]` when `REVERSED`).
