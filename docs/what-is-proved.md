@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -218,7 +218,7 @@ pub(crate) fn dot_with_zero_point<const N: usize>(x: &[i8; N], w: &[i8; N], zero
     ensures { result ≡ specs.dot zero_point x.now w.now }
 ```
 
-A term is at most 128 · 255 = 32,640 in size, so 65,793 of them can't pass 2³¹ - 1. Up to 0.4.12, tinymind-rs had no check of this. A comment said that overflow "needs vectors far longer than any layer here", and this proof put a number on it. Since 0.5.0 a larger layer doesn't compile. In this repository's copy the check runs when the function is called, since [Rattle has no constants that depend on a generic parameter]({{ site.baseurl }}/what-rattle-needed#const---blocks-become-plain-blocks). So the contract says that it panics only for more inputs than that.
+A term is at most 128 · 255 = 32,640 in size, so 65,793 of them can't pass 2³¹ - 1. Up to 0.4.12, tinymind-rs had no check of this. A comment said that overflow "needs vectors far longer than any layer here", and this proof put a number on it. Since 0.5.0 a larger layer doesn't compile. In this repository's copy the check runs when the function is called, since [Rattle has no constants that depend on a generic parameter]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks). So the contract says that it panics only for more inputs than that.
 
 `dot_rows4` computes four rows at once, which is faster on larger cores. It is proved to give the four sums that `dots` in `tinymind/specs/Lib.antt` describes, each of them the row's exact dot product, wrapped to 32 bits, which up to that size changes nothing. So the fast form and the simple one agree. tinymind-rs has a Kani proof of that agreement for vectors of two; this one is for any length.
 
@@ -860,6 +860,40 @@ Not proved: that the shares add up to 1, how close they are to the true softmax,
 Eight breaks were refused: the distance taken the wrong way round, the table read one step off, the inputs summed in place of their powers, the sum rounded by the wrong amount, its leading bit left on, a last shift one short, the wrong half in the last rounding, and shares cut at 32766.
 
 One loop was changed for this: the row's greatest value was `input.iter().copied().max()`, and Rattle's library doesn't say what `max` returns. [More on such changes]({{ site.baseurl }}/what-rattle-needed#hand-patches).
+
+## Softmax for int8
+
+`QSoftmax` in `int8.rs` turns a row of int8 scores into shares of 1, where -128 stands for 0 and each step up is 1/256. It uses no table. Like TensorFlow Lite, it calculates e to a power and a reciprocal in 32-bit integers. The definition it is proved to follow, `softmax_8`, has these steps:
+
+1. **The distance.** Each input less the row's greatest one, so at most 0. A distance below `diff_min` doesn't count, and its output is -128.
+2. **Its power.** The distance is rescaled, and split into whole quarters and a rest. For the rest, `exp_near` adds up the first terms of the series of e^x. Each bit of the number of quarters then stands for one factor: e^(-1/4), e^(-1/2), e^(-1) and so on to e^(-16).
+3. **The sum of the powers**, each rounded to 19 bits after the point.
+4. **One over the sum.** `one_over` starts from a straight line and takes three steps of Newton's method.
+5. **The product of the two**, in 256ths, less 128, and kept between -128 and 127.
+
+Every rounding and every limit of the code is in the definition, so the outputs are the same to the last bit:
+
+```rust
+pub fn forward<const N: usize>(&self, input: &[i8; N]) -> [i8; N]
+    total_if { (0 < N) × (N < 512) }
+    panics_only_if { ¬ ((0 < N) × (N < 512)) }
+    ensures { pos 0 ≤ℤ self.now.input_multiplier → result ≡ specs.softmax_8 self.now.input_multiplier self.now.input_left_shift self.now.diff_min input.now }
+```
+
+The proof covers every row of 1 to 511 inputs, which is what the code accepts, and any `input_left_shift` and `diff_min`. The outputs are proved for every multiplier that isn't negative. For a negative one, which would turn the scores around, the contract only says that there is no panic.
+
+The code's comments make some claims that the proof needed, and so confirms:
+
+- **No sum overflows.** Each power adds at most 2^19, so 511 of them stay below 2^28.
+- **The greatest input adds exactly 2^19**, so the sum is 0 only if `diff_min` is above 0. Then every output is -128.
+- **The series stays in range** whatever the input is. The code has a test that goes through every rest. Here it follows from bounds on each term.
+- **The last shift is at least 3**, so taking off 128 can't overflow.
+
+`exp_on_negative_values` and `one_over_one_plus_x`, which do steps 2 and 4, have contracts of their own, and are proved never to panic for any 32-bit input. No calculation was changed. A closure names its result type, and the check of the row's length is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
+
+Not proved: how close `exp_near` and `one_over` are to the true values, that the shares add up to 1, or that a larger input never gets a smaller share.
+
+Forty-two breaks were refused, and so were ten false contracts. Among the breaks are a constant that is off by one in its last digit, two factors that change places, a factor for a bit that is 0, two or four steps of Newton's method, a greatest input that starts at 0, a distance equal to `diff_min` that is left out, and outputs that stop at 126. The false contracts include the outputs for a negative multiplier, and no panic for a row of 512 inputs or none.
 
 ## Depthwise convolution for int16
 

@@ -1,0 +1,679 @@
+-- The int8 softmax: e^x by quarters, 1 / x by Newton's method, and the sum of a row's powers.
+
+from Prim.Native.Nat use bit_and, log2, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleLanguage.Operators use bitwise, wrap
+from RattleLanguage.Syntax use i8, i32
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ-sub, -ℤ_self, zero-*ℤ
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.tinymind.crate.proofs.Bounds use All
+from Rattle.tinymind.crate.proofs.Attending use FirstFilled
+from Rattle.tinymind.crate.proofs.General use taken_whole
+from Rattle.tinymind.crate.proofs.Powers use sum_scaled
+from RattleOwnership.References use MutValue
+from Rattle.tinymind.crate.proofs.Rescaling use parts, split_power
+from RattleLanguage.Value use from_bits
+from Rattle.tinymind.specs use by_quarters, clipped, divided, exp_below, exp_factors, exp_near, high_product, larger, least_difference, nearest, newton, one_over, power_below, softmax_8, sum_of, sum_of_powers, symmetric, top_of
+from native.Bits use bit_and-two-pow, log2_self-le, test_bit, test_bit_def, two-pow-le-two-pow, two-pow-pos
+from native.List use drop, get_elem?, length, replicate, take
+from native.Nat use div-add-mod, div-div-eq-div-mul, div-le_of_le-mul, div-mul-le_self, mod-eq_of_lt, mod-lt, mul_assoc, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Bounds of a rounded product
+
+-- Between which products of `z` a product `p` lies.
+abbrev pub Near : (p z : ℤ) → Type 0
+Near p z = (z *ℤ pos 2147483648 ≤ℤ p +ℤ pos 1073741824) × (p +ℤ pos 1073741824 <ℤ z *ℤ pos 2147483648 +ℤ pos 2147483648)
+
+pub high_near : (a b : ℤ) → negative 4611686016279904256 ≤ℤ a *ℤ b → a *ℤ b ≤ℤ pos 4611686016279904256 → Near (a *ℤ b) (high_product a b)
+high_near a b low high = near (a *ℤ b) low high
+  where
+    near : (p : ℤ) → negative 4611686016279904256 ≤ℤ p → p ≤ℤ pos 4611686016279904256 → Near p (saturated 32 (floor_div (p +ℤ pos 1073741824) 2147483648))
+    near p low high =
+        let z = floor_div (p +ℤ pos 1073741824) 2147483648 in
+        let split = parts (p +ℤ pos 1073741824) 2147483648 omega in
+        let less = modulo-lt 2147483648 omega (p +ℤ pos 1073741824) in
+        let inside : saturated 32 z ≡ z = grind only (integers, split, less, low, high) in
+        subst (Near p) (sym inside) (grind only (integers, split, less) , grind only (integers, split, less))
+
+pub signs : (a b : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ a *ℤ b
+signs a b a_low b_low = grind only (integers, a_low, b_low)
+
+-- The product of two numbers of bounded size.
+pub product_within : (a b : ℤ) (m n : ℕ) → negative m ≤ℤ a → a ≤ℤ pos m → negative n ≤ℤ b → b ≤ℤ pos n → (negative (m * n) ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos (m * n))
+product_within a b m n a_low a_high b_low b_high =
+    let one : pos 0 ≤ℤ (pos m -ℤ a) *ℤ (pos n +ℤ b) = signs (pos m -ℤ a) (pos n +ℤ b) (grind only (integers, a_high)) (grind only (integers, b_low)) in
+    let two : pos 0 ≤ℤ (pos m +ℤ a) *ℤ (pos n -ℤ b) = signs (pos m +ℤ a) (pos n -ℤ b) (grind only (integers, a_low)) (grind only (integers, b_high)) in
+    let three : pos 0 ≤ℤ (pos m -ℤ a) *ℤ (pos n -ℤ b) = signs (pos m -ℤ a) (pos n -ℤ b) (grind only (integers, a_high)) (grind only (integers, b_high)) in
+    let four : pos 0 ≤ℤ (pos m +ℤ a) *ℤ (pos n +ℤ b) = signs (pos m +ℤ a) (pos n +ℤ b) (grind only (integers, a_low)) (grind only (integers, b_low)) in
+    (grind only (integers, three, four) , grind only (integers, one, two))
+
+pub square_low : (a : ℤ) → pos 0 ≤ℤ a *ℤ a
+square_low (pos n) = grind integers
+square_low (negsuc n) = grind integers
+
+-- ---- e^x near -1/8
+
+pub near_most : (x : ℤ) → negative 268435456 ≤ℤ x → x ≤ℤ pos 268435424 → (pos 0 ≤ℤ exp_near x) × (exp_near x ≤ℤ pos 2147483647)
+near_most x low high =
+    let square = high_product x x in
+    let cube = high_product square x in
+    let fourth = high_product square square in
+    let quarter = divided (pos 2) fourth in
+    let third = high_product (quarter +ℤ cube) (pos 715827883) in
+    let series = divided (pos 1) (third +ℤ square) in
+    let last = high_product (pos 1895147668) (x +ℤ series) in
+    let (_ , s2) = product_within x x 268435456 268435456 low (grind only (integers, high)) low (grind only (integers, high)) in
+    let s1 = square_low x in
+    let sq = high_near x x (grind only (integers, s1)) (grind only (integers, s2)) in
+    let sq_low : pos 0 ≤ℤ square = grind only (integers, sq, s1) in
+    let sq_high : square ≤ℤ pos 33554432 = grind only (integers, sq, s2) in
+    let (c1 , c2) = product_within square x 33554432 268435456 (grind only (integers, sq_low)) sq_high low (grind only (integers, high)) in
+    let cu = high_near square x (grind only (integers, c1)) (grind only (integers, c2)) in
+    let cu_low : negative 4194304 ≤ℤ cube = grind only (integers, cu, c1) in
+    let cu_high : cube ≤ℤ pos 4194304 = grind only (integers, cu, c2) in
+    let (_ , f2) = product_within square square 33554432 33554432 (grind only (integers, sq_low)) sq_high (grind only (integers, sq_low)) sq_high in
+    let f1 = signs square square sq_low sq_low in
+    let fo = high_near square square (grind only (integers, f1)) (grind only (integers, f2)) in
+    let fo_low : pos 0 ≤ℤ fourth = grind only (integers, fo, f1) in
+    let fo_high : fourth ≤ℤ pos 524288 = grind only (integers, fo, f2) in
+    let (q_low , q_high) = quartered fourth fo_low fo_high in
+    let th = high_near (quarter +ℤ cube) (pos 715827883) (grind only (integers, q_low, cu_low)) (grind only (integers, q_high, cu_high)) in
+    let th_low : negative 1398102 ≤ℤ third = grind only (integers, th, q_low, cu_low) in
+    let th_high : third ≤ℤ pos 1441792 = grind only (integers, th, q_high, cu_high) in
+    let (h_low , h_high) = halved (third +ℤ square) (grind only (integers, th_low, sq_low)) (grind only (integers, th_high, sq_high)) in
+    let la = high_near (pos 1895147668) (x +ℤ series) (grind only (integers, low, h_low)) (grind only (integers, high, h_high)) in
+    (grind only (integers, la, low, h_low) , grind only (integers, la, high, h_high))
+  where
+    quartered : (n : ℤ) → pos 0 ≤ℤ n → n ≤ℤ pos 524288 → (pos 0 ≤ℤ divided (pos 2) n) × (divided (pos 2) n ≤ℤ pos 131072)
+    quartered (pos n) low high = (grind integers , grind only (integers, high))
+    quartered (negsuc n) low high = absurd (grind only (integers, low))
+    halved : (n : ℤ) → negative 1398102 ≤ℤ n → n ≤ℤ pos 34996224 → (negative 699052 ≤ℤ divided (pos 1) n) × (divided (pos 1) n ≤ℤ pos 17498112)
+    halved (pos n) low high = (grind integers , grind only (integers, high))
+    halved (negsuc n) low high = (grind only (integers, low) , grind integers)
+
+-- ---- Newton's steps
+
+-- A step from `x` for `half` from 1/2 to 1, in 2^31ths: nothing leaves 32 bits, and the outcome is at most 2, but for rounding.
+abbrev pub Stepped : (half : ℕ) (x : ℤ) → Type 0
+Stepped half x =
+    let less = pos 536870912 -ℤ high_product (pos half) x in
+    let more = high_product x less *ℤ pos 4 in
+    (negative 2147483648 ≤ℤ less) × (less ≤ℤ pos 2147483647) × (negative 2147483648 ≤ℤ more) × (more ≤ℤ pos 2147483647) × (negative 256 ≤ℤ x +ℤ more) × (x +ℤ more ≤ℤ pos 1073741832)
+        × (pos 0 ≤ℤ x → negative 64 ≤ℤ x +ℤ more) × (pos 505290270 ≤ℤ x → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ x +ℤ more)
+
+spread_out : (x y : ℤ) → x *ℤ (pos 536870912 -ℤ y) ≡ x *ℤ pos 536870912 -ℤ x *ℤ y
+spread_out x y = *ℤ-sub x (pos 536870912) y
+
+step_above : (half : ℕ) (x y z : ℤ) → 1073741824 ≤ half → half < 2147483648 → pos 0 ≤ℤ x → x ≤ℤ pos 1073741832
+    → Near (pos half *ℤ x) y → Near (x *ℤ (pos 536870912 -ℤ y)) z
+    → (x +ℤ z *ℤ pos 4 ≤ℤ pos 1073741832) × (negative 64 ≤ℤ x +ℤ z *ℤ pos 4) × (pos 505290270 ≤ℤ x → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ x +ℤ z *ℤ pos 4)
+step_above half x y z half_low half_high low high yn zn =
+    let h1 = signs (pos half -ℤ pos 1073741824) x (grind only (integers, half_low)) low in
+    let h2 = signs (pos 2147483648 -ℤ pos half) x (grind only (integers, half_high)) low in
+    let y_low : x -ℤ pos 1 ≤ℤ y *ℤ pos 2 = grind only (integers, yn, h1) in
+    let y_high : y ≤ℤ x = grind only (integers, yn, h2) in
+    let p1 = signs x (y *ℤ pos 2 -ℤ x +ℤ pos 1) low (grind only (integers, y_low)) in
+    let p2 = signs x (x -ℤ y) low (grind only (integers, y_high)) in
+    let sq = square_low (pos 1073741824 -ℤ x) in
+    let room = signs x (pos 1073741832 -ℤ x) low (grind only (integers, high)) in
+    let form : x *ℤ (pos 536870912 -ℤ y) ≡ x *ℤ pos 536870912 -ℤ x *ℤ y = spread_out x y in
+    let near = subst (λ q. Near q z) form zn in
+    let under : x *ℤ y ≤ℤ x *ℤ x = grind only (integers, p2) in
+    (grind only (integers, zn, p1, sq, high) , at_least x (x *ℤ x) (x *ℤ y) z near under (grind only (integers, room)) high
+        , λ more_ less_. let between = signs (x -ℤ pos 505290270) (pos 1010580540 -ℤ x) (grind only (integers, more_)) (grind only (integers, less_)) in
+            still_large x (x *ℤ x) (x *ℤ y) z near under (grind only (integers, between)) less_)
+  where
+    at_least : (x a b z : ℤ) → Near (x *ℤ pos 536870912 -ℤ b) z → b ≤ℤ a → a ≤ℤ x *ℤ pos 1073741832 → x ≤ℤ pos 1073741832 → negative 64 ≤ℤ x +ℤ z *ℤ pos 4
+    at_least x a b z near under room high = grind only (integers, near, under, room, high)
+    still_large : (x a b z : ℤ) → Near (x *ℤ pos 536870912 -ℤ b) z → b ≤ℤ a → a ≤ℤ x *ℤ pos 1515870810 -ℤ pos 510636513913345800 → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ x +ℤ z *ℤ pos 4
+    still_large x a b z near under between less_ = grind only (integers, near, under, between, less_)
+
+step_below : (half : ℕ) (x y z : ℤ) → half < 2147483648 → negative 64 ≤ℤ x → x <ℤ pos 0
+    → Near (pos half *ℤ x) y → Near (x *ℤ (pos 536870912 -ℤ y)) z → (x +ℤ z *ℤ pos 4 ≤ℤ pos 0) × (negative 256 ≤ℤ x +ℤ z *ℤ pos 4)
+step_below half x y z half_high low high yn zn =
+    let h1 = signs (pos half) (pos 0 -ℤ x) (grind integers) (grind only (integers, high)) in
+    let h2 = signs (pos 2147483648 -ℤ pos half) (pos 0 -ℤ x) (grind only (integers, half_high)) (grind only (integers, high)) in
+    let y_high : y ≤ℤ pos 0 = grind only (integers, yn, h1) in
+    let y_low : negative 64 ≤ℤ y = grind only (integers, yn, h2, low) in
+    let p1 = signs (pos 0 -ℤ x) (pos 536870912 -ℤ y) (grind only (integers, high)) (grind only (integers, y_high)) in
+    let (p2 , _) = product_within x (pos 536870912 -ℤ y) 64 536870976 low (grind only (integers, high)) (grind only (integers, y_high)) (grind only (integers, y_low)) in
+    let z_high : z ≤ℤ pos 0 = grind only (integers, zn, p1) in
+    let z_low : negative 17 ≤ℤ z = grind only (integers, zn, p2) in
+    (grind only (integers, z_high, high) , grind only (integers, z_low, low))
+
+pub step_fits : (half : ℕ) (x : ℤ) → 1073741824 ≤ half → half < 2147483648 → negative 64 ≤ℤ x → x ≤ℤ pos 1073741832 → Stepped half x
+step_fits half x half_low half_high low high =
+    let y = high_product (pos half) x in
+    let less = pos 536870912 -ℤ y in
+    let z = high_product x less in
+    let (p1 , p2) = product_within (pos half) x 2147483648 1073741832 (grind only (integers, half_low)) (grind only (integers, half_high)) (grind only (integers, low)) high in
+    let yn = high_near (pos half) x (grind only (integers, p1)) (grind only (integers, p2)) in
+    let y_low : negative 1073741832 ≤ℤ y = grind only (integers, yn, p1) in
+    let y_high : y ≤ℤ pos 1073741832 = grind only (integers, yn, p2) in
+    let (q1 , q2) = product_within x less 1073741832 1610612744 (grind only (integers, low)) high (grind only (integers, y_high)) (grind only (integers, y_low)) in
+    let zn = high_near x less (grind only (integers, q1)) (grind only (integers, q2)) in
+    let total : (negative 256 ≤ℤ x +ℤ z *ℤ pos 4) × (x +ℤ z *ℤ pos 4 ≤ℤ pos 1073741832) × (pos 0 ≤ℤ x → negative 64 ≤ℤ x +ℤ z *ℤ pos 4)
+                × (pos 505290270 ≤ℤ x → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ x +ℤ z *ℤ pos 4) = split x y z low high yn zn in
+    let (t1 , t2 , t3 , t4) = total in
+    (grind only (integers, y_high) , grind only (integers, y_low) , grind only (integers, t1, high) , grind only (integers, t2, low) , t1 , t2 , t3 , t4)
+  where
+    split : (x y z : ℤ) → negative 64 ≤ℤ x → x ≤ℤ pos 1073741832 → Near (pos half *ℤ x) y → Near (x *ℤ (pos 536870912 -ℤ y)) z
+        → (negative 256 ≤ℤ x +ℤ z *ℤ pos 4) × (x +ℤ z *ℤ pos 4 ≤ℤ pos 1073741832) × (pos 0 ≤ℤ x → negative 64 ≤ℤ x +ℤ z *ℤ pos 4)
+            × (pos 505290270 ≤ℤ x → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ x +ℤ z *ℤ pos 4)
+    split (pos n) y z low high yn zn =
+        let (most , least_ , better) = step_above half (pos n) y z half_low half_high (grind integers) high yn zn in
+        (grind only (integers, least_) , most , λ _. least_ , better)
+    split (negsuc n) y z low high yn zn =
+        let (most , least_) = step_below half (negsuc n) y z half_high low (grind integers) yn zn in
+        (least_ , grind only (integers, most) , λ up. absurd (grind only (integers, up)) , λ up _. absurd (grind only (integers, up)))
+
+-- The first guess, 48/17 - 32/17 * half.
+pub guessed : (half : ℕ) → 1073741824 ≤ half → half < 2147483648
+    → let x = pos 1515870810 +ℤ high_product (pos half) (negsuc 1010580539) in (pos 505290270 ≤ℤ x) × (x ≤ℤ pos 1010580540)
+guessed half low high =
+    let n = high_near (pos half) (negsuc 1010580539) (grind only (integers, high)) (grind only (integers, high)) in
+    (grind only (integers, n, high) , grind only (integers, n, low))
+
+-- ---- The loop of three steps
+
+abbrev pub steps : (half left : ℕ) (x : ℤ) → ℤ
+steps half zero x = x
+steps half (suc left) x = steps half left (newton half x)
+
+-- What is known of `x` when `left` steps are left.
+abbrev pub Within : (left : ℕ) (x : ℤ) → Type 0
+Within zero x = ⊤
+Within (suc zero) x = (negative 64 ≤ℤ x) × (x ≤ℤ pos 1073741832)
+Within (suc (suc zero)) x = (pos 100000000 ≤ℤ x) × (x ≤ℤ pos 1073741832)
+Within (suc (suc (suc left))) x = (pos 505290270 ≤ℤ x) × (x ≤ℤ pos 1010580540)
+
+pub within_wide : (left : ℕ) (x : ℤ) → Within (suc left) x → (negative 64 ≤ℤ x) × (x ≤ℤ pos 1073741832)
+within_wide zero x inside = inside
+within_wide (suc zero) x (low , high) = (grind only (integers, low) , high)
+within_wide (suc (suc left)) x (low , high) = (grind only (integers, low) , grind only (integers, high))
+
+-- The code's step, with sums that could wrap.
+pub stepped : (half left : ℕ) (x y less more after : ℤ) → 1073741824 ≤ half → half < 2147483648 → Within (suc left) x → left ≤ 2
+    → y ≡ high_product (pos half) x → less ≡ wrapped 32 (pos 536870912 -ℤ y) → more ≡ saturated 32 (high_product x less *ℤ pos 4) → after ≡ wrapped 32 (x +ℤ more)
+    → (after ≡ newton half x) × Within left after
+stepped half left x y less more after half_low half_high inside few y_is less_is more_is after_is =
+    let (low , high) = within_wide left x inside in
+    let (l1 , l2 , m1 , m2 , a1 , a2 , a3 , a4) = step_fits half x half_low half_high low high in
+    let less_ : less ≡ pos 536870912 -ℤ high_product (pos half) x = less_is ∙ ap (λ y. wrapped 32 (pos 536870912 -ℤ y)) y_is ∙ held (pos 536870912 -ℤ high_product (pos half) x) l1 l2 in
+    let whole = high_product x (pos 536870912 -ℤ high_product (pos half) x) *ℤ pos 4 in
+    let sat : saturated 32 whole ≡ whole = kept whole m1 m2 in
+    let more_ : more ≡ whole = more_is ∙ ap (λ l. saturated 32 (high_product x l *ℤ pos 4)) less_ ∙ sat in
+    let after_ : after ≡ x +ℤ whole = after_is ∙ ap (λ m. wrapped 32 (x +ℤ m)) more_ ∙ held (x +ℤ whole) (grind only (integers, a1)) (grind only (integers, a2)) in
+    (after_ ∙ ap (λ m. x +ℤ m) (sym sat) , subst (Within left) (sym after_) (later left inside few a2 a3 a4))
+  where
+    held : (n : ℤ) → negative 2147483648 ≤ℤ n → n ≤ℤ pos 2147483647 → wrapped 32 n ≡ n
+    held n low high = grind only (integers, low, high)
+    kept : (n : ℤ) → negative 2147483648 ≤ℤ n → n ≤ℤ pos 2147483647 → saturated 32 n ≡ n
+    kept n low high = grind only (integers, low, high)
+    later : (left : ℕ) → {to : ℤ} → Within (suc left) x → left ≤ 2 → to ≤ℤ pos 1073741832 → (pos 0 ≤ℤ x → negative 64 ≤ℤ to) → (pos 505290270 ≤ℤ x → x ≤ℤ pos 1010580540 → pos 100000000 ≤ℤ to)
+        → Within left to
+    later zero inside few most up large = tt
+    later (suc zero) (low , _) few most up large = (up (grind only (integers, low)) , most)
+    later (suc (suc zero)) (low , high) few most up large = (large low high , most)
+    later (suc (suc (suc left))) inside few most up large = absurd (omega few)
+
+-- ---- The whole quarters
+
+pub product_up : (a b : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ high_product a b
+product_up a b a_up b_up = rounded_up (a *ℤ b) (signs a b a_up b_up)
+  where
+    rounded_up : (p : ℤ) → pos 0 ≤ℤ p → pos 0 ≤ℤ saturated 32 (floor_div (p +ℤ pos 1073741824) 2147483648)
+    rounded_up (pos n) up = grind integers
+    rounded_up (negsuc n) up = absurd (grind only (integers, up))
+
+pub all_positive : (quarters : ℕ) (value : ℤ) (factors : List ℤ) → pos 0 ≤ℤ value → All (λ f. pos 0 ≤ℤ f) factors → pos 0 ≤ℤ by_quarters quarters value factors
+all_positive quarters value [] up factors_up = up
+all_positive quarters value (f ∷ factors) up factors_up =
+    all_positive (quarters / 2) (cond (eqb (quarters % 2) 1) (high_product value f) value) factors (one (eqb (quarters % 2) 1)) (λ i item is. factors_up (suc i) item is)
+  where
+    f_up : pos 0 ≤ℤ f
+    f_up = factors_up 0 f refl
+    one : (odd : Bool) → pos 0 ≤ℤ cond odd (high_product value f) value
+    one true = product_up value f up f_up
+    one false = up
+
+-- ---- Scaling up by a power of two
+
+pub two_parts : (exponent : ℕ) → exponent ≤ 31 → (2 ^ (31 - exponent) * 2 ^ exponent ≡ 2147483648) × (0 < 2 ^ (31 - exponent)) × (0 < 2 ^ exponent)
+two_parts exponent small = (sym (split_power 31 exponent small) , two-pow-pos (31 - exponent) , two-pow-pos exponent)
+
+pub limit_fits : (room factor : ℕ) → room * factor ≡ 2147483648 → 0 < room → 0 < factor → (room ≤ 2147483648) × (factor ≤ 2147483648)
+limit_fits room factor whole some_ some_2 = (subst (λ n. room ≤ n) whole (grind only (some_2)) , subst (λ n. factor ≤ n) whole (grind only (some_)))
+
+-- For `x` below the limit the product fits.
+pub scaled_fits : (x : ℤ) (room factor : ℕ) → room * factor ≡ 2147483648 → 0 < room → 0 < factor → negative (room - 1) ≤ℤ x → x ≤ℤ pos (room - 1)
+    → (negative 2147483648 ≤ℤ x *ℤ pos factor) × (x *ℤ pos factor ≤ℤ pos 2147483647) × (x *ℤ wrap i32 (pos 1 *ℤ pos factor) ≡ x *ℤ pos factor)
+scaled_fits x zero factor whole some_ some_2 low high = absurd (omega some_)
+scaled_fits x (suc zero) factor whole some_ some_2 low high =
+    let none_ : x ≡ pos 0 = grind only (integers, low, high) in
+    let nothing : (f : ℤ) → x *ℤ f ≡ pos 0 = λ f. ap (λ x. x *ℤ f) none_ ∙ grind integers in
+    (grind only (integers, nothing (pos factor)) , grind only (integers, nothing (pos factor)) , nothing (wrap i32 (pos 1 *ℤ pos factor)) ∙ sym (nothing (pos factor)))
+scaled_fits x (suc (suc room)) factor whole some_ some_2 low high =
+    let less : suc room * factor + factor ≡ 2147483648 = grind only (whole) in
+    let small : factor < 2147483648 = grind only (less, some_2) in
+    let (p_low , p_high) = product_within x (pos factor) (suc room) factor (grind only (integers, low)) (grind only (integers, high)) (grind integers) (grind integers) in
+    (grind only (integers, p_low, less) , grind only (integers, p_high, less, some_2) , ap (λ f. x *ℤ f) (small_one factor small))
+  where
+    small_one : (n : ℕ) → n < 2147483648 → wrap i32 (pos 1 *ℤ pos n) ≡ pos n
+    small_one n small = grind only (integers, small)
+
+pub scaled_up : (x : ℤ) (room factor : ℕ) → room * factor ≡ 2147483648 → 0 < room → pos (room - 1) <ℤ x → pos 2147483648 ≤ℤ x *ℤ pos factor
+scaled_up x room factor whole some_ over =
+    let more = signs (x -ℤ pos room) (pos factor) (grind only (integers, over, some_)) (grind integers) in
+    let is : pos room *ℤ pos factor ≡ pos 2147483648 = ap pos whole in
+    grind only (integers, more, is)
+
+pub scaled_low : (x : ℤ) (room factor : ℕ) → room * factor ≡ 2147483648 → 0 < room → x <ℤ negative (room - 1) → x *ℤ pos factor ≤ℤ negative 2147483648
+scaled_low x room factor whole some_ under =
+    let more = signs (pos 0 -ℤ x -ℤ pos room) (pos factor) (grind only (integers, under, some_)) (grind integers) in
+    let is : pos room *ℤ pos factor ≡ pos 2147483648 = ap pos whole in
+    grind only (integers, more, is)
+
+-- ---- What `one_over_one_plus_x` starts from
+
+pub half_is : (a half : ℤ) → pos 0 ≤ℤ a → a ≤ℤ pos 2147483647 → half ≡ wrapped 32 ((a +ℤ pos 2147483647 +ℤ pos 1) /ℤ pos 2)
+    → (half ≡ pos ((positive_part a + 2147483648) / 2)) × (1073741824 ≤ (positive_part a + 2147483648) / 2) × ((positive_part a + 2147483648) / 2 < 2147483648)
+half_is (pos n) half up small is = (is ∙ grind only (integers, small) , grind only , grind only (integers, small))
+half_is (negsuc n) half up small is = absurd (grind only (integers, up))
+
+pub turn_less : (counter next : ℤ) → pos 0 ≤ℤ counter → counter <ℤ pos 3 → next ≡ wrap i32 (counter +ℤ pos 1)
+    → (positive_part (pos 3 -ℤ counter) ≡ suc (positive_part (pos 3 -ℤ next))) × (positive_part (pos 3 -ℤ next) ≤ 2)
+turn_less counter next low high is =
+    let next_is : next ≡ counter +ℤ pos 1 = grind only (integers, low, high, is) in
+    (grind only (integers, next_is, low, high) , grind only (integers, next_is, low, high))
+
+-- ---- What the code's bits say
+
+-- The code looks at bit 24 + k of the whole quarters.
+pub quarter_bit : (n : ℤ) (k : ℕ) → pos 0 ≤ℤ n → n ≤ℤ pos 2147483647 → k ≤ 6
+    → bitwise bit_and i32 n (wrap i32 (pos 1 *ℤ pos (2 ^ (24 + k)))) ≡ pos (cond (eqb (positive_part n / 2 ^ 24 / 2 ^ k % 2) 1) (2 ^ (24 + k)) 0)
+quarter_bit (pos n) k up small few =
+    let less : 2 ^ (24 + k) ≤ 2 ^ 30 = two-pow-le-two-pow (24 + k) 30 (omega few) in
+    let unit : wrap i32 (pos 1 *ℤ pos (2 ^ (24 + k))) ≡ pos (2 ^ (24 + k)) = grind only (integers, less) in
+    ap (bitwise bit_and i32 (pos n)) unit
+        ∙ plain (2 ^ (24 + k)) n (grind only (less)) (grind only (integers, small)) (subst (λ b. b ≤ 2 ^ 30) (sym (bit_and-two-pow (24 + k) n)) (picked (test_bit n (24 + k)) less))
+        ∙ ap pos (bit_and-two-pow (24 + k) n ∙ ap (λ b. cond b (2 ^ (24 + k)) 0) (test_bit_def n (24 + k) ∙ ap (λ m. eqb (m % 2) 1) (ap (λ p. n / p) (pow-add 2 24 k) ∙ sym (div-div-eq-div-mul n (2 ^ 24) (2 ^ k)))))
+  where
+    picked : (b : Bool) → 2 ^ (24 + k) ≤ 2 ^ 30 → cond b (2 ^ (24 + k)) 0 ≤ 2 ^ 30
+    picked true less = less
+    picked false less = omega
+    plain : (m n : ℕ) → m ≤ 1073741824 → n ≤ 2147483647 → bit_and n m ≤ 1073741824 → bitwise bit_and i32 (pos n) (pos m) ≡ pos (bit_and n m)
+    plain m n m_small n_small both = ap (λ a. from_bits i32 (bit_and a (m % 2 ^ 32))) (mod-eq_of_lt (omega n_small)) ∙ ap (λ b. from_bits i32 (bit_and n b)) (mod-eq_of_lt (omega m_small)) ∙ grind only (integers, both)
+quarter_bit (negsuc n) k up small few = absurd (grind only (integers, up))
+
+-- One turn of the loop over the factors.
+pub quarter_turn : (n v v' f : ℤ) (k k' : ℕ) (factors factors' : List ℤ) → pos 0 ≤ℤ n → n ≤ℤ pos 2147483647 → k ≤ 6 → k' ≡ k + 1 → factors ≡ f ∷ factors'
+    → let bit = bitwise bit_and i32 n (wrap i32 (pos 1 *ℤ pos (2 ^ (24 + k)))) in ((bit ≡ pos 0 → ⊥) × (v' ≡ high_product v f)) ⊎ ((bit ≡ pos 0) × (v' ≡ v))
+    → by_quarters (positive_part n / 2 ^ 24 / 2 ^ k') v' factors' ≡ by_quarters (positive_part n / 2 ^ 24 / 2 ^ k) v factors
+quarter_turn n v v' f k k' factors factors' up small few next is way =
+    let q = positive_part n / 2 ^ 24 in
+    let bit_is = quarter_bit n k up small few in
+    let half : q / 2 ^ k' ≡ q / 2 ^ k / 2 = ap (λ k. q / 2 ^ k) next ∙ ap (λ p. q / p) (pow-add 2 k 1) ∙ sym (div-div-eq-div-mul q (2 ^ k) 2) in
+    let value : v' ≡ cond (eqb (q / 2 ^ k % 2) 1) (high_product v f) v = chosen (eqb (q / 2 ^ k % 2) 1) bit_is way in
+    ap (λ m. by_quarters m v' factors') half ∙ ap (λ v. by_quarters (q / 2 ^ k / 2) v factors') value ∙ ap (by_quarters (q / 2 ^ k) v) (sym is)
+  where
+    chosen : (odd : Bool) → {bit : ℤ} → bit ≡ pos (cond odd (2 ^ (24 + k)) 0) → ((bit ≡ pos 0 → ⊥) × (v' ≡ high_product v f)) ⊎ ((bit ≡ pos 0) × (v' ≡ v)) → v' ≡ cond odd (high_product v f) v
+    chosen true bit_is (inl (_ , is)) = is
+    chosen true bit_is (inr (none_ , is)) = let some_ = two-pow-pos (24 + k) in absurd (grind only (integers, bit_is, none_, some_))
+    chosen false bit_is (inl (some_ , is)) = absurd (some_ bit_is)
+    chosen false bit_is (inr (_ , is)) = is
+
+-- The whole quarters and what is left, for `a` below 0.
+pub quarters_of : (n : ℕ) (left remainder : ℤ) → n ≤ 2147483647 → left ≡ pos (modulo (negsuc n) 16777216) -ℤ pos 16777216 → remainder ≡ wrapped 32 (left -ℤ negsuc n)
+    → (left ≡ pos 0 -ℤ pos (n % 16777216 + 1)) × (remainder ≡ pos (n / 16777216 * 16777216))
+quarters_of n left remainder small left_is remainder_is =
+    let split = div-add-mod n 16777216 in
+    let first : left ≡ pos 0 -ℤ pos (n % 16777216 + 1) = grind only (integers, left_is) in
+    (first , remainder_is ∙ grind only (integers, first, split, small))
+
+-- `exp_near` in the code's steps.
+pub near_made : (x x2 x3 x4 fourth third series last result : ℤ) → x2 ≡ high_product x x → x3 ≡ high_product x2 x → x4 ≡ high_product x2 x2 → fourth ≡ divided (pos 2) x4
+    → third ≡ high_product (fourth +ℤ x3) (pos 715827883) → series ≡ divided (pos 1) (third +ℤ x2) → last ≡ high_product (pos 1895147668) (x +ℤ series)
+    → result ≡ pos 1895147668 +ℤ last → result ≡ exp_near x
+near_made x x2 x3 x4 fourth third series last result is2 is3 is4 is5 is6 is7 is8 is9 =
+    let square = high_product x x in
+    let cube = high_product square x in
+    let quarter = divided (pos 2) (high_product square square) in
+    let c : x3 ≡ cube = is3 ∙ ap (λ s. high_product s x) is2 in
+    let f : fourth ≡ quarter = is5 ∙ ap (divided (pos 2)) (is4 ∙ ap (λ s. high_product s s) is2) in
+    let t : third ≡ high_product (quarter +ℤ cube) (pos 715827883) = is6 ∙ ap (λ s. high_product (s +ℤ x3) (pos 715827883)) f ∙ ap (λ s. high_product (quarter +ℤ s) (pos 715827883)) c in
+    let s : series ≡ divided (pos 1) (high_product (quarter +ℤ cube) (pos 715827883) +ℤ square) =
+            is7 ∙ ap (λ a. divided (pos 1) (a +ℤ x2)) t ∙ ap (λ b. divided (pos 1) (high_product (quarter +ℤ cube) (pos 715827883) +ℤ b)) is2 in
+    is9 ∙ ap (λ l. pos 1895147668 +ℤ l) (is8 ∙ ap (λ s. high_product (pos 1895147668) (x +ℤ s)) s)
+
+-- What a mask of 24 ones leaves, less a quarter, is from -1/4 up to 0, and `x` is from -1/8 to 1/8.
+pub x_within : (a left x : ℤ) → left ≡ pos (modulo a 16777216) -ℤ pos 16777216 → x ≡ left *ℤ pos 32 +ℤ pos 268435456 → (negative 268435456 ≤ℤ x) × (x ≤ℤ pos 268435424)
+x_within a left x left_is x_is = let less = modulo-lt 16777216 omega a in (grind only (integers, left_is, x_is) , grind only (integers, left_is, x_is, less))
+
+pub factor_up : (k : ℕ) (f : ℤ) → get_elem? exp_factors k ≡ some f → pos 0 ≤ℤ f
+factor_up k f there = all_up exp_factors k f there (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , tt)))))))
+  where
+    AllUp : List ℤ → Type 0
+    AllUp [] = ⊤
+    AllUp (f ∷ factors) = (pos 0 ≤ℤ f) × AllUp factors
+    all_up : (factors : List ℤ) (k : ℕ) (f : ℤ) → get_elem? factors k ≡ some f → AllUp factors → pos 0 ≤ℤ f
+    all_up [] k f there ups = absurd (grind only (there))
+    all_up (g ∷ factors) zero f there (up , _) = grind only (integers, there, up)
+    all_up (g ∷ factors) (suc k) f there (_ , ups) = all_up factors k f there ups
+
+-- ---- The sum of a row's powers
+
+-- What one input adds, in Q12.19.
+abbrev pub term : (multiplier : ℤ) (shift : ℕ) (least_ top x : ℤ) → ℤ
+term multiplier shift least_ top x = cond (leb_ℤ least_ (x -ℤ top)) (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)
+
+pub term_within : (e : ℤ) → pos 0 ≤ℤ e → e ≤ℤ pos 2147483647 → (pos 0 ≤ℤ divided (pos 12) e) × (divided (pos 12) e ≤ℤ pos 524288)
+term_within (pos n) low high = (grind integers , grind only (integers, high))
+term_within (negsuc n) low high = absurd (grind only (integers, low))
+
+-- One output: the share in 256ths, less 128.
+abbrev pub output_of : (multiplier : ℤ) (shift : ℕ) (least_ top scale exponent x : ℤ) → ℤ
+output_of multiplier shift least_ top scale exponent x =
+    cond (leb_ℤ least_ (x -ℤ top)) (clipped (negsuc 127) (pos 127) (divided exponent (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128)) (negsuc 127)
+
+-- ---- What the closure computes
+
+pub small_power : (difference multiplier scaled result : ℤ) (shift : ℕ) → pos 0 ≤ℤ multiplier → multiplier ≤ℤ pos 2147483647 → difference ≤ℤ pos 0 → negative (2147483647 / 2 ^ shift) ≤ℤ difference → shift ≤ 30
+    → scaled ≡ high_product (wrapped 32 (difference *ℤ wrap i32 (pos 1 *ℤ pos (2 ^ shift)))) multiplier → (scaled ≤ℤ pos 0 → result ≡ exp_below (negative_part scaled)) → result ≡ power_below multiplier shift difference
+small_power difference multiplier scaled result shift up m_most under low few is made =
+    let factor = 2 ^ shift in
+    let some_ : 0 < factor = two-pow-pos shift in
+    let less : factor ≤ 2 ^ 30 = two-pow-le-two-pow shift 30 few in
+    let unit : wrap i32 (pos 1 *ℤ pos factor) ≡ pos factor = grind only (integers, less) in
+    let (least_ , most) = shifted_in difference (2147483647 / factor) factor under low (div-mul-le_self 2147483647 factor) in
+    let whole : wrapped 32 (difference *ℤ wrap i32 (pos 1 *ℤ pos factor)) ≡ difference *ℤ pos factor = ap (λ f. wrapped 32 (difference *ℤ f)) unit ∙ grind only (integers, least_, most) in
+    let scaled_is : scaled ≡ high_product (difference *ℤ pos factor) multiplier = is ∙ ap (λ d. high_product d multiplier) whole in
+    let below = product_low (difference *ℤ pos factor) multiplier least_ most up m_most in
+    made (subst (λ s. s ≤ℤ pos 0) (sym scaled_is) below) ∙ ap (λ s. exp_below (negative_part s)) scaled_is
+  where
+    shifted_in : (d : ℤ) (q f : ℕ) → d ≤ℤ pos 0 → negative q ≤ℤ d → q * f ≤ 2147483647 → (negative 2147483647 ≤ℤ d *ℤ pos f) × (d *ℤ pos f ≤ℤ pos 0)
+    shifted_in d q f under low small =
+        let one = signs (pos 0 -ℤ d) (pos f) (grind only (integers, under)) (grind integers) in
+        let two = signs (d +ℤ pos q) (pos f) (grind only (integers, low)) (grind integers) in
+        let is : pos q *ℤ pos f ≡ pos (q * f) = refl in
+        (grind only (integers, two, is, small) , grind only (integers, one))
+    product_low : (d m : ℤ) → negative 2147483647 ≤ℤ d → d ≤ℤ pos 0 → pos 0 ≤ℤ m → m ≤ℤ pos 2147483647 → high_product d m ≤ℤ pos 0
+    product_low d m d_low d_high m_low m_high =
+        let (p_low , p_high) = product_within d m 2147483647 2147483647 d_low (grind only (integers, d_high)) (grind only (integers, m_low)) m_high in
+        let one = signs (pos 0 -ℤ d) m (grind only (integers, d_high)) m_low in
+        let n = high_near d m (grind only (integers, p_low)) (grind only (integers, p_high)) in
+        grind only (integers, n, one)
+
+-- ---- One more input
+
+pub sum_turned : (sum e part after : ℤ) (n more : ℕ) → n ≤ 511 → pos 0 ≤ℤ sum → sum +ℤ pos (524288 * suc more) ≤ℤ pos (524288 * n) → pos 0 ≤ℤ part → part ≤ℤ pos 524288 → after ≡ wrapped 32 (sum +ℤ part)
+    → (after ≡ sum +ℤ part) × (pos 0 ≤ℤ after) × (after +ℤ pos (524288 * more) ≤ℤ pos (524288 * n))
+sum_turned sum e part after n more few up room p_up p_most is =
+    let next : after ≡ sum +ℤ part = is ∙ grind only (integers, few, up, room, p_up, p_most) in
+    (next , grind only (integers, next, up, p_up) , grind only (integers, next, room, p_most))
+
+-- ---- The greatest input
+
+abbrev pub Under : (top : ℤ) (row : List ℤ) → Type 0
+Under top [] = ⊤
+Under top (x ∷ row) = (x ≤ℤ top) × Under top row
+
+abbrev pub AllLeast : (slots : List ℤ) → Type 0
+AllLeast [] = ⊤
+AllLeast (x ∷ slots) = (x ≡ negsuc 127) × AllLeast slots
+
+pub all_least : (n : ℕ) → AllLeast (replicate n (negsuc 127))
+unfolding replicate
+all_least zero = tt
+all_least (suc n) = (refl , all_least n)
+
+pub under_top : (most : ℤ) (row : List ℤ) → (most ≤ℤ top_of most row) × Under (top_of most row) row
+under_top most [] = (grind integers , tt)
+under_top most (x ∷ row) =
+    let (first , rest) = under_top (larger most x) row in
+    let (a , b) = sides most x in
+    (grind only (integers, a, first) , (grind only (integers, b, first) , rest))
+  where
+    sides : (a b : ℤ) → (a ≤ℤ larger a b) × (b ≤ℤ larger a b)
+    sides a b = (grind integers , grind integers)
+
+-- It is one of them, unless they are all below the start.
+top_there : (most : ℤ) (row : List ℤ) → (top_of most row ≡ most) ⊎ ((i : ℕ) × (get_elem? row i ≡ some (top_of most row)))
+top_there most [] = inl refl
+top_there most (x ∷ row) = found (top_there (larger most x) row) (which most x)
+  where
+    which : (a b : ℤ) → (larger a b ≡ a) ⊎ (larger a b ≡ b)
+    which a b = by (ltb_ℤ a b)
+      where
+        by : (less : Bool) → (cond less b a ≡ a) ⊎ (cond less b a ≡ b)
+        by true = inr refl
+        by false = inl refl
+    found : (top_of (larger most x) row ≡ larger most x) ⊎ ((i : ℕ) × (get_elem? row i ≡ some (top_of (larger most x) row))) → (larger most x ≡ most) ⊎ (larger most x ≡ x)
+        → (top_of (larger most x) row ≡ most) ⊎ ((i : ℕ) × (get_elem? (x ∷ row) i ≡ some (top_of (larger most x) row)))
+    found (inr (i , there)) _ = inr (suc i , there)
+    found (inl is) (inl same) = inl (is ∙ same)
+    found (inl is) (inr same) = inr (0 , ap some (sym (is ∙ same)))
+
+pub top_among : (row : List ℤ) → 0 < length row → ((i : ℕ) (x : ℤ) → get_elem? row i ≡ some x → negsuc 127 ≤ℤ x) → (i : ℕ) × (get_elem? row i ≡ some (top_of (negsuc 127) row))
+top_among [] some_ least_ = absurd (omega some_)
+top_among (x ∷ row) some_ least_ = pick (top_there (negsuc 127) (x ∷ row))
+  where
+    pick : (top_of (negsuc 127) (x ∷ row) ≡ negsuc 127) ⊎ ((i : ℕ) × (get_elem? (x ∷ row) i ≡ some (top_of (negsuc 127) (x ∷ row)))) → (i : ℕ) × (get_elem? (x ∷ row) i ≡ some (top_of (negsuc 127) (x ∷ row)))
+    pick (inr there) = there
+    pick (inl is) =
+        let (_ , (over , _)) = under_top (negsuc 127) (x ∷ row) in
+        let low = least_ 0 x refl in
+        (0 , ap some (grind only (integers, is, over, low)))
+
+-- ---- The sum isn't 0
+
+pub power_up : (multiplier : ℤ) (shift : ℕ) (difference : ℤ) → pos 0 ≤ℤ power_below multiplier shift difference
+power_up multiplier shift difference = up (negative_part (high_product (difference *ℤ pos (2 ^ shift)) multiplier))
+  where
+    up : (n : ℕ) → pos 0 ≤ℤ exp_below n
+    up zero = grind integers
+    up (suc n) =
+        let less : n % 2 ^ 24 < 2 ^ 24 = omega in
+        let (low , _) = near_most (pos (2 ^ 28) -ℤ pos ((n % 2 ^ 24 + 1) * 32)) (grind only (integers, less)) (grind only (integers, less)) in
+        all_positive (n / 2 ^ 24) (exp_near (pos (2 ^ 28) -ℤ pos ((n % 2 ^ 24 + 1) * 32))) exp_factors low (λ k f there. factor_up k f there)
+
+term_up : (multiplier : ℤ) (shift : ℕ) (least_ top x : ℤ) → pos 0 ≤ℤ term multiplier shift least_ top x
+term_up multiplier shift least_ top x = pick (leb_ℤ least_ (x -ℤ top)) (halved (power_below multiplier shift (x -ℤ top)) (power_up multiplier shift (x -ℤ top)))
+  where
+    pick : (b : Bool) → pos 0 ≤ℤ divided (pos 12) (power_below multiplier shift (x -ℤ top)) → pos 0 ≤ℤ cond b (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)
+    pick true up = up
+    pick false up = grind integers
+    halved : (n : ℤ) → pos 0 ≤ℤ n → pos 0 ≤ℤ divided (pos 12) n
+    halved (pos n) up = grind integers
+    halved (negsuc n) up = absurd (grind only (integers, up))
+
+one_part : (f : ℤ → ℤ) → ((x : ℤ) → pos 0 ≤ℤ f x) → (row : List ℤ) (i : ℕ) (x : ℤ) → get_elem? row i ≡ some x → f x ≤ℤ sum_of (map f row)
+one_part f up [] i x there = absurd (grind only (there))
+one_part f up (y ∷ row) zero x there =
+    let is : y ≡ x = grind only (there) in
+    let rest = all_up row in
+    subst (λ y. f x ≤ℤ f y +ℤ sum_of (map f row)) (sym is) (grind only (integers, rest))
+  where
+    all_up : (row : List ℤ) → pos 0 ≤ℤ sum_of (map f row)
+    all_up [] = grind integers
+    all_up (y ∷ row) = let here = up y in let later = all_up row in grind only (integers, here, later)
+one_part f up (y ∷ row) (suc i) x there = let here = up y in let later = one_part f up row i x there in grind only (integers, here, later)
+
+-- The greatest input itself adds 2^19.
+pub sum_some : (multiplier : ℤ) (shift : ℕ) (least_ : ℤ) (row : List ℤ) → least_ ≤ℤ pos 0 → 0 < length row → ((i : ℕ) (x : ℤ) → get_elem? row i ≡ some x → negsuc 127 ≤ℤ x)
+    → pos 524288 ≤ℤ sum_of (map (term multiplier shift least_ (top_of (negsuc 127) row)) row)
+sum_some multiplier shift least_ row low some_ bytes =
+    let top = top_of (negsuc 127) row in
+    let (i , there) = top_among row some_ bytes in
+    subst (λ v. v ≤ℤ sum_of (map (term multiplier shift least_ top) row)) (whole top) (one_part (term multiplier shift least_ top) (term_up multiplier shift least_ top) row i top there)
+  where
+    nothing : (multiplier : ℤ) (shift : ℕ) → high_product (pos 0 *ℤ pos (2 ^ shift)) multiplier ≡ pos 0
+    nothing multiplier shift = ap (λ d. high_product d multiplier) (zero-*ℤ (pos (2 ^ shift))) ∙ ap (λ p. saturated 32 (floor_div (p +ℤ pos 1073741824) 2147483648)) (zero-*ℤ multiplier)
+    whole : (top : ℤ) → term multiplier shift least_ top top ≡ pos 524288
+    whole top =
+        let none_ : top -ℤ top ≡ pos 0 = -ℤ_self top in
+        ap (λ d. cond (leb_ℤ least_ d) (divided (pos 12) (power_below multiplier shift d)) (pos 0)) none_
+            ∙ ap (λ b. cond b (divided (pos 12) (power_below multiplier shift (pos 0))) (pos 0)) {x = leb_ℤ least_ (pos 0)} {y = true} (grind only (integers, low))
+            ∙ ap (λ p. divided (pos 12) (exp_below (negative_part p))) (nothing multiplier shift)
+
+-- ---- The outputs
+
+-- If even the greatest input doesn't count, none does.
+pub none_count : (least_ top : ℤ) (f g : ℤ → ℤ) (row : List ℤ) → pos 0 <ℤ least_ → Under top row
+    → map (λ x. cond (leb_ℤ least_ (x -ℤ top)) (f x) (negsuc 127)) row ≡ map (λ x. cond (leb_ℤ least_ (x -ℤ top)) (g x) (negsuc 127)) row
+none_count least_ top f g [] over under = refl
+none_count least_ top f g (x ∷ row) over (here , later) =
+    let no : leb_ℤ least_ (x -ℤ top) ≡ false = grind only (integers, over, here) in
+    ap (λ b. cond b (f x) (negsuc 127) ∷ map (λ x. cond (leb_ℤ least_ (x -ℤ top)) (f x) (negsuc 127)) row) no
+        ∙ ap (λ b. cond b (g x) (negsuc 127) ∷ map (λ x. cond (leb_ℤ least_ (x -ℤ top)) (f x) (negsuc 127)) row) (sym no)
+        ∙ ap (λ rest. cond (leb_ℤ least_ (x -ℤ top)) (g x) (negsuc 127) ∷ rest) (none_count least_ top f g row over later)
+
+-- What `headroom_plus_one`, the shifted sum and the exponent come to for a sum of at least 2^19.
+pub sum_shifted : (sum zeros moved less : ℕ) (start exponent : ℤ) → 2 ≤ sum → sum < 2 ^ 31 → log2 sum + 1 + zeros ≡ 32 → moved ≡ sum * 2 ^ zeros % 2 ^ 32 → less ≡ (moved + 2 ^ 32 - 2 ^ 31) % 2 ^ 32
+    → start ≡ wrap i32 (pos less) → exponent ≡ pos 12 -ℤ pos zeros +ℤ pos 31 -ℤ pos 8
+    → (pos 0 ≤ℤ start) × ((positive_part start + 2 ^ 31) / 2 ≡ sum * 2 ^ (30 - log2 sum)) × (exponent ≡ pos (4 + log2 sum))
+sum_shifted sum zeros moved less start exponent two few zeros_is moved_is less_is start_is exponent_is =
+    let (l_low , l_high , n_low , n_high) = sum_scaled sum two few in
+    let half = sum * 2 ^ (30 - log2 sum) in
+    let twice : sum * 2 ^ zeros ≡ half * 2 = ap (λ n. sum * 2 ^ n) {x = zeros} {y = 30 - log2 sum + 1} (omega (zeros_is, l_high)) ∙ ap (λ n. sum * n) (pow-add 2 (30 - log2 sum) 1) ∙ sym (mul_assoc sum (2 ^ (30 - log2 sum)) 2) in
+    let moved_ : moved ≡ half * 2 = moved_is ∙ ap (λ n. n % 2 ^ 32) twice ∙ mod-eq_of_lt (omega n_high) in
+    let less_ : less ≡ half * 2 - 2 ^ 31 = less_is ∙ ap (λ m. (m + 2 ^ 32 - 2 ^ 31) % 2 ^ 32) moved_ ∙ cut half n_low n_high in
+    let start_ : start ≡ pos (half * 2 - 2 ^ 31) = start_is ∙ ap (λ n. wrap i32 (pos n)) less_ ∙ kept (half * 2 - 2 ^ 31) (omega (n_low, n_high)) in
+    (grind only (integers, start_) , ap (λ s. (positive_part s + 2 ^ 31) / 2) start_ ∙ omega (n_low, n_high) , grind only (integers, exponent_is, zeros_is, l_high))
+  where
+    cut : (h : ℕ) → 2 ^ 30 ≤ h → h < 2 ^ 31 → (h * 2 + 2 ^ 32 - 2 ^ 31) % 2 ^ 32 ≡ h * 2 - 2 ^ 31
+    cut h low high = omega (low, high)
+    kept : (n : ℕ) → n < 2 ^ 31 → wrap i32 (pos n) ≡ pos n
+    kept n small = grind only (integers, small)
+
+-- A division by at least 8 leaves room for the 128.
+pub shares_small : (exponent n : ℤ) → pos 3 ≤ℤ exponent → negative 2147483648 ≤ℤ n → n ≤ℤ pos 2147483647 → (negative 1073741824 ≤ℤ divided exponent n) × (divided exponent n ≤ℤ pos 1073741824)
+shares_small (negsuc e) n up low high = absurd (grind only (integers, up))
+shares_small (pos e) n up low high =
+    let is : divided (pos e) n ≡ nearest (min 31 e) n = grind only (integers, up) in
+    let some_ : 3 ≤ min 31 e = grind only (integers, up) in
+    subst (λ v. (negative 1073741824 ≤ℤ v) × (v ≤ℤ pos 1073741824)) (sym is) (small (min 31 e) n some_ omega low high)
+  where
+    bound : (p : ℕ) → {a : ℕ} → 8 ≤ p → a ≤ 3221225472 → a ≤ p * 1073741824
+    bound p eight few = omega (eight, few)
+    part : (m k : ℕ) → m ≤ 2147483648 → 3 ≤ k → k ≤ 31 → (m + 2 ^ (k - 1)) / 2 ^ k ≤ 1073741824
+    part m k few some_ most =
+        let eight : 2 ^ 3 ≤ 2 ^ k = two-pow-le-two-pow 3 k some_ in
+        let half : 2 ^ (k - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (k - 1) 30 (omega most) in
+        div-le_of_le-mul (2 ^ k) (bound (2 ^ k) eight (omega (few, half)))
+    small : (k : ℕ) (n : ℤ) → 3 ≤ k → k ≤ 31 → negative 2147483648 ≤ℤ n → n ≤ℤ pos 2147483647 → (negative 1073741824 ≤ℤ nearest k n) × (nearest k n ≤ℤ pos 1073741824)
+    small k (pos m) some_ most low high = let less = part m k (grind only (integers, high)) some_ most in (grind integers , grind only (integers, less))
+    small k (negsuc m) some_ most low high = let less = part (suc m) k (grind only (integers, low)) some_ most in (grind only (integers, less) , grind integers)
+
+-- One more output is written.
+pub share_made : (multiplier least_ top scale exponent x d e z q clamped_ out new : ℤ) (shift : ℕ) → least_ ≤ℤ d → d ≡ x -ℤ top → e ≡ power_below multiplier shift d → z ≡ high_product scale e
+    → q ≡ divided exponent z -ℤ pos 128 → clamped_ ≡ clipped (negsuc 127) (pos 127) q → out ≡ wrap i8 clamped_ → new ≡ out → new ≡ output_of multiplier shift least_ top scale exponent x
+share_made multiplier least_ top scale exponent x d e z q clamped_ out new shift counts d_is e_is z_is q_is c_is out_is new_is =
+    let yes : leb_ℤ least_ (x -ℤ top) ≡ true = grind only (integers, counts, d_is) in
+    let value : q ≡ divided exponent (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128 =
+            q_is ∙ ap (λ z. divided exponent z -ℤ pos 128) (z_is ∙ ap (high_product scale) (e_is ∙ ap (power_below multiplier shift) d_is)) in
+    new_is ∙ out_is ∙ ap (wrap i8) c_is ∙ kept q ∙ ap (clipped (negsuc 127) (pos 127)) value
+        ∙ ap (λ b. cond b (clipped (negsuc 127) (pos 127) (divided exponent (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128)) (negsuc 127)) (sym yes)
+  where
+    kept : (q : ℤ) → wrap i8 (clipped (negsuc 127) (pos 127) q) ≡ clipped (negsuc 127) (pos 127) q
+    kept q = grind integers
+
+-- ---- What the row's code says
+
+pub top_folded : (most : ℤ) (row : List ℤ) → foldl (λ kept x. larger kept x) most row ≡ top_of most row
+top_folded most [] = refl
+top_folded most (x ∷ row) = top_folded (larger most x) row
+
+pub clamped_shift : (given clamped_ : ℤ) (shift : ℕ) → clamped_ ≡ clipped (pos 0) (pos 30) given → shift ≡ modulo clamped_ 4294967296 → (shift ≡ min 30 (positive_part given)) × (shift ≤ 30)
+clamped_shift given clamped_ shift clamped_is shift_is =
+    let is : shift ≡ min 30 (positive_part given) = shift_is ∙ ap (λ c. modulo c 4294967296) clamped_is ∙ grind integers in
+    (is , grind only (is))
+
+pub least_above : (shift : ℕ) (diff_min : ℤ) → (diff_min ≤ℤ least_difference shift diff_min) × (negative (2147483647 / 2 ^ shift) ≤ℤ least_difference shift diff_min)
+least_above shift diff_min = sides diff_min (negative (2147483647 / 2 ^ shift))
+  where
+    sides : (a b : ℤ) → (a ≤ℤ larger a b) × (b ≤ℤ larger a b)
+    sides a b = (grind integers , grind integers)
+
+pub counted : (multiplier : ℤ) (shift : ℕ) (least_ top x d e : ℤ) → least_ ≤ℤ d → d ≡ x -ℤ top → e ≡ power_below multiplier shift d → divided (pos 12) e ≡ term multiplier shift least_ top x
+counted multiplier shift least_ top x d e counts d_is e_is =
+    let yes : leb_ℤ least_ (x -ℤ top) ≡ true = grind only (integers, counts, d_is) in
+    ap (divided (pos 12)) (e_is ∙ ap (power_below multiplier shift) d_is) ∙ ap (λ b. cond b (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)) (sym yes)
+
+pub skipped : (multiplier : ℤ) (shift : ℕ) (least_ top x d : ℤ) → d <ℤ least_ → d ≡ x -ℤ top → pos 0 ≡ term multiplier shift least_ top x
+skipped multiplier shift least_ top x d less d_is =
+    let no : leb_ℤ least_ (x -ℤ top) ≡ false = grind only (integers, less, d_is) in
+    ap (λ b. cond b (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)) (sym no)
+
+pub not_counted : (multiplier : ℤ) (shift : ℕ) (least_ top scale exponent x d : ℤ) → d <ℤ least_ → d ≡ x -ℤ top → negsuc 127 ≡ output_of multiplier shift least_ top scale exponent x
+not_counted multiplier shift least_ top scale exponent x d less d_is =
+    let no : leb_ℤ least_ (x -ℤ top) ≡ false = grind only (integers, less, d_is) in
+    ap (λ b. cond b (clipped (negsuc 127) (pos 127) (divided exponent (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128)) (negsuc 127)) (sym no)
+
+bits_few : (l s : ℕ) → s < 2 ^ 28 → 2 ^ l ≤ s → l < 28
+bits_few l s few below = elim ways [
+      inl it ↦ it
+    | inr more ↦ let it = two-pow-le-two-pow 28 l more in absurd (omega (it, few, below))
+  ]
+  where
+    ways : (l < 28) ⊎ (28 ≤ l)
+    ways = omega
+
+pub zeros_many : (sum : ℤ) (bits zeros n more : ℕ) → n ≤ 511 → pos 0 ≤ℤ sum → sum +ℤ pos (524288 * more) ≤ℤ pos (524288 * n) → pos bits ≡ sum
+    → (bits ≡ 0 → zeros ≡ 32) → (0 < bits → log2 bits + 1 + zeros ≡ 32) → (3 ≤ 35 - zeros) × (zeros ≤ 32)
+zeros_many sum bits zeros n more few up room is none_ some_ = by bits (grind only (integers, few, room, is)) none_ some_
+  where
+    by : (bits : ℕ) → bits < 2 ^ 28 → (bits ≡ 0 → zeros ≡ 32) → (0 < bits → log2 bits + 1 + zeros ≡ 32) → (3 ≤ 35 - zeros) × (zeros ≤ 32)
+    by zero small none_ some_ = let z = none_ refl in (omega z , omega z)
+    by (suc b) small none_ some_ =
+        let z = some_ omega in
+        let l : log2 (suc b) < 28 = bits_few (log2 (suc b)) (suc b) small (log2_self-le (suc b) omega) in
+        (omega (z, l) , omega z)
+
+pub filled_whole : (f : ℤ → ℤ) (row made : List ℤ) (left : MutValue (List ℤ)) (right : List ℤ) (n : ℕ) → FirstFilled f left right → right ≡ row → left.new ≡ made → length left.old ≡ n → length row ≡ n → length made ≡ n → made ≡ map f row
+filled_whole f row made left right n filled right_is new_is old_long row_long made_long =
+    let part = filled (omega (ap length right_is, old_long, row_long)) in
+    sym (taken_whole made (length right) (omega (ap length right_is, row_long, made_long))) ∙ ap (take (length right)) (sym new_is) ∙ part ∙ ap (map f) right_is
+
+-- The code's outputs are those of the definition.
+pub outputs_are : (multiplier given diff_min least_ top scale exponent sum : ℤ) (shift zeros n moved less : ℕ) (start : ℤ) (row : List ℤ) → shift ≡ min 30 (positive_part given) → least_ ≡ least_difference shift diff_min
+    → top ≡ top_of (negsuc 127) row → sum ≡ sum_of (map (term multiplier shift least_ top) row) → pos 0 ≤ℤ sum → sum +ℤ pos (524288 * 0) ≤ℤ pos (524288 * n) → n ≤ 511 → 0 < length row
+    → ((i : ℕ) (x : ℤ) → get_elem? row i ≡ some x → negsuc 127 ≤ℤ x)
+    → (modulo sum 4294967296 ≡ positive_part sum → 0 < positive_part sum → log2 (positive_part sum) + 1 + zeros ≡ 32)
+    → (modulo sum 4294967296 ≡ positive_part sum → zeros < 32 → moved ≡ positive_part sum * 2 ^ zeros % 2 ^ 32) → less ≡ (moved + 2 ^ 32 - 2 ^ 31) % 2 ^ 32
+    → start ≡ wrap i32 (pos less) → exponent ≡ pos 12 -ℤ wrap i32 (pos zeros) +ℤ pos 31 -ℤ pos 8 → (pos 0 ≤ℤ start → scale ≡ one_over ((positive_part start + 2 ^ 31) / 2))
+    → map (output_of multiplier shift least_ top scale exponent) row ≡ softmax_8 multiplier given diff_min row
+outputs_are multiplier given diff_min least_ top scale exponent sum shift zeros n moved less start row shift_is least_is top_is sum_is up room few some_ bytes lead moved_is less_is start_is exponent_is scale_is =
+    by (ltb_ℤ (pos 0) least_) refl ∙ whole
+  where
+    s : ℕ
+    s = positive_part sum
+    last : ℤ → ℕ → ℤ → ℤ → List ℤ
+    last top shift least_ sum = map (output_of multiplier shift least_ top (one_over (positive_part sum * 2 ^ (30 - log2 (positive_part sum)))) (pos (4 + log2 (positive_part sum)))) row
+    by : (over : Bool) → ltb_ℤ (pos 0) least_ ≡ over → map (output_of multiplier shift least_ top scale exponent) row ≡ last top shift least_ sum
+    by true is = none_count least_ top _ _ row (grind only (integers, is)) (subst (λ t. Under t row) (sym top_is) (under_top (negsuc 127) row).1)
+    by false is =
+        let much : pos 524288 ≤ℤ sum = subst (λ v. pos 524288 ≤ℤ v) (ap (λ t. sum_of (map (term multiplier shift least_ t) row)) (sym top_is) ∙ sym sum_is) (sum_some multiplier shift least_ row (grind only (integers, is)) some_ bytes) in
+        let bits : modulo sum 4294967296 ≡ s = grind only (integers, up, room, few) in
+        let two : 2 ≤ s = grind only (integers, much) in
+        let small : s < 2 ^ 31 = grind only (integers, up, room, few) in
+        let zeros_is = lead bits (omega two) in
+        let (start_up , half , exponent_) = sum_shifted s zeros moved less start exponent two small zeros_is (moved_is bits (omega zeros_is)) less_is start_is
+                (exponent_is ∙ ap (λ z. pos 12 -ℤ z +ℤ pos 31 -ℤ pos 8) (kept zeros (omega zeros_is))) in
+        ap (λ v. map (output_of multiplier shift least_ top v exponent) row) (scale_is start_up ∙ ap one_over half)
+            ∙ ap (λ e. map (output_of multiplier shift least_ top (one_over (s * 2 ^ (30 - log2 s))) e) row) exponent_
+      where
+        kept : (n : ℕ) → n ≤ 32 → wrap i32 (pos n) ≡ pos n
+        kept n small = grind only (integers, small)
+    whole : last top shift least_ sum ≡ softmax_8 multiplier given diff_min row
+    whole = ap (last top shift least_) sum_is
+        ∙ ap (λ t. last t shift least_ (sum_of_powers multiplier shift least_ t row)) top_is
+        ∙ ap (λ l. last (top_of (negsuc 127) row) shift l (sum_of_powers multiplier shift l (top_of (negsuc 127) row) row)) least_is
+        ∙ ap (λ k. last (top_of (negsuc 127) row) k (least_difference k diff_min) (sum_of_powers multiplier k (least_difference k diff_min) (top_of (negsuc 127) row) row)) shift_is

@@ -2584,3 +2584,64 @@ raw_or raw (some a) = raw a
 abbrev pub Raised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (height width channels : ℕ) (is : ℕ → ℕ → Bool) (channel : ℕ) (more : ℤ) (old new : List (List (List A))) → Type 0
 Raised bits raw height width channels is channel more old new = (row column i : ℕ) → row < height → column < width → i < channels
     → plane_at raw new row column i ≡ cond (cond (is row column) (eqb i channel) false) (saturated bits (plane_at raw old row column i +ℤ more)) (plane_at raw old row column i)
+
+-- ---- Softmax for int8
+
+-- e^x for `x` from -1/8 to 1/8 in Q0.31, times e^(-1/8), by the first terms of its series:
+-- 1 + x + (x^2 + (x^3 + x^4 / 4) / 3) / 2.
+abbrev pub exp_near : (x : ℤ) → ℤ
+exp_near x =
+    let square = high_product x x in
+    let cube = high_product square x in
+    let fourth = divided (pos 2) (high_product square square) in
+    let series = divided (pos 1) (high_product (fourth +ℤ cube) (pos 715827883) +ℤ square) in
+    pos 1895147668 +ℤ high_product (pos 1895147668) (x +ℤ series)
+
+-- `value` times the factors that stand at the ones of `quarters`, written in binary, lowest first.
+abbrev pub by_quarters : (quarters : ℕ) (value : ℤ) (factors : List ℤ) → ℤ
+by_quarters quarters value [] = value
+by_quarters quarters value (factor ∷ factors) =
+    by_quarters (quarters / 2) (cond (eqb (quarters % 2) 1) (high_product value factor) value) factors
+
+-- e^-(1/4), e^-(1/2), e^-1, e^-2, e^-4, e^-8 and e^-16 in Q0.31.
+abbrev pub exp_factors : List ℤ
+exp_factors = pos 1672461947 ∷ pos 1302514674 ∷ pos 790015084 ∷ pos 290630308 ∷ pos 39332535 ∷ pos 720401 ∷ pos 242 ∷ []
+
+-- e to the power of -`below` / 2^26, in Q0.31. What is left after the whole quarters is more than 0 and at most a quarter,
+-- and its power is taken from the middle of that range, -1/8.
+abbrev pub exp_below : (below : ℕ) → ℤ
+exp_below zero = pos 2147483647
+exp_below (suc n) = by_quarters (n / 2 ^ 24) (exp_near (pos (2 ^ 28) -ℤ pos ((n % 2 ^ 24 + 1) * 32))) exp_factors
+
+-- One step of Newton's method towards 1 / `half`, with `x` in Q2.29: x + x * (1 - half * x).
+abbrev pub newton : (half : ℕ) (x : ℤ) → ℤ
+newton half x = x +ℤ saturated 32 (high_product x (pos (2 ^ 29) -ℤ high_product (pos half) x) *ℤ pos 4)
+
+-- 1 / (2 * `half`), all in Q0.31, for `half` from 1/2 to 1: three steps from 48/17 - 32/17 * half.
+abbrev pub one_over : (half : ℕ) → ℤ
+one_over half =
+    saturated 32 (newton half (newton half (newton half (pos 1515870810 +ℤ high_product (pos half) (negsuc 1010580539)))) *ℤ pos 2)
+
+-- e to the power of a difference of two inputs, which is at most 0. The multiplier and the shift bring it to Q5.26.
+abbrev pub power_below : (multiplier : ℤ) (shift : ℕ) (difference : ℤ) → ℤ
+power_below multiplier shift difference = exp_below (negative_part (high_product (difference *ℤ pos (2 ^ shift)) multiplier))
+
+-- The least difference that counts: `diff_min`, or the least that the shift keeps in 32 bits.
+abbrev pub least_difference : (shift : ℕ) (diff_min : ℤ) → ℤ
+least_difference shift diff_min = larger diff_min (negative (2147483647 / 2 ^ shift))
+
+-- The powers in Q12.19, added up. An input too far below the greatest one doesn't count.
+abbrev pub sum_of_powers : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) → ℤ
+sum_of_powers multiplier shift least_ top row =
+    sum_of (map (λ x. cond (leb_ℤ least_ (x -ℤ top)) (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)) row)
+
+-- Each power over the sum, in 256ths, less 128. `one_over` takes the sum scaled to be from 1/2 to 1.
+abbrev pub softmax_8 : (multiplier left_shift diff_min : ℤ) (row : List ℤ) → List ℤ
+softmax_8 multiplier left_shift diff_min row =
+    let shift = min 30 (positive_part left_shift) in
+    let least_ = least_difference shift diff_min in
+    let top = top_of (negsuc 127) row in
+    let sum = positive_part (sum_of_powers multiplier shift least_ top row) in
+    let scale = one_over (sum * 2 ^ (30 - log2 sum)) in
+    map (λ x. cond (leb_ℤ least_ (x -ℤ top))
+        (clipped (negsuc 127) (pos 127) (divided (pos (4 + log2 sum)) (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128)) (negsuc 127)) row
