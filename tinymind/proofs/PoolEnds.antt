@@ -1,0 +1,200 @@
+-- One input of a pool's training from its first value to its last, and the shares an average pool gives back.
+
+from Prim.Native.Nat use min, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use Bool, Lift, eqb, ltb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.PlaneState use Shaped, at_three, plane_made, the_value
+from Rattle.tinymind.crate.proofs.PoolSums use InFormat, axis_count, hits, hits_under, in_window, out_window, pool_kept, pool_run, pool_sum, spanned
+from Rattle.tinymind.crate.proofs.PoolSteps use Covers, Ending, ReadAt, part_past, part_there, tap_part, three_read, average_hit, average_share
+from Rattle.tinymind.crate.proofs.WeightSteps use or_there, size_plus, some_at
+from Rattle.tinymind.crate.proofs.PlaneSums use same_sum
+from RattleOwnership.References use RefValue
+from RattleTyping.Scalars use converted, int_sort, sort_of, truncating
+from RattleLanguage.Target use Target
+from RattleLanguage.Syntax use i32, usize as ty_usize
+from Rattle.tinymind.specs use At, average_back, raw_at, raw_or, ListWithin, PlaneBack, PlaneFits, in_span, pool_first, pool_last, size, started, window_taps, windows_on
+from native.Bool use leb
+from native.List use get_elem?, get_or, length
+from native.Nat use div-lt_iff_lt-mul, div-le_self, le_trans, mul-le-mul, pow-le-pow_right
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Shares
+
+pub share_small : (a : ℤ) (n : ℕ) → size (quotient a (pos n)) ≤ size a
+share_small (pos m) n = omega (div-le_self m n)
+share_small (negsuc m) n = omega (size_negative (suc m / n), div-le_self (suc m) n)
+  where
+    size_negative : (k : ℕ) → size (negative k) ≡ k
+    size_negative zero = refl
+    size_negative (suc k) = omega
+
+pub share_fits : (bits : ℕ) (a : ℤ) (n : ℕ) → InFormat bits a → InFormat bits (quotient a (pos n))
+share_fits bits (pos m) n (low , high) = (grind integers , grind (integers, high, div-le_self m n))
+share_fits bits (negsuc m) n (low , high) = negative_fits (suc m / n) (grind (integers, low, div-le_self (suc m) n))
+  where
+    negative_fits : (k : ℕ) → k ≤ 2 ^ (bits - 1) - 1 + 1 → InFormat bits (negative k)
+    negative_fits k small = (grind (integers, small) , grind integers)
+
+window_part : (o s p k n : ℕ) → pool_last o s p k n - pool_first o s p ≤ k
+window_part o s p k n = under (o * s) p k n
+  where
+    under : (a p k n : ℕ) → min (a + k - p) n - (a - p) ≤ k
+    under a p k n =
+        let one : min (a + k - p) n ≤ a + k - p = grind in
+        omega (one)
+
+pub taps_small : (oh ow KH KW SH SW PT PL H W : ℕ) → KH * KW ≤ 2147483647 → window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W) ≤ 2147483647
+taps_small oh ow KH KW SH SW PT PL H W few = le_trans (mul-le-mul (window_part oh SH PT KH H) (window_part ow SW PL KW W)) few
+
+pub both_on : (a b : Bool) → cond a b false ≡ true → (a ≡ true) × (b ≡ true)
+both_on true b is = (refl , is)
+both_on false b is = absurd (grind (is))
+
+pub taps_some : (oh ow KH KW SH SW PT PL H W r c : ℕ) → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true → pos (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)) ≡ pos 0 → ⊥
+taps_some oh ow KH KW SH SW PT PL H W r c hit none_ =
+    let (on , on') = both_on _ _ hit in
+    let (low , high) = spanned _ _ r on in
+    let (low' , high') = spanned _ _ c on' in
+    let same : (a b : ℕ) → pos a ≡ pos b → a ≡ b = λ a b is. grind (integers, is) in
+    let one : 1 ≤ pool_last oh SH PT KH H - pool_first oh SH PT = omega (low, high) in
+    let two : 1 ≤ pool_last ow SW PL KW W - pool_first ow SW PL = omega (low', high') in
+    omega (mul-le-mul one two, same _ _ none_)
+
+-- ---- Windows
+
+pub hit_covers : (H W KH KW SH SW PT PL r c oh ow : ℕ) → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true → Covers PT PL SH SW KH KW r c oh ow
+hit_covers H W KH KW SH SW PT PL r c oh ow hit =
+    let (on , on') = both_on _ _ hit in
+    let (low , high , _) = in_window oh SH PT KH H r on in
+    let (low' , high' , _) = in_window ow SW PL KW W c on' in
+    (low , high , low' , high')
+
+pub covers_hit : (H W KH KW SH SW PT PL r c oh ow kh kw : ℕ) → r < H → c < W → kh < KH → kw < KW → oh * SH + kh ≡ PT + r → ow * SW + kw ≡ PL + c → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true
+covers_hit H W KH KW SH SW PT PL r c oh ow kh kw in_r in_c in_kh in_kw is is' =
+    ap (λ b. cond b (in_span (pool_first ow SW PL) (pool_last ow SW PL KW W) c) false) (out_window oh SH PT KH H r (omega (is)) (omega (is, in_kh)) in_r)
+        ∙ out_window ow SW PL KW W c (omega (is')) (omega (is', in_kw)) in_c
+
+-- No input lies in more windows than `windows_on` says, axis by axis.
+pub few_hits : {A : Type 0} (H W KH KW SH SW PT PL r c OH OW : ℕ) (hit : ℕ → ℕ → Bool) (rows : List (List A)) → 0 < SH → 0 < SW → length rows ≡ OH → ((k : ℕ) (row : List A) → At rows k row → length row ≡ OW)
+    → ((oh ow : ℕ) → hit oh ow ≡ true → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true) → hits hit rows ≤ windows_on KH SH OH * windows_on KW SW OW
+few_hits H W KH KW SH SW PT PL r c OH OW hit rows some_h some_w tall wide so =
+    hits_under hit (λ k. in_span (pool_first k SH PT) (pool_last k SH PT KH H) r) (λ k. in_span (pool_first k SW PL) (pool_last k SW PL KW W) c) _ _ rows (λ oh ow on. both_on _ _ (so oh ow on))
+        (subst (λ n. _ ≤ windows_on KH SH n) tall (axis_count SH PT KH H r rows some_h))
+        (λ i row at. subst (λ n. _ ≤ windows_on KW SW n) (wide i row at) (axis_count SW PL KW W c row some_w))
+
+pub windows_bound : (KH KW SH SW OH OW : ℕ) → 0 < SH → 0 < SW → windows_on KH SH OH * windows_on KW SW OW ≤ KH * KW
+windows_bound KH KW SH SW OH OW some_h some_w = mul-le-mul (axis KH SH OH some_h) (axis KW SW OW some_w)
+  where
+    fewer : (k s : ℕ) → 0 < s → (k + s - 1) / s < suc k
+    fewer k s some_s =
+        let split : suc k * s ≡ k * s + s = grind in
+        let same : 1 ≤ s = omega (some_s) in
+        let more : k * 1 ≤ k * s = mul-le-mul (at_least k) same in
+        (div-lt_iff_lt-mul some_s).1 (omega (split, more, some_s))
+      where
+        at_least : (k : ℕ) → k ≤ k
+        at_least k = omega
+    axis : (k s n : ℕ) → 0 < s → windows_on k s n ≤ k
+    axis k s n some_s =
+        let one = fewer k s some_s in
+        let low : (a b : ℕ) → min a b ≤ a = λ a b. grind in
+        omega (one, low ((k + s - 1) / s) n)
+
+-- ---- The start
+
+pub all_bounded : {A : Type 0} (raw : A → ℤ) (xs : List A) → (limit : ℕ) × ListWithin raw limit xs
+all_bounded raw [] = (0 , record {})
+all_bounded {A} raw (x ∷ xs) =
+    let (limit , all) = all_bounded raw xs in
+    (size (raw x) + limit , (omega , more xs limit (size (raw x) + limit) omega all))
+  where
+    more : (xs : List A) (a b : ℕ) → a ≤ b → ListWithin raw a xs → ListWithin raw b xs
+    more [] a b up all = record {}
+    more (x ∷ xs) a b up (one , all) = (omega (one, up) , more xs a b up all)
+
+pub start_in : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (accumulate : Bool) (old : List (List (List A))) (r c i : ℕ) → PlaneFits bits raw old → InFormat bits (started accumulate (at_three raw old r c i))
+start_in bits raw true old r c i fits = fits r c i
+start_in bits raw false old r c i fits = (grind integers , grind integers)
+
+-- ---- The end
+
+-- Every output done, the plane holds the exact sum limited once.
+pub pool_ends : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (accumulate : Bool) (height width channels windows start most : ℕ) (hit : ℕ → ℕ → ℕ → ℕ → ℕ → Bool) (value given : ℕ → ℕ → ℕ → ℤ) (deltas old new : List (List (List A)))
+    → 1 ≤ bits → Shaped height width channels old → Shaped height width channels new → PlaneFits bits raw old → ((r c i : ℕ) → hits (hit r c i) deltas ≤ windows)
+    → (windows ≤ 1) ⊎ (((i oh ow : ℕ) → size (value i oh ow) ≤ most) × ((r c i : ℕ) → size (started accumulate (at_three raw old r c i)) ≤ start) × (start + windows * most ≤ 2 ^ (bits - 1) - 1))
+    → ((r c i : ℕ) → r < height → c < width → i < channels → pool_sum (hit r c i) (value i) deltas ≡ given r c i)
+    → Ending bits raw accumulate height width channels hit value deltas old (λ r c i n. n) new → PlaneBack bits raw accumulate given old new
+pool_ends bits raw accumulate height width channels windows start most hit value given deltas old new some_bits shaped shaped' fits few room sums ends =
+    plane_made bits raw accumulate given height width channels old new shaped shaped' (λ r c i in_r in_c in_i.
+        ends r c i in_r in_c in_i
+            ∙ pool_kept bits windows start (hit r c i) (value i) deltas (started accumulate (at_three raw old r c i)) some_bits (start_in bits raw accumulate old r c i fits) (few r c i) (narrowed r c i room)
+            ∙ ap (λ n. saturated bits (started accumulate (at_three raw old r c i) +ℤ n)) (sums r c i in_r in_c in_i))
+  where
+    narrowed : (r c i : ℕ) → (windows ≤ 1) ⊎ (((i oh ow : ℕ) → size (value i oh ow) ≤ most) × ((r c i : ℕ) → size (started accumulate (at_three raw old r c i)) ≤ start) × (start + windows * most ≤ 2 ^ (bits - 1) - 1))
+        → (windows ≤ 1) ⊎ ((most : ℕ) × ((oh ow : ℕ) → size (value i oh ow) ≤ most) × (size (started accumulate (at_three raw old r c i)) ≤ start) × (start + windows * most ≤ 2 ^ (bits - 1) - 1))
+    narrowed r c i (inl one) = inl one
+    narrowed r c i (inr (small , low , room)) = inr (most , small i , low r c i , room)
+
+-- A sum of whole deltas over so many windows is exact in 64 bits.
+pub exact_sum : (bits count : ℕ) (start total : ℤ) → bits ≤ 32 → count ≤ 2147483647 → size start ≤ 2 ^ (bits - 1) → size total ≤ count * 2 ^ (bits - 1) → wrapped 64 (start +ℤ total) ≡ start +ℤ total
+exact_sum bits count start total few windows small_start small_total =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    let most = mul-le-mul windows power in
+    let whole = size_plus start total in
+    let small : size (start +ℤ total) ≤ 2 ^ 63 - 1 = omega (whole, small_start, small_total, power, most) in
+    grind (integers, small)
+
+pub average_given : {A : Type 0} (raw : A → ℤ) (H W KH KW SH SW PT PL r c i : ℕ) (deltas : List (List (List A))) → pool_sum (average_hit H W KH KW SH SW PT PL r c) (average_share raw H W KH KW SH SW PT PL deltas i) deltas ≡ average_back raw H W KH KW SH SW PT PL deltas r c i
+average_given raw H W KH KW SH SW PT PL r c i deltas =
+    same_sum _ _ deltas (λ oh outputs at. same_sum _ _ outputs (λ ow pixel at'.
+        ap (λ v. cond (average_hit H W KH KW SH SW PT PL r c oh ow) (quotient v (pos (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)))) (pos 0))
+            (ap (λ l. raw_at raw (get_or l ow []) i) (sym (or_there deltas oh outputs [] at)) ∙ ap (λ l. raw_at raw l i) (sym (or_there outputs ow pixel [] at')))))
+
+-- A window's tap count, converted to 32 bits.
+pub taps_converted {𝓁} : (target_ : Target) (n : ℕ) → n ≤ 2147483647 → (converted {𝓁} truncating (sort_of target_ ty_usize) (int_sort i32) n).result ≡ pos n
+taps_converted target_ n few = grind (few)
+
+-- What dividing a delta by its window's taps gives.
+pub delta_shared : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (d share : A) (taps : ℤ) (H W KH KW SH SW PT PL r c i oh ow : ℕ) (deltas : List (List (List A))) → ((n : ℤ) → least bits ≤ℤ n → n ≤ℤ greatest bits → wrapped bits n ≡ n) → PlaneFits bits raw deltas
+    → at_three raw deltas oh ow i ≡ raw d → taps ≡ pos (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)) → ((taps ≡ pos 0 → ⊥) → raw share ≡ wrapped bits (quotient (raw d) taps))
+    → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true → raw share ≡ average_share raw H W KH KW SH SW PT PL deltas i oh ow
+delta_shared bits raw d share taps H W KH KW SH SW PT PL r c i oh ow deltas wraps fits there taps_are divided hit =
+    let some_taps : taps ≡ pos 0 → ⊥ = λ none_. taps_some oh ow KH KW SH SW PT PL H W r c hit (sym taps_are ∙ none_) in
+    let (low , high) = share_fits bits (at_three raw deltas oh ow i) (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)) (fits oh ow i) in
+    divided some_taps ∙ ap (λ n. wrapped bits (quotient (raw d) n)) taps_are ∙ ap (λ n. wrapped bits (quotient n (pos (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W))))) (sym there) ∙ wraps _ low high
+
+pub last_inside : (o s p k n : ℕ) → pool_last o s p k n ≤ n
+last_inside o s p k n = low (o * s + k - p) n
+  where
+    low : (a b : ℕ) → min a b ≤ b
+    low a b = grind
+
+pub in_size : (bits : ℕ) (n : ℤ) → InFormat bits n → size n ≤ 2 ^ (bits - 1)
+in_size bits n (low , high) = grind (integers, low, high)
+
+-- The share that one output gives an input, or that it isn't there.
+pub average_shared {ℓ} : {A : Type 0} (raw : A → ℤ) (H W KH KW SH SW PT PL r c i oh ow kh kw : ℕ) (deltas : List (List (List A))) (d : Option (RefValue A)) (share : Option A) (Post : RefValue A → A → Type ℓ) (Gone : Type ℓ) → 0 < SH → 0 < SW
+    → oh * SH + kh ≡ PT + r → ow * SW + kw ≡ PL + c → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true
+    → ((row : List (List A)) (pixel : List A) → At deltas oh row → At row ow pixel → i < length pixel)
+    → ReadAt deltas oh ow i d → elim d [ | some v ↦ (m : A) × (share ≡ some m) × Post v m | none ↦ (share ≡ none) × Gone ]
+    → ((v : RefValue A) (m : A) → at_three raw deltas oh ow i ≡ raw v.now → Post v m → raw m ≡ average_share raw H W KH KW SH SW PT PL deltas i oh ow)
+    → tap_part PT PL SH SW r c (λ oh ow. cond (average_hit H W KH KW SH SW PT PL r c oh ow) (average_share raw H W KH KW SH SW PT PL deltas i oh ow) (pos 0)) deltas kh kw ≡ raw_or raw share
+average_shared raw H W KH KW SH SW PT PL r c i oh ow kh kw deltas none share Post Gone some_h some_w lands lands' hit inside never gone shares =
+    part_past PT PL SH SW r c _ deltas kh kw oh ow some_h some_w (λ row pixel at at'. let (v , at'') = some_at pixel i (inside row pixel at at') in never row pixel v at at' at'') lands lands' ∙ sym (ap (raw_or raw) gone.0)
+average_shared raw H W KH KW SH SW PT PL r c i oh ow kh kw deltas (some v) share Post Gone some_h some_w lands lands' hit inside (row , pixel , at , at' , at'') (m , is , post) shares =
+    part_there PT PL SH SW r c _ deltas kh kw oh ow row pixel some_h some_w at at' lands lands' ∙ the_value _ _ hit ∙ sym (shares v m (three_read raw deltas oh ow i row pixel v.now at at' at'') post) ∙ sym (ap (raw_or raw) is)
+
+pub taps_known {𝓁} : (target_ : Target) (H W KH KW SH SW PT PL oh ow : ℕ) (a b : ℕ × ℕ) → a ≡ (pool_first oh SH PT , pool_last oh SH PT KH H) → b ≡ (pool_first ow SW PL , pool_last ow SW PL KW W) → KH * KW ≤ 2147483647
+    → (converted {𝓁} truncating (sort_of target_ ty_usize) (int_sort i32) ((a.1 - a.0) * (b.1 - b.0))).result ≡ pos (window_taps (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W))
+taps_known target_ H W KH KW SH SW PT PL oh ow a b a_is b_is bound =
+    ap (λ a. (converted {𝓁} truncating (sort_of target_ ty_usize) (int_sort i32) ((a.1 - a.0) * (b.1 - b.0))).result) a_is
+        ∙ ap (λ b. (converted {𝓁} truncating (sort_of target_ ty_usize) (int_sort i32) ((pool_last oh SH PT KH H - pool_first oh SH PT) * (b.1 - b.0))).result) b_is
+        ∙ taps_converted {𝓁} target_ _ (taps_small oh ow KH KW SH SW PT PL H W bound)

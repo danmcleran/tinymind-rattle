@@ -1,0 +1,279 @@
+-- The input deltas of a pool, output by output: how many windows hold an input, and what adding up with a limit at each step gives.
+
+from Prim.Native.Nat use min, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use Bool, Lift, eqb, ltb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from Rattle.tinymind.crate.proofs.PlaneState use off_column, off_row, on_both, no_value, same_place, the_value
+from Rattle.tinymind.crate.proofs.PlaneSums use only_sum, same_sum, sum_out, zero_sum
+from Rattle.tinymind.crate.proofs.WeightSteps use kept_small, size_plus, some_at
+from Rattle.tinymind.specs use At, count_sum, in_span, pool_first, pool_last, size, sum_placed, tap_lands, windows_on
+from native.Bool use leb
+from native.List use get_elem?, get_or, length, replicate
+from native.Nat use div-lt_iff_lt-mul, le_trans, mul-le-mul
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+nothing_after : (a : ℤ) → a +ℤ pos 0 ≡ a
+nothing_after a = grind integers
+
+nothing_before : (a : ℤ) → pos 0 +ℤ a ≡ a
+nothing_before a = grind integers
+
+moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+moved a b c = grind integers
+
+-- ---- Counting
+
+abbrev pub count_placed : {A : Type 0} (c : ℕ → A → ℕ) (first : ℕ) (xs : List A) → ℕ
+count_placed c first [] = 0
+count_placed c first (x ∷ xs) = c first x + count_placed c (suc first) xs
+
+pub count_under : {A : Type 0} (c : ℕ → A → ℕ) (is : ℕ → Bool) (most first : ℕ) (xs : List A) → ((k : ℕ) (x : A) → is k ≡ false → c k x ≡ 0) → ((k i : ℕ) (x : A) → At xs i x → c k x ≤ most)
+    → count_placed c first xs ≤ count_placed (λ k _. cond (is k) 1 0) first xs * most
+count_under c is most first [] none_ under = omega
+count_under {A} c is most first (x ∷ xs) none_ under = by (count_under c is most (suc first) xs none_ (λ k i y at. under k (suc i) y at)) (is first) refl
+  where
+    by : count_placed c (suc first) xs ≤ count_placed (λ k _. cond (is k) 1 0) (suc first) xs * most → (b : Bool) → is first ≡ b → c first x + count_placed c (suc first) xs ≤ (cond (is first) 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs) * most
+    by rest true on =
+        let split : (1 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs) * most ≡ most + count_placed (λ k _. cond (is k) 1 0) (suc first) xs * most = grind in
+        subst (λ b. c first x + count_placed c (suc first) xs ≤ (cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs) * most) (sym on) (omega (split, rest, under first 0 x refl))
+    by rest false off =
+        subst (λ b. c first x + count_placed c (suc first) xs ≤ (cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs) * most) (sym off) (omega (rest, none_ first x off))
+
+count_all : {A : Type 0} (is : ℕ → Bool) (first : ℕ) (xs : List A) → count_placed (λ k (_ : A). cond (is k) 1 0) first xs ≤ length xs
+count_all is first [] = omega
+count_all is first (x ∷ xs) = by (is first) (count_all is (suc first) xs)
+  where
+    by : (b : Bool) → count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ length xs → cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ suc (length xs)
+    by true rest = omega (rest)
+    by false rest = omega (rest)
+
+-- Windows that start at or before `place` and from `first` on: no more than `budget`, if that many strides reach past it.
+count_from : {A : Type 0} (is : ℕ → Bool) (stride place : ℕ) → ((k : ℕ) → is k ≡ true → k * stride ≤ place) → (budget first : ℕ) (xs : List A) → place < first * stride + budget * stride
+    → count_placed (λ k (_ : A). cond (is k) 1 0) first xs ≤ budget
+count_from is stride place starts budget first [] far = omega
+count_from is stride place starts budget first (x ∷ xs) far = by (λ budget far. count_from is stride place starts budget (suc first) xs far) (is first) refl budget far
+  where
+    by : ((budget : ℕ) → place < suc first * stride + budget * stride → count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget) → (b : Bool) → is first ≡ b → (budget : ℕ) → place < first * stride + budget * stride → cond (is first) 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget
+    by later true on zero far = absurd (omega (far, starts first on))
+    by later true on (suc budget) far =
+        let split : first * stride + suc budget * stride ≡ suc first * stride + budget * stride = grind in
+        let rest = later budget (subst (λ n. place < n) split far) in
+        subst (λ b. cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ suc budget) (sym on) (omega (rest))
+    by later false off budget far =
+        let further : suc first * stride + budget * stride ≡ stride + (first * stride + budget * stride) = grind in
+        let rest = later budget (omega (further, far)) in
+        subst (λ b. cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget) (sym off) (omega (rest))
+
+-- Those that also end past it: no more than the strides in a window, rounded up.
+count_held : {A : Type 0} (is : ℕ → Bool) (stride extent place budget : ℕ) → extent ≤ budget * stride → ((k : ℕ) → is k ≡ true → (k * stride ≤ place) × (place < k * stride + extent)) → (first : ℕ) (xs : List A)
+    → count_placed (λ k (_ : A). cond (is k) 1 0) first xs ≤ budget
+count_held is stride extent place budget wide holds first [] = omega
+count_held is stride extent place budget wide holds first (x ∷ xs) = by (count_held is stride extent place budget wide holds (suc first) xs) (is first) refl
+  where
+    by : count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget → (b : Bool) → is first ≡ b → cond (is first) 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget
+    by later true on = count_from is stride place (λ k at. (holds k at).0) budget first (x ∷ xs) (omega ((holds first on).1, wide))
+    by later false off = subst (λ b. cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≤ budget) (sym off) (omega (later))
+
+enough : (extent stride : ℕ) → 0 < stride → extent ≤ (extent + stride - 1) / stride * stride
+enough extent stride some_stride = by ((extent + stride - 1) / stride) refl
+  where
+    by : (q : ℕ) → (extent + stride - 1) / stride ≡ q → extent ≤ q * stride
+    by q is =
+        let under : extent + stride - 1 < suc q * stride = (div-lt_iff_lt-mul some_stride).0 (omega (is)) in
+        let split : suc q * stride ≡ q * stride + stride = grind in
+        omega (under, split, some_stride)
+
+pub spanned : (first last at : ℕ) → in_span first last at ≡ true → (first ≤ at) × (at < last)
+spanned first last at is = (grind (is) , grind (is))
+
+pub in_window : (k stride padding extent count at : ℕ) → in_span (pool_first k stride padding) (pool_last k stride padding extent count) at ≡ true → (k * stride ≤ padding + at) × (padding + at < k * stride + extent) × (at < count)
+in_window k stride padding extent count at is =
+    let (low , high) = spanned _ _ at is in
+    let under : (a b c : ℕ) → c < min a b → (c < a) × (c < b) = λ a b c less. (grind (less) , grind (less)) in
+    let (one , two) = under (k * stride + extent - padding) count at high in
+    (omega (low) , omega (one) , two)
+
+pub out_window : (k stride padding extent count at : ℕ) → k * stride ≤ padding + at → padding + at < k * stride + extent → at < count → in_span (pool_first k stride padding) (pool_last k stride padding extent count) at ≡ true
+out_window k stride padding extent count at low high inside =
+    let one : pool_first k stride padding ≤ at = omega (low) in
+    let last : at < k * stride + extent - padding = omega (high) in
+    let two : at < pool_last k stride padding extent count = grind (last, inside) in
+    grind (one, two)
+
+pub axis_count : {A : Type 0} (stride padding extent count at : ℕ) (xs : List A) → 0 < stride
+    → count_placed (λ k (_ : A). cond (in_span (pool_first k stride padding) (pool_last k stride padding extent count) at) 1 0) 0 xs ≤ windows_on extent stride (length xs)
+axis_count stride padding extent count at xs some_stride =
+    let is : ℕ → Bool = λ k. in_span (pool_first k stride padding) (pool_last k stride padding extent count) at in
+    let one = count_held is stride extent (padding + at) ((extent + stride - 1) / stride) (enough extent stride some_stride) (λ k yes. let held = in_window k stride padding extent count at yes in (held.0 , held.1)) 0 xs in
+    let two = count_all is 0 xs in
+    both ((extent + stride - 1) / stride) (length xs) (count_placed (λ k _. cond (is k) 1 0) 0 xs) one two
+  where
+    both : (a b n : ℕ) → n ≤ a → n ≤ b → n ≤ min a b
+    both a b n one two = grind (one, two)
+
+-- ---- Adding with a limit at each step
+
+abbrev pub run_on : {A : Type 0} (step : ℕ → A → ℤ → ℤ) (first : ℕ) (xs : List A) (now : ℤ) → ℤ
+run_on step first [] now = now
+run_on step first (x ∷ xs) now = run_on step (suc first) xs (step first x now)
+
+-- As long as the values can't reach the limit, the limit changes nothing.
+abbrev pub Calm : {A : Type 0} (limit most : ℕ) (step : ℕ → A → ℤ → ℤ) (part : ℕ → A → ℤ) (times : ℕ → A → ℕ) → Type 0
+Calm {A} limit most step part times = (k : ℕ) (x : A) → (size (part k x) ≤ times k x * most) × ((now : ℤ) → size now + times k x * most ≤ limit → step k x now ≡ now +ℤ part k x)
+
+pub calm_run : {A : Type 0} (limit most : ℕ) (step : ℕ → A → ℤ → ℤ) (part : ℕ → A → ℤ) (times : ℕ → A → ℕ) → Calm limit most step part times → (first : ℕ) (xs : List A)
+    → (size (sum_placed part first xs) ≤ count_placed times first xs * most) × ((now : ℤ) → size now + count_placed times first xs * most ≤ limit → run_on step first xs now ≡ now +ℤ sum_placed part first xs)
+calm_run limit most step part times calm first [] = (omega , λ now room. sym (nothing_after now))
+calm_run {A} limit most step part times calm first (x ∷ xs) =
+    let (small , adds) = calm first x in
+    let (rest_small , rest) = calm_run limit most step part times calm (suc first) xs in
+    let split : (times first x + count_placed times (suc first) xs) * most ≡ times first x * most + count_placed times (suc first) xs * most = grind in
+    let whole = size_plus (part first x) (sum_placed part (suc first) xs) in
+    (omega (split, small, rest_small, whole)
+        , λ now room.
+            let here_ = adds now (omega (room, split)) in
+            let bigger = size_plus now (part first x) in
+            ap (run_on step (suc first) xs) here_ ∙ rest (now +ℤ part first x) (omega (room, split, bigger, small)) ∙ moved now (part first x) (sum_placed part (suc first) xs))
+
+abbrev pub InFormat : (bits : ℕ) (n : ℤ) → Type 0
+InFormat bits n = (least bits ≤ℤ n) × (n ≤ℤ greatest bits)
+
+pub as_it_is : (bits : ℕ) (n : ℤ) → InFormat bits n → saturated bits n ≡ n
+as_it_is bits n (low , high) = grind (integers, low, high)
+
+pub limited_in : (bits : ℕ) (n : ℤ) → InFormat bits (saturated bits n)
+limited_in bits n = (grind integers , grind integers)
+
+-- Where at most one step adds something, the limit is met once.
+abbrev pub Single : {A : Type 0} (bits : ℕ) (step : ℕ → A → ℤ → ℤ) (part : ℕ → A → ℤ) (times : ℕ → A → ℕ) → Type 0
+Single {A} bits step part times = (k : ℕ) (x : A) → (times k x ≡ 0 → part k x ≡ pos 0) × (times k x ≤ 1 → (now : ℤ) → InFormat bits now → step k x now ≡ saturated bits (now +ℤ part k x))
+
+pub single_run : {A : Type 0} (bits : ℕ) (step : ℕ → A → ℤ → ℤ) (part : ℕ → A → ℤ) (times : ℕ → A → ℕ) → Single bits step part times → (first : ℕ) (xs : List A)
+    → (count_placed times first xs ≡ 0 → sum_placed part first xs ≡ pos 0) × (count_placed times first xs ≤ 1 → (now : ℤ) → InFormat bits now → run_on step first xs now ≡ saturated bits (now +ℤ sum_placed part first xs))
+single_run bits step part times single first [] = ((λ _. refl) , λ _ now fits. sym (as_it_is bits now fits) ∙ ap (saturated bits) (sym (nothing_after now)))
+single_run {A} bits step part times single first (x ∷ xs) =
+    let (none_ , adds) = single first x in
+    let (rest_none , rest) = single_run bits step part times single (suc first) xs in
+    ((λ empty. two (none_ (omega (empty))) (rest_none (omega (empty)))) , λ few now fits.
+        by (times first x) refl few now fits none_ (adds (omega (few))) rest_none rest)
+  where
+    two : {a b : ℤ} → a ≡ pos 0 → b ≡ pos 0 → a +ℤ b ≡ pos 0
+    two {a} {b} one other = ap (λ n. n +ℤ b) one ∙ nothing_before b ∙ other
+    by : (n : ℕ) → times first x ≡ n → times first x + count_placed times (suc first) xs ≤ 1 → (now : ℤ) → InFormat bits now → (times first x ≡ 0 → part first x ≡ pos 0)
+        → ((now : ℤ) → InFormat bits now → step first x now ≡ saturated bits (now +ℤ part first x)) → (count_placed times (suc first) xs ≡ 0 → sum_placed part (suc first) xs ≡ pos 0)
+        → (count_placed times (suc first) xs ≤ 1 → (now : ℤ) → InFormat bits now → run_on step (suc first) xs now ≡ saturated bits (now +ℤ sum_placed part (suc first) xs))
+        → run_on step (suc first) xs (step first x now) ≡ saturated bits (now +ℤ (part first x +ℤ sum_placed part (suc first) xs))
+    by zero is few now fits none_ adds rest_none rest =
+        let still : step first x now ≡ now = adds now fits ∙ ap (λ a. saturated bits (now +ℤ a)) (none_ is) ∙ ap (saturated bits) (nothing_after now) ∙ as_it_is bits now fits in
+        ap (run_on step (suc first) xs) still ∙ rest (omega (few)) now fits ∙ ap (λ a. saturated bits (now +ℤ a)) (sym (ap (λ a. a +ℤ sum_placed part (suc first) xs) (none_ is) ∙ nothing_before _))
+    by (suc n) is few now fits none_ adds rest_none rest =
+        let after = saturated bits (now +ℤ part first x) in
+        let done : sum_placed part (suc first) xs ≡ pos 0 = rest_none (omega (few, is)) in
+        ap (run_on step (suc first) xs) (adds now fits) ∙ rest (omega (few, is)) after (limited_in bits (now +ℤ part first x)) ∙ ap (λ a. saturated bits (after +ℤ a)) done ∙ ap (saturated bits) (nothing_after after)
+            ∙ as_it_is bits after (limited_in bits (now +ℤ part first x)) ∙ ap (λ a. saturated bits (now +ℤ a)) (sym (ap (λ a. part first x +ℤ a) done ∙ nothing_after (part first x)))
+
+-- ---- One pool
+
+no_more : (hit covers : Bool) → (hit ≡ true → covers ≡ true) → cond hit 1 0 ≤ cond covers 1 0
+no_more true covers so = subst (λ b. 1 ≤ cond b 1 0) (sym (so refl)) omega
+no_more false covers so = omega
+
+count_less : {A : Type 0} (is is' : ℕ → Bool) (first : ℕ) (xs : List A) → ((k : ℕ) → is k ≡ true → is' k ≡ true) → count_placed (λ k (_ : A). cond (is k) 1 0) first xs ≤ count_placed (λ k (_ : A). cond (is' k) 1 0) first xs
+count_less is is' first [] so = omega
+count_less is is' first (x ∷ xs) so = omega (no_more (is first) (is' first) (so first), count_less is is' (suc first) xs so)
+
+count_none : {A : Type 0} (is : ℕ → Bool) (first : ℕ) (xs : List A) → ((k : ℕ) → is k ≡ true → ⊥) → count_placed (λ k (_ : A). cond (is k) 1 0) first xs ≡ 0
+count_none is first [] never = refl
+count_none is first (x ∷ xs) never = by (count_none is (suc first) xs never) (is first) refl
+  where
+    by : count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≡ 0 → (b : Bool) → is first ≡ b → cond (is first) 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≡ 0
+    by later true on = absurd (never first on)
+    by later false off = subst (λ b. cond b 1 0 + count_placed (λ k _. cond (is k) 1 0) (suc first) xs ≡ 0) (sym off) (omega (later))
+
+abbrev pub pool_step : (bits : ℕ) (hit : Bool) (value now : ℤ) → ℤ
+pool_step bits hit value now = cond hit (saturated bits (now +ℤ value)) now
+
+abbrev pub row_run : {A : Type 0} (bits : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (oh first : ℕ) (outputs : List A) (now : ℤ) → ℤ
+row_run bits hit value oh first outputs now = run_on (λ ow _. pool_step bits (hit oh ow) (value oh ow)) first outputs now
+
+abbrev pub pool_run : {A : Type 0} (bits : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (first : ℕ) (rows : List (List A)) (now : ℤ) → ℤ
+pool_run bits hit value first rows now = run_on (λ oh outputs. row_run bits hit value oh 0 outputs) first rows now
+
+abbrev pub pool_sum : {A : Type 0} (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A)) → ℤ
+pool_sum hit value rows = sum_placed (λ oh outputs. sum_placed (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) 0 outputs) 0 rows
+
+abbrev pub hits : {A : Type 0} (hit : ℕ → ℕ → Bool) (rows : List (List A)) → ℕ
+hits hit rows = count_placed (λ oh outputs. count_placed (λ ow _. cond (hit oh ow) 1 0) 0 outputs) 0 rows
+
+-- An input lies in at most `down * across` windows.
+pub hits_under : {A : Type 0} (hit : ℕ → ℕ → Bool) (rows_ columns : ℕ → Bool) (down across : ℕ) (rows : List (List A)) → ((oh ow : ℕ) → hit oh ow ≡ true → (rows_ oh ≡ true) × (columns ow ≡ true))
+    → count_placed (λ k (_ : List A). cond (rows_ k) 1 0) 0 rows ≤ down → ((i : ℕ) (outputs : List A) → At rows i outputs → count_placed (λ k (_ : A). cond (columns k) 1 0) 0 outputs ≤ across) → hits hit rows ≤ down * across
+hits_under {A} hit rows_ columns down across rows so few_down few_across =
+    let one = count_under (λ oh (outputs : List A). count_placed (λ ow _. cond (hit oh ow) 1 0) 0 outputs) rows_ across 0 rows
+            (λ oh outputs off. count_none (hit oh) 0 outputs (λ ow on. true_false (sym (so oh ow on).0 ∙ off)))
+            (λ oh i outputs at. le_trans (count_less (hit oh) columns 0 outputs (λ ow on. (so oh ow on).1)) (few_across i outputs at)) in
+    let same : across ≤ across = omega in
+    le_trans one (mul-le-mul few_down same)
+  where
+    true_false : true ≡ false → ⊥
+    true_false is = grind (is)
+
+abbrev tally : Bool → ℕ
+tally hit = cond hit 1 0
+
+step_single : (bits : ℕ) (hit : Bool) (value : ℤ) → (tally hit ≡ 0 → cond hit value (pos 0) ≡ pos 0) × (tally hit ≤ 1 → (now : ℤ) → InFormat bits now → pool_step bits hit value now ≡ saturated bits (now +ℤ cond hit value (pos 0)))
+step_single bits true value = ((λ is. absurd (omega (is))) , λ _ now fits. refl)
+step_single bits false value = ((λ _. refl) , λ _ now fits. sym (as_it_is bits now fits) ∙ ap (saturated bits) (sym (nothing_after now)))
+
+step_calm : (bits most : ℕ) (hit : Bool) (value : ℤ) → 1 ≤ bits → size value ≤ most
+    → (size (cond hit value (pos 0)) ≤ tally hit * most) × ((now : ℤ) → size now + tally hit * most ≤ 2 ^ (bits - 1) - 1 → pool_step bits hit value now ≡ now +ℤ cond hit value (pos 0))
+step_calm bits most true value some_bits small = (omega (small) , λ now room. kept_small bits (now +ℤ value) some_bits (omega (size_plus now value, room, small)))
+step_calm bits most false value some_bits small = (omega , λ now room. sym (nothing_after now))
+
+-- With one window at most, the limit is met once.
+pub pool_single : {A : Type 0} (bits : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A)) (now : ℤ) → hits hit rows ≤ 1 → InFormat bits now
+    → pool_run bits hit value 0 rows now ≡ saturated bits (now +ℤ pool_sum hit value rows)
+pool_single {A} bits hit value rows now few fits =
+    (single_run bits (λ oh (outputs : List A). row_run bits hit value oh 0 outputs) (λ oh outputs. sum_placed (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) 0 outputs)
+        (λ oh outputs. count_placed (λ ow _. cond (hit oh ow) 1 0) 0 outputs)
+        (λ oh outputs. single_run bits (λ ow (_ : A). pool_step bits (hit oh ow) (value oh ow)) (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) (λ ow _. cond (hit oh ow) 1 0)
+            (λ ow _. step_single bits (hit oh ow) (value oh ow)) 0 outputs) 0 rows).1 few now fits
+
+-- With room for as many windows as there are, no limit is met.
+pub pool_calm : {A : Type 0} (bits most : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A)) (now : ℤ) → 1 ≤ bits → ((oh ow : ℕ) → size (value oh ow) ≤ most)
+    → size now + hits hit rows * most ≤ 2 ^ (bits - 1) - 1 → pool_run bits hit value 0 rows now ≡ saturated bits (now +ℤ pool_sum hit value rows)
+pool_calm {A} bits most hit value rows now some_bits small room =
+    let (sum_small , adds) = calm_run (2 ^ (bits - 1) - 1) most (λ oh (outputs : List A). row_run bits hit value oh 0 outputs) (λ oh outputs. sum_placed (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) 0 outputs)
+        (λ oh outputs. count_placed (λ ow _. cond (hit oh ow) 1 0) 0 outputs)
+        (λ oh outputs. calm_run (2 ^ (bits - 1) - 1) most (λ ow (_ : A). pool_step bits (hit oh ow) (value oh ow)) (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) (λ ow _. cond (hit oh ow) 1 0)
+            (λ ow _. step_calm bits most (hit oh ow) (value oh ow) some_bits (small oh ow)) 0 outputs) 0 rows in
+    adds now room ∙ sym (kept_small bits (now +ℤ pool_sum hit value rows) some_bits (omega (size_plus now (pool_sum hit value rows), sum_small, room)))
+
+-- Both ways in which a pool's bounds let it add with a limit at each step.
+pub pool_kept : {A : Type 0} (bits windows start : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A)) (now : ℤ) → 1 ≤ bits → InFormat bits now → hits hit rows ≤ windows
+    → (windows ≤ 1) ⊎ ((most : ℕ) × ((oh ow : ℕ) → size (value oh ow) ≤ most) × (size now ≤ start) × (start + windows * most ≤ 2 ^ (bits - 1) - 1))
+    → pool_run bits hit value 0 rows now ≡ saturated bits (now +ℤ pool_sum hit value rows)
+pool_kept bits windows start hit value rows now some_bits fits few (inl one) = pool_single bits hit value rows now (omega (few, one)) fits
+pool_kept bits windows start hit value rows now some_bits fits few (inr (most , small , low , room)) =
+    let same : most ≤ most = omega in
+    pool_calm bits most hit value rows now some_bits small (omega (low, room, mul-le-mul few same))
+
+pub pool_small : {A : Type 0} (most : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A)) → ((oh ow : ℕ) → size (value oh ow) ≤ most) → size (pool_sum hit value rows) ≤ hits hit rows * most
+pool_small {A} most hit value rows small =
+    (counted_run most (λ oh (outputs : List A). sum_placed (λ ow _. cond (hit oh ow) (value oh ow) (pos 0)) 0 outputs) (λ oh outputs. count_placed (λ ow _. cond (hit oh ow) 1 0) 0 outputs)
+        (λ oh outputs. counted_run most (λ ow (_ : A). cond (hit oh ow) (value oh ow) (pos 0)) (λ ow _. cond (hit oh ow) 1 0) (λ ow _. by (hit oh ow) (value oh ow) (small oh ow)) 0 outputs) 0 rows)
+  where
+    by : (h : Bool) (v : ℤ) → size v ≤ most → size (cond h v (pos 0)) ≤ tally h * most
+    by true v small = omega (small)
+    by false v small = omega
+    counted_run : {B : Type 0} (most : ℕ) (part : ℕ → B → ℤ) (times : ℕ → B → ℕ) → ((k : ℕ) (x : B) → size (part k x) ≤ times k x * most) → (first : ℕ) (xs : List B) → size (sum_placed part first xs) ≤ count_placed times first xs * most
+    counted_run most part times small first [] = omega
+    counted_run most part times small first (x ∷ xs) =
+        let rest = counted_run most part times small (suc first) xs in
+        let split : (times first x + count_placed times (suc first) xs) * most ≡ times first x * most + count_placed times (suc first) xs * most = grind in
+        omega (split, small first x, rest, size_plus (part first x) (sum_placed part (suc first) xs))

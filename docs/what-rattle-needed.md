@@ -127,6 +127,8 @@ The training of int8 layers, in `int8/train.rs`, came with 0.6.0. Its patch adds
 - The constants of the two traits (`FLOAT`, `FRAC`, `LARGEST` and `EMPTY`) are functions, and `TrainArith` asks for a `Scalar`, whose contracts the proofs use. Four `const fn`s that work out limits are plain functions, so what they check at compile time in tinymind-rs is checked here when the code runs.
 - `for_each_channel` borrows the function that it calls, and has plain loops in place of `for_each`. Rattle's library doesn't say what a function that `for_each` was given has become at the end, nor that what a dropped closure borrowed stays as it was left. So each caller keeps its closure in a variable.
 - Three comparisons with zero call `differs_from`, as above.
+- In the convolutions, the closure that adds up one input's exact delta calls a function, `exact_input_delta`, that holds its loops. A function can have a contract of its own, for any starting sum.
+- The pools' iterator chains (`flat_map`, `find`, `fold` and `flatten`) are loops, in four new functions: `exact_pool_delta`, `first_equal`, `add_to_first` and `add_to_window`. Two comparisons of `Option`s, whose `==` has no contract in Rattle's library, are matches.
 - The tests in the documentation of its hidden modules are gone.
 
 In `qformat.rs`, `mul_int` has a contract too.

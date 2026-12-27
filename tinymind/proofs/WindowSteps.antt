@@ -1,0 +1,226 @@
+-- The weight steps of convolutions: the pixels that a tap reads, and the gradient summed over the outputs.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use Bool, Lift, refl, ltb, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use MutValue, RefValue
+from RattleTyping.Scalars use InRange, int_sort
+from RattleLanguage.Syntax use i8
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.Backward use Gradient, gradient_on, gradient_done, raw_past, raw_there
+from Rattle.tinymind.crate.proofs.WeightSteps use or_there, size_plus, size_times
+from Rattle.tinymind.specs use At, Each, TapAt, gradient_of, padded_pixel, raw_at, read_plane, read_row, size
+from native.List use get_elem?, get_or, length, length-append, replicate
+from native.Nat use le_trans, mul-le-mul
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The gradient as far as it has been summed, and a bound on the whole that holds if one like it holds for what is left.
+abbrev pub TapSum : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (zero_point : ℤ) (output index : ℕ) (all : ℤ) (total most : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) (sum : S) → Type 0
+TapSum raw holds zero_point output index all total most deltas inputs sum =
+    Gradient raw holds zero_point output index all deltas inputs sum
+        × (size (gradient_of raw zero_point output index deltas inputs) ≤ length deltas * most → size all ≤ total * most)
+
+-- One output's term: what it adds to the gradient.
+abbrev TermIs : {A : Type 0} (raw : A → ℤ) (zero_point : ℤ) (output index : ℕ) (d : List A) (x : List ℤ) → ℤ
+TermIs raw z o i d x = raw_at raw d o *ℤ (get_or x i (pos 0) -ℤ z)
+
+size_bound : {A : Type 0} (raw : A → ℤ) (z : ℤ) (o i : ℕ) (all : ℤ) (total most : ℕ) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → size (TermIs raw z o i d x) ≤ most
+    → (size (gradient_of raw z o i deltas inputs) ≤ length deltas * most → size all ≤ total * most) → size (gradient_of raw z o i deltas' inputs') ≤ length deltas' * most → size all ≤ total * most
+size_bound raw z o i all total most deltas deltas' inputs inputs' d x one two small bound rest =
+    let sum = size_plus (TermIs raw z o i d x) (gradient_of raw z o i deltas' inputs') in
+    let split : suc (length deltas') * most ≡ most + length deltas' * most = grind in
+    let whole : size (gradient_of raw z o i (d ∷ deltas') (x ∷ inputs')) ≤ suc (length deltas') * most = subst (λ n. size (gradient_of raw z o i (d ∷ deltas') (x ∷ inputs')) ≤ n) (sym split) (omega (sum, small, rest)) in
+    bound (subst (λ l. size (gradient_of raw z o i l inputs) ≤ length l * most) (sym one) (subst (λ l. size (gradient_of raw z o i (d ∷ deltas') l) ≤ suc (length deltas') * most) (sym two) whole))
+
+-- An output whose term is zero is left out.
+pub tap_off : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (z : ℤ) (o i : ℕ) (all : ℤ) (total most : ℕ) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ) (sum : S)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → raw_at raw d o *ℤ (get_or x i (pos 0) -ℤ z) ≡ pos 0
+    → TapSum raw holds z o i all total most deltas inputs sum → TapSum raw holds z o i all total most deltas' inputs' sum
+tap_off raw holds z o i all total most deltas deltas' inputs inputs' d x sum one two zero_ ((n , held , is) , bound) =
+    let rest = gradient_of raw z o i deltas' inputs' in
+    let same : gradient_of raw z o i deltas inputs ≡ rest =
+            ap (λ l. gradient_of raw z o i l inputs) one ∙ ap (λ l. gradient_of raw z o i (d ∷ deltas') l) two ∙ ap (λ t. t +ℤ rest) zero_ ∙ nothing rest in
+    let small : size (TermIs raw z o i d x) ≤ most = subst (λ t. size t ≤ most) (sym zero_) omega in
+    ((n , held , ap (λ r. n +ℤ r) (sym same) ∙ is) , size_bound raw z o i all total most deltas deltas' inputs inputs' d x one two small bound)
+  where
+    nothing : (b : ℤ) → pos 0 +ℤ b ≡ b
+    nothing b = grind integers
+
+pub tap_on : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (z : ℤ) (o i : ℕ) (all : ℤ) (total limit : ℕ) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ) (delta : A) (value : ℤ) (sum sum' : S)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → At d o delta → At x i value → ((n : ℤ) → holds sum n → holds sum' (n +ℤ raw delta *ℤ (value -ℤ z)))
+    → size (raw delta) ≤ limit → size (value -ℤ z) ≤ 255
+    → TapSum raw holds z o i all total (limit * 255) deltas inputs sum → TapSum raw holds z o i all total (limit * 255) deltas' inputs' sum'
+tap_on raw holds z o i all total limit deltas deltas' inputs inputs' d x delta value sum sum' one two at at' added small gap (so_far , bound) =
+    let term_is : raw delta *ℤ (value -ℤ z) ≡ TermIs raw z o i d x = ap (λ r. r *ℤ (value -ℤ z)) (sym (raw_there raw d o delta at)) ∙ ap (λ v. raw_at raw d o *ℤ (v -ℤ z)) (or_there x i value (pos 0) at') in
+    let term_small : size (TermIs raw z o i d x) ≤ limit * 255 = subst (λ t. size t ≤ limit * 255) term_is (subst (λ n. n ≤ limit * 255) (sym (size_times (raw delta) (value -ℤ z))) (mul-le-mul small gap)) in
+    (gradient_on raw holds z o i all deltas deltas' inputs inputs' d x delta value sum sum' one two at at' added so_far , size_bound raw z o i all total (limit * 255) deltas deltas' inputs inputs' d x one two term_small bound)
+
+pub tap_done : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (z : ℤ) (o i : ℕ) (all : ℤ) (total most : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) (sum : S)
+    → deltas ≡ [] → TapSum raw holds z o i all total most deltas inputs sum → holds sum all × (size all ≤ total * most)
+tap_done raw holds z o i all total most deltas inputs sum none_ (so_far , bound) =
+    (gradient_done raw holds z o i all deltas inputs sum (inl none_) so_far , bound (subst (λ l. size (gradient_of raw z o i l inputs) ≤ length l * most) (sym none_) omega))
+
+pub tap_starts : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (z : ℤ) (o i : ℕ) (total most : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) (sum : S)
+    → holds sum (pos 0) → length deltas ≡ total → TapSum raw holds z o i (gradient_of raw z o i deltas inputs) total most deltas inputs sum
+tap_starts raw holds z o i total most deltas inputs sum none_ long = ((pos 0 , none_ , nothing _) , λ small. subst (λ n. size (gradient_of raw z o i deltas inputs) ≤ n * most) long small)
+  where
+    nothing : (b : ℤ) → pos 0 +ℤ b ≡ b
+    nothing b = grind integers
+
+pub rows_flat : {A : Type 0} (width : ℕ) (rows : List (List A)) → ((k : ℕ) (row : List A) → At rows k row → length row ≡ width) → length (flattened rows) ≡ length rows * width
+rows_flat width [] wide = omega
+rows_flat width (row ∷ rows) wide =
+    length-append row (flattened rows) ∙ ap (λ n. n + length (flattened rows)) (wide 0 row refl) ∙ ap (λ n. width + n) (rows_flat width rows (λ k r at. wide (suc k) r at)) ∙ one_more (length rows) width
+  where
+    one_more : (a b : ℕ) → b + a * b ≡ suc a * b
+    one_more a b = grind
+
+-- ---- What a tap reads
+
+pub zero_read : (z : ℤ) (count i : ℕ) → i < count → get_or (replicate count z) i (pos 0) ≡ z
+unfolding replicate
+zero_read z zero i inside = absurd (omega (inside))
+zero_read z (suc count) zero inside = refl
+zero_read z (suc count) (suc i) inside = zero_read z count i (omega (inside))
+
+past_or : {A : Type 0} (items : List A) (i : ℕ) (default : A) → length items ≤ i → get_or items i default ≡ default
+past_or [] i default past = refl
+past_or (x ∷ items) zero default past = absurd (omega (past))
+past_or (x ∷ items) (suc i) default past = past_or items i default (omega (past))
+
+-- An input got_through through a row and a pixel, as `get` after `get` finds it.
+abbrev pub Reached : (rows : List (List (List ℤ))) (r c i : ℕ) → Option (RefValue ℤ) → Type 0
+Reached rows r c i (some x) = (row : List (List ℤ)) × (pixel : List ℤ) × At rows r row × At row c pixel × At pixel i x.now
+Reached rows r c i none = (length rows ≤ r) ⊎ ((row : List (List ℤ)) × At rows r row × ((length row ≤ c) ⊎ ((pixel : List ℤ) × At row c pixel × (length pixel ≤ i))))
+
+pub got_through {ℓ} : (rows : List (List (List ℤ))) (r c i : ℕ) (one : Option (RefValue (List (List ℤ)))) (two : Option (RefValue (List ℤ))) (three : Option (RefValue ℤ)) (Post : RefValue (List (List ℤ)) → Type ℓ) (Post' : RefValue (List ℤ) → Type ℓ) (Gone Gone' : Type ℓ)
+    → Gets (r < length rows) (λ x. At rows r x.now) one → elim one [ | some x ↦ Post x | none ↦ (two ≡ none) × Gone ] → elim two [ | some x ↦ Post' x | none ↦ (three ≡ none) × Gone' ]
+    → ((x : RefValue (List (List ℤ))) → Post x → Gets (c < length x.now) (λ y. At x.now c y.now) two) → ((x : RefValue (List ℤ)) → Post' x → Gets (i < length x.now) (λ y. At x.now i y.now) three)
+    → Reached rows r c i three
+got_through rows r c i none two three Post Post' Gone Gone' gets then then' reads reads' =
+    let two_is : two ≡ none = then.0 in
+    let three_is : three ≡ none = (subst (λ t. elim t [ | some x ↦ Post' x | none ↦ (three ≡ none) × Gone' ]) two_is then').0 in
+    subst (Reached rows r c i) (sym three_is) (inl (omega (gets)))
+got_through rows r c i (some x) none three Post Post' Gone Gone' gets then then' reads reads' =
+    subst (Reached rows r c i) (sym then'.0) (inr (x.now , gets.1 , inl (omega (reads x then))))
+got_through rows r c i (some x) (some y) none Post Post' Gone Gone' gets then then' reads reads' = inr (x.now , gets.1 , inr (y.now , (reads x then).1 , omega (reads' y then')))
+got_through rows r c i (some x) (some y) (some v) Post Post' Gone Gone' gets then then' reads reads' = (x.now , y.now , gets.1 , (reads x then).1 , (reads' y then').1)
+
+not_before : (row top r : ℕ) → row ≡ top + r → ltb row top ≡ false
+not_before row top r is = grind (is)
+
+back : (row top r : ℕ) → row ≡ top + r → row - top ≡ r
+back row top r is = omega (is)
+
+at_place : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column r c : ℕ) → row ≡ top + r → column ≡ left + c → padded_pixel blank rows top left row column ≡ get_or (get_or rows r []) c blank
+at_place blank rows top left row column r c one two =
+    ap (λ b. cond b blank (cond (ltb column left) blank (get_or (get_or rows (row - top) []) (column - left) blank))) (not_before row top r one)
+        ∙ ap (λ b. cond b blank (get_or (get_or rows (row - top) []) (column - left) blank)) (not_before column left c two)
+        ∙ ap (λ k. get_or (get_or rows k []) (column - left) blank) (back row top r one) ∙ ap (λ k. get_or (get_or rows r []) k blank) (back column left c two)
+
+pub tap_reads : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column : ℕ) (at : ℕ × ℕ) (i : ℕ) (x : RefValue ℤ)
+    → TapAt row column top left (some at) → Reached rows at.0 at.1 i (some x) → At (padded_pixel blank rows top left row column) i x.now
+tap_reads blank rows top left row column at i x (one , two) (row' , pixel , there , there' , there'') =
+    subst (λ p. At p i x.now) (or_there row' at.1 pixel blank there' ∙ ap (λ l. get_or l at.1 blank) (or_there rows at.0 row' [] there) ∙ sym (at_place blank rows top left row column at.0 at.1 one two)) there''
+
+pub tap_reads_none : (z : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column : ℕ) (at : ℕ × ℕ) (i : ℕ)
+    → i < channels → ((k k' : ℕ) (row : List (List ℤ)) (pixel : List ℤ) → At rows k row → At row k' pixel → length pixel ≡ channels)
+    → TapAt row column top left (some at) → Reached rows at.0 at.1 i none → get_or (padded_pixel (replicate channels z) rows top left row column) i (pos 0) ≡ z
+tap_reads_none z channels rows top left row column at i inside wide (one , two) gone =
+    ap (λ p. get_or p i (pos 0)) (at_place (replicate channels z) rows top left row column at.0 at.1 one two ∙ blank gone) ∙ zero_read z channels i inside
+  where
+    blank : Reached rows at.0 at.1 i none → get_or (get_or rows at.0 []) at.1 (replicate channels z) ≡ replicate channels z
+    blank (inl far) = ap (λ l. get_or l at.1 (replicate channels z)) (past_or rows at.0 [] far)
+    blank (inr (row' , there , inl far)) = ap (λ l. get_or l at.1 (replicate channels z)) (sym (or_there rows at.0 row' [] there)) ∙ past_or row' at.1 (replicate channels z) far
+    blank (inr (row' , there , inr (pixel , there' , far))) = absurd (omega (wide at.0 at.1 row' pixel there there', far, inside))
+
+pub tap_padding : (z : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column i : ℕ) → i < channels → TapAt row column top left none → get_or (padded_pixel (replicate channels z) rows top left row column) i (pos 0) ≡ z
+tap_padding z channels rows top left row column i inside out = ap (λ p. get_or p i (pos 0)) (blank out) ∙ zero_read z channels i inside
+  where
+    blank : (row < top) ⊎ (column < left) → padded_pixel (replicate channels z) rows top left row column ≡ replicate channels z
+    blank (inl up) = grind (up)
+    blank (inr aside) = grind (aside)
+
+pub zero_term : (a v z : ℤ) → v ≡ z → a *ℤ (v -ℤ z) ≡ pos 0
+zero_term a v z is = ap (λ w. a *ℤ (w -ℤ z)) is ∙ nothing a z
+  where
+    nothing : (a z : ℤ) → a *ℤ (z -ℤ z) ≡ pos 0
+    nothing a z = grind integers
+
+pub zero_delta : (a b : ℤ) → a ≡ pos 0 → a *ℤ b ≡ pos 0
+zero_delta a b is = ap (λ w. w *ℤ b) is ∙ grind integers
+
+pub row_on : {A : Type 0} (blank : List ℤ) (rows : List (List (List ℤ))) (top left stride kw row first first' : ℕ) (source source' : List A) (d : A) (after : List (List ℤ))
+    → source ≡ d ∷ source' → first' ≡ suc first → read_row blank rows top left stride kw row first (length source) ++ after ≡ padded_pixel blank rows top left row (first * stride + kw) ∷ (read_row blank rows top left stride kw row first' (length source') ++ after)
+row_on blank rows top left stride kw row first first' source source' d after one next =
+    ap (λ l. read_row blank rows top left stride kw row first (length l) ++ after) one ∙ ap (λ k. padded_pixel blank rows top left row (first * stride + kw) ∷ (read_row blank rows top left stride kw row k (length source') ++ after)) (sym next)
+
+pub i8_gap {𝓁} : (v z : ℤ) → InRange {𝓁} (int_sort i8) v → InRange {𝓁} (int_sort i8) z → size (v -ℤ z) ≤ 255
+i8_gap v z one two = grind (integers, one, two)
+
+-- ---- Every value a tap reads is a byte
+
+abbrev pub Byte : ℤ → Type 0
+Byte v = (negsuc 127 ≤ℤ v) × (v ≤ℤ pos 127)
+
+or_has : {A : Type 0} (P : A → Type 0) (items : List A) (i : ℕ) (default : A) → P default → ((k : ℕ) (x : A) → At items k x → P x) → P (get_or items i default)
+or_has P [] i default blank all = blank
+or_has P (x ∷ items) zero default blank all = all 0 x refl
+or_has P (x ∷ items) (suc i) default blank all = or_has P items i default blank (λ k y at. all (suc k) y at)
+
+either : {A : Type 0} (P : A → Type 0) (b : Bool) (x y : A) → P x → P y → P (cond b x y)
+either P true x y one two = one
+either P false x y one two = two
+
+pub blank_byte : (z : ℤ) (count i : ℕ) → Byte z → Byte (get_or (replicate count z) i (pos 0))
+unfolding replicate
+blank_byte z zero i byte = grind
+blank_byte z (suc count) zero byte = byte
+blank_byte z (suc count) (suc i) byte = blank_byte z count i byte
+
+pub place_byte : (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column i : ℕ) → Byte (get_or blank i (pos 0))
+    → ((k k' : ℕ) (r : List (List ℤ)) (x : List ℤ) → At rows k r → At r k' x → Byte (get_or x i (pos 0))) → Byte (get_or (padded_pixel blank rows top left row column) i (pos 0))
+place_byte blank rows top left row column i empty all =
+    either Good (ltb row top) _ _ empty (either Good (ltb column left) _ _ empty
+        (or_has Row rows (row - top) [] (λ c. empty) (λ k r at c. or_has Good r c blank empty (λ k' x at'. all k k' r x at at')) (column - left)))
+  where
+    Good : List ℤ → Type 0
+    Good x = Byte (get_or x i (pos 0))
+    Row : List (List ℤ) → Type 0
+    Row r = (c : ℕ) → Good (get_or r c blank)
+
+pub row_byte : (blank : List ℤ) (rows : List (List (List ℤ))) (top left stride kw row first count i : ℕ) → Byte (get_or blank i (pos 0))
+    → ((k k' : ℕ) (r : List (List ℤ)) (x : List ℤ) → At rows k r → At r k' x → Byte (get_or x i (pos 0))) → (rest : List (List ℤ)) → ((k : ℕ) (x : List ℤ) → At rest k x → Byte (get_or x i (pos 0)))
+    → (k : ℕ) (x : List ℤ) → At (read_row blank rows top left stride kw row first count ++ rest) k x → Byte (get_or x i (pos 0))
+row_byte blank rows top left stride kw row first zero i empty all rest later k x at = later k x at
+row_byte blank rows top left stride kw row first (suc count) i empty all rest later zero x at =
+    subst (λ p. Byte (get_or p i (pos 0))) (same_item _ x at) (place_byte blank rows top left row (first * stride + kw) i empty all)
+  where
+    same_item : (a b : List ℤ) → some a ≡ some b → a ≡ b
+    same_item a b is = grind (is)
+row_byte blank rows top left stride kw row first (suc count) i empty all rest later (suc k) x at = row_byte blank rows top left stride kw row (suc first) count i empty all rest later k x at
+
+pub plane_byte : (blank : List ℤ) (rows : List (List (List ℤ))) (top left stride_h stride_w width kh kw first count i : ℕ) → Byte (get_or blank i (pos 0))
+    → ((k k' : ℕ) (r : List (List ℤ)) (x : List ℤ) → At rows k r → At r k' x → Byte (get_or x i (pos 0)))
+    → (k : ℕ) (x : List ℤ) → At (read_plane blank rows top left stride_h stride_w width kh kw first count) k x → Byte (get_or x i (pos 0))
+plane_byte blank rows top left stride_h stride_w width kh kw first zero i empty all k x at = grind (at)
+plane_byte blank rows top left stride_h stride_w width kh kw first (suc count) i empty all k x at =
+    row_byte blank rows top left stride_w kw (first * stride_h + kh) 0 width i empty all _ (plane_byte blank rows top left stride_h stride_w width kh kw (suc first) count i empty all) k x at
+
+joined_wide : {A : Type 0} (width : ℕ) (row rest : List (List A)) → ((k : ℕ) (x : List A) → At row k x → length x ≡ width) → ((k : ℕ) (x : List A) → At rest k x → length x ≡ width)
+    → (k : ℕ) (x : List A) → At (row ++ rest) k x → length x ≡ width
+joined_wide width [] rest here there k x at = there k x at
+joined_wide width (y ∷ row) rest here there zero x at = here 0 x at
+joined_wide width (y ∷ row) rest here there (suc k) x at = joined_wide width row rest (λ k x at. here (suc k) x at) there k x at
+
+-- Every pixel of the flattened rows has the length each pixel of a row has.
+pub pixels_wide : {A : Type 0} (width : ℕ) (rows : List (List (List A))) → ((k k' : ℕ) (r : List (List A)) (x : List A) → At rows k r → At r k' x → length x ≡ width)
+    → (k : ℕ) (x : List A) → At (flattened rows) k x → length x ≡ width
+pixels_wide width [] wide k x at = grind (at)
+pixels_wide width (row ∷ rows) wide k x at = joined_wide width row (flattened rows) (λ k x at. wide 0 k row x refl at) (pixels_wide width rows (λ k k' r x at at'. wide (suc k) k' r x at at')) k x at

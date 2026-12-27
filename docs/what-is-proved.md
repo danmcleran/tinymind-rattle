@@ -1061,9 +1061,9 @@ Not proved: how close the layers come to attention on real numbers, or that the 
 
 ## Training int8 layers
 
-With `int8/train.rs`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. For the dense and the pointwise layers, `QDense`, `QDensePerChannel`, `QPointwiseConv2D` and `QPointwiseConv2DPerChannel`, all three steps now have contracts, for any size and every valid Q format, wrapping or saturating:
+With `int8/train.rs`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. All of it now has contracts, for any size and every valid Q format, wrapping or saturating. For the dense, the pointwise, the standard and the depthwise convolution layers, `QDense`, `QPointwiseConv2D`, `QConv2D`, their per-channel forms and `QDepthwiseConv2D`, these are the three steps:
 
-- **`input_deltas`** hands the deltas back to the layer before. Each input's delta is the sum over the outputs of the output's delta times its weight's scale, rounded, times the weight. The sum is exact, and is limited to the format once, at the end. With `accumulate`, the old delta is part of that sum.
+- **`input_deltas`** hands the deltas back to the layer before. Each input's delta is the sum over the outputs of the output's delta times its weight's scale, rounded, times the weight. The sum is exact, and is limited to the format once, at the end. With `accumulate`, the old delta is part of that sum. In a convolution an input gets a share from every output whose window covers it, for any kernel, strides and padding, and a tap in the padding gives nothing.
 - **`update_biases`** adds up each output's deltas over the pixels, limits the sum to the format, multiplies it by the learning rate, and moves the bias by that step in the bias's own units, rounded to the nearest integer.
 - **`update_weights`** does the same for each weight, with the sum over the pixels of the delta times what the weight reads, less the zero point. It steps the listed outputs only, or all of them without a list, and one that is listed twice is stepped twice. A weight stays from -127 to 127.
 
@@ -1076,15 +1076,19 @@ int8_weight_after frac weight step factor = clipped (negsuc 126) (pos 127) (weig
 
 `nearest` rounds ties away from zero, and `negsuc 126` is -127.
 
-**Two ways to add, one result.** `input_deltas` and `update_weights` first look at the largest deltas. If no sum can leave the format, they add up in the format itself, which is fast on a small processor. Else they add up in 64 bits. The contracts don't mention that choice. So they say that both ways give the same result, and that the check in front of them, `deltas_fit` or `steps_fit`, never lets the fast one run where it would wrap.
+**The pools** have no weights, so `input_deltas` is all there is. `QMaxPool2D` hands an output's whole delta to the first input of its window, row by row, that is equal to the output. `QAvgPool2D` divides the delta by the number of taps of the window that lie in the plane, rounding toward zero, and gives each of those inputs that share. `QGlobalAvgPool2D` does so with the whole plane as its window. Windows may overlap, and an input then gets the exact sum of what all of them give it, limited once.
 
-**Limits.** In the 64-bit sum, one scaled delta is held within 2⁶² / 128 / the number of outputs, so that the sum can't wrap. The definition, `held_product`, has that limit in it. An output plane may hold at most 2²⁴ pixels for `update_weights` and for the pointwise `update_biases`, which tinymind-rs checks when it compiles.
+**Two ways to add, one result.** `input_deltas` and `update_weights` first look at the largest deltas. If no sum can leave the format, they add up in the format itself, which is fast on a small processor. Else they add up in 64 bits. The contracts don't mention that choice. So they say that both ways give the same result, and that the check in front of them, `deltas_fit`, `steps_fit` or `pool_deltas_fit`, never lets the fast one run where it would wrap.
 
-Also proved, in every valid Q format: `add_deltas`, which adds the deltas of a tensor that feeds several layers, and the bias steps of `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D`. The three functions that mask the deltas of outputs on their clamp are proved for floats too. They zero exactly those deltas, and leave the others as they were.
+**Limits.** In the 64-bit sum, one scaled delta is held within 2⁶² / 128 / the number of outputs, so that the sum can't wrap. The definition, `held_product`, has that limit in it. An output plane may hold at most 2²⁴ pixels for `update_weights` and for the pointwise `update_biases`, and a pool's window at most 2³¹ - 1 taps. tinymind-rs checks both when it compiles. The pools' contracts ask that every delta that comes in lies in the range of its format, as each value of a Q type does.
 
-For this code, 46 breaks were refused, and so were eight false contracts. Among the breaks are a tie that is rounded toward zero, a check that allows a learning rate above 1 or forgets the old deltas, the fast arithmetic where it doesn't fit, a delta that is added without its scale, a zero point that is ignored, a bias step that starts at the second pixel, a listed channel one past the end, and a mask that looks at one bound only. The false contracts include a weight that reaches -128 and a gradient without the zero point.
+Also proved, in every valid Q format: `add_deltas`, which adds the deltas of a tensor that feeds several layers. The three functions that mask the deltas of outputs on their clamp are proved for floats too. They zero exactly those deltas, and leave the others as they were.
 
-Not proved: the input deltas and the weight steps of the convolutions with a kernel and of the depthwise layer, and the input deltas of the pools. That these are the derivatives of a loss, or that training makes a network any better, isn't proved either. For `f32` and `f64`, only the masks have a contract that says anything.
+For the dense and pointwise layers and the parts that all layers share, 46 breaks were refused, and so were eight false contracts. Among the breaks are a tie that is rounded toward zero, a check that allows a learning rate above 1 or forgets the old deltas, the fast arithmetic where it doesn't fit, a delta that is added without its scale, a zero point that is ignored, a bias step that starts at the second pixel, a listed channel one past the end, and a mask that looks at one bound only. The false contracts include a weight that reaches -128 and a gradient without the zero point.
+
+For the convolutions with a kernel, the depthwise layer and the pools, another 55 breaks were refused, and another eight false contracts. Among the breaks are kernel axes or strides that are swapped, the bottom padding in place of the top, a loop that reads the first filter only, the fast arithmetic whether it fits or not, a check that overlooks the old deltas, an average over one tap too many, and a max pool that gives its delta to every input up to the output's value. The false contracts include one that reads the padding as 0 in place of the zero point, and one that divides an average by the whole window at the plane's edge.
+
+Not proved: that these are the derivatives of a loss, or that training makes a network any better. For `f32` and `f64`, only the masks have a contract that says anything.
 
 ## The trainable network and its inference copy
 
@@ -1505,7 +1509,7 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
-Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here, and neither has the training of the convolutions' weights. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
+Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
 
 ## What is trusted
 
@@ -1513,5 +1517,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The rest of `int8/train.rs`, the optimizers for `f32` and `f64`, and the methods that set or draw weights have none.
+- **More contracts.** The optimizers for `f32` and `f64`, and the methods that set or draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

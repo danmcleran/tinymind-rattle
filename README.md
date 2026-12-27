@@ -276,11 +276,12 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on a 16-core machine:
 - **Attention is proved.** The five int8 self-attention layers (linear, with
   several heads, softmax, and the causal form of linear and softmax) give exactly
   what short definitions give, with each rounding and clamp.
-- **Training int8 dense and pointwise layers is proved.** For `QDense`,
-  `QPointwiseConv2D` and their per-channel forms, of any size and in every Q
-  format, the deltas handed back, the bias steps and the weight steps are the
-  exact sums, limited and rounded once where the definition says. The fast way to
-  add and the exact one give the same result.
+- **Training int8 layers is proved.** For the dense layer and for the pointwise,
+  standard and depthwise convolutions, of any size and in every Q format, the
+  deltas handed back, the bias steps and the weight steps are the exact sums,
+  limited and rounded once where the definition says. So are the deltas that the
+  max, average and global average pools hand back. The fast way to add and the
+  exact one give the same result.
 - **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
   each bin exactly what the textbook's recursive FFT gives, with each rounding
   and saturation. `QRFft1D` does the same for real samples, by packing them in

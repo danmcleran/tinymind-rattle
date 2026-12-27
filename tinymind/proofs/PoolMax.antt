@@ -1,0 +1,164 @@
+-- Which outputs of a max pool give their delta back to an input, and the walk over outputs and deltas side by side.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌
+from RattleGenerated.Prelude use Bool, eqb, ltb, refl, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use eqb_ℤ, pos, ℤ
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use quotient
+from Rattle.tinymind.crate.proofs.PlaneState use at_three, no_value, the_value
+from Rattle.tinymind.crate.proofs.PlaneSums use same_sum
+from Rattle.tinymind.crate.proofs.PoolSums use pool_sum
+from Rattle.tinymind.crate.proofs.PoolSteps use ReadAt, average_hit, part_past, part_there, tap_part, three_read, value_read
+from Rattle.tinymind.crate.proofs.PoolEnds use both_on
+from Rattle.tinymind.crate.proofs.WeightSteps use or_there, some_at
+from Rattle.tinymind.specs use At, raw_or, average_back, first_in, first_place, in_span, is_place, max_back, max_place, pool_first, pool_last, raw_at, value
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from native.List use get_or, length
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The place a maximum came from lies in its window
+
+place_within : (is : ℕ → Bool) (first count at : ℕ) → first_place is first count ≡ some at → (first ≤ at) × (at < first + count)
+place_within is first zero at found = absurd (grind (found))
+place_within is first (suc count) at found = by (is first) (place_within is (suc first) count at) found
+  where
+    by : (b : Bool) → (first_place is (suc first) count ≡ some at → (suc first ≤ at) × (at < suc first + count)) → cond b (some first) (first_place is (suc first) count) ≡ some at → (first ≤ at) × (at < first + suc count)
+    by true later found = (grind (found) , grind (found))
+    by false later found = let (low , high) = later found in (omega (low) , omega (high))
+
+in_within : (is : ℕ → ℕ → Bool) (row rows column columns : ℕ) (at : ℕ × ℕ) → first_in is row rows column columns ≡ some at → ((row ≤ at.0) × (at.0 < row + rows)) × ((column ≤ at.1) × (at.1 < column + columns))
+in_within is row zero column columns at found = absurd (grind (found))
+in_within is row (suc rows) column columns at found = by (first_place (is row) column columns) refl (in_within is (suc row) rows column columns at) found
+  where
+    by : (p : Option ℕ) → first_place (is row) column columns ≡ p
+        → (first_in is (suc row) rows column columns ≡ some at → ((suc row ≤ at.0) × (at.0 < suc row + rows)) × ((column ≤ at.1) × (at.1 < column + columns)))
+        → elim p [ | some at ↦ some (row , at) | none ↦ first_in is (suc row) rows column columns ] ≡ some at
+        → ((row ≤ at.0) × (at.0 < row + suc rows)) × ((column ≤ at.1) × (at.1 < column + columns))
+    by (some k) is_ later found =
+        let (low , high) = place_within (is row) column columns k is_ in
+        let same : at ≡ (row , k) = grind (found) in
+        ((omega (ap (λ a. a.0) same) , omega (ap (λ a. a.0) same)) , (omega (ap (λ a. a.1) same, low) , omega (ap (λ a. a.1) same, high)))
+    by none is_ later found = let ((low , high) , across) = later found in ((omega (low) , omega (high)) , across)
+
+inside_span : (first last at : ℕ) → first ≤ at → at < first + (last - first) → in_span first last at ≡ true
+inside_span first last at low high = grind (low, high)
+
+is_there : (r c : ℕ) (at : ℕ × ℕ) → is_place r c (some at) ≡ true → (at.0 ≡ r) × (at.1 ≡ c)
+is_there r c at hit = let (one , two) = both_on (eqb at.0 r) (eqb at.1 c) hit in (grind (one) , grind (two))
+
+place_in_window : (is : ℕ → ℕ → Bool) (top bottom first last r c : ℕ) → is_place r c (first_in is top (bottom - top) first (last - first)) ≡ true → (in_span top bottom r ≡ true) × (in_span first last c ≡ true)
+place_in_window is top bottom first last r c hit = by (first_in is top (bottom - top) first (last - first)) refl hit
+  where
+    by : (p : Option (ℕ × ℕ)) → first_in is top (bottom - top) first (last - first) ≡ p → is_place r c p ≡ true → (in_span top bottom r ≡ true) × (in_span first last c ≡ true)
+    by none is_ hit = absurd (grind (hit))
+    by (some at) is_ hit =
+        let ((low , high) , (low' , high')) = in_within is top (bottom - top) first (last - first) at is_ in
+        let (row_ , column_) = is_there r c at hit in
+        (inside_span top bottom r (omega (low, row_)) (omega (high, row_)) , inside_span first last c (omega (low', column_)) (omega (high', column_)))
+
+-- ---- Outputs that give their delta to an input
+
+abbrev pub max_hit : (height width rows columns stride_h stride_w top left : ℕ) (inputs outputs : List (List (List ℤ))) (row column channel oh ow : ℕ) → Bool
+max_hit height width rows columns stride_h stride_w top left inputs outputs row column channel oh ow =
+    is_place row column (max_place inputs channel (value (pos 0) outputs oh ow channel)
+        (pool_first oh stride_h top) (pool_last oh stride_h top rows height) (pool_first ow stride_w left) (pool_last ow stride_w left columns width))
+
+abbrev pub max_share : {A : Type 0} (raw : A → ℤ) (deltas : List (List (List A))) (i oh ow : ℕ) → ℤ
+max_share raw deltas i oh ow = at_three raw deltas oh ow i
+
+pub max_inside : (H W KH KW SH SW PT PL : ℕ) (inputs outputs : List (List (List ℤ))) (r c i oh ow : ℕ) → max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow ≡ true → average_hit H W KH KW SH SW PT PL r c oh ow ≡ true
+max_inside H W KH KW SH SW PT PL inputs outputs r c i oh ow hit =
+    let (one , two) = place_in_window _ (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W) r c hit in
+    ap (λ b. cond b (in_span (pool_first ow SW PL) (pool_last ow SW PL KW W) c) false) one ∙ two
+
+pub max_given : {A : Type 0} (raw : A → ℤ) (H W KH KW SH SW PT PL r c i : ℕ) (inputs outputs : List (List (List ℤ))) (deltas : List (List (List A)))
+    → pool_sum (max_hit H W KH KW SH SW PT PL inputs outputs r c i) (max_share raw deltas i) deltas ≡ max_back raw H W KH KW SH SW PT PL inputs outputs deltas r c i
+max_given raw H W KH KW SH SW PT PL r c i inputs outputs deltas =
+    same_sum _ _ deltas (λ oh row at. same_sum _ _ row (λ ow pixel at'.
+        ap (λ v. cond (max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow) v (pos 0))
+            (ap (λ l. raw_at raw (get_or l ow []) i) (sym (or_there deltas oh row [] at)) ∙ ap (λ l. raw_at raw l i) (sym (or_there row ow pixel [] at')))))
+
+on_channel : (f : ℕ → Bool) (i k : ℕ) → cond (f k) (eqb i k) false ≡ cond (f i) (eqb i k) false
+on_channel f i k = by (eqb i k) refl
+  where
+    off : (b : Bool) → cond b false false ≡ false
+    off true = refl
+    off false = refl
+    by : (b : Bool) → eqb i k ≡ b → cond (f k) (eqb i k) false ≡ cond (f i) (eqb i k) false
+    by true is = let same : k ≡ i = grind (is) in ap (λ n. cond (f n) (eqb i k) false) same
+    by false is = ap (λ b. cond (f k) b false) is ∙ off (f k) ∙ sym (ap (λ b. cond (f i) b false) is ∙ off (f i))
+
+-- What one step's search finds, in the terms of `max_hit`.
+pub max_placed : (H W KH KW SH SW PT PL : ℕ) (inputs outputs : List (List (List ℤ))) (r c i oh ow k k' : ℕ) (y : ℤ) (a b : ℕ × ℕ) (s n : ℤ) → k ≡ k'
+    → a ≡ (pool_first oh SH PT , pool_last oh SH PT KH H) → b ≡ (pool_first ow SW PL , pool_last ow SW PL KW W) → y ≡ value (pos 0) outputs oh ow k'
+    → cond (cond (is_place r c (max_place inputs k y a.0 a.1 b.0 b.1)) (eqb i k) false) s n ≡ cond (cond (max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow) (eqb i k') false) s n
+max_placed H W KH KW SH SW PT PL inputs outputs r c i oh ow k k' y a b s n same a_is b_is y_is =
+    ap (λ k. cond (cond (is_place r c (max_place inputs k y a.0 a.1 b.0 b.1)) (eqb i k) false) s n) same
+        ∙ ap (λ a. cond (cond (is_place r c (max_place inputs k' y a.0 a.1 b.0 b.1)) (eqb i k') false) s n) a_is
+        ∙ ap (λ b. cond (cond (is_place r c (max_place inputs k' y (pool_first oh SH PT) (pool_last oh SH PT KH H) b.0 b.1)) (eqb i k') false) s n) b_is
+        ∙ ap (λ y. cond (cond (is_place r c (max_place inputs k' y (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W))) (eqb i k') false) s n) y_is
+        ∙ ap (λ b. cond b s n) (on_channel (λ k. max_hit H W KH KW SH SW PT PL inputs outputs r c k oh ow) i k')
+
+-- ---- Two lists walked together
+
+pub both_shut : {A B : Type 0} (k n : ℕ) (xs : List A) (ys : List B) → k + length xs ≡ n → k + length ys ≡ n → (xs ≡ []) ⊎ (ys ≡ []) → ys ≡ []
+both_shut k n xs [] one two shut = refl
+both_shut k n xs (y ∷ ys) one two (inl shut) = absurd (omega (one, two, ap length shut))
+both_shut k n xs (y ∷ ys) one two (inr shut) = absurd (omega (ap length shut))
+
+-- ---- A window that is the whole plane
+
+pub whole_plane : {A : Type 0} (raw : A → ℤ) (H W r c i : ℕ) (deltas : List A) → r < H → c < W → average_back raw H W H W 1 1 0 0 [ [ deltas ] ] r c i ≡ quotient (raw_at raw deltas i) (pos (H * W))
+whole_plane raw H W r c i deltas in_r in_c =
+    let last : (n : ℕ) → pool_last 0 1 0 n n ≡ n = λ n. grind in
+    let span : (n k : ℕ) → k < n → in_span (pool_first 0 1 0) (pool_last 0 1 0 n n) k ≡ true = λ n k in_k. inside_span 0 (pool_last 0 1 0 n n) k omega (omega (in_k, last n)) in
+    grind (integers, span H r in_r, span W c in_c, last H, last W)
+
+-- ---- The share that one output gives an input
+
+pub max_windowed : (H W KH KW SH SW PT PL i oh ow : ℕ) (inputs : List (List (List ℤ))) (y : ℤ) (a b : ℕ × ℕ) → a ≡ (pool_first oh SH PT , pool_last oh SH PT KH H) → b ≡ (pool_first ow SW PL , pool_last ow SW PL KW W)
+    → max_place inputs i y a.0 a.1 b.0 b.1 ≡ max_place inputs i y (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)
+max_windowed H W KH KW SH SW PT PL i oh ow inputs y a b a_is b_is =
+    ap (λ a. max_place inputs i y a.0 a.1 b.0 b.1) a_is ∙ ap (λ b. max_place inputs i y (pool_first oh SH PT) (pool_last oh SH PT KH H) b.0 b.1) b_is
+
+-- Where the code finds the maximum's place and hands the delta over, and where it doesn't.
+abbrev pub Taken : {A : Type 0} (r c : ℕ) (place : ℤ → Option (ℕ × ℕ)) (yo : Option (RefValue ℤ)) (d : Option (RefValue A)) (share : Option A) → Type 0
+Taken {A} r c place yo d share =
+    ((y : RefValue ℤ) × (v : RefValue A) × (yo ≡ some y) × (d ≡ some v) × (share ≡ some v.now) × (place y.now ≡ some (r , c)))
+        ⊎ ((share ≡ none) × ((yo ≡ none) ⊎ ((d ≡ none) ⊎ ((y : RefValue ℤ) × (yo ≡ some y) × (is_place r c (place y.now) ≡ false)))))
+
+pub max_shared : {A : Type 0} (raw : A → ℤ) (H W KH KW SH SW PT PL r c i oh ow kh kw : ℕ) (inputs outputs : List (List (List ℤ))) (deltas : List (List (List A))) (yo : Option (RefValue ℤ)) (d : Option (RefValue A)) (share : Option A) → 0 < SH → 0 < SW
+    → oh * SH + kh ≡ PT + r → ow * SW + kw ≡ PL + c → ReadAt outputs oh ow i yo → ReadAt deltas oh ow i d
+    → ((row : List (List A)) (pixel : List A) (v : A) → At deltas oh row → At row ow pixel → At pixel i v → (row' : List (List ℤ)) × (pixel' : List ℤ) × (v' : ℤ) × At outputs oh row' × At row' ow pixel' × At pixel' i v')
+    → ((row : List (List A)) (pixel : List A) → At deltas oh row → At row ow pixel → i < length pixel)
+    → Taken r c (λ y. max_place inputs i y (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)) yo d share
+    → tap_part PT PL SH SW r c (λ oh ow. cond (max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow) (max_share raw deltas i oh ow) (pos 0)) deltas kh kw ≡ raw_or raw share
+max_shared {A} raw H W KH KW SH SW PT PL r c i oh ow kh kw inputs outputs deltas yo d share some_h some_w lands lands' read_y read_d both deep way = by way
+  where
+    given : ℕ → ℕ → ℤ
+    given oh ow = cond (max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow) (max_share raw deltas i oh ow) (pos 0)
+    place : ℤ → Option (ℕ × ℕ)
+    place y = max_place inputs i y (pool_first oh SH PT) (pool_last oh SH PT KH H) (pool_first ow SW PL) (pool_last ow SW PL KW W)
+    past : ((row : List (List A)) (pixel : List A) (v : A) → At deltas oh row → At row ow pixel → At pixel i v → ⊥) → share ≡ none → tap_part PT PL SH SW r c given deltas kh kw ≡ raw_or raw share
+    past never is = part_past PT PL SH SW r c given deltas kh kw oh ow some_h some_w (λ row pixel at at'. let (v , at'') = some_at pixel i (deep row pixel at at') in never row pixel v at at' at'') lands lands' ∙ sym (ap (raw_or raw) is)
+    itself : (r c : ℕ) → is_place r c (some (r , c)) ≡ true
+    itself r c = grind
+    hit_is : (y : RefValue ℤ) → yo ≡ some y → max_hit H W KH KW SH SW PT PL inputs outputs r c i oh ow ≡ is_place r c (place y.now)
+    hit_is y is = let (row , pixel , at , at' , at'') = subst (ReadAt outputs oh ow i) is read_y in ap (λ y. is_place r c (place y)) (value_read outputs oh ow i row pixel y.now at at' at'')
+    apart : (d' : Option (RefValue A)) → d ≡ d' → (y : RefValue ℤ) → yo ≡ some y → is_place r c (place y.now) ≡ false → share ≡ none → tap_part PT PL SH SW r c given deltas kh kw ≡ raw_or raw share
+    apart none is y y_is off none_ = past (subst (ReadAt deltas oh ow i) is read_d) none_
+    apart (some v) is y y_is off none_ =
+        let (row , pixel , at , at' , at'') = subst (ReadAt deltas oh ow i) is read_d in
+        part_there PT PL SH SW r c given deltas kh kw oh ow row pixel some_h some_w at at' lands lands' ∙ no_value _ _ (hit_is y y_is ∙ off) ∙ sym (ap (raw_or raw) none_)
+    by : Taken r c place yo d share → tap_part PT PL SH SW r c given deltas kh kw ≡ raw_or raw share
+    by (inl (y , v , y_is , d_is , share_is , found)) =
+        let (row , pixel , at , at' , at'') = subst (ReadAt deltas oh ow i) d_is read_d in
+        part_there PT PL SH SW r c given deltas kh kw oh ow row pixel some_h some_w at at' lands lands' ∙ the_value _ _ (hit_is y y_is ∙ ap (is_place r c) found ∙ itself r c)
+            ∙ three_read raw deltas oh ow i row pixel v.now at at' at'' ∙ sym (ap (raw_or raw) share_is)
+    by (inr (none_ , inl no_y)) = past (λ row pixel v at at' at''. let (row' , pixel' , v' , at_ , at_' , at_'') = both row pixel v at at' at'' in subst (ReadAt outputs oh ow i) no_y read_y row' pixel' v' at_ at_' at_'') none_
+    by (inr (none_ , inr (inl no_d))) = past (subst (ReadAt deltas oh ow i) no_d read_d) none_
+    by (inr (none_ , inr (inr (y , y_is , off)))) = apart d refl y y_is off none_

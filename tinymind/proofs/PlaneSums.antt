@@ -1,0 +1,188 @@
+-- The sums that a convolution's outputs give back to its inputs: reordered from one output after another to one tap after another, and how large they are.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use Bool, Lift, eqb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use floor_div, negative, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.crate.proofs.Backward use raw_past, raw_there
+from Rattle.tinymind.crate.proofs.InputDeltas use scaled_small
+from Rattle.tinymind.crate.proofs.WeightSteps use some_at, size_plus, size_times
+from Rattle.tinymind.specs use At, channel_back, clipped, filter_back, held_product, tap_lands, outputs_back, pixel_back, raw_at, rounded, size, sum_placed
+from native.List use drop, get_elem?, get_or, length
+from native.Nat use div-eq_of_lt, le_trans, mul-le-mul
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+two_sums : (a b c d : ℤ) → a ≡ b → c ≡ d → a +ℤ c ≡ b +ℤ d
+two_sums a b c d one two = ap (λ x. x +ℤ c) one ∙ ap (λ x. b +ℤ x) two
+
+here_ : (n : ℕ) → n + 0 ≡ n
+here_ n = omega
+
+next_ : (n k : ℕ) → n + suc k ≡ suc n + k
+next_ n k = omega
+
+pub sum_same : {A : Type 0} (f g : ℕ → A → ℤ) (first : ℕ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → f (first + k) x ≡ g (first + k) x) → sum_placed f first xs ≡ sum_placed g first xs
+sum_same f g first [] same = refl
+sum_same f g first (x ∷ xs) same =
+    two_sums _ _ _ _ (subst (λ n. f n x ≡ g n x) (here_ first) (same 0 x refl))
+        (sum_same f g (suc first) xs (λ k y at. subst (λ n. f n y ≡ g n y) (next_ first k) (same (suc k) y at)))
+
+pub sum_none : {A : Type 0} (f : ℕ → A → ℤ) (first : ℕ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → f (first + k) x ≡ pos 0) → sum_placed f first xs ≡ pos 0
+sum_none f first [] nothing = refl
+sum_none f first (x ∷ xs) nothing =
+    two_sums _ _ _ _ (subst (λ n. f n x ≡ pos 0) (here_ first) (nothing 0 x refl)) (sum_none f (suc first) xs (λ k y at. subst (λ n. f n y ≡ pos 0) (next_ first k) (nothing (suc k) y at)))
+
+pub sum_both : {A : Type 0} (f g : ℕ → A → ℤ) (first : ℕ) (xs : List A) → sum_placed (λ k x. f k x +ℤ g k x) first xs ≡ sum_placed f first xs +ℤ sum_placed g first xs
+sum_both f g first [] = grind integers
+sum_both f g first (x ∷ xs) = ap (λ r. (f first x +ℤ g first x) +ℤ r) (sum_both f g (suc first) xs) ∙ mixed (f first x) (g first x) _ _
+  where
+    mixed : (a b c d : ℤ) → (a +ℤ b) +ℤ (c +ℤ d) ≡ (a +ℤ c) +ℤ (b +ℤ d)
+    mixed a b c d = grind integers
+
+-- Only the item at `place` gives anything.
+pub sum_only : {A : Type 0} (f : ℕ → A → ℤ) (first : ℕ) (xs : List A) (place : ℕ) (it : A) → At xs place it → ((k : ℕ) (x : A) → At xs k x → (k ≡ place → ⊥) → f (first + k) x ≡ pos 0) → sum_placed f first xs ≡ f (first + place) it
+sum_only f first [] place it at others = absurd (grind (at))
+sum_only {A} f first (x ∷ xs) zero it at others =
+    let rest = sum_none f (suc first) xs (λ k y at'. subst (λ n. f n y ≡ pos 0) (next_ first k) (others (suc k) y at' (λ no. omega (no)))) in
+    ap (λ r. f first x +ℤ r) rest ∙ nothing_more (f first x) ∙ ap (λ n. f n x) (sym (here_ first)) ∙ ap (f (first + 0)) (the_item x it at)
+  where
+    nothing_more : (a : ℤ) → a +ℤ pos 0 ≡ a
+    nothing_more a = grind integers
+    the_item : (a b : A) → some a ≡ some b → a ≡ b
+    the_item a b is = grind (is)
+sum_only f first (x ∷ xs) (suc place) it at others =
+    two_sums _ _ _ _ (subst (λ n. f n x ≡ pos 0) (here_ first) (others 0 x refl (λ no. omega (no))))
+            (sum_only f (suc first) xs place it at (λ k y at' no. subst (λ n. f n y ≡ pos 0) (next_ first k) (others (suc k) y at' (λ same. no (omega (same))))))
+        ∙ nothing_before _ ∙ ap (λ n. f n it) (sym (next_ first place))
+  where
+    nothing_before : (a : ℤ) → pos 0 +ℤ a ≡ a
+    nothing_before a = grind integers
+
+-- At most one item gives anything: what holds of nothing and of each holds of the sum.
+pub sum_once {ℓ} : {A : Type 0} (Q : ℤ → Type ℓ) (stride tap place : ℕ) (f : ℕ → A → ℤ) (first : ℕ) (xs : List A) → 0 < stride → Q (pos 0)
+    → ((k : ℕ) (x : A) → At xs k x → ((first + k) * stride + tap ≡ place → ⊥) → f (first + k) x ≡ pos 0) → ((k : ℕ) (x : A) → At xs k x → Q (f (first + k) x)) → Q (sum_placed f first xs)
+sum_once Q stride tap place f first [] some_stride empty others each = empty
+sum_once Q stride tap place f first (x ∷ xs) some_stride empty others each =
+    by (sum_once Q stride tap place f (suc first) xs some_stride empty (λ k y at no. subst (λ n. f n y ≡ pos 0) (next_ first k) (others (suc k) y at (λ yes. no (subst (λ n. n * stride + tap ≡ place) (next_ first k) yes))))
+            (λ k y at. subst (λ n. Q (f n y)) (next_ first k) (each (suc k) y at))) (eqb (first * stride + tap) place) refl
+  where
+    nothing_more : (a : ℤ) → a ≡ a +ℤ pos 0
+    nothing_more a = grind integers
+    nothing_before : (a : ℤ) → a ≡ pos 0 +ℤ a
+    nothing_before a = grind integers
+    further : (k : ℕ) → first * stride + tap ≡ place → (first + suc k) * stride + tap ≡ place → ⊥
+    further k one two = no_further first k stride tap place some_stride one two
+      where
+        no_further : (first k stride tap place : ℕ) → 0 < stride → first * stride + tap ≡ place → (first + suc k) * stride + tap ≡ place → ⊥
+        no_further first k stride tap place some_stride one two =
+            let apart : (first + suc k) * stride ≡ first * stride + (k * stride + stride) = grind in
+            omega (apart, one, two, some_stride)
+    by : Q (sum_placed f (suc first) xs) → (b : Bool) → eqb (first * stride + tap) place ≡ b → Q (sum_placed f first (x ∷ xs))
+    by later true is =
+        let rest = sum_none f (suc first) xs (λ k y at. subst (λ n. f n y ≡ pos 0) (next_ first k) (others (suc k) y at (further k (grind (is))))) in
+        subst Q (nothing_more (f first x) ∙ ap (λ r. f first x +ℤ r) (sym rest)) (subst (λ n. Q (f n x)) (here_ first) (each 0 x refl))
+    by later false is =
+        let none_here : f first x ≡ pos 0 = subst (λ n. f n x ≡ pos 0) (here_ first) (others 0 x refl (λ yes. grind (is, yes, here_ first))) in
+        subst Q (nothing_before _ ∙ ap (λ r. r +ℤ sum_placed f (suc first) xs) (sym none_here)) later
+
+pub sum_small : {A : Type 0} (f : ℕ → A → ℤ) (most first : ℕ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → size (f (first + k) x) ≤ most) → size (sum_placed f first xs) ≤ length xs * most
+sum_small f most first [] small = omega
+sum_small f most first (x ∷ xs) small =
+    let one : size (f first x) ≤ most = subst (λ n. size (f n x) ≤ most) (here_ first) (small 0 x refl) in
+    let rest = sum_small f most (suc first) xs (λ k y at. subst (λ n. size (f n y) ≤ most) (next_ first k) (small (suc k) y at)) in
+    let sum = size_plus (f first x) (sum_placed f (suc first) xs) in
+    let split : suc (length xs) * most ≡ most + length xs * most = grind in
+    subst (λ n. size (f first x +ℤ sum_placed f (suc first) xs) ≤ n) (sym split) (omega (one, rest, sum))
+
+zero_on : (k : ℕ) → k ≡ 0 + k
+zero_on k = omega
+
+-- The same for sums that count from 0.
+pub same_sum : {A : Type 0} (f g : ℕ → A → ℤ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → f k x ≡ g k x) → sum_placed f 0 xs ≡ sum_placed g 0 xs
+same_sum f g xs same = sum_same f g 0 xs (λ k x at. subst (λ n. f n x ≡ g n x) (zero_on k) (same k x at))
+
+pub zero_sum : {A : Type 0} (f : ℕ → A → ℤ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → f k x ≡ pos 0) → sum_placed f 0 xs ≡ pos 0
+zero_sum f xs nothing = sum_none f 0 xs (λ k x at. subst (λ n. f n x ≡ pos 0) (zero_on k) (nothing k x at))
+
+pub small_sum : {A : Type 0} (f : ℕ → A → ℤ) (most : ℕ) (xs : List A) → ((k : ℕ) (x : A) → At xs k x → size (f k x) ≤ most) → size (sum_placed f 0 xs) ≤ length xs * most
+small_sum f most xs small = sum_small f most 0 xs (λ k x at. subst (λ n. size (f n x) ≤ most) (zero_on k) (small k x at))
+
+pub only_sum : {A : Type 0} (f : ℕ → A → ℤ) (xs : List A) (place : ℕ) (it : A) → At xs place it → ((k : ℕ) (x : A) → At xs k x → (k ≡ place → ⊥) → f k x ≡ pos 0) → sum_placed f 0 xs ≡ f place it
+only_sum f xs place it at others = sum_only f 0 xs place it at (λ k x at' no. subst (λ n. f n x ≡ pos 0) (zero_on k) (others k x at' no)) ∙ ap (λ n. f n it) (sym (zero_on place))
+
+pub once_sum {ℓ} : {A : Type 0} (Q : ℤ → Type ℓ) (stride tap place : ℕ) (f : ℕ → A → ℤ) (xs : List A) → 0 < stride → Q (pos 0)
+    → ((k : ℕ) (x : A) → At xs k x → (k * stride + tap ≡ place → ⊥) → f k x ≡ pos 0) → ((k : ℕ) (x : A) → At xs k x → Q (f k x)) → Q (sum_placed f 0 xs)
+once_sum Q stride tap place f xs some_stride empty others each =
+    sum_once Q stride tap place f 0 xs some_stride empty (λ k x at no. subst (λ n. f n x ≡ pos 0) (zero_on k) (others k x at (λ yes. no (subst (λ n. n * stride + tap ≡ place) (zero_on k) yes))))
+        (λ k x at. subst (λ n. Q (f n x)) (zero_on k) (each k x at))
+
+pub plane_both : {A : Type 0} (f g : ℕ → ℕ → A → ℤ) (rows : List (List A))
+    → sum_placed (λ m row. sum_placed (λ n x. f m n x +ℤ g m n x) 0 row) 0 rows ≡ sum_placed (λ m row. sum_placed (f m) 0 row) 0 rows +ℤ sum_placed (λ m row. sum_placed (g m) 0 row) 0 rows
+plane_both f g rows =
+    same_sum _ _ rows (λ k row at. sum_both (f k) (g k) 0 row) ∙ sum_both (λ m row. sum_placed (f m) 0 row) (λ m row. sum_placed (g m) 0 row) 0 rows
+
+-- A sum over a list inside a sum over a plane is a sum over planes.
+pub sum_out : {A C : Type 0} (t : ℕ → ℕ → A → ℕ → C → ℤ) (rows : List (List A)) (first : ℕ) (zs : List C)
+    → sum_placed (λ m row. sum_placed (λ n x. sum_placed (λ k z. t m n x k z) first zs) 0 row) 0 rows ≡ sum_placed (λ k z. sum_placed (λ m row. sum_placed (λ n x. t m n x k z) 0 row) 0 rows) first zs
+sum_out t rows first [] = zero_sum _ rows (λ k row at. zero_sum _ row (λ k' x at'. refl))
+sum_out {A} t rows first (z ∷ zs) =
+    plane_both (λ m n x. t m n x first z) (λ m n x. sum_placed (λ k z. t m n x k z) (suc first) zs) rows
+        ∙ ap (λ r. sum_placed (λ m row. sum_placed (λ n x. t m n x first z) 0 row) 0 rows +ℤ r) (sum_out t rows (suc first) zs)
+
+-- ---- One tap after another
+
+-- What one tap gives back over all the outputs; `h` is an output pixel's scaled delta, and `v` the tap's weight.
+abbrev pub tap_given : {A : Type 0} (on : ℕ → ℕ → ℕ → ℕ → Bool) (h : List A → ℤ) (v : ℤ) (deltas : List (List (List A))) (kh kw : ℕ) → ℤ
+tap_given on h v deltas kh kw = sum_placed (λ oh outputs. sum_placed (λ ow pixel. cond (on oh ow kh kw) (h pixel *ℤ v) (pos 0)) 0 outputs) 0 deltas
+
+abbrev pub taps_given : {A B : Type 0} (on : ℕ → ℕ → ℕ → ℕ → Bool) (h : List A → ℤ) (read : B → ℤ) (deltas : List (List (List A))) (kh first : ℕ) (taps : List B) → ℤ
+taps_given on h read deltas kh first taps = sum_placed (λ kw tap. tap_given on h (read tap) deltas kh kw) first taps
+
+abbrev pub filter_given : {A B : Type 0} (on : ℕ → ℕ → ℕ → ℕ → Bool) (h : List A → ℤ) (read : B → ℤ) (deltas : List (List (List A))) (first : ℕ) (filter : List (List B)) → ℤ
+filter_given on h read deltas first filter = sum_placed (λ kh taps. taps_given on h read deltas kh 0 taps) first filter
+
+abbrev pub filters_given : {A B : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (on : ℕ → ℕ → ℕ → ℕ → Bool) (read : ℕ → B → ℤ) (deltas : List (List (List A))) (first : ℕ)
+    (filters : List (List (List B))) (scales : List A) → ℤ
+filters_given up frac most raw on read deltas first [] scales = pos 0
+filters_given up frac most raw on read deltas first (filter ∷ filters) [] = pos 0
+filters_given up frac most raw on read deltas first (filter ∷ filters) (s ∷ scales) =
+    filter_given on (λ pixel. held_product up frac most (raw_at raw pixel first) (raw s)) (read first) deltas 0 filter +ℤ filters_given up frac most raw on read deltas (suc first) filters scales
+
+pub filter_turns : {A B : Type 0} (on : ℕ → ℕ → ℕ → ℕ → Bool) (h : List A → ℤ) (read : B → ℤ) (deltas : List (List (List A))) (filter : List (List B))
+    → sum_placed (λ oh outputs. sum_placed (λ ow pixel. filter_back (on oh ow) read (h pixel) filter) 0 outputs) 0 deltas ≡ filter_given on h read deltas 0 filter
+filter_turns on h read deltas filter =
+    sum_out (λ oh ow pixel kh taps. sum_placed (λ kw tap. cond (on oh ow kh kw) (h pixel *ℤ read tap) (pos 0)) 0 taps) deltas 0 filter
+        ∙ same_sum _ _ filter (λ kh taps at. sum_out (λ oh ow pixel kw tap. cond (on oh ow kh kw) (h pixel *ℤ read tap) (pos 0)) deltas 0 taps)
+
+pub outputs_turn : {A B : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (on : ℕ → ℕ → ℕ → ℕ → Bool) (read : ℕ → B → ℤ) (deltas : List (List (List A))) (first : ℕ) (scales : List A) (filters : List (List (List B)))
+    → length scales ≡ length filters → ((k k' : ℕ) (r : List (List A)) (pixel : List A) → At deltas k r → At r k' pixel → length pixel ≡ first + length filters)
+    → sum_placed (λ oh outputs. sum_placed (λ ow pixel. pixel_back up frac most raw (on oh ow) read first (drop first pixel) scales filters) 0 outputs) 0 deltas
+        ≡ filters_given up frac most raw on read deltas first filters scales
+outputs_turn {A} up frac most raw on read deltas first [] [] same wide = zero_sum _ deltas (λ k r at. zero_sum _ r (λ k' x at'. no_scales (on k k') (drop first x)))
+  where
+    no_scales : (on' : ℕ → ℕ → Bool) (ds : List A) → pixel_back up frac most raw on' read first ds [] [] ≡ pos 0
+    no_scales on' [] = refl
+    no_scales on' (d ∷ ds) = refl
+outputs_turn up frac most raw on read deltas first [] (f ∷ filters) same wide = absurd (omega (same))
+outputs_turn up frac most raw on read deltas first (s ∷ scales) [] same wide = absurd (omega (same))
+outputs_turn {A} up frac most raw on read deltas first (s ∷ scales) (filter ∷ filters) same wide =
+    same_sum _ _ deltas (λ k r at. same_sum _ _ r (λ k' x at'. opened (on k k') x (subst (λ n. first < n) (sym (wide k k' r x at at')) omega)))
+        ∙ plane_both (λ oh ow pixel. filter_back (on oh ow) (read first) (held_product up frac most (raw_at raw pixel first) (raw s)) filter)
+            (λ oh ow pixel. pixel_back up frac most raw (on oh ow) read (suc first) (drop (suc first) pixel) scales filters) deltas
+        ∙ two_sums _ _ _ _ (filter_turns on (λ pixel. held_product up frac most (raw_at raw pixel first) (raw s)) (read first) deltas filter)
+            (outputs_turn up frac most raw on read deltas (suc first) scales filters (omega (same)) (λ k k' r x at at'. wide k k' r x at at' ∙ next_ first (length filters)))
+  where
+    cut : (n : ℕ) (xs : List A) → n < length xs → (d : A) × (drop n xs ≡ d ∷ drop (suc n) xs) × (raw d ≡ raw_at raw xs n)
+    cut n [] inside = absurd (omega (inside))
+    cut zero (x ∷ xs) inside = (x , refl , refl)
+    cut (suc n) (x ∷ xs) inside = cut n xs (omega (inside))
+    opened : (on' : ℕ → ℕ → Bool) (pixel : List A) → first < length pixel
+        → pixel_back up frac most raw on' read first (drop first pixel) (s ∷ scales) (filter ∷ filters)
+            ≡ filter_back on' (read first) (held_product up frac most (raw_at raw pixel first) (raw s)) filter +ℤ pixel_back up frac most raw on' read (suc first) (drop (suc first) pixel) scales filters
+    opened on' pixel inside =
+        let (d , is , raw_is) = cut first pixel inside in
+        ap (λ ds. pixel_back up frac most raw on' read first ds (s ∷ scales) (filter ∷ filters)) is
+            ∙ ap (λ v. filter_back on' (read first) (held_product up frac most v (raw s)) filter +ℤ pixel_back up frac most raw on' read (suc first) (drop (suc first) pixel) scales filters) raw_is

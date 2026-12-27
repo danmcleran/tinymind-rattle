@@ -1,0 +1,483 @@
+-- The steps of the loops of a pool's training: the parts of a plane they change, the search for a maximum's input, and one input's sum tap by tap.
+
+from Prim.Native.Nat use min, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, ◌%◌
+from RattleGenerated.Prelude use Bool, Lift, eqb, ltb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use eqb_ℤ, pos, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped
+from Rattle.core.specs.Numbers.Int use SomeIf
+from Rattle.tinymind.crate.proofs.PlaneState use Shaped, at_three, off_column, off_row, on_both, no_value, pixel_set, same_place, the_value
+from Rattle.tinymind.crate.proofs.PlaneSums use only_sum, same_sum, sum_out, zero_sum
+from Rattle.tinymind.crate.proofs.PlaneSteps use ChannelLent
+from Rattle.tinymind.crate.proofs.PoolSums use pool_run, pool_step, pool_sum, row_run, run_on
+from Rattle.tinymind.crate.proofs.WeightSteps use or_there, some_at
+from Rattle.tinymind.crate.proofs.Backward use int_there, raw_there
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.tinymind.specs use At, Raised, max_place, value, count_sum, first_in, first_place, in_span, is_place, pool_first, pool_last, raw_at, started, sum_placed, tap_lands, window_taps
+from native.Bool use leb
+from native.Nat use div-mul-le_self, le_trans, mod-eq_of_lt, mul-le-mul_right
+from native.List use drop, get_elem?, get_or, length, set, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Runs
+
+pub run_one : {A : Type 0} (step : ℕ → A → ℤ → ℤ) (first first' : ℕ) (xs xs' : List A) (x : A) (now : ℤ) → xs ≡ x ∷ xs' → first' ≡ suc first → run_on step first xs now ≡ run_on step first' xs' (step first x now)
+run_one step first first' xs xs' x now one next = ap (λ l. run_on step first l now) one ∙ ap (λ k. run_on step k xs' (step first x now)) (sym next)
+
+pub run_shut : {A : Type 0} (step : ℕ → A → ℤ → ℤ) (first : ℕ) (xs : List A) (now : ℤ) → xs ≡ [] → run_on step first xs now ≡ now
+run_shut step first xs now is = ap (λ l. run_on step first l now) is
+
+-- One output's value reaches channel after channel: `done` are the channels that have it.
+abbrev pub reached : (bits : ℕ) (hit : Bool) (value : ℤ) (done i : ℕ) (now : ℤ) → ℤ
+reached bits hit value done i now = cond (ltb i done) now (pool_step bits hit value now)
+
+pub reach_on : (bits : ℕ) (hit : Bool) (value value' : ℤ) (done done' i : ℕ) (now now' : ℤ) → done' ≡ suc done → (i ≡ done → hit ≡ true → value ≡ value')
+    → now' ≡ cond (cond hit (eqb i done) false) (saturated bits (now +ℤ value)) now → reached bits hit value' done' i now' ≡ reached bits hit value' done i now
+reach_on bits hit value value' done done' i now now' next same is = by hit refl (eqb i done) refl
+  where
+    past : i ≡ done → ltb i done' ≡ true
+    past agree = grind (agree, next)
+    before : i ≡ done → ltb i done ≡ false
+    before agree = grind (agree)
+    other : (i ≡ done → ⊥) → ltb i done' ≡ ltb i done
+    other never = grind (never, next)
+    still : (h : Bool) → hit ≡ h → cond h (eqb i done) false ≡ false → now' ≡ now
+    still h h_is off = is ∙ ap (λ b. cond (cond b (eqb i done) false) (saturated bits (now +ℤ value)) now) h_is ∙ ap (λ b. cond b (saturated bits (now +ℤ value)) now) off
+    by : (h : Bool) → hit ≡ h → (e : Bool) → eqb i done ≡ e → reached bits hit value' done' i now' ≡ reached bits hit value' done i now
+    by true h_is true e_is =
+        let agree : i ≡ done = grind (e_is) in
+        let made : now' ≡ saturated bits (now +ℤ value) = is ∙ ap (λ b. cond (cond b (eqb i done) false) (saturated bits (now +ℤ value)) now) h_is ∙ ap (λ b. cond b (saturated bits (now +ℤ value)) now) e_is in
+        ap (λ b. cond b now' (pool_step bits hit value' now')) (past agree) ∙ made ∙ ap (λ v. saturated bits (now +ℤ v)) (same agree h_is)
+            ∙ sym (ap (λ b. cond b now (pool_step bits hit value' now)) (before agree) ∙ ap (λ h. pool_step bits h value' now) h_is)
+    by true h_is false e_is =
+        ap (λ n. reached bits hit value' done' i n) (still true h_is e_is) ∙ ap (λ b. cond b now (pool_step bits hit value' now)) (other (λ agree. grind (e_is, agree)))
+    by false h_is e e_is =
+        ap (λ n. reached bits hit value' done' i n) (still false h_is refl) ∙ idle (ltb i done') ∙ sym (idle (ltb i done))
+      where
+        idle : (b : Bool) → cond b now (pool_step bits hit value' now) ≡ now
+        idle true = refl
+        idle false = ap (λ h. pool_step bits h value' now) h_is
+
+pub reach_none : (bits : ℕ) (hit : Bool) (value : ℤ) (i : ℕ) (now : ℤ) → reached bits hit value 0 i now ≡ pool_step bits hit value now
+reach_none bits hit value i now = ap (λ b. cond b now (pool_step bits hit value now)) (none_ i)
+  where
+    none_ : (i : ℕ) → ltb i 0 ≡ false
+    none_ i = grind
+
+pub reach_all : (bits : ℕ) (hit : Bool) (value : ℤ) (done i : ℕ) (now : ℤ) → i < done → reached bits hit value done i now ≡ now
+reach_all bits hit value done i now inside = ap (λ b. cond b now (pool_step bits hit value now)) (yes_ i done inside)
+  where
+    yes_ : (i n : ℕ) → i < n → ltb i n ≡ true
+    yes_ i n inside = grind (inside)
+
+-- ---- A part of a list
+
+-- Two lists agree item by item.
+abbrev pub Pairs : {A : Type 0} (P : A → A → Type 0) (xs ys : List A) → Type 0
+Pairs P [] [] = ⊤
+Pairs P (x ∷ xs) (y ∷ ys) = P x y × Pairs P xs ys
+Pairs P _ _ = ⊥
+
+pub agreeing_on : {A : Type 0} (P : A → A → Type 0) (goal : Type 0) (xs xs' ys ys' : List A) (x y : A) → xs ≡ x ∷ xs' → ys ≡ y ∷ ys' → P x y → (Pairs P xs ys → goal) → Pairs P xs' ys' → goal
+agreeing_on P goal xs xs' ys ys' x y one two is all rest = all (subst (λ l. Pairs P l ys) (sym one) (subst (λ l. Pairs P (x ∷ xs') l) (sym two) (is , rest)))
+
+pub agreeing_end : {A : Type 0} (P : A → A → Type 0) (goal : Type 0) (xs ys : List A) → xs ≡ [] → ys ≡ [] → (Pairs P xs ys → goal) → goal
+agreeing_end P goal xs ys one two all = all (subst (λ l. Pairs P l ys) (sym one) (subst (λ l. Pairs P [] l) (sym two) (record {})))
+
+-- The items of `first..last` are replaced by ones that agree with them; the others stay.
+pub spliced : {A : Type 0} (P : A → A → Type 0) (default : A) (first last : ℕ) (xs ys : List A) → first ≤ last → last ≤ length xs → Pairs P (drop first (take last xs)) ys → (k : ℕ)
+    → (in_span first last k ≡ true → P (get_or xs k default) (get_or ((take first (take last xs) ++ ys) ++ drop last xs) k default))
+        × (in_span first last k ≡ false → get_or ((take first (take last xs) ++ ys) ++ drop last xs) k default ≡ get_or xs k default)
+spliced P default zero zero xs [] up inside all k = ((λ on. absurd (grind (on))) , λ _. refl)
+spliced P default zero zero xs (y ∷ ys) up inside all k = absurd all
+spliced P default (suc first) zero xs ys up inside all k = absurd (omega (up))
+spliced P default first (suc last) [] ys up inside all k = absurd (omega (inside))
+spliced P default zero (suc last) (x ∷ xs) [] up inside all k = absurd all
+spliced P default zero (suc last) (x ∷ xs) (y ∷ ys) up inside all zero = ((λ _. all.0) , λ off. absurd (grind (off)))
+spliced P default zero (suc last) (x ∷ xs) (y ∷ ys) up inside all (suc k) =
+    let rest = spliced P default zero last xs ys omega (omega (inside)) all.1 k in
+    ((λ on. rest.0 (grind (on))) , λ off. rest.1 (grind (off)))
+spliced P default (suc first) (suc last) (x ∷ xs) ys up inside all zero = ((λ on. absurd (grind (on))) , λ _. refl)
+spliced P default (suc first) (suc last) (x ∷ xs) ys up inside all (suc k) =
+    let rest = spliced P default first last xs ys (omega (up)) (omega (inside)) all k in
+    ((λ on. rest.0 (grind (on))) , λ off. rest.1 (grind (off)))
+
+-- ---- A maximum's input
+
+pub place_step : (is : ℕ → Bool) (at last : ℕ) → at < last → first_place is at (last - at) ≡ cond (is at) (some at) (first_place is (suc at) (last - suc at))
+place_step is at last inside = ap (first_place is at) (less at last inside)
+  where
+    less : (at last : ℕ) → at < last → last - at ≡ suc (last - suc at)
+    less at last inside = omega (inside)
+
+pub place_shut : (is : ℕ → Bool) (at last : ℕ) → last ≤ at → first_place is at (last - at) ≡ none
+place_shut is at last past = ap (first_place is at) (nothing_ at last past)
+  where
+    nothing_ : (at last : ℕ) → last ≤ at → last - at ≡ 0
+    nothing_ at last past = omega (past)
+
+pub in_step : (is : ℕ → ℕ → Bool) (at last column columns : ℕ) → at < last
+    → first_in is at (last - at) column columns ≡ elim (first_place (is at) column columns) [ | some there ↦ some (at , there) | none ↦ first_in is (suc at) (last - suc at) column columns ]
+in_step is at last column columns inside = ap (λ n. first_in is at n column columns) (less at last inside)
+  where
+    less : (at last : ℕ) → at < last → last - at ≡ suc (last - suc at)
+    less at last inside = omega (inside)
+
+pub in_shut : (is : ℕ → ℕ → Bool) (at last column columns : ℕ) → last ≤ at → first_in is at (last - at) column columns ≡ none
+in_shut is at last column columns past = ap (λ n. first_in is at n column columns) (nothing_ at last past)
+  where
+    nothing_ : (at last : ℕ) → last ≤ at → last - at ≡ 0
+    nothing_ at last past = omega (past)
+
+-- ---- One input's sum, tap by tap
+
+pub count_step : (f : ℕ → ℤ) (at last : ℕ) → at < last → count_sum f at (last - at) ≡ f at +ℤ count_sum f (suc at) (last - suc at)
+count_step f at last inside = ap (count_sum f at) (less at last inside)
+  where
+    less : (at last : ℕ) → at < last → last - at ≡ suc (last - suc at)
+    less at last inside = omega (inside)
+
+pub count_shut : (f : ℕ → ℤ) (at last : ℕ) → last ≤ at → count_sum f at (last - at) ≡ pos 0
+count_shut f at last past = ap (count_sum f at) (nothing_ at last past)
+  where
+    nothing_ : (at last : ℕ) → last ≤ at → last - at ≡ 0
+    nothing_ at last past = omega (past)
+
+pub count_nothing : (f : ℕ → ℤ) (first count : ℕ) → ((k : ℕ) → f k ≡ pos 0) → count_sum f first count ≡ pos 0
+count_nothing f first zero none_ = refl
+count_nothing f first (suc count) none_ = ap (λ n. n +ℤ count_sum f (suc first) count) (none_ first) ∙ nothing (count_sum f (suc first) count) ∙ count_nothing f (suc first) count none_
+  where
+    nothing : (a : ℤ) → pos 0 +ℤ a ≡ a
+    nothing a = grind integers
+
+-- `count` places, with nothing in them.
+abbrev places : ℕ → List ℕ
+places zero = []
+places (suc count) = 0 ∷ places count
+
+counted : (f : ℕ → ℤ) (first count : ℕ) → count_sum f first count ≡ sum_placed (λ k (_ : ℕ). f k) first (places count)
+counted f first zero = refl
+counted f first (suc count) = ap (λ n. f first +ℤ n) (counted f (suc first) count)
+
+at_replicate : (count k : ℕ) → k < count → At {A = ℕ} (places count) k 0
+at_replicate zero k inside = absurd (omega (inside))
+at_replicate (suc count) zero inside = refl
+at_replicate (suc count) (suc k) inside = at_replicate count k (omega (inside))
+
+-- What tap `(kh, kw)` of the outputs' windows gives back to an input: `given` of the output that reads the input with it.
+abbrev pub tap_part : {A : Type 0} (top left stride_h stride_w row column : ℕ) (given : ℕ → ℕ → ℤ) (rows : List (List A)) (kh kw : ℕ) → ℤ
+tap_part top left stride_h stride_w row column given rows kh kw =
+    sum_placed (λ oh outputs. sum_placed (λ ow _. cond (tap_lands top left stride_h stride_w row column oh ow kh kw) (given oh ow) (pos 0)) 0 outputs) 0 rows
+
+pub part_no_row : {A : Type 0} (top left stride_h stride_w row column : ℕ) (given : ℕ → ℕ → ℤ) (rows : List (List A)) (kh kw : ℕ) → ((oh : ℕ) → oh * stride_h + kh ≡ top + row → ⊥)
+    → tap_part top left stride_h stride_w row column given rows kh kw ≡ pos 0
+part_no_row top left stride_h stride_w row column given rows kh kw never =
+    zero_sum _ rows (λ oh outputs at. zero_sum _ outputs (λ ow x at'. no_value _ _ (off_row top left stride_h stride_w row column oh ow kh kw (never oh))))
+
+pub part_no_column : {A : Type 0} (top left stride_h stride_w row column : ℕ) (given : ℕ → ℕ → ℤ) (rows : List (List A)) (kh kw : ℕ) → ((ow : ℕ) → ow * stride_w + kw ≡ left + column → ⊥)
+    → tap_part top left stride_h stride_w row column given rows kh kw ≡ pos 0
+part_no_column top left stride_h stride_w row column given rows kh kw never =
+    zero_sum _ rows (λ oh outputs at. zero_sum _ outputs (λ ow x at'. no_value _ _ (off_column top left stride_h stride_w row column oh ow kh kw (never ow))))
+
+pub part_there : {A : Type 0} (top left stride_h stride_w row column : ℕ) (given : ℕ → ℕ → ℤ) (rows : List (List A)) (kh kw oh ow : ℕ) (outputs : List A) (x : A) → 0 < stride_h → 0 < stride_w
+    → At rows oh outputs → At outputs ow x → oh * stride_h + kh ≡ top + row → ow * stride_w + kw ≡ left + column → tap_part top left stride_h stride_w row column given rows kh kw ≡ given oh ow
+part_there top left stride_h stride_w row column given rows kh kw oh ow outputs x some_h some_w at at' is is' =
+    only_sum _ rows oh outputs at (λ k outputs' at'' other. zero_sum _ outputs' (λ n y in_. no_value _ _ (off_row top left stride_h stride_w row column k n kh kw
+            (λ agree. other (same_place k oh stride_h kh (top + row) some_h agree is)))))
+        ∙ only_sum _ outputs ow x at' (λ n y in_ other. no_value _ _ (off_column top left stride_h stride_w row column oh n kh kw (λ agree. other (same_place n ow stride_w kw (left + column) some_w agree is'))))
+        ∙ the_value _ _ (on_both top left stride_h stride_w row column oh ow kh kw is is')
+
+-- An output that isn't there gives nothing back.
+pub part_past : {A : Type 0} (top left stride_h stride_w row column : ℕ) (given : ℕ → ℕ → ℤ) (rows : List (List A)) (kh kw oh ow : ℕ) → 0 < stride_h → 0 < stride_w
+    → ((outputs : List A) (x : A) → At rows oh outputs → At outputs ow x → ⊥) → oh * stride_h + kh ≡ top + row → ow * stride_w + kw ≡ left + column → tap_part top left stride_h stride_w row column given rows kh kw ≡ pos 0
+part_past top left stride_h stride_w row column given rows kh kw oh ow some_h some_w never is is' =
+    zero_sum _ rows (λ k outputs at. zero_sum _ outputs (λ n x at'. no_value _ _ (by k n outputs x at at' (eqb k oh) refl)))
+  where
+    by : (k n : ℕ) (outputs : List _) (x : _) → At rows k outputs → At outputs n x → (b : Bool) → eqb k oh ≡ b → tap_lands top left stride_h stride_w row column k n kh kw ≡ false
+    by k n outputs x at at' true here_ =
+        let agree : k ≡ oh = grind (here_) in
+        off_column top left stride_h stride_w row column k n kh kw (λ lands. never outputs x (subst (λ m. At rows m outputs) agree at) (subst (λ m. At outputs m x) (same_place n ow stride_w kw (left + column) some_w lands is') at'))
+    by k n outputs x at at' false apart =
+        off_row top left stride_h stride_w row column k n kh kw (λ lands. absurd (grind (apart, same_place k oh stride_h kh (top + row) some_h lands is)))
+
+abbrev pub Covers : (top left stride_h stride_w height width row column oh ow : ℕ) → Type 0
+Covers top left stride_h stride_w height width row column oh ow =
+    (oh * stride_h ≤ top + row) × (top + row < oh * stride_h + height) × (ow * stride_w ≤ left + column) × (left + column < ow * stride_w + width)
+
+nothing_either : (b : Bool) (v : ℤ) → v ≡ pos 0 → cond b v (pos 0) ≡ pos 0
+nothing_either true v is = is
+nothing_either false v is = refl
+
+one_window : (top left stride_h stride_w height width row column oh ow : ℕ) (hit : Bool) (value : ℤ) → (hit ≡ true → Covers top left stride_h stride_w height width row column oh ow)
+    → cond hit value (pos 0) ≡ sum_placed (λ kh (_ : ℕ). sum_placed (λ kw (_ : ℕ). cond (tap_lands top left stride_h stride_w row column oh ow kh kw) (cond hit value (pos 0)) (pos 0)) 0 (places width)) 0 (places height)
+one_window top left stride_h stride_w height width row column oh ow true value covers =
+    let (low , high , low' , high') = covers refl in
+    let kh = top + row - oh * stride_h in
+    let kw = left + column - ow * stride_w in
+    let is : oh * stride_h + kh ≡ top + row = omega (low) in
+    let is' : ow * stride_w + kw ≡ left + column = omega (low') in
+    sym (only_sum _ (places height) kh 0 (at_replicate height kh (omega (high, low))) (λ k _ at other. zero_sum _ (places width) (λ n _ at'. no_value _ _ (off_row top left stride_h stride_w row column oh ow k n (λ lands. other (omega (lands, is))))))
+        ∙ only_sum _ (places width) kw 0 (at_replicate width kw (omega (high', low'))) (λ n _ at' other. no_value _ _ (off_column top left stride_h stride_w row column oh ow kh n (λ lands. other (omega (lands, is')))))
+        ∙ the_value _ _ (on_both top left stride_h stride_w row column oh ow kh kw is is'))
+one_window top left stride_h stride_w height width row column oh ow false value covers =
+    sym (zero_sum _ (places height) (λ kh _ at. zero_sum _ (places width) (λ kw _ at'. nothing_either (tap_lands top left stride_h stride_w row column oh ow kh kw) (pos 0) refl)))
+
+-- Tap by tap or output by output, an input is given back the same.
+pub grid_sum : {A : Type 0} (top left stride_h stride_w height width row column : ℕ) (hit : ℕ → ℕ → Bool) (value : ℕ → ℕ → ℤ) (rows : List (List A))
+    → ((oh ow : ℕ) → hit oh ow ≡ true → Covers top left stride_h stride_w height width row column oh ow)
+    → count_sum (λ kh. count_sum (λ kw. tap_part top left stride_h stride_w row column (λ oh ow. cond (hit oh ow) (value oh ow) (pos 0)) rows kh kw) 0 width) 0 height ≡ pool_sum hit value rows
+grid_sum {A} top left stride_h stride_w height width row column hit value rows covers =
+    let given : ℕ → ℕ → ℤ = λ oh ow. cond (hit oh ow) (value oh ow) (pos 0) in
+    let on : ℕ → ℕ → ℕ → ℕ → Bool = tap_lands top left stride_h stride_w row column in
+    counted _ 0 height
+        ∙ same_sum _ _ (places height) (λ kh _ at. counted (λ kw. tap_part top left stride_h stride_w row column given rows kh kw) 0 width
+            ∙ sym (sum_out (λ oh ow (_ : A) kw (_ : ℕ). cond (on oh ow kh kw) (given oh ow) (pos 0)) rows 0 (places width)))
+        ∙ sym (sum_out (λ oh ow (_ : A) kh (_ : ℕ). sum_placed (λ kw (_ : ℕ). cond (on oh ow kh kw) (given oh ow) (pos 0)) 0 (places width)) rows 0 (places height))
+        ∙ sym (same_sum _ _ rows (λ oh outputs at. same_sum _ _ outputs (λ ow x at'. one_window top left stride_h stride_w height width row column oh ow (hit oh ow) (value oh ow) (covers oh ow))))
+
+-- ---- What the loops over the outputs keep
+
+pub next_count : (k last space : ℕ) → k < last → last < space → (k + 1) % space ≡ suc k
+next_count k last space inside small = mod-eq_of_lt (omega (inside, small)) ∙ omega
+
+-- `rest` holds what is still to come of `whole`, from `first` on.
+abbrev pub Places : {A : Type 0} (whole : List A) (first : ℕ) (rest : List A) → Type 0
+Places {A} whole first rest = (k : ℕ) (x : A) → At rest k x → At whole (first + k) x
+
+pub places_start : {A : Type 0} (whole : List A) (first : ℕ) (rest : List A) → first ≡ 0 → rest ≡ whole → Places whole first rest
+places_start whole first rest none_ same k x at = subst (λ n. At whole n x) (ahead first k none_) (subst (λ l. At l k x) same at)
+  where
+    ahead : (first k : ℕ) → first ≡ 0 → k ≡ first + k
+    ahead first k none_ = omega (none_)
+
+pub places_here : {A : Type 0} (whole : List A) (first : ℕ) (rest rest' : List A) (x : A) → rest ≡ x ∷ rest' → Places whole first rest → At whole first x
+places_here whole first rest rest' x one places = subst (λ n. At whole n x) (none_ first) (places 0 x (ap (λ l. get_elem? l 0) one))
+  where
+    none_ : (n : ℕ) → n + 0 ≡ n
+    none_ n = omega
+
+pub places_on : {A : Type 0} (whole : List A) (first first' : ℕ) (rest rest' : List A) (x : A) → rest ≡ x ∷ rest' → first' ≡ suc first → Places whole first rest → Places whole first' rest'
+places_on whole first first' rest rest' x one next places k y at = subst (λ n. At whole n y) (ahead first first' k next) (places (suc k) y (subst (λ l. At l (suc k) y) (sym one) at))
+  where
+    ahead : (first first' k : ℕ) → first' ≡ suc first → first + suc k ≡ first' + k
+    ahead first first' k next = omega (next)
+
+abbrev pub average_hit : (height width rows columns stride_h stride_w top left row column oh ow : ℕ) → Bool
+average_hit height width rows columns stride_h stride_w top left row column oh ow =
+    cond (in_span (pool_first oh stride_h top) (pool_last oh stride_h top rows height) row) (in_span (pool_first ow stride_w left) (pool_last ow stride_w left columns width) column) false
+
+abbrev pub average_share : {A : Type 0} (raw : A → ℤ) (height width rows columns stride_h stride_w top left : ℕ) (deltas : List (List (List A))) (i oh ow : ℕ) → ℤ
+average_share raw height width rows columns stride_h stride_w top left deltas i oh ow =
+    quotient (at_three raw deltas oh ow i) (pos (window_taps (pool_first oh stride_h top) (pool_last oh stride_h top rows height) (pool_first ow stride_w left) (pool_last ow stride_w left columns width)))
+
+-- What is still to come, taken from what the plane holds now, ends where all of it ends that starts from what the plane held at first.
+abbrev pub Ending : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (accumulate : Bool) (height width channels : ℕ) (hit : ℕ → ℕ → ℕ → ℕ → ℕ → Bool) (value : ℕ → ℕ → ℕ → ℤ) (deltas old : List (List (List A)))
+    (rest : ℕ → ℕ → ℕ → ℤ → ℤ) (now : List (List (List A))) → Type 0
+Ending bits raw accumulate height width channels hit value deltas old rest now = (r c i : ℕ) → r < height → c < width → i < channels
+    → rest r c i (at_three raw now r c i) ≡ pool_run bits (hit r c i) (value i) 0 deltas (started accumulate (at_three raw old r c i))
+
+-- ---- One value of a plane is raised
+
+-- One channel of a pixel.
+pub pixel_raised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (channel : ℕ) (more : ℤ) (pixel pixel' : List A) (v v' : A) (i : ℕ) → At pixel channel v → pixel' ≡ set pixel channel v' → raw v' ≡ saturated bits (raw v +ℤ more)
+    → raw_at raw pixel' i ≡ cond (eqb i channel) (saturated bits (raw_at raw pixel i +ℤ more)) (raw_at raw pixel i)
+pixel_raised {A} bits raw channel more pixel pixel' v v' i at made raised = ap (λ l. raw_at raw l i) made ∙ there pixel channel i at
+  where
+    the_same : (a b : A) → some a ≡ some b → a ≡ b
+    the_same a b is = grind (is)
+    left_ : (b : Bool) (x y : ℤ) → b ≡ false → y ≡ cond b x y
+    left_ b x y is = ap (λ t. cond t x y) (sym is)
+    taken_ : (b : Bool) (x y : ℤ) → b ≡ true → x ≡ cond b x y
+    taken_ b x y is = ap (λ t. cond t x y) (sym is)
+    both_on : (a b : ℕ) → eqb a b ≡ eqb (suc a) (suc b)
+    both_on a b = grind
+    there : (xs : List A) (n i : ℕ) → At xs n v → raw_at raw (set xs n v') i ≡ cond (eqb i n) (saturated bits (raw_at raw xs i +ℤ more)) (raw_at raw xs i)
+    there [] n i at = absurd (grind (at))
+    there (x ∷ xs) zero zero at = raised ∙ ap (λ a. saturated bits (raw a +ℤ more)) (sym (the_same x v at)) ∙ taken_ (eqb 0 0) (saturated bits (raw x +ℤ more)) (raw x) grind
+    there (x ∷ xs) zero (suc i) at = left_ (eqb (suc i) 0) (saturated bits (raw_at raw xs i +ℤ more)) (raw_at raw xs i) grind
+    there (x ∷ xs) (suc n) zero at = left_ (eqb 0 (suc n)) (saturated bits (raw x +ℤ more)) (raw x) grind
+    there (x ∷ xs) (suc n) (suc i) at = there xs n i at ∙ ap (λ b. cond b (saturated bits (raw_at raw xs i +ℤ more)) (raw_at raw xs i)) (both_on i n)
+
+pub cell_raised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (height width channels : ℕ) (is : ℕ → ℕ → Bool) (channel : ℕ) (more : ℤ) (plane plane' : List (List (List A))) (row row' : List (List A)) (pixel pixel' : List A) (v v' : A) (r c : ℕ)
+    → ((a b : ℕ) → is a b ≡ cond (eqb r a) (eqb c b) false) → At plane r row → At row c pixel → At pixel channel v → plane' ≡ set plane r row' → row' ≡ set row c pixel' → pixel' ≡ set pixel channel v'
+    → raw v' ≡ saturated bits (raw v +ℤ more) → Raised bits raw height width channels is channel more plane plane'
+cell_raised {A} bits raw height width channels is channel more plane plane' row row' pixel pixel' v v' r c places at at' at'' made made' made'' raised a b i in_a in_b in_i =
+    elim (pixel_set raw plane plane' row row' pixel pixel' r c at at' made made' a b i) [
+        | inl (one , two , new_ , old_) ↦
+            let yes_ : is a b ≡ true = places a b ∙ both r c a b one two in
+            new_ ∙ by (eqb i channel) refl ∙ sym (ap (λ n. cond (cond (is a b) (eqb i channel) false) (saturated bits (n +ℤ more)) n) old_ ∙ ap (λ t. cond (cond t (eqb i channel) false) (saturated bits (raw_at raw pixel i +ℤ more)) (raw_at raw pixel i)) yes_)
+        | inr (never , same) ↦ same ∙ sym (ap (λ t. cond (cond t (eqb i channel) false) (saturated bits (at_three raw plane a b i +ℤ more)) (at_three raw plane a b i)) (places a b ∙ neither r c a b never)) ]
+  where
+    both : (r c a b : ℕ) → a ≡ r → b ≡ c → cond (eqb r a) (eqb c b) false ≡ true
+    both r c a b one two = grind (one, two)
+    neither : (r c a b : ℕ) → ((a ≡ r) × (b ≡ c) → ⊥) → cond (eqb r a) (eqb c b) false ≡ false
+    neither r c a b never = by_ (eqb r a) (eqb c b) refl refl
+      where
+        by_ : (x y : Bool) → eqb r a ≡ x → eqb c b ≡ y → cond (eqb r a) (eqb c b) false ≡ false
+        by_ true true one two = absurd (never (grind (one) , grind (two)))
+        by_ true false one two = grind (one, two)
+        by_ false y one two = grind (one)
+    by : (e : Bool) → eqb i channel ≡ e → raw_at raw pixel' i ≡ cond (cond true (eqb i channel) false) (saturated bits (raw_at raw pixel i +ℤ more)) (raw_at raw pixel i)
+    by e e_is = pixel_raised bits raw channel more pixel pixel' v v' i at'' made'' raised
+
+pub sums_moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+sums_moved a b c = grind integers
+
+pub times_one : (a : ℤ) → a *ℤ pos 1 ≡ a
+times_one a = grind integers
+
+-- ---- Reading and writing through references
+
+-- What reading a plane at a row, a column and a channel gave.
+abbrev pub ReadAt : {A : Type 0} (plane : List (List (List A))) (r c i : ℕ) → Option (RefValue A) → Type 0
+ReadAt {A} plane r c i (some v) = (row : List (List A)) × (pixel : List A) × At plane r row × At row c pixel × At pixel i v.now
+ReadAt {A} plane r c i none = (row : List (List A)) (pixel : List A) (v : A) → At plane r row → At row c pixel → At pixel i v → ⊥
+
+at_inside : {A : Type 0} (xs : List A) (k : ℕ) (x : A) → At xs k x → k < length xs
+at_inside [] k x at = absurd (grind (at))
+at_inside (y ∷ xs) zero x at = omega
+at_inside (y ∷ xs) (suc k) x at = omega (at_inside xs k x at)
+
+at_once : {A : Type 0} (xs : List A) (k : ℕ) (x y : A) → At xs k x → At xs k y → x ≡ y
+at_once {A} xs k x y at at' = same x y (sym at ∙ at')
+  where
+    same : (a b : A) → some a ≡ some b → a ≡ b
+    same a b is = grind (is)
+
+pub read_at {ℓ} : {A : Type 0} (plane : List (List (List A))) (r c i : ℕ) (one : Option (RefValue (List (List A)))) (two : Option (RefValue (List A))) (three : Option (RefValue A))
+    (Post : RefValue (List (List A)) → Type ℓ) (Gone : Type ℓ) (Post' : RefValue (List A) → Type ℓ) (Gone' : Type ℓ)
+    → Gets (r < length plane) (λ (y : RefValue (List (List A))). At plane r y.now) one
+    → elim one [ | some x ↦ Post x | none ↦ (two ≡ none) × Gone ] → ((x : RefValue (List (List A))) → Post x → Gets (c < length x.now) (λ (y : RefValue (List A)). At x.now c y.now) two)
+    → elim two [ | some x ↦ Post' x | none ↦ (three ≡ none) × Gone' ] → ((x : RefValue (List A)) → Post' x → Gets (i < length x.now) (λ (y : RefValue A). At x.now i y.now) three)
+    → ReadAt plane r c i three
+read_at plane r c i none two three Post Gone Post' Gone' gets then reads then' reads' = past two then.0 then'
+  where
+    past : (two : Option (RefValue (List _))) → two ≡ none → elim two [ | some x ↦ Post' x | none ↦ (three ≡ none) × Gone' ] → ReadAt plane r c i three
+    past none is then' = subst (ReadAt plane r c i) (sym then'.0) (λ row pixel v at at' at''. gets (at_inside plane r row at))
+    past (some x) is then' = absurd (grind (is))
+read_at plane r c i (some x) none three Post Gone Post' Gone' gets then reads then' reads' =
+    subst (ReadAt plane r c i) (sym then'.0) (λ row pixel v at at' at''. reads x then (subst (λ l. c < length l) (at_once plane r row x.now at gets.1) (at_inside row c pixel at')))
+read_at plane r c i (some x) (some y) none Post Gone Post' Gone' gets then reads then' reads' =
+    λ row pixel v at at' at''. reads' y then' (subst (λ l. i < length l) (at_once x.now c pixel y.now (subst (λ l. At l c pixel) (at_once plane r row x.now at gets.1) at') (reads x then).1) (at_inside pixel i v at''))
+read_at plane r c i (some x) (some y) (some z) Post Gone Post' Gone' gets then reads then' reads' = (x.now , y.now , gets.1 , (reads x then).1 , (reads' y then').1)
+
+pub value_read : (plane : List (List (List ℤ))) (r c i : ℕ) (row : List (List ℤ)) (pixel : List ℤ) (v : ℤ) → At plane r row → At row c pixel → At pixel i v → value (pos 0) plane r c i ≡ v
+value_read plane r c i row pixel v at at' at'' =
+    ap (λ l. get_or (get_or l c []) i (pos 0)) (sym (or_there plane r row [] at)) ∙ ap (λ l. get_or l i (pos 0)) (sym (or_there row c pixel [] at')) ∙ int_there pixel i v at''
+
+pub three_read : {A : Type 0} (raw : A → ℤ) (plane : List (List (List A))) (r c i : ℕ) (row : List (List A)) (pixel : List A) (v : A) → At plane r row → At row c pixel → At pixel i v → at_three raw plane r c i ≡ raw v
+three_read raw plane r c i row pixel v at at' at'' =
+    ap (λ l. raw_at raw (get_or l c []) i) (sym (or_there plane r row [] at)) ∙ ap (λ l. raw_at raw l i) (sym (or_there row c pixel [] at')) ∙ raw_there raw pixel i v at''
+
+-- Inside a plane there is something to read.
+pub inside_plane : {A : Type 0} (plane : List (List (List A))) (height width channels r c i : ℕ) → Shaped height width channels plane → r < height → c < width → i < channels
+    → (row : List (List A)) × (pixel : List A) × (v : A) × At plane r row × At row c pixel × At pixel i v
+inside_plane plane height width channels r c i (tall , wide , deep) in_r in_c in_i =
+    let (row , at) = some_at plane r (subst (λ n. r < n) (sym tall) in_r) in
+    let (pixel , at') = some_at row c (subst (λ n. c < n) (sym (wide r row at)) in_c) in
+    let (v , at'') = some_at pixel i (subst (λ n. i < n) (sym (deep r c row pixel at at')) in_i) in
+    (row , pixel , v , at , at' , at'')
+
+pub int_equal : (a b : ℤ) → a ≡ b → eqb_ℤ a b ≡ true
+int_equal a b is = grind (integers, is)
+
+pub int_apart : (a b : ℤ) → (a ≡ b → ⊥) → eqb_ℤ a b ≡ false
+int_apart a b never = grind (integers, never)
+
+-- The search goes on past an input that isn't the maximum, and ends at one that is.
+pub search_on : (is : ℕ → ℕ → Bool) (goal : Option (ℕ × ℕ)) (at at' last : ℕ) (row : ℕ) (later : Option (ℕ × ℕ)) → at < last → at' ≡ suc at → is row at ≡ false
+    → goal ≡ elim (first_place (is row) at (last - at)) [ | some there ↦ some (row , there) | none ↦ later ] → goal ≡ elim (first_place (is row) at' (last - at')) [ | some there ↦ some (row , there) | none ↦ later ]
+search_on is goal at at' last row later inside next off so_far =
+    so_far ∙ ap (λ o. elim o [ | some there ↦ some (row , there) | none ↦ later ]) (place_step (is row) at last inside ∙ ap (λ b. cond b (some at) (first_place (is row) (suc at) (last - suc at))) off ∙ ap (λ k. first_place (is row) k (last - k)) (sym next))
+
+pub search_found : (is : ℕ → ℕ → Bool) (goal : Option (ℕ × ℕ)) (at last : ℕ) (row : ℕ) (later : Option (ℕ × ℕ)) → at < last → is row at ≡ true
+    → goal ≡ elim (first_place (is row) at (last - at)) [ | some there ↦ some (row , there) | none ↦ later ] → goal ≡ some (row , at)
+search_found is goal at last row later inside on so_far =
+    so_far ∙ ap (λ o. elim o [ | some there ↦ some (row , there) | none ↦ later ]) (place_step (is row) at last inside ∙ ap (λ b. cond b (some at) (first_place (is row) (suc at) (last - suc at))) on)
+
+-- ---- Raising a window
+
+abbrev pub PixelRaised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (channel : ℕ) (more : ℤ) (before after : List A) → Type 0
+PixelRaised bits raw channel more before after = (i : ℕ) → i < length before → raw_at raw after i ≡ cond (eqb i channel) (saturated bits (raw_at raw before i +ℤ more)) (raw_at raw before i)
+
+abbrev pub RowRaised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (first last channel : ℕ) (more : ℤ) (before after : List (List A)) → Type 0
+RowRaised bits raw first last channel more before after = (column i : ℕ) → i < length (get_or before column [])
+    → raw_at raw (get_or after column []) i
+        ≡ cond (cond (in_span first last column) (eqb i channel) false) (saturated bits (raw_at raw (get_or before column []) i +ℤ more)) (raw_at raw (get_or before column []) i)
+
+pub pixel_kept : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (channel : ℕ) (more : ℤ) (before after : List A) → after ≡ before → (channel < length before → ⊥) → PixelRaised bits raw channel more before after
+pixel_kept bits raw channel more before after same never i inside =
+    ap (λ l. raw_at raw l i) same ∙ ap (λ b. cond b (saturated bits (raw_at raw before i +ℤ more)) (raw_at raw before i)) (sym (off_ i channel (length before) inside never))
+  where
+    off_ : (i c n : ℕ) → i < n → (c < n → ⊥) → eqb i c ≡ false
+    off_ i c n inside never = grind (inside, never)
+
+pub row_raised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (first last channel : ℕ) (more : ℤ) (before after part : List (List A)) → first ≤ last → last ≤ length before
+    → after ≡ (take first (take last before) ++ part) ++ drop last before → Pairs (PixelRaised bits raw channel more) (drop first (take last before)) part → RowRaised bits raw first last channel more before after
+row_raised {A} bits raw first last channel more before after part up inside made all column i there =
+    let (on , off) = spliced (PixelRaised bits raw channel more) [] first last before part up inside all column in
+    ap (λ l. raw_at raw (get_or l column []) i) made ∙ by (in_span first last column) refl on off
+  where
+    after_ : List (List A)
+    after_ = (take first (take last before) ++ part) ++ drop last before
+    by : (b : Bool) → in_span first last column ≡ b → (in_span first last column ≡ true → PixelRaised bits raw channel more (get_or before column []) (get_or after_ column []))
+        → (in_span first last column ≡ false → get_or after_ column [] ≡ get_or before column [])
+        → raw_at raw (get_or after_ column []) i ≡ cond (cond (in_span first last column) (eqb i channel) false) (saturated bits (raw_at raw (get_or before column []) i +ℤ more)) (raw_at raw (get_or before column []) i)
+    by true is on off = on is i there ∙ sym (ap (λ b. cond (cond b (eqb i channel) false) (saturated bits (raw_at raw (get_or before column []) i +ℤ more)) (raw_at raw (get_or before column []) i)) is)
+    by false is on off = ap (λ l. raw_at raw l i) (off is) ∙ sym (ap (λ b. cond (cond b (eqb i channel) false) (saturated bits (raw_at raw (get_or before column []) i +ℤ more)) (raw_at raw (get_or before column []) i)) is)
+
+pub window_raised : {A : Type 0} (bits : ℕ) (raw : A → ℤ) (height width channels top bottom first last channel : ℕ) (more : ℤ) (before after part : List (List (List A))) → Shaped height width channels before → top ≤ bottom → bottom ≤ length before
+    → after ≡ (take top (take bottom before) ++ part) ++ drop bottom before → Pairs (RowRaised bits raw first last channel more) (drop top (take bottom before)) part
+    → Raised bits raw height width channels (λ row column. cond (in_span top bottom row) (in_span first last column) false) channel more before after
+window_raised {A} bits raw height width channels top bottom first last channel more before after part shaped up inside made all row column i in_r in_c in_i =
+    let (on , off) = spliced (RowRaised bits raw first last channel more) [] top bottom before part up inside all row in
+    let (r , p , v , at , at' , at'') = inside_plane before height width channels row column i shaped in_r in_c in_i in
+    let there : i < length (get_or (get_or before row []) column []) =
+            subst (λ l. i < length l) (or_there r column p [] at' ∙ ap (λ l. get_or l column []) (or_there before row r [] at)) (at_inside p i v at'') in
+    ap (λ l. at_three raw l row column i) made ∙ by (in_span top bottom row) refl on off there
+  where
+    after_ : List (List (List A))
+    after_ = (take top (take bottom before) ++ part) ++ drop bottom before
+    now : ℤ
+    now = at_three raw before row column i
+    by : (b : Bool) → in_span top bottom row ≡ b → (in_span top bottom row ≡ true → RowRaised bits raw first last channel more (get_or before row []) (get_or after_ row []))
+        → (in_span top bottom row ≡ false → get_or after_ row [] ≡ get_or before row []) → i < length (get_or (get_or before row []) column [])
+        → at_three raw after_ row column i ≡ cond (cond (cond (in_span top bottom row) (in_span first last column) false) (eqb i channel) false) (saturated bits (now +ℤ more)) now
+    by true is on off there = on is column i there ∙ sym (ap (λ b. cond (cond (cond b (in_span first last column) false) (eqb i channel) false) (saturated bits (now +ℤ more)) now) is)
+    by false is on off there = ap (λ l. raw_at raw (get_or l column []) i) (off is) ∙ sym (ap (λ b. cond (cond (cond b (in_span first last column) false) (eqb i channel) false) (saturated bits (now +ℤ more)) now) is)
+
+pub room_kept : (accumulate : Bool) (windows delta others limit : ℕ) → delta ≤ limit / (cond accumulate 2 1 * windows) → (accumulate ≡ true → others ≤ limit / 2) → 1 < windows → cond accumulate others 0 + windows * delta ≤ limit
+room_kept true windows delta others limit fits small some_windows =
+    let one = le_trans (mul-le-mul_right (2 * windows) fits) (div-mul-le_self limit (2 * windows)) in
+    let two = le_trans (mul-le-mul_right 2 (small refl)) (div-mul-le_self limit 2) in
+    let split : delta * (2 * windows) ≡ 2 * (windows * delta) = grind in
+    omega (one, two, split)
+room_kept false windows delta others limit fits small some_windows =
+    let one = le_trans (mul-le-mul_right (1 * windows) fits) (div-mul-le_self limit (1 * windows)) in
+    let split : delta * (1 * windows) ≡ windows * delta = grind in
+    omega (one, split)
+
+-- The same for a value that was copied out.
+abbrev pub CopiedAt : {A : Type 0} (plane : List (List (List A))) (r c i : ℕ) → Option A → Type 0
+CopiedAt {A} plane r c i (some v) = (row : List (List A)) × (pixel : List A) × At plane r row × At row c pixel × At pixel i v
+CopiedAt {A} plane r c i none = (row : List (List A)) (pixel : List A) (v : A) → At plane r row → At row c pixel → At pixel i v → ⊥
+
+pub copied_at : {A : Type 0} (plane : List (List (List A))) (r c i : ℕ) (one : Option (RefValue A)) (two : Option A) → two ≡ elim one [ | some v ↦ some v.now | none ↦ none ] → ReadAt plane r c i one → CopiedAt plane r c i two
+copied_at plane r c i none two is read = subst (CopiedAt plane r c i) (sym is) read
+copied_at plane r c i (some v) two is read = subst (CopiedAt plane r c i) (sym is) read
+
+pub never_lent : {A : Type 0} (plane plane' : List (List (List A))) (height width channels r c channel : ℕ) → Shaped height width channels plane → ChannelLent plane plane' r c channel none
+    → (row : List (List A)) × (pixel : List A) × (v : A) × At plane r row × At row c pixel × At pixel channel v → ⊥
+never_lent plane plane' height width channels r c channel shaped (inl (same , never)) (row , pixel , v , at , at' , at'') = never row pixel at at'
+never_lent plane plane' height width channels r c channel shaped (inr (row' , pixel' , there , there' , past)) (row , pixel , v , at , at' , at'') =
+    let same = at_once plane r row row' at there in
+    let same' = at_once row' c pixel pixel' (subst (λ l. At l c pixel) same at') there' in
+    let inside = at_inside pixel' channel v (subst (λ l. At l channel v) same' at'') in
+    omega (inside, past)
+
+pub limit_divided : (limit by : ℕ) (o : Option ℕ) (most : ℕ) → SomeIf o (0 < by) (limit / by) → most ≡ elim o [ | some n ↦ n | none ↦ 0 ] → 0 < by → most ≡ limit / by
+limit_divided limit by o most gives is some_by = grind (gives, is, some_by)
