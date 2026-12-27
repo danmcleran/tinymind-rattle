@@ -1,6 +1,6 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
-from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel
+from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -2668,3 +2668,77 @@ softmax_8 multiplier left_shift diff_min row =
     let scale = one_over (sum * 2 ^ (30 - log2 sum)) in
     map (λ x. cond (leb_ℤ least_ (x -ℤ top))
         (clipped (negsuc 127) (pos 127) (divided (pos (4 + log2 sum)) (high_product scale (power_below multiplier shift (x -ℤ top))) -ℤ pos 128)) (negsuc 127)) row
+
+-- ---- The int8 LSTM and GRU cells
+
+-- An int8 table has 256 entries, the first for -128.
+abbrev pub table_value : (table : List ℤ) (x : ℤ) → ℤ
+table_value table x = get_or table (positive_part (x +ℤ pos 128)) (pos 0)
+
+-- What a sigmoid table gives, in 256ths: its zero point is -128.
+abbrev pub opening : (table : List ℤ) (x : ℤ) → ℤ
+opening table x = table_value table x +ℤ pos 128
+
+-- What goes into one gate's table: the bias and two sums of products, each rescaled, held in the range of the table.
+abbrev pub gate_of : (input_zero hidden_zero : ℤ) (input hidden : List ℤ) (input_multiplier input_shift hidden_multiplier hidden_shift : ℤ) (weights back : List ℤ) (bias : ℤ) → ℤ
+gate_of input_zero hidden_zero input hidden input_multiplier input_shift hidden_multiplier hidden_shift weights back bias =
+    clipped (negsuc 127) (pos 127)
+        ((rescaled input_multiplier input_shift (dot input_zero input weights) +ℤ rescaled hidden_multiplier hidden_shift (dot hidden_zero hidden back)) +ℤ bias)
+
+-- The LSTM's gates are the input gate 0, the forget gate 1, the cell's input 2 and the output gate 3. All read the hidden state before the step.
+abbrev pub lstm_gate : {C : Type 0} (cell : int8-recurrent-QLstmCell C) (input hidden : List ℤ) (gate unit : ℕ) → ℤ
+lstm_gate cell input hidden gate unit =
+    gate_of cell.input_zero_point cell.hidden_zero_point input hidden
+        (get_or cell.input_to_lut_multiplier gate (pos 0)) (get_or cell.input_to_lut_shift gate (pos 0))
+        (get_or cell.recurrent_to_lut_multiplier gate (pos 0)) (get_or cell.recurrent_to_lut_shift gate (pos 0))
+        (get_or (get_or cell.input_weights.now gate []) unit []) (get_or (get_or cell.recurrent_weights.now gate []) unit [])
+        (get_or (get_or cell.biases.now gate []) unit (pos 0))
+
+-- One unit's cell state after a step: f * before + i * g. `number` is the number that a state is.
+abbrev pub lstm_state : {C : Type 0} (number : C → ℤ) (cell : int8-recurrent-QLstmCell C) (input hidden : List ℤ) (before : ℤ) (unit : ℕ) → ℤ
+lstm_state number cell input hidden before unit =
+    let zero_point = number cell.cell_zero_point in
+    let i = opening cell.sigmoid_lut.now (lstm_gate cell input hidden 0 unit) in
+    let f = opening cell.sigmoid_lut.now (lstm_gate cell input hidden 1 unit) in
+    let g = table_value cell.tanh_lut.now (lstm_gate cell input hidden 2 unit) in
+    clipped (number cell.cell_qmin) (number cell.cell_qmax)
+        (saturated 32 (saturated 32 (rescaled cell.f_times_c_multiplier cell.f_times_c_shift (f *ℤ (before -ℤ zero_point))
+            +ℤ rescaled cell.i_times_g_multiplier cell.i_times_g_shift (i *ℤ g)) +ℤ zero_point))
+
+-- One unit's hidden state after a step: o * tanh(after), from the new cell state.
+abbrev pub lstm_hidden : {C : Type 0} (number : C → ℤ) (cell : int8-recurrent-QLstmCell C) (input hidden : List ℤ) (after : ℤ) (unit : ℕ) → ℤ
+lstm_hidden number cell input hidden after unit =
+    let rq = cell.output_requantizer in
+    let o = opening cell.sigmoid_lut.now (lstm_gate cell input hidden 3 unit) in
+    let index = clipped (negsuc 127) (pos 127) (rescaled cell.cell_to_tanh_multiplier cell.cell_to_tanh_shift (after -ℤ number cell.cell_zero_point)) in
+    requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (o *ℤ table_value cell.tanh_cell_lut.now index)
+
+-- The GRU's gates are the reset gate 0, the update gate 1 and the new state 2.
+abbrev pub gru_gate : (cell : int8-recurrent-QGruCell) (input hidden : List ℤ) (gate unit : ℕ) → ℤ
+gru_gate cell input hidden gate unit =
+    gate_of cell.input_zero_point cell.hidden_zero_point input hidden
+        (get_or cell.input_to_lut_multiplier gate (pos 0)) (get_or cell.input_to_lut_shift gate (pos 0))
+        (get_or cell.recurrent_to_lut_multiplier gate (pos 0)) (get_or cell.recurrent_to_lut_shift gate (pos 0))
+        (get_or (get_or cell.input_weights.now gate []) unit []) (get_or (get_or cell.recurrent_weights.now gate []) unit [])
+        (get_or (get_or cell.biases.now gate []) unit (pos 0))
+
+-- One unit of r * hidden, on the grid of the hidden state.
+abbrev pub gru_reset : (cell : int8-recurrent-QGruCell) (input hidden : List ℤ) (before : ℤ) (unit : ℕ) → ℤ
+gru_reset cell input hidden before unit =
+    let r = opening cell.sigmoid_lut.now (gru_gate cell input hidden 0 unit) in
+    clipped (negsuc 127) (pos 127)
+        (saturated 32 (rescaled cell.r_times_h_multiplier cell.r_times_h_shift (r *ℤ (before -ℤ cell.hidden_zero_point)) +ℤ cell.hidden_zero_point))
+
+-- All of its units, from `first` on.
+abbrev pub gru_resets : (cell : int8-recurrent-QGruCell) (input hidden : List ℤ) (first : ℕ) (left : List ℤ) → List ℤ
+gru_resets cell input hidden first [] = []
+gru_resets cell input hidden first (before ∷ left) = gru_reset cell input hidden before first ∷ gru_resets cell input hidden (suc first) left
+
+-- One unit's hidden state after a step: (1 - z) * n + z * before, where n reads r * hidden.
+abbrev pub gru_hidden : (cell : int8-recurrent-QGruCell) (input hidden : List ℤ) (before : ℤ) (unit : ℕ) → ℤ
+gru_hidden cell input hidden before unit =
+    let z = opening cell.sigmoid_lut.now (gru_gate cell input hidden 1 unit) in
+    let n = table_value cell.tanh_lut.now (gru_gate cell input (gru_resets cell input hidden 0 hidden) 2 unit) in
+    clipped cell.output_qmin cell.output_qmax
+        (saturated 32 (saturated 32 (rescaled cell.one_minus_z_times_n_multiplier cell.one_minus_z_times_n_shift ((pos 256 -ℤ z) *ℤ n)
+            +ℤ rescaled cell.z_times_h_multiplier cell.z_times_h_shift (z *ℤ (before -ℤ cell.hidden_zero_point))) +ℤ cell.hidden_zero_point))

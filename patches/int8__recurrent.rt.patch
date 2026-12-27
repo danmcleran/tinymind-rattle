@@ -1,0 +1,201 @@
+--- a/int8/recurrent.rt
++++ b/int8/recurrent.rt
+@@ -1,4 +1,8 @@
+ #![dialect(Rust)]
++ghost { from RattleGenerated.Prelude use ◌⊎◌ };
++ghost { from RattleIntegers.Integer use negsuc, pos, ℤ, ◌≤ℤ◌ };
++ghost { from native.List use get_or, length };
++ghost { from std.List use [] };
+ //! Int8 recurrent cells, ported from tinymind (C++) `cpp/qlstm.hpp` and
+ //! `cpp/qgru.hpp`. Re-exported from [`int8`](super).
+ 
+@@ -22,25 +26,54 @@
+     /// `v` narrowed to this type; the cell calls it only on values already in
+     /// range.
+     #[doc(hidden)]
+-    fn narrow(v: i32) -> Self;
++    fn narrow(v: i32) -> Self
++        ensures { least ≤ℤ v → v ≤ℤ greatest → number result ≡ v };
++    /// The value as an `i32`.
++    #[doc(hidden)]
++    fn widen(self) -> i32
++        ensures { result ≡ number self }
++        ensures in_range { (negsuc 32767 ≤ℤ least) × (least ≤ℤ number self) × (number self ≤ℤ greatest) × (greatest ≤ℤ pos 32767) };
++    /// The number that a value is, and the ends of the type's range, for contracts.
++    ghost number: { Self → ℤ };
++    ghost least: { ℤ };
++    ghost greatest: { ℤ };
+ }
+ 
+ impl sealed::Sealed for i8 {}
+ impl CellStorage for i8 {
++    #[total]
+     fn narrow(v: i32) -> Self {
+         v as i8
+     }
++    #[total]
++    fn widen(self) -> i32 {
++        i32::from(self)
++    }
++    ghost number = { λ it. it };
++    ghost least = { negsuc 127 };
++    ghost greatest = { pos 127 };
+ }
+ 
+ impl sealed::Sealed for i16 {}
+ impl CellStorage for i16 {
++    #[total]
+     fn narrow(v: i32) -> Self {
+         v as i16
+     }
++    #[total]
++    fn widen(self) -> i32 {
++        i32::from(self)
++    }
++    ghost number = { λ it. it };
++    ghost least = { negsuc 32767 };
++    ghost greatest = { pos 32767 };
+ }
+ 
+ /// Saturate to the int8 range (C++ `qLstmSaturateInt8`, `qGruSaturateInt8`).
+-fn saturate_i8(v: i32) -> i8 {
++#[total]
++fn saturate_i8(v: i32) -> i8
++    ensures { result ≡ specs.clipped (negsuc 127) (pos 127) v }
++{
+     v.clamp(-128, 127) as i8
+ }
+ 
+@@ -58,7 +91,16 @@
+     biases: &[i32; HID],
+     input_rescale: (i32, i32),
+     recurrent_rescale: (i32, i32),
+-) -> [i8; HID] {
++) -> [i8; HID]
++    panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++    ensures {
++        specs.Every
++            (λ unit made. made ≡ specs.gate_of input_zero_point recurrent_zero_point input.now recurrent.now
++                input_rescale.0 input_rescale.1 recurrent_rescale.0 recurrent_rescale.1
++                (get_or input_weights.now unit []) (get_or recurrent_weights.now unit []) (get_or biases.now unit (pos 0)))
++            0 result
++    }
++{
+     let mut pre = [0i8; HID];
+     let rows = input_weights.iter().zip(recurrent_weights).zip(biases);
+     for (out, ((w_in, w_rec), &bias)) in pre.iter_mut().zip(rows) {
+@@ -191,10 +233,31 @@
+ impl<const IN: usize, const HID: usize, C: CellStorage> QLstmCell<'_, IN, HID, C> {
+     /// One time step: reads `input`, `hidden` (h at t-1) and `cell` (c at t-1),
+     /// and leaves h and c at t in `hidden` and `cell`.
+-    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [C; HID]) {
++    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [C; HID])
++        panics_only_if {
++            ((65793 < IN) ⊎ (65793 < HID))
++                ⊎ (((it : C) × C-CellStorage.widen-allows this-call it panic) ⊎ ((v : ℤ) × C-CellStorage.narrow-allows this-call v panic))
++        }
++        ensures state {
++            length cell.new ≡ HID → specs.Every
++                (λ unit made. (before : _) → specs.At cell.old unit before
++                    → C-CellStorage.number made ≡ specs.lstm_state C-CellStorage.number self.now input.now hidden.old (C-CellStorage.number before) unit)
++                0 cell.new
++        }
++        ensures output {
++            specs.Every
++                (λ unit made. (after : _) → specs.At cell.new unit after
++                    → made ≡ specs.lstm_hidden C-CellStorage.number self.now input.now hidden.old (C-CellStorage.number after) unit)
++                0 hidden.new
++        }
++    {
+         // Every gate reads the whole previous hidden state, so all four are
+         // computed before any unit is updated.
+-        let pre: [[i8; HID]; 4] = core::array::from_fn(|g| {
++        let pre: [[i8; HID]; 4] = core::array::from_fn(|g: usize| -> [i8; HID]
++            requires { g < 4 }
++            panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++            ensures { specs.Every (λ unit made. made ≡ specs.lstm_gate self.now input.now hidden.now g unit) 0 result }
++        {
+             gate_preactivations(
+                 input,
+                 self.input_zero_point,
+@@ -212,9 +275,9 @@
+         });
+         let [pre_i, pre_f, pre_g, pre_o] = &pre;
+ 
+-        let cell_zp: i32 = self.cell_zero_point.into();
+-        let cell_lo: i32 = self.cell_qmin.into();
+-        let cell_hi: i32 = self.cell_qmax.into();
++        let cell_zp: i32 = self.cell_zero_point.widen();
++        let cell_lo: i32 = self.cell_qmin.widen();
++        let cell_hi: i32 = self.cell_qmax.widen();
+         let units = hidden.iter_mut().zip(cell.iter_mut());
+         let gates = pre_i.iter().zip(pre_f).zip(pre_g).zip(pre_o);
+         for ((h, c), (((&pi, &pf), &pg), &po)) in units.zip(gates) {
+@@ -225,7 +288,7 @@
+             let g = i32::from(apply_lut(pg, self.tanh_lut));
+             let o = i32::from(apply_lut(po, self.sigmoid_lut)) - SIGMOID_ZERO_POINT;
+ 
+-            let c_prev: i32 = (*c).into();
++            let c_prev: i32 = (*c).widen();
+             let scaled_fc = multiply_by_quantized_multiplier(
+                 f * (c_prev - cell_zp),
+                 self.f_times_c_multiplier,
+@@ -360,9 +423,21 @@
+ impl<const IN: usize, const HID: usize> QGruCell<'_, IN, HID> {
+     /// One time step: reads `input` and `hidden` (h at t-1) and leaves h at t
+     /// in `hidden`.
+-    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID]) {
++    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID])
++        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++        ensures {
++            specs.Every
++                (λ unit made. (before : ℤ) → specs.At hidden.old unit before
++                    → made ≡ specs.gru_hidden self.now input.now hidden.old before unit)
++                0 hidden.new
++        }
++    {
+         let h_zp = i32::from(self.hidden_zero_point);
+-        let gate = |g: usize, recurrent: &[i8; HID]| {
++        let gate = |g: usize, recurrent: &[i8; HID]| -> [i8; HID]
++            requires { g < 3 }
++            panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++            ensures { specs.Every (λ unit made. made ≡ specs.gru_gate self.now input.now recurrent.now g unit) 0 result }
++        {
+             gate_preactivations(
+                 input,
+                 self.input_zero_point,
+@@ -378,8 +453,18 @@
+                 ),
+             )
+         };
+-        let r = gate(0, hidden).map(|p| apply_lut(p, self.sigmoid_lut));
+-        let z = gate(1, hidden).map(|p| apply_lut(p, self.sigmoid_lut));
++        let r = gate(0, hidden).map(|p: i8| -> i8
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.table_value self.now.sigmoid_lut.now p }
++        {
++            apply_lut(p, self.sigmoid_lut)
++        });
++        let z = gate(1, hidden).map(|p: i8| -> i8
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.table_value self.now.sigmoid_lut.now p }
++        {
++            apply_lut(p, self.sigmoid_lut)
++        });
+ 
+         // r * h in the hidden grid, the recurrent input of the n gate.
+         let mut rh = [0i8; HID];
+@@ -392,7 +477,12 @@
+             );
+             *out = saturate_i8(scaled.saturating_add(h_zp));
+         }
+-        let n = gate(2, &rh).map(|p| apply_lut(p, self.tanh_lut));
++        let n = gate(2, &rh).map(|p: i8| -> i8
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.table_value self.now.tanh_lut.now p }
++        {
++            apply_lut(p, self.tanh_lut)
++        });
+ 
+         let lo = i32::from(self.output_qmin);
+         let hi = i32::from(self.output_qmax);

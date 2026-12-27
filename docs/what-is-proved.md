@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -894,6 +894,52 @@ The code's comments make some claims that the proof needed, and so confirms:
 Not proved: how close `exp_near` and `one_over` are to the true values, that the shares add up to 1, or that a larger input never gets a smaller share.
 
 Forty-two breaks were refused, and so were ten false contracts. Among the breaks are a constant that is off by one in its last digit, two factors that change places, a factor for a bit that is 0, two or four steps of Newton's method, a greatest input that starts at 0, a distance equal to `diff_min` that is left out, and outputs that stop at 126. The false contracts include the outputs for a negative multiplier, and no panic for a row of 512 inputs or none.
+
+## The int8 LSTM and GRU cells
+
+`QLstmCell` and `QGruCell` run one time step of a recurrent layer in 8-bit integers. Both are proved for any number of inputs and units, any weights and any settings, and the LSTM for a cell state of `i8` or of `i16`. This is the inference code for a model that was trained elsewhere. The networks that tinymind-rs trains itself are [another matter](#networks-with-gates-lstm-and-gru).
+
+Every gate of a unit starts the same way, with `gate_of`:
+
+```
+gate_of = clipped (negsuc 127) (pos 127)
+    ((rescaled … (dot input_zero input weights) +ℤ rescaled … (dot hidden_zero hidden back)) +ℤ bias)
+```
+
+These are two [dot products](#the-int8-dot-product), one with the inputs and one with the hidden state, each [rescaled](#the-int8-rescaling). Their sum with the bias is exact, and is limited to −128 to 127 once, at the end. The result picks an entry of a table, for the sigmoid or for tanh. `opening` is a sigmoid entry plus 128, so 0 to 255.
+
+A unit of the LSTM then computes, where `z` is the zero point of the cell state:
+
+```
+state after = clipped qmin qmax (saturated 32 (saturated 32
+    (rescaled … (f * (state before - z)) + rescaled … (i * g)) + z))
+hidden after = requantized … (o * tanh table (clipped -128 127 (rescaled … (state after - z))))
+```
+
+And a unit of the GRU, where `z` is the update gate and `zero` the zero point of the hidden state:
+
+```
+reset = clipped -128 127 (saturated 32 (rescaled … (r * (hidden before - zero)) + zero)), for every unit
+n = tanh table (the third gate's sum, with reset in place of the hidden state)
+hidden after = clipped qmin qmax (saturated 32 (saturated 32
+    (rescaled … ((256 - z) * n) + rescaled … (z * (hidden before - zero))) + zero))
+```
+
+The full definitions are `lstm_state`, `lstm_hidden` and `gru_hidden` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). What the contracts say with them:
+
+- **Every unit gets its own result**, from its own row of weights, bias and state, with the settings of the right gate.
+- **All gates read the state from before the step**, although the code writes the new state over the old one. The exception is the GRU's third gate, which reads `reset`, as it should.
+- **The LSTM's hidden state comes from the new cell state**, not from the old one.
+- **If the limits cross**, with `qmin` above `qmax`, the result is `qmax`, as in tinymind (C++).
+- **No step overflows and nothing panics**, as long as there are at most 65,793 inputs and as many units, the limit of the dot product.
+
+The LSTM works for any type of cell state that has a conversion to `i32` and back. The contract allows a panic in such a conversion. Those of `i8` and `i16`, the only two types that the crate allows, are proved never to panic and to keep the number.
+
+The contract about the cell state asks that the array have as many entries after the call as there are units. For a Rust array that is always so. The condition is there because Rattle doesn't tell the proof how a borrow on the right-hand side of a `zip` ends.
+
+Fifty-two breaks were refused, and so were nine false contracts. Among the breaks are two gates swapped, a zero point left out or taken from the other input, the first gate's weights for all, a value from the wrong table, a sum that wraps in place of being held, `tanh` of the old cell state, `1 - z` one too small, and a GRU whose third gate reads the hidden state itself. The false contracts include one that says so of the GRU, and one that takes the LSTM's hidden state from the old cell state. Seven more tries were refused only because a fact that the proof names had gone, or for how they were written, so they don't count here.
+
+Not proved: that the tables hold the values of a sigmoid or tanh, or that the rescaling settings fit a model. Those come from the caller. Nor anything about a sequence of steps, whose loop is in `int8/sequence.rs`.
 
 ## Depthwise convolution for int16
 

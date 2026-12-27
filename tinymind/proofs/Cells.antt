@@ -1,0 +1,75 @@
+-- The int8 LSTM and GRU cells, for int8/recurrent.rt.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negative, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Sequences.Array use Steps as ArraySteps, indices
+from Rattle.tinymind.crate.proofs.Heads use each_made
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Exponential use product_within
+from Rattle.tinymind.specs use At, Every, clipped, gru_reset, gru_resets, table_value, opening
+from Rattle.tinymind.types use int8-recurrent-QGruCell
+from native.List use get_elem?, get_or, length
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- An entry of a table, found from the contract of `apply_lut`.
+pub table_found : (table : List ℤ) (x made : ℤ) → negsuc 127 ≤ℤ x → ((index : ℕ) → pos index ≡ x +ℤ pos 128 → At table index made) → made ≡ table_value table x
+table_found table x made low is =
+    let index = positive_part (x +ℤ pos 128) in
+    let same : pos index ≡ x +ℤ pos 128 = grind (integers, low) in
+    sym ((found table index made (is index same)).1 (pos 0))
+
+-- The same, less the sigmoid table's zero point.
+pub opened : (table : List ℤ) (x made raised : ℤ) → made ≡ table_value table x → raised ≡ made +ℤ pos 128 → raised ≡ opening table x
+opened table x made raised is up = up ∙ ap (λ v. v +ℤ pos 128) is
+
+-- A number held between two ends of a range is in the range, even if the ends cross.
+pub ends_hold : (least greatest low high n : ℤ) → least ≤ℤ low → low ≤ℤ greatest → least ≤ℤ high → high ≤ℤ greatest
+    → (least ≤ℤ clipped low high n) × (clipped low high n ≤ℤ greatest)
+ends_hold least greatest low high n a b c d = (grind (integers, a, b, c, d) , grind (integers, a, b, c, d))
+
+-- What `map` makes of an array, when each call gives `f` of its item and leaves the state as it was.
+pub mapped_by {ℓ} : {S : Type 0} (gives : S → ℤ → ℤ → S → Type ℓ) (state : S) (f : ℤ → ℤ) (items made : List ℤ)
+    → ((item one : ℤ) (next : S) → gives state item one next → (one ≡ f item) × (next ≡ state))
+    → ArraySteps gives state items made → (index : ℕ) → index < length items → get_or made index (pos 0) ≡ f (get_or items index (pos 0))
+mapped_by gives state f [] made each steps index inside = absurd (omega inside)
+mapped_by gives state f (item ∷ items) [] each steps index inside = absurd (steps.lower)
+mapped_by gives state f (item ∷ items) (one ∷ made) each (next , step , steps) zero inside = (each item one next step).0
+mapped_by gives state f (item ∷ items) (one ∷ made) each (next , step , steps) (suc index) inside =
+    mapped_by gives state f items made each (subst (λ s. ArraySteps gives s items made) (each item one next step).1 steps) index (omega inside)
+
+-- The products with the reset gate, unit by unit, are the list of them.
+pub resets_are : (cell : int8-recurrent-QGruCell) (input hidden : List ℤ) (first : ℕ) (left made : List ℤ) → length made ≡ length left
+    → ((k : ℕ) → k < length left → get_or made k (pos 0) ≡ gru_reset cell input hidden (get_or left k (pos 0)) (first + k))
+    → made ≡ gru_resets cell input hidden first left
+resets_are cell input hidden first [] [] long each = refl
+resets_are cell input hidden first [] (one ∷ made) long each = absurd (omega long)
+resets_are cell input hidden first (before ∷ left) [] long each = absurd (omega long)
+resets_are cell input hidden first (before ∷ left) (one ∷ made) long each =
+    let head : one ≡ gru_reset cell input hidden before first = each 0 omega ∙ ap (gru_reset cell input hidden before) omega in
+    let tail = resets_are cell input hidden (suc first) left made (omega long) (λ k inside.
+            each (suc k) (omega inside) ∙ ap (gru_reset cell input hidden (get_or left k (pos 0))) (shifted first k)) in
+    ap (λ h. h ∷ made) head ∙ ap (λ t. gru_reset cell input hidden before first ∷ t) tail
+  where
+    shifted : (first k : ℕ) → first + suc k ≡ suc first + k
+    shifted first k = omega
+
+-- An output's gate in 256ths times a difference of two states fits 32 bits.
+pub opening_fits : (a b : ℤ) → pos 0 ≤ℤ a → a ≤ℤ pos 255 → negsuc 65534 ≤ℤ b → b ≤ℤ pos 65535
+    → (negsuc 16711424 ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos 16711425)
+opening_fits a b a_low a_high b_low b_high =
+    let within = product_within a b 255 65535 (grind (integers, a_low)) a_high (grind (integers, b_low)) b_high in
+    (grind (integers, within.0) , within.1)
+
+pub every_is {ℓ} : {B : Type 0} (Is So : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B) → ((unit : ℕ) (made : B) → Is unit made → So unit made)
+    → Every Is first outputs → Every So first outputs
+every_is Is So first [] each are = record { lower = tt }
+every_is Is So first (output ∷ outputs) each (is , are) = (each first output is , every_is Is So (suc first) outputs each are)
+
+-- `each_made` for an array from 0, with its calls given first.
+pub made_from {ℓ} : {S A : Type 0} (gives : S → ℕ → A → S → Type ℓ) (state : S) (items : List ℕ) (Is : ℕ → A → Type 0) (count : ℕ) (made : List A)
+    → ArraySteps gives state items made → items ≡ indices 0 count → ((at : ℕ) (one : A) (next : S) → gives state at one next → Is at one × (next ≡ state))
+    → (index : ℕ) (item : A) → At made index item → Is index item
+made_from gives state items Is count made steps items_are each index item at =
+    subst (λ k. Is k item) {x = 0 + index} {y = index} omega (each_made gives state Is count 0 made each (subst (λ l. ArraySteps gives state l made) items_are steps) index item at)
