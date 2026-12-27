@@ -122,7 +122,14 @@ The dot products and distances in 64 bits, which came with tinymind-rs 0.5.0, ne
 - `limited_difference` is written out for the formats that saturate, with the body of the trait's default. Its contract isn't the default's.
 - The closures that `forward` and `train` hand to `evaluate` have contracts.
 
-In `int8/train.rs`, which came to this in 0.6.0, the empty sum of each kind of arithmetic is a function, `empty()`, in place of a constant `EMPTY`: Rattle has no constant that depends on a generic parameter.
+The training of int8 layers, in `int8/train.rs`, came with 0.6.0. Its patch adds contracts, and gives the private traits `TrainArith` and `Sums` ghost members. The code changes in these ways:
+
+- The constants of the two traits (`FLOAT`, `FRAC`, `LARGEST` and `EMPTY`) are functions, and `TrainArith` asks for a `Scalar`, whose contracts the proofs use. Four `const fn`s that work out limits are plain functions, so what they check at compile time in tinymind-rs is checked here when the code runs.
+- `for_each_channel` borrows the function that it calls, and has plain loops in place of `for_each`. Rattle's library doesn't say what a function that `for_each` was given has become at the end, nor that what a dropped closure borrowed stays as it was left. So each caller keeps its closure in a variable.
+- Three comparisons with zero call `differs_from`, as above.
+- The tests in the documentation of its hidden modules are gone.
+
+In `qformat.rs`, `mul_int` has a contract too.
 
 In `int8.rs`, the closure that adds up `dot_with_zero_point` takes its pair apart in its body, for the reason given above. The closures that hand a sum to a requantizer say in a contract that they panic only if the requantizer does. The 16x8 layers with a 32-bit accumulator, in `int16x8/acc32.rs`, have one contract: the zero point of `dot_held` fits 16 bits, which the function that it calls asks for.
 
@@ -148,4 +155,4 @@ tinymind's tests check a decision tree in a constant, `const _: () = assert!(GBD
 
 Under rustc, an invalid format such as `QValue<i32, 40>`, or a tree with no nodes, fails to compile. In what Rattle builds, the same check runs when the code does, and aborts. That's why these changes live in the experiment, not in tinymind-rs.
 
-With the two constructors in `int8/uncertainty.rs` and the constant in `int8/train.rs` changed too, the rewritten sources still compile with rustc and pass the same 144 unit tests, so the rewrite changes no result.
+With the two constructors in `int8/uncertainty.rs` and the constants in `int8/train.rs` changed too, the rewritten sources still compile with rustc and pass the same 144 unit tests, so the rewrite changes no result.

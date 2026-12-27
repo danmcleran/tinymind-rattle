@@ -1,0 +1,490 @@
+-- The input deltas of int8 layers: summed in the format where nothing can leave it, and else exactly; both give the same.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use Lift, eqb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use floor_div, negative, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from Rattle.core.specs.Traits.Iterator use Drains, Folds, Lifted, Runs, Steps, Turn, YieldsFirstRef, Zipping, Zips, begins, turns
+from Rattle.tinymind.crate.proofs.Backward use raw_past, raw_there
+from Rattle.tinymind.crate.proofs.Handed use Hands, all_handed, refs, slice_lent
+from Rattle.tinymind.crate.proofs.WeightSteps use in_format, kept_small, or_there, size_plus, size_times
+from Rattle.tinymind.specs use Along, At, Each, ListWithin, clipped, held_product, item_pairs, most_of, raw_at, rounded, size, started, tap_most, taps_total
+from native.List use drop, get_elem?, get_or, length, length-drop, take, take-append-drop
+from native.Nat use add-div_right, div-eq_of_lt, div-le_self, div-mul-le_self, le-div_iff_mul-le, le_trans, mul-le-mul, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Folds, as far as one measure of what is kept goes
+
+pub went_measured {ℓ} : {S A F K M : Type 0} {steps : Steps {ℓ} S A} {turn : Turn {ℓ} F K A} {source : S} {function : F} {start result : K} (measure : K → M) (h : M → A → M)
+    → Folds steps turn source function start result → ((kept : K) (x : A) (next : K) (g : F) → turn function kept x next g → (g ≡ function) × (measure next ≡ h (measure kept) x))
+    → (xs : List A) × Drains steps source xs × (measure result ≡ foldl h (measure start) xs)
+went_measured {S} {A} {F} {K} {M} {steps} {turn} {source} {function} {start} {result} measure h (rest , f , runs , after , ended) computes =
+    (back rest f result runs [] (after , ended)).1
+  where
+    back : (rest : S) (f : F) (kept : K) → Runs steps turn source function start rest f kept → (later : List A) → Drains steps rest later
+        → (f ≡ function) × ((xs : List A) × Drains steps source xs × (foldl h (measure kept) later ≡ foldl h (measure start) xs))
+    back _ _ _ begins later drains = (refl , (later , drains , refl))
+    back _ _ _ (turns rest f kept x after g next runs step turned) later drains =
+        let (same , through) = back rest f kept runs (x ∷ later) (after , step , drains) in
+        let (still , gave) = computes kept x next g (subst (λ f. turn f kept x next g) same turned) in
+        (still , (through.0 , through.1 , ap (λ it. foldl h it later) gave ∙ through.2))
+
+pub zip_two {ℓ} : {L R A B : Type 0} (left : Steps {ℓ} L A) (right : Steps {ℓ} R B) (xs : List A) (ys : List B) (before : Zipping L R)
+    → Hands left before.left xs → Hands right before.right ys → Hands (Zips left right) before (item_pairs xs ys)
+zip_two left right [] ys before lefts rights = λ it after step. ends it after step
+  where
+    ends : (it : Option (_ × _)) (after : Zipping _ _) → Zips left right before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some pair) after (one , two) = absurd (grind only ((lefts (some pair.0) after.left one).lower))
+zip_two left right (x ∷ xs) [] before lefts rights = λ it after step. ends it after step
+  where
+    ends : (it : Option (_ × _)) (after : Zipping _ _) → Zips left right before it after → Lift {0, ℓ} (it ≡ none)
+    ends none after step = record { lower = refl }
+    ends (some pair) after (one , two) = absurd (grind only ((rights (some pair.1) after.right two).lower))
+zip_two {L} {R} {A} {B} left right (x ∷ xs) (y ∷ ys) before lefts rights = λ it after step. gives (λ next more_xs more_ys. zip_two left right xs ys next more_xs more_ys) it after step
+  where
+    gives : ((next : Zipping L R) → Hands left next.left xs → Hands right next.right ys → Hands (Zips left right) next (item_pairs xs ys))
+        → (it : Option (A × B)) (after : Zipping L R) → Zips left right before it after → (Lift {0, ℓ} (it ≡ some (x , y))) × Hands (Zips left right) after (item_pairs xs ys)
+    gives go none after (inl (one , _)) = absurd (grind only ((lefts none after.left one).0.lower))
+    gives go none after (inr (_ , _ , two)) = absurd (grind only ((rights none after.right two).0.lower))
+    gives go (some pair) after (one , two) =
+        let (x_is , more_xs) = lefts (some pair.0) after.left one in
+        let (y_is , more_ys) = rights (some pair.1) after.right two in
+        (record { lower = grind only (x_is.lower, y_is.lower) } , go after more_xs more_ys)
+
+-- ---- The exact sum
+
+-- One tap more: a weight that isn't there adds nothing.
+abbrev pub tap_onto : {A : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (index : ℕ) (sum : ℤ) (it : (RefValue A × RefValue A) × RefValue (List ℤ)) → ℤ
+tap_onto up frac most raw index sum it =
+    elim (get_elem? it.1.now index) [ some w ↦ wrapped 64 (sum +ℤ held_product up frac most (raw it.0.0.now) (raw it.0.1.now) *ℤ w) | none ↦ sum ]
+
+pub taps_folded : {A : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (index : ℕ) (start : ℤ) (ds ss : List A) (ws : List (List ℤ)) → wrapped 64 start ≡ start
+    → foldl (tap_onto up frac most raw index) start (item_pairs (item_pairs (refs ds) (refs ss)) (refs ws)) ≡ wrapped 64 (start +ℤ taps_total up frac most raw index ds ss ws)
+taps_folded up frac most raw index start [] ss ws fits = grind (integers, fits)
+taps_folded up frac most raw index start (d ∷ ds) [] ws fits = grind (integers, fits)
+taps_folded up frac most raw index start (d ∷ ds) (s ∷ ss) [] fits = grind (integers, fits)
+taps_folded {A} up frac most raw index start (d ∷ ds) (s ∷ ss) (row ∷ ws) fits = by (λ s fits. taps_folded up frac most raw index s ds ss ws fits) (get_elem? row index) refl
+  where
+    term : ℤ
+    term = held_product up frac most (raw d) (raw s)
+    rest : ℤ
+    rest = taps_total up frac most raw index ds ss ws
+    again : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
+    again a b = grind integers
+    twice : (a : ℤ) → wrapped 64 (wrapped 64 a) ≡ wrapped 64 a
+    twice a = grind integers
+    moved : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    moved a b c = grind integers
+    skipped : (a t r : ℤ) → a +ℤ r ≡ a +ℤ (t *ℤ pos 0 +ℤ r)
+    skipped a t r = grind integers
+    pairs : List ((RefValue A × RefValue A) × RefValue (List ℤ))
+    pairs = item_pairs (item_pairs (refs ds) (refs ss)) (refs ws)
+    stepped : Option ℤ → ℤ
+    stepped o = elim o [ some w ↦ wrapped 64 (start +ℤ term *ℤ w) | none ↦ start ]
+    by : ((s : ℤ) → wrapped 64 s ≡ s → foldl (tap_onto up frac most raw index) s pairs ≡ wrapped 64 (s +ℤ rest)) → (o : Option ℤ) → get_elem? row index ≡ o → foldl (tap_onto up frac most raw index) (stepped (get_elem? row index)) pairs ≡ wrapped 64 (start +ℤ (term *ℤ get_or row index (pos 0) +ℤ rest))
+    by go (some w) at =
+        ap (λ o. foldl (tap_onto up frac most raw index) (stepped o) pairs) at ∙ go (wrapped 64 (start +ℤ term *ℤ w)) (twice (start +ℤ term *ℤ w))
+            ∙ again (start +ℤ term *ℤ w) rest ∙ ap (wrapped 64) (moved start (term *ℤ w) rest) ∙ ap (λ v. wrapped 64 (start +ℤ (term *ℤ v +ℤ rest))) (or_there row index w (pos 0) at)
+    by go none at =
+        ap (λ o. foldl (tap_onto up frac most raw index) (stepped o) pairs) at ∙ go start fits
+            ∙ ap (wrapped 64) (skipped start term rest) ∙ ap (λ v. wrapped 64 (start +ℤ (term *ℤ v +ℤ rest))) (missing row index at)
+      where
+        missing : (row : List ℤ) (index : ℕ) → get_elem? row index ≡ none → pos 0 ≡ get_or row index (pos 0)
+        missing [] index at = grind
+        missing (x ∷ row) zero at = absurd (grind only (at))
+        missing (x ∷ row) (suc index) at = missing row index at
+
+-- ---- How large the parts are
+
+pub held_small : (up : Bool) (frac most : ℕ) (d s : ℤ) → size (held_product up frac (pos most) d s) ≤ most
+held_small up frac most d s = within most (rounded up frac (d *ℤ s))
+  where
+    within : (m : ℕ) (n : ℤ) → size (clipped (negative m) (pos m) n) ≤ m
+    within m n = grind integers
+
+pub held_same : (most : ℕ) (n : ℤ) → size n ≤ most → clipped (negative most) (pos most) n ≡ n
+held_same most n small = grind (integers, small)
+
+pub div_grows : (a b n : ℕ) → 0 < n → a ≤ b → a / n ≤ b / n
+div_grows a b n some_n less = (le-div_iff_mul-le some_n).1 (le_trans (div-mul-le_self a n) less)
+
+pub scaled_small : (up : Bool) (frac D S : ℕ) (d s : ℤ) → 1 ≤ frac → size d ≤ D → size s ≤ S → size (rounded up frac (d *ℤ s)) ≤ D * S / 2 ^ frac + 1
+scaled_small up frac D S d s least_one small_d small_s =
+    let product : size (d *ℤ s) ≤ D * S = subst (λ n. n ≤ D * S) (sym (size_times d s)) (mul-le-mul small_d small_s) in
+    floored (2 ^ frac) (cond up (2 ^ (frac - 1)) 0) (D * S) (d *ℤ s) (power frac) (half up frac least_one) product
+  where
+    power : (frac : ℕ) → 0 < 2 ^ frac
+    power frac = grind
+    half : (up : Bool) (frac : ℕ) → 1 ≤ frac → cond up (2 ^ (frac - 1)) 0 ≤ 2 ^ frac
+    half true zero least_one = absurd (omega (least_one))
+    half true (suc frac) least_one = grind
+    half false frac least_one = omega
+    floored : (n c most : ℕ) (p : ℤ) → 0 < n → c ≤ n → size p ≤ most → size (floor_div (p +ℤ pos c) n) ≤ most / n + 1
+    floored n c most p some_n few small = by (p +ℤ pos c) (grind (integers, small)) (grind (integers, small))
+      where
+        by : (q : ℤ) → (positive_part q ≤ most + c) → (q <ℤ pos 0 → size q ≤ most) → size (floor_div q n) ≤ most / n + 1
+        by (pos m) above below =
+            let bound : m ≤ most + n = omega (above, few) in
+            let divided : m / n ≤ (most + n) / n = div_grows _ _ n some_n bound in
+            omega (divided, add-div_right most some_n)
+        by (negsuc m) above below =
+            let under : suc m ≤ most = omega (below (grind integers)) in
+            let bound : m ≤ most = omega (under) in
+            let divided : m / n ≤ most / n = div_grows _ _ n some_n bound in
+            omega (divided)
+
+-- ---- Rows of a plane
+
+pub list_first : {A : Type 0} (raw : A → ℤ) (limit : ℕ) (xs ys : List A) → ListWithin raw limit (xs ++ ys) → ListWithin raw limit xs × ListWithin raw limit ys
+list_first raw limit [] ys all = (record {} , all)
+list_first raw limit (x ∷ xs) ys (one , all) = let (front , back) = list_first raw limit xs ys all in ((one , front) , back)
+
+pub list_grows : {A : Type 0} (raw : A → ℤ) (limit limit' : ℕ) (xs : List A) → limit ≤ limit' → ListWithin raw limit xs → ListWithin raw limit' xs
+list_grows raw limit limit' [] less all = record {}
+list_grows raw limit limit' (x ∷ xs) less (one , all) = (omega (one, less) , list_grows raw limit limit' xs less all)
+
+-- ---- The exact sum fits
+
+pub total_small : {A : Type 0} (up : Bool) (frac most : ℕ) (raw : A → ℤ) (index : ℕ) (ds ss : List A) (ws : List (List ℤ))
+    → ((k : ℕ) (row : List ℤ) → At ws k row → size (get_or row index (pos 0)) ≤ 128) → size (taps_total up frac (pos most) raw index ds ss ws) ≤ length ws * (most * 128)
+total_small up frac most raw index [] ss ws bytes = omega
+total_small up frac most raw index (d ∷ ds) [] ws bytes = omega
+total_small up frac most raw index (d ∷ ds) (s ∷ ss) [] bytes = omega
+total_small up frac most raw index (d ∷ ds) (s ∷ ss) (row ∷ ws) bytes =
+    let term : ℤ = held_product up frac (pos most) (raw d) (raw s) in
+    let w : ℤ = get_or row index (pos 0) in
+    let rest = total_small up frac most raw index ds ss ws (λ k r at. bytes (suc k) r at) in
+    let product : size (term *ℤ w) ≤ most * 128 = subst (λ n. n ≤ most * 128) (sym (size_times term w)) (mul-le-mul (held_small up frac most (raw d) (raw s)) (bytes 0 row refl)) in
+    let sum = size_plus (term *ℤ w) (taps_total up frac (pos most) raw index ds ss ws) in
+    subst (λ n. size (term *ℤ w +ℤ taps_total up frac (pos most) raw index ds ss ws) ≤ n) (sym (one_more (length ws) (most * 128))) (omega (sum, product, rest))
+  where
+    one_more : (a b : ℕ) → suc a * b ≡ b + a * b
+    one_more a b = grind
+
+pub exact_fits : (bits taps : ℕ) (start total : ℤ) → bits ≤ 32 → size start ≤ 2 ^ (bits - 1) → size total ≤ taps * (2 ^ 62 / 128 / cond (eqb taps 0) 1 taps * 128) → wrapped 64 (start +ℤ total) ≡ start +ℤ total
+exact_fits bits taps start total few small_start small_total =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    fits start total (omega (small_start, power)) (le_trans small_total (all_taps taps))
+  where
+    fits : (a b : ℤ) → size a ≤ 2147483648 → size b ≤ 4611686018427387904 → wrapped 64 (a +ℤ b) ≡ a +ℤ b
+    fits a b one two = grind (integers, one, two)
+    itself : (t : ℕ) → cond (eqb (suc t) 0) 1 (suc t) ≡ suc t
+    itself t = grind
+    all_taps : (taps : ℕ) → taps * (2 ^ 62 / 128 / cond (eqb taps 0) 1 taps * 128) ≤ 4611686018427387904
+    all_taps zero = omega
+    all_taps (suc t) =
+        let one : 36028797018963968 / suc t * suc t ≤ 36028797018963968 = div-mul-le_self 36028797018963968 (suc t) in
+        let same : suc t * (36028797018963968 / suc t * 128) ≡ 36028797018963968 / suc t * suc t * 128 = grind in
+        let whole : suc t * (2 ^ 62 / 128 / suc t * 128) ≤ 4611686018427387904 = omega (one, same) in
+        subst (λ n. suc t * (2 ^ 62 / 128 / n * 128) ≤ 4611686018427387904) (sym (itself t)) whole
+
+-- ---- In the format itself, one output after another
+
+-- What is there and what is still to come make up what there will be, and there is room for as many more as are left.
+abbrev pub OnTheWay : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (limit : ℕ) (befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ss : List A) (ws : List (List ℤ)) → Type 0
+OnTheWay bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws =
+    Each (λ i before now. (raw now +ℤ taps_total up frac most raw i ds ss ws ≡ raw before +ℤ taps_total up frac most raw i ds₀ ss₀ ws₀) × (size (raw now) + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1)) 0 befores nows
+
+pub each_then : {A B C : Type 0} (P : ℕ → A → B → Type 0) (Q : ℕ → B → C → Type 0) (R : ℕ → A → C → Type 0) → ((i : ℕ) (a : A) (b : B) (c : C) → P i a b → Q i b c → R i a c)
+    → (first : ℕ) (as_ : List A) (bs : List B) (cs : List C) → Each P first as_ bs → Each Q first bs cs → Each R first as_ cs
+each_then P Q R so first [] [] [] one two = record { lower = record {} }
+each_then P Q R so first [] [] (c ∷ cs) one two = absurd two.lower
+each_then P Q R so first [] (b ∷ bs) cs one two = absurd one.lower
+each_then P Q R so first (a ∷ as_) [] cs one two = absurd one.lower
+each_then P Q R so first (a ∷ as_) (b ∷ bs) [] one two = absurd two.lower
+each_then P Q R so first (a ∷ as_) (b ∷ bs) (c ∷ cs) (p , one) (q , two) = (so first a b c p q , each_then P Q R so (suc first) as_ bs cs one two)
+
+pub each_self : {A : Type 0} (P : ℕ → A → A → Type 0) (raw : A → ℤ) (limit : ℕ) → ((i : ℕ) (a : A) → size (raw a) ≤ limit → P i a a) → (first : ℕ) (xs : List A) → ListWithin raw limit xs → Each P first xs xs
+each_self P raw limit so first [] all = record { lower = record {} }
+each_self P raw limit so first (x ∷ xs) (one , all) = (so first x one , each_self P raw limit so (suc first) xs all)
+
+pub way_starts : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (limit base : ℕ) (befores ds ss : List A) (ws : List (List ℤ)) → ListWithin raw base befores
+    → base + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1 → OnTheWay bits up frac most raw limit befores ds ss ws befores ds ss ws
+way_starts bits up frac most raw limit base befores ds ss ws all room =
+    each_self (λ i before now. (raw now +ℤ taps_total up frac most raw i ds ss ws ≡ raw before +ℤ taps_total up frac most raw i ds ss ws) × (size (raw now) + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1))
+        raw base (λ i a small. (refl , omega (small, room))) 0 befores all
+
+one_more : (a b : ℕ) → suc a * b ≡ b + a * b
+one_more a b = grind
+
+-- An output without a delta adds nothing.
+pub way_skips : {A : Type 0} (bits : ℕ) (up : Bool) (frac most : ℕ) (raw : A → ℤ) (limit : ℕ) (befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ss : List A) (ws : List (List ℤ)) (d s : A) (row : List ℤ)
+    → 1 ≤ frac → raw d ≡ pos 0 → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) (s ∷ ss) (row ∷ ws) → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows ds ss ws
+way_skips {A} bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws d s row least_one none_ way = go 0 befores nows way
+  where
+    nothing : held_product up frac (pos most) (raw d) (raw s) ≡ pos 0
+    nothing = ap (λ r. held_product up frac (pos most) r (raw s)) none_ ∙ empty up frac least_one (raw s)
+      where
+        zero_floor : (n c : ℕ) → c < n → c / n ≡ 0
+        zero_floor n c under = div-eq_of_lt under
+        half : (up : Bool) (frac : ℕ) → 1 ≤ frac → cond up (2 ^ (frac - 1)) 0 < 2 ^ frac
+        half true zero least_one = absurd (omega (least_one))
+        half true (suc frac) least_one = grind
+        half false frac least_one = grind
+        clip : (n : ℤ) → n ≡ pos 0 → clipped (negative most) (pos most) n ≡ pos 0
+        clip n is = grind (integers, is)
+        empty : (up : Bool) (frac : ℕ) → 1 ≤ frac → (s : ℤ) → held_product up frac (pos most) (pos 0) s ≡ pos 0
+        empty up frac least_one s =
+            let start : pos 0 *ℤ s +ℤ pos (cond up (2 ^ (frac - 1)) 0) ≡ pos (cond up (2 ^ (frac - 1)) 0) = grind integers in
+            clip _ (ap (λ p. floor_div p (2 ^ frac)) start ∙ ap (λ n. pos n) (zero_floor (2 ^ frac) _ (half up frac least_one)))
+    dropped : (n t w : ℤ) → t ≡ pos 0 → (r : ℤ) → n +ℤ r ≡ n +ℤ (t *ℤ w +ℤ r)
+    dropped n t w is r = grind (integers, is)
+    go : (first : ℕ) (befores nows : List A)
+        → Each (λ i before now. (raw now +ℤ taps_total up frac (pos most) raw i (d ∷ ds) (s ∷ ss) (row ∷ ws) ≡ raw before +ℤ taps_total up frac (pos most) raw i ds₀ ss₀ ws₀) × (size (raw now) + length (d ∷ ds) * (limit * 128) ≤ 2 ^ (bits - 1) - 1)) first befores nows
+        → Each (λ i before now. (raw now +ℤ taps_total up frac (pos most) raw i ds ss ws ≡ raw before +ℤ taps_total up frac (pos most) raw i ds₀ ss₀ ws₀) × (size (raw now) + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1)) first befores nows
+    go first [] [] way = way
+    go first [] (n ∷ nows) way = absurd way.lower
+    go first (b ∷ befores) [] way = absurd way.lower
+    go first (b ∷ befores) (n ∷ nows) ((is , room) , way) =
+        ((dropped (raw n) _ (get_or row first (pos 0)) nothing _ ∙ is , omega (room, one_more (length ds) (limit * 128))) , go (suc first) befores nows way)
+
+-- An output's scaled delta times its weights, added to every input's sum.
+pub way_goes : {A : Type 0} (bits : ℕ) (up : Bool) (frac most : ℕ) (raw : A → ℤ) (limit : ℕ) (befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ss : List A) (ws : List (List ℤ)) (d s : A) (row : List ℤ)
+    (scaled : ℤ) (news : List A) → ((m : ℤ) → least bits ≤ℤ m → m ≤ℤ greatest bits → wrapped bits m ≡ m) → scaled ≡ held_product up frac (pos most) (raw d) (raw s) → size scaled ≤ limit
+    → ((j : ℕ) (w : ℤ) → At row j w → size w ≤ 128) → Along (λ n w made. raw made ≡ wrapped bits (raw n +ℤ scaled *ℤ w)) nows row news
+    → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) (s ∷ ss) (row ∷ ws) → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ news ds ss ws
+way_goes {A} bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws d s row scaled news wraps scaled_is small bytes along way = go 0 befores nows row news (λ j w at. subst (λ k. At row k w) (from_zero j) at) along way
+  where
+    from_zero : (j : ℕ) → j ≡ 0 + j
+    from_zero j = omega
+    moved : (n t w : ℤ) → t ≡ scaled → (r : ℤ) → (n +ℤ scaled *ℤ w) +ℤ r ≡ n +ℤ (t *ℤ w +ℤ r)
+    moved n t w is r = grind (integers, is)
+    go : (first : ℕ) (befores nows : List A) (rest : List ℤ) (news : List A) → ((j : ℕ) (w : ℤ) → At rest j w → At row (first + j) w) → Along (λ n w made. raw made ≡ wrapped bits (raw n +ℤ scaled *ℤ w)) nows rest news
+        → Each (λ i before now. (raw now +ℤ taps_total up frac (pos most) raw i (d ∷ ds) (s ∷ ss) (row ∷ ws) ≡ raw before +ℤ taps_total up frac (pos most) raw i ds₀ ss₀ ws₀) × (size (raw now) + length (d ∷ ds) * (limit * 128) ≤ 2 ^ (bits - 1) - 1)) first befores nows
+        → Each (λ i before now. (raw now +ℤ taps_total up frac (pos most) raw i ds ss ws ≡ raw before +ℤ taps_total up frac (pos most) raw i ds₀ ss₀ ws₀) × (size (raw now) + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1)) first befores news
+    go first [] [] rest [] placed along way = way
+    go first [] [] rest (n' ∷ news) placed along way = absurd along
+    go first [] (n ∷ nows) rest news placed along way = absurd way.lower
+    go first (b ∷ befores) [] rest news placed along way = absurd way.lower
+    go first (b ∷ befores) (n ∷ nows) [] news placed along way = absurd along
+    go first (b ∷ befores) (n ∷ nows) (w ∷ rest) [] placed along way = absurd along
+    go first (b ∷ befores) (n ∷ nows) (w ∷ rest) (n' ∷ news) placed (made , along) ((is , room) , way) =
+        let at : At row first w = subst (λ k. At row k w) omega (placed 0 w refl) in
+        let product : size (scaled *ℤ w) ≤ limit * 128 = subst (λ m. m ≤ limit * 128) (sym (size_times scaled w)) (mul-le-mul small (bytes first w at)) in
+        let sum = size_plus (raw n) (scaled *ℤ w) in
+        let left = one_more (length ds) (limit * 128) in
+        let fits : size (raw n +ℤ scaled *ℤ w) ≤ 2 ^ (bits - 1) - 1 = omega (sum, product, room, left) in
+        let made' : raw n' ≡ raw n +ℤ scaled *ℤ w = made ∙ wraps _ (in_format bits _ fits).0 (in_format bits _ fits).1 in
+        ((ap (λ m. m +ℤ taps_total up frac (pos most) raw first ds ss ws) made' ∙ moved (raw n) _ w (sym scaled_is) _
+                    ∙ ap (λ v. raw n +ℤ (held_product up frac (pos most) (raw d) (raw s) *ℤ v +ℤ taps_total up frac (pos most) raw first ds ss ws)) (or_there row first w (pos 0) at) ∙ is
+                , subst (λ m. size m + length ds * (limit * 128) ≤ 2 ^ (bits - 1) - 1) (sym made') (omega (sum, product, room, left)))
+            , go (suc first) befores nows rest news (λ j v at'. subst (λ k. At row k v) omega (placed (suc j) v at')) along way)
+
+pub way_ends : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (limit : ℕ) (accumulate : Bool) (olds befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ss : List A) (ws : List (List ℤ))
+    → 1 ≤ bits → (ds ≡ []) ⊎ ((ss ≡ []) ⊎ (ws ≡ [])) → Each (λ _ old before. raw before ≡ started accumulate (raw old)) 0 olds befores
+    → OnTheWay bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws
+    → Each (λ i old now. raw now ≡ saturated bits (started accumulate (raw old) +ℤ taps_total up frac most raw i ds₀ ss₀ ws₀)) 0 olds nows
+way_ends bits up frac most raw limit accumulate olds befores ds₀ ss₀ ws₀ nows ds ss ws least_one ends starts way =
+    each_then _ _ _ (λ i old before now start_is (is , room).
+            let sum_is : raw now ≡ started accumulate (raw old) +ℤ taps_total up frac most raw i ds₀ ss₀ ws₀ =
+                    nothing (raw now) _ (ended i ds ss ws ends) ∙ is ∙ ap (λ b. b +ℤ taps_total up frac most raw i ds₀ ss₀ ws₀) start_is in
+            sym (kept_small bits (raw now) least_one (omega (room))) ∙ ap (saturated bits) sum_is) 0 olds befores nows starts way
+  where
+    nothing : (n r : ℤ) → r ≡ pos 0 → n ≡ n +ℤ r
+    nothing n r is = grind (integers, is)
+    ended : (i : ℕ) (ds ss : List _) (ws : List (List ℤ)) → (ds ≡ []) ⊎ ((ss ≡ []) ⊎ (ws ≡ [])) → taps_total up frac most raw i ds ss ws ≡ pos 0
+    ended i [] ss ws ends = refl
+    ended i (d ∷ ds) [] ws ends = refl
+    ended i (d ∷ ds) (s ∷ ss) [] ends = refl
+    ended i (d ∷ ds) (s ∷ ss) (w ∷ ws) ends = absurd (grind only (ends))
+
+-- ---- The same, as the loops have it
+
+pub skips_at : {A : Type 0} (bits : ℕ) (up : Bool) (frac most : ℕ) (raw : A → ℤ) (limit : ℕ) (befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ds' ss ss' : List A) (ws ws' : List (List ℤ)) (d s : A) (row : List ℤ)
+    → ds' ≡ d ∷ ds → ss' ≡ s ∷ ss → ws' ≡ row ∷ ws → 1 ≤ frac → raw d ≡ pos 0 → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows ds' ss' ws' → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows ds ss ws
+skips_at bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ds' ss ss' ws ws' d s row one two three least_one none_ way =
+    way_skips bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws d s row least_one none_
+        (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) (s ∷ ss) l) three
+            (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) l ws') two (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows l ss' ws') one way)))
+
+pub goes_at : {A : Type 0} (bits : ℕ) (up : Bool) (frac most : ℕ) (raw : A → ℤ) (limit : ℕ) (befores ds₀ ss₀ : List A) (ws₀ : List (List ℤ)) (nows ds ds' ss ss' : List A) (ws ws' : List (List ℤ)) (d s : A) (row : List ℤ)
+    (scaled : ℤ) (news : List A) → ds' ≡ d ∷ ds → ss' ≡ s ∷ ss → ws' ≡ row ∷ ws
+    → ((m : ℤ) → least bits ≤ℤ m → m ≤ℤ greatest bits → wrapped bits m ≡ m) → scaled ≡ held_product up frac (pos most) (raw d) (raw s) → size scaled ≤ limit
+    → ((j : ℕ) (w : ℤ) → At row j w → size w ≤ 128) → Along (λ n w made. raw made ≡ wrapped bits (raw n +ℤ scaled *ℤ w)) nows row news
+    → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows ds' ss' ws' → OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ news ds ss ws
+goes_at bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ds' ss ss' ws ws' d s row scaled news one two three wraps scaled_is small bytes along way =
+    way_goes bits up frac most raw limit befores ds₀ ss₀ ws₀ nows ds ss ws d s row scaled news wraps scaled_is small bytes along
+        (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) (s ∷ ss) l) three
+            (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows (d ∷ ds) l ws') two (subst (λ l. OnTheWay bits up frac (pos most) raw limit befores ds₀ ss₀ ws₀ nows l ss' ws') one way)))
+
+pub tail_within : {A : Type 0} (raw : A → ℤ) (whole xs xs' : List A) (x : A) → xs' ≡ x ∷ xs → ((limit : ℕ) → ListWithin raw limit whole → ListWithin raw limit xs') → (limit : ℕ) → ListWithin raw limit whole → ListWithin raw limit xs
+tail_within raw whole xs xs' x is so limit all = (subst (ListWithin raw limit) is (so limit all)).1
+
+pub row_within : {A : Type 0} (raw : A → ℤ) (whole : List A) (rows rows' : List (List A)) (row : List A) → rows' ≡ row ∷ rows → ((limit : ℕ) → ListWithin raw limit whole → ListWithin raw limit (flattened rows'))
+    → (limit : ℕ) → ListWithin raw limit whole → ListWithin raw limit row × ListWithin raw limit (flattened rows)
+row_within raw whole rows rows' row is so limit all = list_first raw limit row (flattened rows) (subst (λ l. ListWithin raw limit (flattened l)) is (so limit all))
+
+pub limit_picked : (accumulate : Bool) (f : ℕ → ℕ) (written added : ℕ) → written ≡ f 1 → added ≡ f 2 → cond accumulate added written ≡ f (cond accumulate 2 1)
+limit_picked true f written added one two = two
+limit_picked false f written added one two = one
+
+pub room_at_start : (bits taps : ℕ) (accumulate : Bool) → cond accumulate (most_of bits 1 1 2) 0 + taps * (most_of bits 128 taps (cond accumulate 2 1) * 128) ≤ 2 ^ (bits - 1) - 1
+room_at_start bits zero true = omega
+room_at_start bits zero false = omega
+room_at_start bits (suc t) accumulate = by accumulate (2 ^ (bits - 1) - 1)
+  where
+    taken : (m : ℕ) → suc t * (m / suc t * 128) ≤ m * 128
+    taken m =
+        let one : m / suc t * suc t ≤ m = div-mul-le_self m (suc t) in
+        let same : suc t * (m / suc t * 128) ≡ m / suc t * suc t * 128 = grind in
+        omega (one, same)
+    itself : cond (eqb (suc t) 0) 1 (suc t) ≡ suc t
+    itself = grind
+    by : (accumulate : Bool) (g : ℕ) → cond accumulate (g / 2 / 1 / cond (eqb 1 0) 1 1) 0 + suc t * (g / cond accumulate 2 1 / 128 / cond (eqb (suc t) 0) 1 (suc t) * 128) ≤ g
+    by true g = subst (λ n. g / 2 / 1 / cond (eqb 1 0) 1 1 + suc t * (g / 2 / 128 / n * 128) ≤ g) (sym itself) (halves g (taken (g / 2 / 128)))
+      where
+        halves : (g : ℕ) → suc t * (g / 2 / 128 / suc t * 128) ≤ g / 2 / 128 * 128 → g / 2 / 1 / cond (eqb 1 0) 1 1 + suc t * (g / 2 / 128 / suc t * 128) ≤ g
+        halves g less = omega (less)
+    by false g = subst (λ n. 0 + suc t * (g / 1 / 128 / n * 128) ≤ g) (sym itself) (all g (taken (g / 1 / 128)))
+      where
+        all : (g : ℕ) → suc t * (g / 1 / 128 / suc t * 128) ≤ g / 1 / 128 * 128 → 0 + suc t * (g / 1 / 128 / suc t * 128) ≤ g
+        all g less = omega (less)
+
+pub limit_inside : (bits taps share : ℕ) → bits ≤ 32 → 0 < share → (most_of bits 128 taps share ≤ 2 ^ (bits - 1) - 1) × (most_of bits 128 taps share ≤ 2 ^ 62 / 128 / cond (eqb taps 0) 1 taps)
+limit_inside bits taps share few some_share =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    let g : ℕ = 2 ^ (bits - 1) - 1 in
+    let shared : g / share ≤ g = div-le_self g share in
+    let one : g / share / 128 ≤ g / share = div-le_self (g / share) 128 in
+    let last : g / share / 128 / cond (eqb taps 0) 1 taps ≤ g / share / 128 = div-le_self (g / share / 128) (cond (eqb taps 0) 1 taps) in
+    let less : g / share / 128 ≤ 2 ^ 62 / 128 = omega (one, shared, power) in
+    (omega (last, one, shared) , div_grows (g / share / 128) (2 ^ 62 / 128) (cond (eqb taps 0) 1 taps) (positive_taps taps) less)
+  where
+    positive_taps : (taps : ℕ) → 0 < cond (eqb taps 0) 1 taps
+    positive_taps zero = grind
+    positive_taps (suc t) = grind
+
+pub cleared_within : {A : Type 0} (raw : A → ℤ) (Zero : A → Type 0) (accumulate : Bool) (limit : ℕ) (olds news : List A) → ((a : A) → Zero a → raw a ≡ pos 0)
+    → (accumulate ≡ true → news ≡ olds) × (accumulate ≡ false → Each (λ _ _ after. Zero after) 0 olds news) → (accumulate ≡ true → ListWithin raw limit olds)
+    → ListWithin raw (cond accumulate limit 0) news × Each (λ _ old before. raw before ≡ started accumulate (raw old)) 0 olds news
+cleared_within {A} raw Zero true limit olds news zeros cleared small =
+    (subst (ListWithin raw limit) (sym (cleared.0 refl)) (small refl) , subst (λ l. Each (λ _ old before. raw before ≡ raw old) 0 olds l) (sym (cleared.0 refl)) (same 0 olds))
+  where
+    same : (first : ℕ) (xs : List A) → Each (λ _ old before. raw before ≡ raw old) first xs xs
+    same first [] = record { lower = record {} }
+    same first (x ∷ xs) = (refl , same (suc first) xs)
+cleared_within {A} raw Zero false limit olds news zeros cleared small = go 0 olds news (cleared.1 refl)
+  where
+    go : (first : ℕ) (olds news : List A) → Each (λ _ _ after. Zero after) first olds news → ListWithin raw 0 news × Each (λ _ old before. raw before ≡ pos 0) first olds news
+    go first [] [] each = (record {} , record { lower = record {} })
+    go first [] (n ∷ news) each = absurd each.lower
+    go first (o ∷ olds) [] each = absurd each.lower
+    go first (o ∷ olds) (n ∷ news) (zero_ , each) =
+        let (within , starts) = go (suc first) olds news each in
+        ((subst (λ m. size m ≤ 0) (sym (zeros n zero_)) omega , within) , (zeros n zero_ , starts))
+
+pub scaled_is_held : (bits : ℕ) (up : Bool) (frac most limit D S : ℕ) (d s scaled : ℤ) → ((m : ℤ) → least bits ≤ℤ m → m ≤ℤ greatest bits → wrapped bits m ≡ m) → 1 ≤ frac → size d ≤ D → size s ≤ S
+    → D * S / 2 ^ frac + 1 ≤ limit → limit ≤ 2 ^ (bits - 1) - 1 → limit ≤ most → scaled ≡ wrapped bits (rounded up frac (d *ℤ s)) → (scaled ≡ held_product up frac (pos most) d s) × (size scaled ≤ limit)
+scaled_is_held bits up frac most limit D S d s scaled wraps least_one small_d small_s fits in_bits in_most is =
+    let small : size (rounded up frac (d *ℤ s)) ≤ limit = le_trans (scaled_small up frac D S d s least_one small_d small_s) fits in
+    let inside = in_format bits (rounded up frac (d *ℤ s)) (le_trans small in_bits) in
+    let plain : scaled ≡ rounded up frac (d *ℤ s) = is ∙ wraps _ inside.0 inside.1 in
+    (plain ∙ sym (held_same most (rounded up frac (d *ℤ s)) (le_trans small in_most)) , subst (λ n. size n ≤ limit) (sym plain) small)
+
+pub share_there : (accumulate : Bool) → 0 < cond accumulate 2 1
+share_there true = omega
+share_there false = omega
+
+pub start_fits : (bits : ℕ) (start : ℤ) → bits ≤ 32 → size start ≤ 2 ^ (bits - 1) → wrapped 64 start ≡ start
+start_fits bits start few small =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    fits start (omega (small, power))
+  where
+    fits : (a : ℤ) → size a ≤ 2147483648 → wrapped 64 a ≡ a
+    fits a one = grind (integers, one)
+
+lent_as {ℓ} : {B : Type 0} (xs ys : List B) → xs ≡ ys → Hands (Lifted {ℓ} YieldsFirstRef) xs (refs ys)
+lent_as xs ys same = subst (λ l. Hands (Lifted {ℓ} YieldsFirstRef) l (refs ys)) (sym same) (slice_lent ys)
+
+pub tap_taken : {A : Type 0} (up : Bool) (frac : ℕ) (most most' : ℤ) (raw : A → ℤ) (index : ℕ) (sum : ℤ) (it : (RefValue A × RefValue A) × RefValue (List ℤ)) (w : ℤ) → At it.1.now index w → most' ≡ most
+    → wrapped 64 (sum +ℤ held_product up frac most' (raw it.0.0.now) (raw it.0.1.now) *ℤ w) ≡ tap_onto up frac most raw index sum it
+tap_taken up frac most most' raw index sum it w at same =
+    ap (λ m. wrapped 64 (sum +ℤ held_product up frac m (raw it.0.0.now) (raw it.0.1.now) *ℤ w)) same
+        ∙ sym (ap (λ (o : Option ℤ). elim o [ some w ↦ wrapped 64 (sum +ℤ held_product up frac most (raw it.0.0.now) (raw it.0.1.now) *ℤ w) | none ↦ sum ]) at)
+
+pub tap_absent : {A : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (index : ℕ) (sum : ℤ) (it : (RefValue A × RefValue A) × RefValue (List ℤ)) → get_elem? it.1.now index ≡ none
+    → sum ≡ tap_onto up frac most raw index sum it
+tap_absent up frac most raw index sum it at =
+    sym (ap (λ (o : Option ℤ). elim o [ some w ↦ wrapped 64 (sum +ℤ held_product up frac most (raw it.0.0.now) (raw it.0.1.now) *ℤ w) | none ↦ sum ]) at)
+
+pub most_fits : (taps : ℕ) → (pos 0 ≤ℤ tap_most taps) × (tap_most taps ≤ℤ pos (2 ^ 55))
+most_fits taps =
+    let less : 2 ^ 62 / 128 / cond (eqb taps 0) 1 taps ≤ 2 ^ 55 = div-le_self (2 ^ 62 / 128) (cond (eqb taps 0) 1 taps) in
+    (grind integers , grind (integers, less))
+
+-- What a fold over an output pixel's taps gives.
+pub taps_summed {ℓ} : {A : Type 0} (bits : ℕ) (up : Bool) (frac taps : ℕ) (raw : A → ℤ) (index : ℕ) (start total : ℤ) (ds ss : List A) (ws : List (List ℤ))
+    (source : Zipping (Zipping (List A) (List A)) (List (List ℤ))) (items : List ((RefValue A × RefValue A) × RefValue (List ℤ)))
+    → source.left.left ≡ ds → source.left.right ≡ ss → source.right ≡ ws → bits ≤ 32 → size start ≤ 2 ^ (bits - 1) → length ws ≡ taps → ((k : ℕ) (row : List ℤ) → At ws k row → size (get_or row index (pos 0)) ≤ 128)
+    → Drains (Zips (Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef)) source items
+    → total ≡ foldl (tap_onto up frac (tap_most taps) raw index) start items → total ≡ start +ℤ taps_total up frac (tap_most (length ws)) raw index ds ss ws
+taps_summed {A} bits up frac taps raw index start total ds ss ws source items one two three few small long bytes drains is =
+    let hands = zip_two (Zips (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef)) (Lifted {ℓ} YieldsFirstRef) (item_pairs (refs ds) (refs ss)) (refs ws) source
+            (zip_two (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef) (refs ds) (refs ss) source.left (lent_as _ _ one) (lent_as _ _ two)) (lent_as _ _ three) in
+    let items_are = all_handed _ source (item_pairs (item_pairs (refs ds) (refs ss)) (refs ws)) items hands drains in
+    is ∙ ap (foldl (tap_onto up frac (tap_most taps) raw index) start) items_are ∙ taps_folded up frac (tap_most taps) raw index start ds ss ws (start_fits bits start few small)
+        ∙ ap (λ n. wrapped 64 (start +ℤ taps_total up frac (tap_most n) raw index ds ss ws)) (sym long)
+        ∙ exact_fits bits (length ws) start _ few small (total_small up frac (2 ^ 62 / 128 / cond (eqb (length ws) 0) 1 (length ws)) raw index ds ss ws bytes)
+
+pub none_there : {A : Type 0} (row : List A) (index : ℕ) (got : Option (RefValue A)) (Picks : RefValue A → Type 0) → Gets (index < length row) Picks got → got ≡ none → get_elem? row index ≡ none
+none_there row index (some x) Picks gets is = absurd (grind only (is))
+none_there {A} row index none Picks gets is = past row index gets
+  where
+    past : (row : List A) (index : ℕ) → (index < length row → ⊥) → get_elem? row index ≡ none
+    past [] index over = refl
+    past (x ∷ row) zero over = absurd (over omega)
+    past (x ∷ row) (suc index) over = past row index (λ inside. over (omega (inside)))
+
+-- A value read through a slice's `get`, with the zero of the type where there is none.
+pub raw_read : {A : Type 0} (raw : A → ℤ) (items : List A) (index : ℕ) (got : Option (RefValue A)) (copy : Option A) (default answer : A)
+    → Gets (index < length items) (λ r. At items index r.now) got → copy ≡ elim got [ some x ↦ some x.now | none ↦ none ] → answer ≡ elim copy [ some x ↦ x | none ↦ default ] → raw default ≡ pos 0
+    → raw answer ≡ raw_at raw items index
+raw_read raw items index (some x) copy default answer gets copied is zero_ =
+    ap raw (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) copied) ∙ sym (raw_there raw items index x.now gets.1)
+raw_read raw items index none copy default answer gets copied is zero_ =
+    ap raw (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) copied) ∙ zero_ ∙ sym (raw_past raw items index gets)
+
+pub row_at : {A : Type 0} (rows : List (List A)) (index : ℕ) (row : List A) → At rows index row → get_or rows index [] ≡ row
+row_at rows index row at = sym (or_there rows index row [] at)
+
+pub row_past : {A : Type 0} (rows : List (List A)) (index : ℕ) → (index < length rows → ⊥) → get_or rows index [] ≡ []
+row_past [] index over = refl
+row_past (x ∷ rows) zero over = absurd (over omega)
+row_past (x ∷ rows) (suc index) over = row_past rows index (λ inside. over (omega (inside)))
+
+-- The same through the row that an earlier `get` gave.
+pub raw_read_two {ℓ} : {A : Type 0} (raw : A → ℤ) (table : List (List A)) (place index : ℕ) (got : Option (RefValue (List A))) (inner : Option (RefValue A)) (copy : Option A) (default answer : A) (Gone : Type ℓ) (Post : RefValue (List A) → Type ℓ)
+    → Gets (place < length table) (λ r. At table place r.now) got
+    → elim got [ | some row ↦ Post row | none ↦ (inner ≡ none) × Gone ]
+    → ((row : RefValue (List A)) → Post row → Gets (index < length row.now) (λ r. At row.now index r.now) inner)
+    → copy ≡ elim inner [ some x ↦ some x.now | none ↦ none ] → answer ≡ elim copy [ some x ↦ x | none ↦ default ] → raw default ≡ pos 0
+    → raw answer ≡ raw_at raw (get_or table place []) index
+raw_read_two raw rows place index (some row) inner copy default answer Gone Post gets then reads copied is zero_ =
+    raw_read raw row.now index inner copy default answer (reads row then) copied is zero_ ∙ ap (λ r. raw_at raw r index) (sym (row_at rows place row.now gets.1))
+raw_read_two raw rows place index none inner copy default answer Gone Post gets then reads copied is zero_ =
+    ap raw (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) (copied ∙ ap (λ (c : Option (RefValue _)). elim c [ some y ↦ some y.now | none ↦ none ]) then.0)) ∙ zero_
+        ∙ ap (λ r. raw_at raw r index) (sym (row_past rows place gets))
+
+-- Rows cut out of a list are that list again when laid end to end.
+pub rows_back : {A : Type 0} (width count : ℕ) (items : List A) → length items ≡ count * width → flattened (rows width count items) ≡ items
+rows_back width zero [] long = refl
+rows_back width zero (x ∷ items) long = absurd (omega (long))
+rows_back width (suc count) items long =
+    ap (λ l. take width items ++ l) (rows_back width count (drop width items) (length-drop width items ∙ ap (λ n. n - width) long ∙ fewer count width)) ∙ take-append-drop width items
+  where
+    fewer : (count width : ℕ) → suc count * width - width ≡ count * width
+    fewer count width = grind (integers)

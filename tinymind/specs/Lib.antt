@@ -11,10 +11,10 @@ from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negative, n
 from std.Bool use Bool, cond, false, true
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
 from native.Bool use eqb, leb
-from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
 from native.List use drop, get_elem?, get_or, length, replicate, set, take
 from std.Option use Option, none, some
-from RattleGenerated.Prelude use Lift, ⊤, ◌⊎◌
+from RattleGenerated.Prelude use Lift, ⊤, ◌⊎◌, ◌↔◌
 
 -- A Q format in `bits` bits has a fractional bit, and a bit besides them.
 abbrev pub IsFormat : (bits frac : ℕ) → Type 0
@@ -2195,3 +2195,166 @@ decoder_rows layer size keys values [] = []
 decoder_rows layer size keys values (x ∷ input) =
     decoder_row layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) x
         ∷ decoder_rows layer size (keys ++ [ decoder_key layer size x ]) (values ++ [ decoder_value layer size x ]) input
+
+-- ---- Training int8 layers in a Q format
+
+-- How large a number is, without its sign.
+abbrev pub size : ℤ → ℕ
+size n = positive_part n + negative_part n
+
+-- The product of a delta and a weight's scale, as an exact sum takes it: rounded, and held within `most` on both sides.
+abbrev pub held_product : (up : Bool) (frac : ℕ) (most delta scale : ℤ) → ℤ
+held_product up frac most delta scale = clipped (negative (positive_part most)) most (rounded up frac (delta *ℤ scale))
+
+-- What training needs of a Q format: what each of its operations gives, in raw values.
+abbrev pub IsTrainFormat : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) (Adds Times Steps Multiplies : A → A → A → Type 0)
+    (Moves : A → A → A → A → Type 0) (IsZero : A → Type 0) (Differs : A → A → Bool → Type 0) → Type 0
+IsTrainFormat {A} bits up frac raw Adds Times Steps Multiplies Moves IsZero Differs =
+    ((1 ≤ bits) × (bits ≤ 32))
+        × ((a b r : A) → Adds a b r → raw r ≡ wrapped bits (raw a +ℤ raw b))
+        × ((a b r : A) → Times a b r → raw r ≡ wrapped bits (rounded up frac (raw a *ℤ raw b)))
+        × ((a b r : A) → Steps a b r → raw r ≡ wrapped bits (nearest frac (raw a *ℤ raw b)))
+        × ((a b r : A) → Multiplies a b r → raw r ≡ saturated bits (rounded up frac (raw a *ℤ raw b)))
+        × ((it rate gradient r : A) → Moves it rate gradient r → raw r ≡ saturated bits (raw it +ℤ nearest frac (raw rate *ℤ raw gradient)))
+        × ((a : A) → IsZero a → raw a ≡ pos 0)
+        × ((a b : A) (answer : Bool) → Differs a b answer → (answer ≡ true) ↔ (raw a ≡ raw b → ⊥))
+        × ((a b : ℤ) → wrapped bits (a +ℤ wrapped bits b) ≡ wrapped bits (a +ℤ b))
+        × ((a b : ℤ) → wrapped bits (wrapped bits a +ℤ b) ≡ wrapped bits (a +ℤ b))
+        × ((n : ℤ) → least bits ≤ℤ n → n ≤ℤ greatest bits → wrapped bits n ≡ n)
+
+abbrev TrainsAs : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) → Type 0
+TrainsAs bits up frac raw = IsTrainFormat bits up frac raw
+    (λ a b r. raw r ≡ wrapped bits (raw a +ℤ raw b)) (λ a b r. raw r ≡ wrapped bits (rounded up frac (raw a *ℤ raw b)))
+    (λ a b r. raw r ≡ wrapped bits (nearest frac (raw a *ℤ raw b))) (λ a b r. raw r ≡ saturated bits (rounded up frac (raw a *ℤ raw b)))
+    (λ it rate gradient r. raw r ≡ saturated bits (raw it +ℤ nearest frac (raw rate *ℤ raw gradient)))
+    (λ a. raw a ≡ pos 0) (λ a b answer. (answer ≡ true) ↔ (raw a ≡ raw b → ⊥))
+
+pub trains_32 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) → TrainsAs 32 up frac raw
+trains_32 raw up frac = (omega , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ it rate gradient r is. is) , (λ a is. is) , (λ a b answer is. is)
+    , (λ a b. grind integers) , (λ a b. grind integers) , (λ n low high. grind (integers, low, high)))
+
+pub trains_16 : {A : Type 0} (raw : A → ℤ) (up : Bool) (frac : ℕ) → TrainsAs 16 up frac raw
+trains_16 raw up frac = (omega , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ a b r is. is) , (λ it rate gradient r is. is) , (λ a is. is) , (λ a b answer is. is)
+    , (λ a b. grind integers) , (λ a b. grind integers) , (λ n low high. grind (integers, low, high)))
+
+-- For a type that is no Q format, nothing is asked.
+pub no_format : {B : Type 0} → false ≡ true → B
+no_format is = absurd (grind (is))
+
+-- A weight and a bias after a step, which is held in real units: the step in the parameter's own units is rounded to the
+-- nearest integer, ties away from zero, and the parameter is kept in its range.
+abbrev pub int8_weight_after : (frac : ℕ) (weight step factor : ℤ) → ℤ
+int8_weight_after frac weight step factor = clipped (negsuc 126) (pos 127) (weight +ℤ nearest (2 * frac) (step *ℤ factor))
+
+abbrev pub int8_bias_after : (bits : ℕ) (up : Bool) (frac : ℕ) (bias step inverse_input inverse_weight : ℤ) → ℤ
+int8_bias_after bits up frac bias step inverse_input inverse_weight =
+    saturated 32 (bias +ℤ nearest (2 * frac) (saturated bits (rounded up frac (step *ℤ inverse_input)) *ℤ inverse_weight))
+
+-- The step for a gradient, a sum of any size: both are made to fit the format.
+abbrev pub descended : (bits frac : ℕ) (rate sum : ℤ) → ℤ
+descended bits frac rate sum = saturated bits (nearest frac (rate *ℤ saturated bits sum))
+
+-- A delta is zero if its output lies on one of the bounds, and else as it was.
+abbrev pub Masked : {A : Type 0} (IsZero : A → Type 0) (low high : ℤ) (old : A) (output : ℤ) (new : A) → Type 0
+Masked IsZero low high old output new = ((output ≡ low) ⊎ (output ≡ high) → IsZero new) × (¬ ((output ≡ low) ⊎ (output ≡ high)) → new ≡ old)
+
+-- Two lists of different things side by side, as far as both go.
+abbrev pub item_pairs : {A B : Type 0} (xs : List A) (ys : List B) → List (A × B)
+item_pairs [] ys = []
+item_pairs (x ∷ xs) [] = []
+item_pairs (x ∷ xs) (y ∷ ys) = (x , y) ∷ item_pairs xs ys
+
+-- Every bias after a step: the gradient of an output's bias is the sum of its deltas over the pixels.
+abbrev pub BiasesTrained : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) (pixels : ℕ) (deltas : ℕ → ℕ → ℤ) (rate inverse_input : ℤ)
+    (biases : List ℤ) (inverse_weights : List A) (biases_after : List ℤ) → Type 0
+BiasesTrained bits up frac raw pixels deltas rate inverse_input biases inverse_weights biases_after =
+    Each (λ o it after. after ≡ int8_bias_after bits up frac it.0 (descended bits frac rate (sum_over pixels (λ p. deltas p o))) inverse_input (raw it.1))
+        0 (item_pairs biases inverse_weights) biases_after
+
+-- A value of a list, as a whole number; 0 if there is none.
+abbrev pub raw_at : {A : Type 0} (raw : A → ℤ) (items : List A) (index : ℕ) → ℤ
+raw_at raw [] index = pos 0
+raw_at raw (x ∷ items) zero = raw x
+raw_at raw (x ∷ items) (suc index) = raw_at raw items index
+
+-- The sum over the pixels of an output's delta times what one of its weights reads: the gradient of that weight.
+abbrev pub gradient_of : {A : Type 0} (raw : A → ℤ) (zero_point : ℤ) (output index : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) → ℤ
+gradient_of raw zero_point output index [] inputs = pos 0
+gradient_of raw zero_point output index (d ∷ deltas) [] = pos 0
+gradient_of raw zero_point output index (d ∷ deltas) (x ∷ inputs) =
+    raw_at raw d output *ℤ (get_or x index (pos 0) -ℤ zero_point) +ℤ gradient_of raw zero_point output index deltas inputs
+
+-- None of these values is further from zero than this.
+abbrev pub AllWithin : {A : Type 0} (raw : A → ℤ) (limit : ℕ) (items : List (RefValue A)) → Type 0
+AllWithin raw limit [] = ⊤
+AllWithin raw limit (x ∷ items) = (size (raw x.now) ≤ limit) × AllWithin raw limit items
+
+-- The largest value of which `terms` products with an integer of at most `factor` stay within `1 / share` of the format.
+abbrev pub most_of : (bits factor terms share : ℕ) → ℕ
+most_of bits factor terms share = (2 ^ (bits - 1) - 1) / share / factor / cond (eqb terms 0) 1 terms
+
+-- An output's deltas are no further from zero than this, at each pixel that has an input.
+abbrev pub ColumnWithin : {A : Type 0} (raw : A → ℤ) (limit output : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) → Type 0
+ColumnWithin raw limit output [] inputs = ⊤
+ColumnWithin raw limit output (d ∷ deltas) [] = ⊤
+ColumnWithin raw limit output (d ∷ deltas) (x ∷ inputs) = (size (raw_at raw d output) ≤ limit) × ColumnWithin raw limit output deltas inputs
+
+-- What a function makes of each value of a list and its place, counted from `first`.
+abbrev pub each_placed : {A B : Type 0} (f : ℕ → A → B) (first : ℕ) (items : List A) → List B
+each_placed f first [] = []
+each_placed f first (x ∷ items) = f first x ∷ each_placed f (suc first) items
+
+-- The numbers from `first` on, this many of them.
+abbrev pub numbers_from : (first count : ℕ) → List ℕ
+numbers_from first zero = []
+numbers_from first (suc count) = first ∷ numbers_from (suc first) count
+
+-- Those of the listed channels that there are, in the list's order and as often as it has them.
+abbrev pub channels_below : (count : ℕ) (list : List ℕ) → List ℕ
+channels_below count [] = []
+channels_below count (c ∷ rest) = cond (ltb c count) (c ∷ channels_below count rest) (channels_below count rest)
+
+-- The channels that are trained: the listed ones, or all if there is no list.
+abbrev pub trained_channels : (channels : Option (RefValue (List ℕ))) (count : ℕ) → List ℕ
+trained_channels none count = numbers_from 0 count
+trained_channels (some list) count = channels_below count list.now
+
+-- The weights after a step: the rows of the trained outputs are stepped, one after another.
+abbrev pub weights_trained : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) (rate input_scale zero_point : ℤ) (inverse_weights : List A)
+    (deltas : List (List A)) (inputs : List (List ℤ)) (outputs : List ℕ) (weights : List (List ℤ)) → List (List ℤ)
+weights_trained bits up frac raw rate input_scale zero_point inverse_weights deltas inputs outputs weights =
+    foldl (λ rows o. set rows o (each_placed
+            (λ i w. int8_weight_after frac w (descended bits frac rate (gradient_of raw zero_point o i deltas inputs)) (saturated bits (rounded up frac (input_scale *ℤ raw_at raw inverse_weights o))))
+            0 (get_or rows o [])))
+        weights outputs
+
+-- A function is called with each of these in turn, and each call leaves it as the next one finds it.
+abbrev pub CalledWith {ℓ} : {F A : Type 0} (Post : F → A → ⊤ → F → Type ℓ) (function : F) (items : List A) (last : F) → Type ℓ
+CalledWith Post function [] last = Lift {0, ℓ} (last ≡ function)
+CalledWith {F} Post function (x ∷ items) last = (next : F) × Post function x tt next × CalledWith Post next items last
+
+-- No value of the list is further from zero than `limit`.
+abbrev pub ListWithin : {A : Type 0} (raw : A → ℤ) (limit : ℕ) (items : List A) → Type 0
+ListWithin raw limit [] = ⊤
+ListWithin raw limit (x ∷ items) = (size (raw x) ≤ limit) × ListWithin raw limit items
+
+-- How far a scaled delta may go in an exact input delta that `taps` weights read.
+abbrev pub tap_most : (taps : ℕ) → ℤ
+tap_most taps = pos (2 ^ 62 / 128 / cond (eqb taps 0) 1 taps)
+
+-- What an input delta starts from: what it was, if the new ones are added to it.
+abbrev pub started : (accumulate : Bool) (old : ℤ) → ℤ
+started accumulate old = cond accumulate old (pos 0)
+
+-- What the outputs of a pixel add to the delta of input `index`: each delta times its weight's scale, rounded, times the weight.
+abbrev pub taps_total : {A : Type 0} (up : Bool) (frac : ℕ) (most : ℤ) (raw : A → ℤ) (index : ℕ) (deltas scales : List A) (weights : List (List ℤ)) → ℤ
+taps_total up frac most raw index [] scales weights = pos 0
+taps_total up frac most raw index (d ∷ deltas) [] weights = pos 0
+taps_total up frac most raw index (d ∷ deltas) (s ∷ scales) [] = pos 0
+taps_total up frac most raw index (d ∷ deltas) (s ∷ scales) (row ∷ weights) =
+    held_product up frac most (raw d) (raw s) *ℤ get_or row index (pos 0) +ℤ taps_total up frac most raw index deltas scales weights
+
+-- The input deltas of one pixel, limited to the format once, at the end.
+abbrev pub PixelBack : {A : Type 0} (bits : ℕ) (up : Bool) (frac : ℕ) (raw : A → ℤ) (accumulate : Bool) (scales : List A) (weights : List (List ℤ)) (old deltas new : List A) → Type 0
+PixelBack bits up frac raw accumulate scales weights old deltas new =
+    Each (λ i before after. raw after ≡ saturated bits (started accumulate (raw before) +ℤ taps_total up frac (tap_most (length weights)) raw i deltas scales weights)) 0 old new

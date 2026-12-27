@@ -1,0 +1,872 @@
+--- a/int8/train.rt
++++ b/int8/train.rt
+@@ -103,6 +103,14 @@
+ //! assert_eq!(weights, [[9, -4]]); // 0.25 * 1 * 1 / 0.25 = one LSB on w[0]
+ //! ```
+ 
++ghost { from Rattle.core.specs.Numbers.Int use saturated, wrapped };
++ghost { from RattleIntegers.Integer use ltb_ℤ };
++ghost { from native.List use get_elem?, get_or, length };
++ghost { from std.List use List, map, [], ◌∷◌ };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from Rattle.core.specs.Traits.Iterator use Drains };
++ghost { from RattleOwnership.References use RefValue };
++
+ use super::conv::window_fits;
+ use super::pool::{padding_fits, pool_window};
+ use super::{QAvgPool2D, QGlobalAvgPool2D, QMaxPool2D};
+@@ -116,39 +124,61 @@
+     /// The arithmetic the passes need beyond [`Scalar`](crate::Scalar).
+     /// Sealed: the crate implements it for the formats tinymind (C++)
+     /// trains in.
+-    pub trait TrainArith: Copy {
++    pub trait TrainArith: crate::qformat::Scalar {
++        ghost fixed: { Bool };
++        ghost bits: { ℕ };
++        ghost frac: { ℕ };
++        ghost up: { Bool };
++        ghost raw_of: { Self → ℤ };
++        ghost wide_of: { Self-Wide → ℤ };
++        ghost laws: { fixed ≡ true → specs.IsTrainFormat bits up frac raw_of Self-Add.gives Self-Mul.gives Self-Scalar.steps Self-Scalar.multiplies Self-Scalar.moves Self-Scalar.is_zero Self-Scalar.differs };
++
+         /// Whether the type is a float, which holds any sum: the limits below
+         /// are then none.
+-        const FLOAT: bool;
++        fn float() -> bool
++            ensures { result ≡ not fixed };
+         /// Fractional bits (0 for a float).
+-        const FRAC: u32;
++        fn frac_bits() -> u32
++            ensures { fixed ≡ true → result ≡ frac };
+         /// The largest raw value (0 for a float).
+-        const LARGEST: u64;
++        fn largest_raw() -> u64
++            ensures { fixed ≡ true → result ≡ 2 ^ (bits - 1) - 1 };
+         /// What a sum of deltas times inputs is formed in: `i64` for a Q
+         /// format, the type itself for a float.
+         type Wide: Copy;
+         /// An empty sum.
+-        const EMPTY: Self::Wide;
++        fn empty() -> Self::Wide
++            ensures { fixed ≡ true → wide_of result ≡ pos 0 };
+ 
+         /// `self * n` (C++ `ValueType * int`).
+-        fn mul_int(self, n: i32) -> Self;
++        fn mul_int(self, n: i32) -> Self
++            ensures { fixed ≡ true → (raw_of result ≡ wrapped bits (raw_of self *ℤ n)) × (specs.size (raw_of self) ≤ 2 ^ (bits - 1)) };
+         /// The magnitude in LSBs (0 for a float).
+-        fn magnitude(self) -> u32;
++        fn magnitude(self) -> u32
++            ensures { fixed ≡ true → (result ≡ specs.size (raw_of self)) × (result ≤ 2 ^ (bits - 1)) };
+         /// `self + rhs`, limited to the format.
+-        fn limited_add(self, rhs: Self) -> Self;
++        fn limited_add(self, rhs: Self) -> Self
++            ensures { fixed ≡ true → raw_of result ≡ saturated bits (raw_of self +ℤ raw_of rhs) };
+         /// `sum + self * n`. 2^24 of them with `|n| <= 255` fit (`step_limit`
+         /// checks the count).
+-        fn add_to(self, n: i32, sum: Self::Wide) -> Self::Wide;
++        fn add_to(self, n: i32, sum: Self::Wide) -> Self::Wide
++            ensures { fixed ≡ true → (wide_of result ≡ wrapped 64 (wide_of sum +ℤ raw_of self *ℤ n)) × (specs.size (raw_of self) ≤ 2 ^ (bits - 1)) };
+         /// `sum + self * weight_scale * weight`: the product with the scale is
+         /// rounded as `*` rounds it and may leave the format, but goes no
+         /// further than `most` LSBs (C++ `QTrainWide::tap`). As many of them as
+         /// `most` was made for (`tap_limit`) fit, with one more value.
+-        fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: Self::Wide) -> Self::Wide;
++        fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: Self::Wide) -> Self::Wide
++            ensures {
++                fixed ≡ true → pos 0 ≤ℤ most → most ≤ℤ pos (2 ^ 55)
++                    → wide_of result ≡ wrapped 64 (wide_of sum +ℤ specs.held_product up frac most (raw_of self) (raw_of weight_scale) *ℤ weight)
++            };
+         /// The sum, limited to the format.
+-        fn limited(sum: Self::Wide) -> Self;
++        fn limited(sum: Self::Wide) -> Self
++            ensures { fixed ≡ true → raw_of result ≡ saturated bits (wide_of sum) };
+         /// The integer nearest `self * rhs`, ties away from zero (C++
+         /// `QTrainValue::roundProduct`).
+-        fn round_product(self, rhs: Self) -> i64;
++        fn round_product(self, rhs: Self) -> i64
++            ensures { fixed ≡ true → specs.IsFormat bits frac → result ≡ specs.nearest (2 * frac) (raw_of self *ℤ raw_of rhs) };
+     }
+ }
+ 
+@@ -163,11 +193,26 @@
+ macro_rules! impl_train_float {
+     ($t:ty) => {
+         impl sealed::TrainArith for $t {
+-            const FLOAT: bool = true;
+-            const FRAC: u32 = 0;
+-            const LARGEST: u64 = 0;
++            ghost fixed = { false };
++            ghost bits = { 0 };
++            ghost frac = { 0 };
++            ghost up = { false };
++            ghost raw_of = { λ _. pos 0 };
++            ghost wide_of = { λ _. pos 0 };
++            ghost laws = { specs.no_format };
++            fn float() -> bool {
++                true
++            }
++            fn frac_bits() -> u32 {
++                0
++            }
++            fn largest_raw() -> u64 {
++                0
++            }
+             type Wide = $t;
+-            const EMPTY: $t = 0.0;
++            fn empty() -> $t {
++                0.0
++            }
+ 
+             fn mul_int(self, n: i32) -> Self {
+                 self * n as $t
+@@ -222,13 +267,28 @@
+ /// integer units can exceed the format's range (a bias's units are a tiny
+ /// real scale), so the product is never stored as a Q value.
+ macro_rules! impl_train_q {
+-    ($name:ident, $s:ty) => {
++    ($name:ident, $s:ty, $bits:literal, $up:literal, $laws:path, $raw:path) => {
+         impl<const FRAC: u32> sealed::TrainArith for $name<$s, FRAC> {
+-            const FLOAT: bool = false;
+-            const FRAC: u32 = FRAC;
+-            const LARGEST: u64 = <$s>::MAX as u64;
++            ghost fixed = { true };
++            ghost bits = { $bits };
++            ghost frac = { FRAC };
++            ghost up = { $up };
++            ghost raw_of = { λ it. it.field-0 };
++            ghost wide_of = { λ sum. sum };
++            ghost laws = { λ _. $laws $raw $up FRAC };
++            fn float() -> bool {
++                false
++            }
++            fn frac_bits() -> u32 {
++                FRAC
++            }
++            fn largest_raw() -> u64 {
++                <$s>::MAX as u64
++            }
+             type Wide = i64;
+-            const EMPTY: i64 = 0;
++            fn empty() -> i64 {
++                0
++            }
+ 
+             fn mul_int(self, n: i32) -> Self {
+                 $name::<$s, FRAC>::mul_int(self, n)
+@@ -274,15 +334,17 @@
+     };
+ }
+ 
+-impl_train_q!(QValue, i32);
+-impl_train_q!(QValue, i16);
+-impl_train_q!(QValueRoundUp, i32);
+-impl_train_q!(QValueRoundUp, i16);
++impl_train_q!(QValue, i32, 32, false, specs::trains_32, specs::raw_down);
++impl_train_q!(QValue, i16, 16, false, specs::trains_16, specs::raw_down);
++impl_train_q!(QValueRoundUp, i32, 32, true, specs::trains_32, specs::raw_up);
++impl_train_q!(QValueRoundUp, i16, 16, true, specs::trains_16, specs::raw_up);
+ 
+ /// `sum + scaled * weight` in the value type itself: for a float, and for a Q
+ /// format where [`deltas_fit`] holds (C++ `QTrainDirect::addTap`).
+ #[inline(always)]
+-pub(crate) fn add_scaled<V: TrainValue>(sum: V, scaled: V, weight: i8) -> V {
++pub(crate) fn add_scaled<V: TrainValue>(sum: V, scaled: V, weight: i8) -> V
++    ensures { V-TrainArith.fixed ≡ true → V-TrainArith.raw_of result ≡ wrapped V-TrainArith.bits (V-TrainArith.raw_of sum +ℤ V-TrainArith.raw_of scaled *ℤ weight) }
++{
+     sum + sealed::TrainArith::mul_int(scaled, i32::from(weight))
+ }
+ 
+@@ -291,12 +353,17 @@
+ pub(crate) trait Sums<V: TrainValue> {
+     /// A sum of deltas times inputs.
+     type Sum: Copy;
++    ghost holds: { Self-Sum → ℤ → Type 0 };
++    ghost step_of: { ℤ → ℤ → ℤ };
+     /// An empty sum.
+-    const EMPTY: Self::Sum;
++    fn empty() -> Self::Sum
++        ensures { V-TrainArith.fixed ≡ true → holds result (pos 0) };
+     /// `sum + delta * x`.
+-    fn add(sum: Self::Sum, delta: V, x: i32) -> Self::Sum;
++    fn add(sum: Self::Sum, delta: V, x: i32) -> Self::Sum
++        ensures { V-TrainArith.fixed ≡ true → ((n : ℤ) → holds sum n → holds result (n +ℤ V-TrainArith.raw_of delta *ℤ x)) × (specs.size (V-TrainArith.raw_of delta) ≤ 2 ^ (V-TrainArith.bits - 1)) };
+     /// `learning_rate * sum`, rounded to nearest.
+-    fn step(learning_rate: V, sum: Self::Sum) -> V;
++    fn step(learning_rate: V, sum: Self::Sum) -> V
++        ensures { V-TrainArith.fixed ≡ true → (n : ℤ) → holds sum n → V-TrainArith.raw_of result ≡ step_of (V-TrainArith.raw_of learning_rate) n };
+ }
+ 
+ /// Sums in the value type itself: always for a float, and for a Q format
+@@ -305,7 +372,11 @@
+ 
+ impl<V: TrainValue> Sums<V> for Direct {
+     type Sum = V;
+-    const EMPTY: V = V::zero();
++    ghost holds = { λ sum n. V-TrainArith.raw_of sum ≡ wrapped V-TrainArith.bits n };
++    ghost step_of = { λ rate n. wrapped V-TrainArith.bits (specs.nearest V-TrainArith.frac (rate *ℤ wrapped V-TrainArith.bits n)) };
++    fn empty() -> V {
++        V::zero()
++    }
+     fn add(sum: V, delta: V, x: i32) -> V {
+         sum + sealed::TrainArith::mul_int(delta, x)
+     }
+@@ -319,7 +390,11 @@
+ 
+ impl<V: TrainValue> Sums<V> for Limited {
+     type Sum = V::Wide;
+-    const EMPTY: V::Wide = <V as sealed::TrainArith>::EMPTY;
++    ghost holds = { λ sum n. V-TrainArith.wide_of sum ≡ wrapped 64 n };
++    ghost step_of = { λ rate n. specs.descended V-TrainArith.bits V-TrainArith.frac rate (wrapped 64 n) };
++    fn empty() -> V::Wide {
++        <V as sealed::TrainArith>::empty()
++    }
+     fn add(sum: V::Wide, delta: V, x: i32) -> V::Wide {
+         delta.add_to(x, sum)
+     }
+@@ -329,22 +404,35 @@
+ }
+ 
+ /// The largest magnitude among `values`, in LSBs.
+-fn largest<'a, V: TrainValue + 'a>(values: impl IntoIterator<Item = &'a V>) -> u64 {
++fn largest<'a, V: TrainValue + 'a>(values: impl IntoIterator<Item = &'a V>) -> u64
++    ensures {
++        V-TrainArith.fixed ≡ true → (from : _) × impl-IntoIterator-IntoIterator.into_iter_gives values from
++            × (items : List (RefValue V)) × Drains impl-IntoIterator-IntoIter-Iterator.next_gives from items
++            × specs.AllWithin V-TrainArith.raw_of result items
++    }
++{
+     let of = |most: u32, v: &V| most.max(v.magnitude());
+     u64::from(values.into_iter().fold(0, of))
+ }
+ 
+ /// The largest value, in LSBs, of which `terms` products with an integer of at
+ /// most `factor` stay within `1 / share` of the format.
+-const fn most<V: TrainValue>(factor: u64, terms: usize, share: u64) -> u64 {
++fn most<V: TrainValue>(factor: u64, terms: usize, share: u64) -> u64
++    ensures { V-TrainArith.fixed ≡ true → result ≡ specs.most_of V-TrainArith.bits factor terms share }
++{
+     let terms = if terms == 0 { 1 } else { terms as u64 };
+-    V::LARGEST / share / factor / terms
++    V::largest_raw() / share / factor / terms
+ }
+ 
+ /// The limits [`deltas_fit`] checks, for a layer in which `taps` weights read
+ /// an input: for deltas that are written, and for deltas that are added to
+ /// others, which may take one half of the format.
+-pub(crate) const fn delta_limits<V: TrainValue>(taps: usize) -> (u64, u64, u64) {
++pub(crate) fn delta_limits<V: TrainValue>(taps: usize) -> (u64, u64, u64)
++    ensures {
++        V-TrainArith.fixed ≡ true → V-TrainArith.bits ≤ 32 → (result.0 ≡ specs.most_of V-TrainArith.bits 128 taps 1) × (result.1 ≡ specs.most_of V-TrainArith.bits 128 taps 2)
++            × (result.2 ≡ specs.most_of V-TrainArith.bits 1 1 2)
++    }
++{
+     (
+         most::<V>(128, taps, 1),
+         most::<V>(128, taps, 2),
+@@ -356,11 +444,13 @@
+ /// `taps` of them times a weight take at most 2^62 of an `i64` (C++
+ /// `QTrainWide::tap`'s `most`). A layer in which more weights than an `i64` has
+ /// room for read an input does not compile in fixed point.
+-pub(crate) const fn tap_limit<V: TrainValue>(taps: usize) -> i64 {
++pub(crate) fn tap_limit<V: TrainValue>(taps: usize) -> i64
++    ensures { V-TrainArith.fixed ≡ true → (result ≡ specs.tap_most taps) × (pos 1 ≤ℤ result) }
++{
+     let taps = if taps == 0 { 1 } else { taps as u64 };
+     let most = (1u64 << 62) / 128 / taps;
+     assert!(
+-        V::FLOAT || most > 0,
++        V::float() || most > 0,
+         "training: an input feeds too many weights"
+     );
+     most as i64
+@@ -374,12 +464,19 @@
+     input_deltas: &[V],
+     accumulate: bool,
+     limits: (u64, u64, u64),
+-) -> bool {
+-    if V::FLOAT {
++) -> bool
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → result ≡ true
++            → (delta scale : ℕ) × specs.ListWithin V-TrainArith.raw_of delta output_deltas.now × specs.ListWithin V-TrainArith.raw_of scale weight_scales.now
++                × (delta * scale / 2 ^ V-TrainArith.frac + 1 ≤ cond accumulate limits.1 limits.0)
++                × (accumulate ≡ true → specs.ListWithin V-TrainArith.raw_of limits.2 input_deltas.now)
++    }
++{
++    if V::float() {
+         return true;
+     }
+     // One more than the product, for either way of rounding it.
+-    let scaled = ((largest(output_deltas) * largest(weight_scales)) >> V::FRAC) + 1;
++    let scaled = ((largest(output_deltas) * largest(weight_scales)) >> V::frac_bits()) + 1;
+     let (written, added, others) = limits;
+     if accumulate {
+         scaled <= added && largest(input_deltas) <= others
+@@ -419,13 +516,13 @@
+     accumulate: bool,
+     windows: usize,
+ ) -> bool {
+-    if V::FLOAT || windows <= 1 {
++    if V::float() || windows <= 1 {
+         return true;
+     }
+     let delta = largest(output_deltas);
+-    let most = |share: u64| V::LARGEST.checked_div(share * windows as u64).unwrap_or(0);
++    let most = |share: u64| V::largest_raw().checked_div(share * windows as u64).unwrap_or(0);
+     if accumulate {
+-        delta <= most(2) && largest(input_deltas) <= V::LARGEST / 2
++        delta <= most(2) && largest(input_deltas) <= V::largest_raw() / 2
+     } else {
+         delta <= most(1)
+     }
+@@ -434,9 +531,11 @@
+ /// The largest delta [`steps_fit`] allows, for sums over `pixels` outputs.
+ /// More than 2^24 of them do not compile in fixed point: up to there a sum of
+ /// raw deltas (at most 2^31) times inputs (at most 255) fits an `i64`.
+-pub(crate) const fn step_limit<V: TrainValue>(pixels: usize) -> u64 {
++pub(crate) fn step_limit<V: TrainValue>(pixels: usize) -> u64
++    ensures { V-TrainArith.fixed ≡ true → (pixels ≤ 2 ^ 24) × (result ≡ specs.most_of V-TrainArith.bits 255 pixels 1) }
++{
+     assert!(
+-        V::FLOAT || pixels <= 1 << 24,
++        V::float() || pixels <= 1 << 24,
+         "training: an output plane may hold at most 2^24 pixels"
+     );
+     most::<V>(255, pixels, 1)
+@@ -450,8 +549,16 @@
+     deltas: impl IntoIterator<Item = &'a V>,
+     learning_rate: V,
+     limit: u64,
+-) -> bool {
+-    V::FLOAT || (learning_rate.magnitude() <= 1 << V::FRAC && largest(deltas) <= limit)
++) -> bool
++    ensures {
++        V-TrainArith.fixed ≡ true → result ≡ true
++            → (specs.size (V-TrainArith.raw_of learning_rate) ≤ 2 ^ V-TrainArith.frac)
++                × (from : _) × impl-IntoIterator-IntoIterator.into_iter_gives deltas from
++                × (items : List (RefValue V)) × Drains impl-IntoIterator-IntoIter-Iterator.next_gives from items
++                × specs.AllWithin V-TrainArith.raw_of limit items
++    }
++{
++    V::float() || (learning_rate.magnitude() <= 1 << V::frac_bits() && largest(deltas) <= limit)
+ }
+ 
+ /// `sum[k] += deltas[k]`: the deltas of a tensor that feeds several layers (C++
+@@ -466,7 +573,12 @@
+ /// add_deltas(&[Q16_16::from_int(2), Q16_16::from_int(30_000)], &mut sum);
+ /// assert_eq!(sum, [Q16_16::from_int(3), Q16_16::from_raw(i32::MAX)]);
+ /// ```
+-pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V]) {
++pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V])
++    ensures {
++        V-TrainArith.fixed ≡ true → length sum.old ≤ length deltas.now
++            → specs.Along (λ old delta new. V-TrainArith.raw_of new ≡ saturated V-TrainArith.bits (V-TrainArith.raw_of old +ℤ V-TrainArith.raw_of delta)) sum.old deltas.now sum.new
++    }
++{
+     for (s, &d) in sum.iter_mut().zip(deltas) {
+         *s = s.limited_add(d);
+     }
+@@ -490,14 +602,24 @@
+ 
+ /// `bias += round(step / (s_x * s_w))`, the step in real units, saturated to
+ /// the `i32` range.
+-fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V) {
++fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → bias.new ≡ specs.int8_bias_after V-TrainArith.bits V-TrainArith.up V-TrainArith.frac bias.old (V-TrainArith.raw_of step) (V-TrainArith.raw_of inverse_input_scale) (V-TrainArith.raw_of inverse_weight)
++    }
++{
+     let per_input = step.limited_product(inverse_input_scale);
+     let value = i64::from(*bias).saturating_add(per_input.round_product(inverse_weight));
+     *bias = value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+ }
+ 
+ /// `weight += round(step * s_x / s_w)`, saturated to `[-127, 127]`.
+-fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V) {
++fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → weight.new ≡ specs.int8_weight_after V-TrainArith.frac weight.old (V-TrainArith.raw_of step) (V-TrainArith.raw_of input_over_weight_scale)
++    }
++{
+     let value = i64::from(*weight).saturating_add(step.round_product(input_over_weight_scale));
+     *weight = value.clamp(-127, 127) as i8;
+ }
+@@ -505,19 +627,36 @@
+ /// Calls `f` with each listed channel below `count`, or with every channel
+ /// when `channels` is `None`. A listed channel at or past `count` is
+ /// skipped, as in the C++ since tinymind (C++) #341.
+-fn for_each_channel(channels: Option<&[u16]>, count: usize, mut f: impl FnMut(usize)) {
++// Upstream takes `f` by value: what a function has borrowed is known to end as it was left
++// only where the function itself was made.
++fn for_each_channel(channels: Option<&[u16]>, count: usize, f: &mut impl FnMut(usize))
++    ensures { specs.CalledWith impl-FnMut-FnMut.post f.old (specs.trained_channels channels count) f.new }
++{
+     match channels {
+-        Some(list) => list
+-            .iter()
+-            .map(|&c| usize::from(c))
+-            .filter(|&c| c < count)
+-            .for_each(f),
+-        None => (0..count).for_each(&mut f),
++        // Upstream has `for_each` on both, whose contract in Rattle's library
++        // doesn't say what the function has become at the end.
++        Some(list) => {
++            for &c in list {
++                let c = usize::from(c);
++                if c < count {
++                    f(c);
++                }
++            }
++        }
++        None => {
++            for c in 0..count {
++                f(c);
++            }
++        }
+     }
+ }
+ 
+ /// Sets every delta to zero unless `accumulate`.
+-fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool) {
++fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool)
++    ensures {
++        (accumulate ≡ true → deltas.new ≡ deltas.old) × (accumulate ≡ false → specs.Each (λ _ before after. V-Scalar.is_zero after) 0 deltas.old deltas.new)
++    }
++{
+     if !accumulate {
+         deltas.iter_mut().for_each(|d| *d = V::zero());
+     }
+@@ -530,8 +669,14 @@
+     delta: &mut V,
+     accumulate: bool,
+     sum: impl FnOnce(V::Wide) -> V::Wide,
+-) {
+-    let empty = <V as sealed::TrainArith>::EMPTY;
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → (start total : V-Wide) × (V-TrainArith.wide_of start ≡ specs.started accumulate (V-TrainArith.raw_of delta.old))
++            × (specs.size (specs.started accumulate (V-TrainArith.raw_of delta.old)) ≤ 2 ^ (V-TrainArith.bits - 1))
++            × impl-FnOnce-FnOnce.post sum start total × (V-TrainArith.raw_of delta.new ≡ saturated V-TrainArith.bits (V-TrainArith.wide_of total))
++    }
++{
++    let empty = <V as sealed::TrainArith>::empty();
+     let start = if accumulate {
+         delta.add_to(1, empty)
+     } else {
+@@ -576,7 +721,15 @@
+     output: &[[i8; C]],
+     requantizers: &[Requantizer; C],
+     deltas: &mut [[V; C]],
+-) {
++)
++    ensures {
++        length deltas.old ≤ length output.now
++            → specs.Along
++                (λ old pixel new. length new ≡ length old → specs.Along (λ delta at made. specs.Masked V-Scalar.is_zero at.1.qmin at.1.qmax delta at.0 made)
++                    old (specs.item_pairs pixel requantizers.now) new)
++                deltas.old output.now deltas.new
++    }
++{
+     for (pixel, d) in output.iter().zip(deltas) {
+         for ((&y, rq), d) in pixel.iter().zip(requantizers).zip(d) {
+             if y == rq.qmin || y == rq.qmax {
+@@ -592,7 +745,12 @@
+     output: &[i8],
+     requantizer: &Requantizer,
+     deltas: &mut [V],
+-) {
++)
++    ensures {
++        length deltas.old ≤ length output.now
++            → specs.Along (specs.Masked V-Scalar.is_zero requantizer.now.qmin requantizer.now.qmax) deltas.old output.now deltas.new
++    }
++{
+     mask_clamped_deltas(output, requantizer.qmin, requantizer.qmax, deltas);
+ }
+ 
+@@ -600,7 +758,9 @@
+ /// `qmax` takes no delta (C++ `qMaskClampedDeltas`). A fused activation's
+ /// clamp is the same for every channel of a layer, and a standalone ReLU's
+ /// is `(zero point, 127)`.
+-pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V]) {
++pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V])
++    ensures { length deltas.old ≤ length output.now → specs.Along (specs.Masked V-Scalar.is_zero qmin qmax) deltas.old output.now deltas.new }
++{
+     for (&y, d) in output.iter().zip(deltas) {
+         if y == qmin || y == qmax {
+             *d = V::zero();
+@@ -616,7 +776,13 @@
+     output_deltas: &[[V; OUT]],
+     input_deltas: &mut [[V; IN]],
+     accumulate: bool,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → length input_deltas.old ≤ length output_deltas.now
++            → specs.Along (specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now)
++                input_deltas.old output_deltas.now input_deltas.new
++    }
++{
+     let fits = deltas_fit(
+         output_deltas.as_flattened(),
+         scales.weight_scales,
+@@ -628,7 +794,7 @@
+         for (out, inp) in output_deltas.iter().zip(input_deltas) {
+             clear(inp, accumulate);
+             for ((&d, &s), row) in out.iter().zip(scales.weight_scales).zip(weights) {
+-                if d == V::zero() {
++                if !d.differs_from(V::zero()) {
+                     continue;
+                 }
+                 let scaled = d * s;
+@@ -662,13 +828,20 @@
+     pixels: usize,
+     learning_rate: V,
+     delta: impl Fn(usize, usize) -> V,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → pixels ≤ 2 ^ 31
++            → (deltas : ℕ → ℕ → ℤ) → ((p o : ℕ) (d : V) → impl-Fn-Fn.post delta (p, o) d → V-TrainArith.raw_of d ≡ deltas p o)
++            → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of pixels deltas (V-TrainArith.raw_of learning_rate) (V-TrainArith.raw_of scales.now.inverse_input_scale)
++                biases.old scales.now.inverse_weight_scales.now biases.new
++    }
++{
+     for (o, (b, &inverse)) in biases
+         .iter_mut()
+         .zip(scales.inverse_weight_scales)
+         .enumerate()
+     {
+-        let mut sum = <V as sealed::TrainArith>::EMPTY;
++        let mut sum = <V as sealed::TrainArith>::empty();
+         for p in 0..pixels {
+             sum = delta(p, o).add_to(1, sum);
+         }
+@@ -689,8 +862,16 @@
+     learning_rate: V,
+     channels: Option<&[u16]>,
+     limit: u64,
+-) {
+-    for_each_channel(channels, OUT, |o| {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → length output_deltas.now ≤ 2 ^ 24
++            → limit ≡ specs.most_of V-TrainArith.bits 255 (length output_deltas.now) 1
++            → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now output_deltas.now input.now
++                (specs.trained_channels channels OUT) weights.old
++    }
++{
++    let mut step = |o: usize| {
+         let (Some(row), Some(&inverse)) = (weights.get_mut(o), scales.inverse_weight_scales.get(o))
+         else {
+             return;
+@@ -719,7 +900,8 @@
+                 o,
+             );
+         }
+-    });
++    };
++    for_each_channel(channels, OUT, &mut step);
+ }
+ 
+ /// The step on one output's weights, with the arithmetic
+@@ -732,10 +914,19 @@
+     output_deltas: &[[V; OUT]],
+     learning_rate: V,
+     o: usize,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → specs.Each
++                (λ i before after. (after ≡ specs.int8_weight_after V-TrainArith.frac before
++                    (S-Sums.step_of (V-TrainArith.raw_of learning_rate) (specs.gradient_of V-TrainArith.raw_of input_zero_point o i output_deltas.now input.now))
++                    (V-TrainArith.raw_of factor)) × specs.ColumnWithin V-TrainArith.raw_of (2 ^ (V-TrainArith.bits - 1)) o output_deltas.now input.now)
++                0 row.old row.new
++    }
++{
+     let zp = i32::from(input_zero_point);
+     for (i, w) in row.iter_mut().enumerate() {
+-        let mut sum = S::EMPTY;
++        let mut sum = S::empty();
+         for (out, x) in output_deltas.iter().zip(input) {
+             let (Some(&d), Some(&x)) = (out.get(o), x.get(i)) else {
+                 continue;
+@@ -760,7 +951,12 @@
+                 output_deltas: &[V; OUT],
+                 input_deltas: &mut [V; IN],
+                 accumulate: bool,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now input_deltas.old output_deltas.now input_deltas.new
++                }
++            {
+                 pointwise_input_deltas(
+                     weights,
+                     scales,
+@@ -776,7 +972,13 @@
+                 scales: &QTrainScales<'_, V, OUT>,
+                 output_deltas: &[V; OUT],
+                 learning_rate: V,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of 1 (λ _ o. specs.raw_at V-TrainArith.raw_of output_deltas.now o) (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++                }
++            {
+                 update_biases_with(biases, scales, 1, learning_rate, |_, o| {
+                     output_deltas.get(o).copied().unwrap_or(V::zero())
+                 });
+@@ -795,7 +997,14 @@
+                 output_deltas: &[V; OUT],
+                 learning_rate: V,
+                 channels: Option<&[u16]>,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (output_deltas.now ∷ []) (input.now ∷ [])
++                            (specs.trained_channels channels OUT) weights.old
++                }
++            {
+                 pointwise_update_weights(
+                     weights,
+                     core::slice::from_ref(input),
+@@ -827,7 +1036,13 @@
+                 output_deltas: &[[[V; F]; W]; H],
+                 input_deltas: &mut [[[V; C]; W]; H],
+                 accumulate: bool,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.Along (specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now)
++                            (flattened input_deltas.old) (flattened output_deltas.now) (flattened input_deltas.new)
++                }
++            {
+                 pointwise_input_deltas(
+                     weights,
+                     scales,
+@@ -844,7 +1059,13 @@
+                 scales: &QTrainScales<'_, V, F>,
+                 output_deltas: &[[[V; F]; W]; H],
+                 learning_rate: V,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (H * W) (λ p o. specs.raw_at V-TrainArith.raw_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++                }
++            {
+                 { step_limit::<V>(H * W) };
+                 let deltas = output_deltas.as_flattened();
+                 update_biases_with(biases, scales, deltas.len(), learning_rate, |p, f| {
+@@ -868,7 +1089,14 @@
+                 output_deltas: &[[[V; F]; W]; H],
+                 learning_rate: V,
+                 channels: Option<&[u16]>,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (flattened output_deltas.now) (flattened input.now)
++                            (specs.trained_channels channels F) weights.old
++                }
++            {
+                 pointwise_update_weights(
+                     weights,
+                     input.as_flattened(),
+@@ -985,7 +1213,7 @@
+                         for ((&d, &s), filter) in
+                             pixel.iter().zip(scales.weight_scales).zip(weights)
+                         {
+-                            if d == V::zero() {
++                            if !d.differs_from(V::zero()) {
+                                 continue;
+                             }
+                             let scaled = d * s;
+@@ -1017,7 +1245,13 @@
+                 scales: &QTrainScales<'_, V, F>,
+                 output_deltas: &[[[V; F]; OW]; OH],
+                 learning_rate: V,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (OH * OW) (λ p o. specs.raw_at V-TrainArith.raw_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++                }
++            {
+                 { step_limit::<V>(OH * OW) };
+                 let deltas = output_deltas.as_flattened();
+                 update_biases_with(biases, scales, deltas.len(), learning_rate, |p, f| {
+@@ -1055,7 +1289,7 @@
+                         "the output size does not match the input, kernel, strides and padding"
+                     )
+                 };
+-                for_each_channel(channels, F, |f| {
++                let mut step = |f: usize| {
+                     let (Some(filter), Some(&inverse)) =
+                         (weights.get_mut(f), scales.inverse_weight_scales.get(f))
+                     else {
+@@ -1089,7 +1323,8 @@
+                             f,
+                         );
+                     }
+-                });
++                };
++                for_each_channel(channels, F, &mut step);
+             }
+ 
+             /// The step on one filter's weights, with the arithmetic
+@@ -1114,7 +1349,7 @@
+                 for (kh, taps) in filter.iter_mut().enumerate() {
+                     for (kw, tap) in taps.iter_mut().enumerate() {
+                         for (i, w) in tap.iter_mut().enumerate() {
+-                            let mut sum = S::EMPTY;
++                            let mut sum = S::empty();
+                             for (oh, row) in output_deltas.iter().enumerate() {
+                                 for (ow, pixel) in row.iter().enumerate() {
+                                     let Some((r, c)) = input_tap::<SH, SW, PT, PL>(oh, ow, kh, kw)
+@@ -1220,7 +1455,7 @@
+                     .zip(weights)
+                     .enumerate()
+                 {
+-                    if d == V::zero() {
++                    if !d.differs_from(V::zero()) {
+                         continue;
+                     }
+                     let scaled = d * s;
+@@ -1250,7 +1485,13 @@
+         scales: &QTrainScales<'_, V, C>,
+         output_deltas: &[[[V; C]; OW]; OH],
+         learning_rate: V,
+-    ) {
++    )
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (OH * OW) (λ p o. specs.raw_at V-TrainArith.raw_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.raw_of learning_rate)
++                    (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++        }
++    {
+         { step_limit::<V>(OH * OW) };
+         let deltas = output_deltas.as_flattened();
+         update_biases_with(biases, scales, deltas.len(), learning_rate, |p, c| {
+@@ -1288,7 +1529,7 @@
+                 "the output size does not match the input, kernel, strides and padding"
+             )
+         };
+-        for_each_channel(channels, C, |c| {
++        let mut step = |c: usize| {
+             let (Some(filter), Some(&inverse)) =
+                 (weights.get_mut(c), scales.inverse_weight_scales.get(c))
+             else {
+@@ -1322,7 +1563,8 @@
+                     c,
+                 );
+             }
+-        });
++        };
++        for_each_channel(channels, C, &mut step);
+     }
+ 
+     /// The step on one channel's weights, with the arithmetic
+@@ -1346,7 +1588,7 @@
+         let zp = i32::from(input_zero_point);
+         for (kh, taps) in filter.iter_mut().enumerate() {
+             for (kw, w) in taps.iter_mut().enumerate() {
+-                let mut sum = S::EMPTY;
++                let mut sum = S::empty();
+                 for (oh, row) in output_deltas.iter().enumerate() {
+                     for (ow, pixel) in row.iter().enumerate() {
+                         let Some((r, col)) = input_tap::<SH, SW, PT, PL>(oh, ow, kh, kw) else {
+@@ -1668,78 +1910,3 @@
+         assert_eq!(f64::NAN.round_product(1.0), 0);
+     }
+ }
+-
+-/// Doctests of the compile-time limits on what an exact input delta sums: at
+-/// its limit (`N`) each pass compiles, one past it it does not in fixed point
+-/// and does in `f32`, except for a pool, whose window is limited for every
+-/// type. Compiled for `cargo test --doc` only.
+-#[cfg(doctest)]
+-mod sum_limits {
+-    macro_rules! sum_limits {
+-        ($($name:ident: $limit:literal, $past:literal, $float:literal, $pass:literal),* $(,)?) => {$(
+-            #[doc = concat!(
+-                "```\nuse tinymind::{Q16_16, int8::*};\n",
+-                "const N: usize = ", $limit, ";\ntype V = Q16_16;\nlet _ = ", $pass, " as *const ();\n```\n",
+-                "```", $float, "\nuse tinymind::int8::*;\n",
+-                "const N: usize = ", $past, ";\ntype V = f32;\nlet _ = ", $pass, " as *const ();\n```\n",
+-                "```compile_fail\nuse tinymind::{Q16_16, int8::*};\n",
+-                "const N: usize = ", $past, ";\ntype V = Q16_16;\nlet _ = ", $pass, " as *const ();\n```",
+-            )]
+-            struct $name;
+-        )*};
+-    }
+-
+-    sum_limits!(
+-        Dense: "1 << 55", "(1 << 55) + 1", "", "QDense::<1, N>::input_deltas::<V>",
+-        Pointwise: "1 << 55", "(1 << 55) + 1", "",
+-            "QPointwiseConv2D::<1, N>::input_deltas::<V, 1, 1>",
+-        Conv: "1 << 55", "(1 << 55) + 1", "",
+-            "QConv2D::<1, 1, 1, N, 1, 1, 0, 0, 0, 0>::input_deltas::<V, 1, 1, 1, 1>",
+-        ConvRows: "1 << 55", "(1 << 55) + 1", "",
+-            "QConv2D::<1, N, 1, 1, 1, 1, 0, 0, 0, 0>::input_deltas::<V, N, 1, 1, 1>",
+-        ConvColumns: "1 << 55", "(1 << 55) + 1", "",
+-            "QConv2D::<1, 1, N, 1, 1, 1, 0, 0, 0, 0>::input_deltas::<V, 1, N, 1, 1>",
+-        DepthwiseColumns: "1 << 55", "(1 << 55) + 1", "",
+-            "QDepthwiseConv2D::<1, 1, N, 1, 1, 0, 0, 0, 0>::input_deltas::<V, 1, N, 1, 1>",
+-        Depthwise: "1 << 55", "(1 << 55) + 1", "",
+-            "QDepthwiseConv2D::<1, N, 1, 1, 1, 0, 0, 0, 0>::input_deltas::<V, N, 1, 1, 1>",
+-        MaxPool: "(1 << 31) - 1", "1 << 31", "compile_fail",
+-            "QMaxPool2D::<N, 1, 1, 1>::input_deltas::<V, { 2 * N }, 1, 1, { N + 1 }, 1>",
+-        AvgPool: "(1 << 31) - 1", "1 << 31", "compile_fail",
+-            "QAvgPool2D::<N, 1, 1, 1>::input_deltas::<V, { 2 * N }, 1, 1, { N + 1 }, 1>",
+-        GlobalAvgPool: "(1 << 31) - 1", "1 << 31", "compile_fail",
+-            "QGlobalAvgPool2D::input_deltas::<V, N, 1, 1>",
+-    );
+-}
+-
+-/// Doctests of the compile-time limit on the outputs a step sums over
+-/// (`step_limit`): 4096 x 4096 of them compile, 4096 x 4097 do not in fixed
+-/// point and do in `f32`. Taking a pass's address is enough to check it, so no
+-/// tensor of that size is made. Compiled for `cargo test --doc` only.
+-#[cfg(doctest)]
+-mod step_limits {
+-    macro_rules! step_limits {
+-        ($($name:ident: $pass:literal),* $(,)?) => {$(
+-            #[doc = concat!(
+-                "```\nuse tinymind::{Q16_16, int8::*};\n",
+-                "const OW: usize = 4096;\ntype V = Q16_16;\nlet _ = ", $pass, " as *const ();\n```\n",
+-                "```\nuse tinymind::int8::*;\n",
+-                "const OW: usize = 4097;\ntype V = f32;\nlet _ = ", $pass, " as *const ();\n```\n",
+-                "```compile_fail\nuse tinymind::{Q16_16, int8::*};\n",
+-                "const OW: usize = 4097;\ntype V = Q16_16;\nlet _ = ", $pass, " as *const ();\n```",
+-            )]
+-            struct $name;
+-        )*};
+-    }
+-
+-    step_limits!(
+-        PointwiseBiases: "QPointwiseConv2D::<1, 1>::update_biases::<V, 4096, OW>",
+-        PointwiseWeights: "QPointwiseConv2D::<1, 1>::update_weights::<V, 4096, OW>",
+-        ConvBiases: "QConv2D::<1, 1, 1, 1, 1, 1, 0, 0, 0, 0>::update_biases::<V, 4096, OW>",
+-        ConvWeights:
+-            "QConv2D::<1, 1, 1, 1, 1, 1, 0, 0, 0, 0>::update_weights::<V, 4096, OW, 4096, OW>",
+-        DepthwiseBiases: "QDepthwiseConv2D::<1, 1, 1, 1, 1, 0, 0, 0, 0>::update_biases::<V, 4096, OW>",
+-        DepthwiseWeights:
+-            "QDepthwiseConv2D::<1, 1, 1, 1, 1, 0, 0, 0, 0>::update_weights::<V, 4096, OW, 4096, OW>",
+-    );
+-}

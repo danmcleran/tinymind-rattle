@@ -1059,6 +1059,33 @@ Forty-seven breaks were refused, and so were ten false contracts. Among the brea
 
 Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The contracts ask for at most 2⁴⁷ rows and columns, so that the 64-bit sums can't overflow. The sums that make a row of scores or of the output are held within 32 bits. Up to tinymind-rs 0.4.12 they wrapped, which took more than 33,025 products in one sum.
 
+## Training int8 layers
+
+With `int8/train.rs`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. For the dense and the pointwise layers, `QDense`, `QDensePerChannel`, `QPointwiseConv2D` and `QPointwiseConv2DPerChannel`, all three steps now have contracts, for any size and every valid Q format, wrapping or saturating:
+
+- **`input_deltas`** hands the deltas back to the layer before. Each input's delta is the sum over the outputs of the output's delta times its weight's scale, rounded, times the weight. The sum is exact, and is limited to the format once, at the end. With `accumulate`, the old delta is part of that sum.
+- **`update_biases`** adds up each output's deltas over the pixels, limits the sum to the format, multiplies it by the learning rate, and moves the bias by that step in the bias's own units, rounded to the nearest integer.
+- **`update_weights`** does the same for each weight, with the sum over the pixels of the delta times what the weight reads, less the zero point. It steps the listed outputs only, or all of them without a list, and one that is listed twice is stepped twice. A weight stays from -127 to 127.
+
+The new weights are this, where `gradient_of` is that sum:
+
+```
+descended bits frac rate sum = saturated bits (nearest frac (rate *ℤ saturated bits sum))
+int8_weight_after frac weight step factor = clipped (negsuc 126) (pos 127) (weight +ℤ nearest (2 * frac) (step *ℤ factor))
+```
+
+`nearest` rounds ties away from zero, and `negsuc 126` is -127.
+
+**Two ways to add, one result.** `input_deltas` and `update_weights` first look at the largest deltas. If no sum can leave the format, they add up in the format itself, which is fast on a small processor. Else they add up in 64 bits. The contracts don't mention that choice. So they say that both ways give the same result, and that the check in front of them, `deltas_fit` or `steps_fit`, never lets the fast one run where it would wrap.
+
+**Limits.** In the 64-bit sum, one scaled delta is held within 2⁶² / 128 / the number of outputs, so that the sum can't wrap. The definition, `held_product`, has that limit in it. An output plane may hold at most 2²⁴ pixels for `update_weights` and for the pointwise `update_biases`, which tinymind-rs checks when it compiles.
+
+Also proved, in every valid Q format: `add_deltas`, which adds the deltas of a tensor that feeds several layers, and the bias steps of `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D`. The three functions that mask the deltas of outputs on their clamp are proved for floats too. They zero exactly those deltas, and leave the others as they were.
+
+For this code, 46 breaks were refused, and so were eight false contracts. Among the breaks are a tie that is rounded toward zero, a check that allows a learning rate above 1 or forgets the old deltas, the fast arithmetic where it doesn't fit, a delta that is added without its scale, a zero point that is ignored, a bias step that starts at the second pixel, a listed channel one past the end, and a mask that looks at one bound only. The false contracts include a weight that reaches -128 and a gradient without the zero point.
+
+Not proved: the input deltas and the weight steps of the convolutions with a kernel and of the depthwise layer, and the input deltas of the pools. That these are the derivatives of a loss, or that training makes a network any better, isn't proved either. For `f32` and `f64`, only the masks have a contract that says anything.
+
 ## The trainable network and its inference copy
 
 tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without the training state, as an `InferencePerceptron`, which `to_inference` makes. Both now have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
@@ -1478,7 +1505,7 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
-Much of the rest of 0.6.0 is in code that has no contract here: the training of int8 layers on the device (`int8/train.rs`), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
+Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here, and neither has the training of the convolutions' weights. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
 
 ## What is trusted
 
@@ -1486,5 +1513,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The optimizers for `f32` and `f64` and the methods that set or draw weights have none.
+- **More contracts.** The rest of `int8/train.rs`, the optimizers for `f32` and `f64`, and the methods that set or draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

@@ -2,6 +2,17 @@
 from RattleGenerated.Prelude use Lift, ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Rattle.tinymind.crate.proofs.Backward use Going, GoingAt, Gradient, Stepping, SumSoFar
+from Rattle.tinymind.specs use ListWithin, PixelBack, most_of, started, tap_most, taps_total, Along, CalledWith, ColumnWithin, channels_below, numbers_from, IsFormat, Masked, int8_bias_after, descended, gradient_of, int8_weight_after, item_pairs, sum_over
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.InputDeltas use OnTheWay
+from Rattle.tinymind.crate.given use int8-train-add_deltas-given
+from Rattle.tinymind.crate.given use int8-train-mask_clamped_deltas-given
+from Rattle.tinymind.crate.given use int8-train-mask_saturated_deltas_per_channel-given
+from Rattle.tinymind.crate.given use int8-train-update_biases_with-given
+from Rattle.tinymind.crate.given use int8-train-pointwise_step_channel-given
+from Rattle.tinymind.crate.given use int8-train-for_each_channel-given
+from Rattle.tinymind.crate.given use int8-train-pointwise_input_deltas-given
 from Rattle.tinymind.crate.given use head-impl-DenseHead-V-IN-OUT-L-2-update-given, head-impl-PrototypeHead-V-IN-CLASSES-D-learn-given, head-impl-PrototypeHead-V-IN-CLASSES-D-2-predict-given, head-impl-DenseHead-V-IN-OUT-L-2-evaluate-given
 from Rattle.tinymind.crate.proofs.Held use Pair, Walked, half_product, gap_step, long_step, split_step, square_step, wide_step
 from Rattle.tinymind.specs use AlongCalls
@@ -2788,4 +2799,115 @@ head-impl-DenseHead-V-IN-OUT-L-2-evaluate g = record {
                   → (all : List (ℤ × g.V.Value)) × HeadSums g.V-Scalar.dots g.IN now.o-iterator-initial.source.left.left now.o-iterator-initial.source.left.right now.args.input.now all
                       × Wins g.V-Scalar.exceeds now.o-iterator-initial.count now.best-initial now.largest-initial all result
                       × (length now.o-iterator-initial.source.right.rest.new ≡ length now.o-iterator-initial.source.right.rest.old → AlongCalls (λ old sum new. g.impl-Fn-Fn.post now.each (record { old = old; new = new } , sum) tt) now.o-iterator-initial.source.right.rest.old all now.o-iterator-initial.source.right.rest.new));
+}
+
+abbrev pub int8-train-add_deltas {𝓁} : (g : _) → int8-train-add_deltas-given {𝓁, _} g
+int8-train-add_deltas g = record {
+  loop-s = λ now.
+      g.V-TrainArith.fixed ≡ true → Going (λ old delta new. g.V-TrainArith.raw_of new ≡ saturated g.V-TrainArith.bits (g.V-TrainArith.raw_of old +ℤ g.V-TrainArith.raw_of delta))
+          now.s-iterator-initial.left.rest.old now.s-iterator-initial.right now.s-iterator-initial.left.rest.new
+          now.s-iterator.left.rest.old now.s-iterator.right now.s-iterator.left.rest.new;
+}
+
+abbrev pub int8-train-mask_clamped_deltas {𝓁} : (g : _) → int8-train-mask_clamped_deltas-given {𝓁, _} g
+int8-train-mask_clamped_deltas g = record {
+  loop-y = λ now.
+      Going (Masked g.V-Scalar.is_zero now.args.qmin now.args.qmax)
+          now.y-iterator-initial.right.rest.old now.y-iterator-initial.left now.y-iterator-initial.right.rest.new
+          now.y-iterator.right.rest.old now.y-iterator.left now.y-iterator.right.rest.new;
+}
+
+abbrev pub int8-train-mask_saturated_deltas_per_channel {𝓁} : (g : _) → int8-train-mask_saturated_deltas_per_channel-given {𝓁, _} g
+int8-train-mask_saturated_deltas_per_channel g = record {
+  loop-pixel = λ now.
+      Going (λ old pixel new. length new ≡ length old → Along (λ delta at made. Masked g.V-Scalar.is_zero at.1.qmin at.1.qmax delta at.0 made) old (item_pairs pixel now.args.requantizers.now) new)
+          now.pixel-iterator-initial.right.rest.old now.pixel-iterator-initial.left now.pixel-iterator-initial.right.rest.new
+          now.pixel-iterator.right.rest.old now.pixel-iterator.left now.pixel-iterator.right.rest.new;
+  loop-y = λ now.
+      Going (λ delta at made. Masked g.V-Scalar.is_zero at.1.qmin at.1.qmax delta at.0 made)
+          now.y-iterator-initial.right.rest.old (item_pairs now.y-iterator-initial.left.left now.y-iterator-initial.left.right) now.y-iterator-initial.right.rest.new
+          now.y-iterator.right.rest.old (item_pairs now.y-iterator.left.left now.y-iterator.left.right) now.y-iterator.right.rest.new;
+}
+
+abbrev pub int8-train-update_biases_with {𝓁} : (g : _) → int8-train-update_biases_with-given {𝓁, _} g
+int8-train-update_biases_with g = record {
+  loop-o = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac → now.pixels ≤ 2 ^ 31
+          → (deltas : ℕ → ℕ → ℤ) → ((p o : ℕ) (d : g.V.Value) → g.impl-Fn-Fn.post now.delta (p , o) d → raw d ≡ deltas p o)
+          → GoingAt (λ o it after. after ≡ int8_bias_after g.V-TrainArith.bits g.V-TrainArith.up g.V-TrainArith.frac it.0
+                      (descended g.V-TrainArith.bits g.V-TrainArith.frac (raw now.learning_rate) (sum_over now.pixels (λ p. deltas p o))) (raw now.scales.now.inverse_input_scale) (raw it.1))
+              now.o-iterator-initial.count now.o-iterator-initial.source.left.rest.old now.o-iterator-initial.source.right now.o-iterator-initial.source.left.rest.new
+              now.o-iterator.count now.o-iterator.source.left.rest.old now.o-iterator.source.right now.o-iterator.source.left.rest.new;
+  loop-p = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → now.pixels ≤ 2 ^ 31
+          → (deltas : ℕ → ℕ → ℤ) → ((p o : ℕ) (d : g.V.Value) → g.impl-Fn-Fn.post now.delta (p , o) d → raw d ≡ deltas p o)
+          → SumSoFar (λ p. deltas p now.o) now.p (g.V-TrainArith.wide_of now.sum);
+}
+
+abbrev pub int8-train-pointwise_step_channel {𝓁} : (g : _) → int8-train-pointwise_step_channel-given {𝓁, _} g
+int8-train-pointwise_step_channel g = record {
+  loop-i = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac
+          → Stepping (λ i before after. (after ≡ int8_weight_after g.V-TrainArith.frac before
+                      (g.S-Sums.step_of (raw now.learning_rate) (gradient_of raw now.input_zero_point now.o i now.output_deltas.now now.input.now)) (raw now.factor))
+                      × ColumnWithin raw (2 ^ (g.V-TrainArith.bits - 1)) now.o now.output_deltas.now now.input.now)
+              now.i-iterator-initial.count now.i-iterator-initial.source.rest.old now.i-iterator-initial.source.rest.new
+              now.i-iterator.count now.i-iterator.source.rest.old now.i-iterator.source.rest.new;
+  loop-out = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → now.i < g.IN
+          → Gradient raw g.S-Sums.holds now.input_zero_point now.o now.i (gradient_of raw now.input_zero_point now.o now.i now.output_deltas.now now.input.now)
+              now.out-iterator.left now.out-iterator.right now.sum
+              × (ColumnWithin raw (2 ^ (g.V-TrainArith.bits - 1)) now.o now.out-iterator.left now.out-iterator.right → ColumnWithin raw (2 ^ (g.V-TrainArith.bits - 1)) now.o now.output_deltas.now now.input.now);
+}
+
+abbrev pub int8-train-for_each_channel {𝓁} : (g : _) → int8-train-for_each_channel-given {𝓁, _} g
+int8-train-for_each_channel g = record {
+  loop-c = λ now.
+      (last : g.impl-FnMut.Value) → CalledWith g.impl-FnMut-FnMut.post now.f.old (channels_below now.count now.c-iterator) last
+          → CalledWith g.impl-FnMut-FnMut.post now.f-initial.old (channels_below now.count now.c-iterator-initial) last;
+  loop-c-in-None = λ now.
+      (last : g.impl-FnMut.Value) → CalledWith g.impl-FnMut-FnMut.post now.f.old (numbers_from now.c (now.count - now.c)) last
+          → CalledWith g.impl-FnMut-FnMut.post now.f-initial.old (numbers_from 0 now.count) last;
+}
+
+abbrev pub int8-train-pointwise_input_deltas {𝓁} : (g : _) → int8-train-pointwise_input_deltas-given {𝓁, _} g
+int8-train-pointwise_input_deltas g = record {
+  loop-out = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac
+          → Going (PixelBack g.V-TrainArith.bits g.V-TrainArith.up g.V-TrainArith.frac raw now.accumulate now.scales.now.weight_scales.now now.weights.now)
+                  now.out-iterator-initial.right.rest.old now.out-iterator-initial.left now.out-iterator-initial.right.rest.new
+                  now.out-iterator.right.rest.old now.out-iterator.left now.out-iterator.right.rest.new
+              × ((limit : ℕ) → ListWithin raw limit (flattened now.out-iterator-initial.left) → ListWithin raw limit (flattened now.out-iterator.left))
+              × ((limit : ℕ) → ListWithin raw limit (flattened now.out-iterator-initial.right.rest.old) → ListWithin raw limit (flattened now.out-iterator.right.rest.old));
+  loop-d = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac
+          → OnTheWay g.V-TrainArith.bits g.V-TrainArith.up g.V-TrainArith.frac (tap_most g.OUT) raw (most_of g.V-TrainArith.bits 128 g.OUT (cond now.accumulate 2 1))
+                  now.inp-initial.old now.d-iterator-initial.left.left now.d-iterator-initial.left.right now.d-iterator-initial.right
+                  now.inp.old now.d-iterator.left.left now.d-iterator.left.right now.d-iterator.right
+              × ((limit : ℕ) → ListWithin raw limit now.d-iterator-initial.left.left → ListWithin raw limit now.d-iterator.left.left)
+              × ((limit : ℕ) → ListWithin raw limit now.d-iterator-initial.left.right → ListWithin raw limit now.d-iterator.left.right);
+  loop-x = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → Going (λ old w new. raw new ≡ wrapped g.V-TrainArith.bits (raw old +ℤ raw now.scaled *ℤ w))
+          now.x-iterator-initial.left.rest.old now.x-iterator-initial.right now.x-iterator-initial.left.rest.new
+          now.x-iterator.left.rest.old now.x-iterator.right now.x-iterator.left.rest.new;
+  loop-out-2 = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac
+          → Going (PixelBack g.V-TrainArith.bits g.V-TrainArith.up g.V-TrainArith.frac raw now.accumulate now.scales.now.weight_scales.now now.weights.now)
+              now.out-iterator-initial.right.rest.old now.out-iterator-initial.left now.out-iterator-initial.right.rest.new
+              now.out-iterator.right.rest.old now.out-iterator.left now.out-iterator.right.rest.new;
+  loop-i = λ now.
+      let raw = g.V-TrainArith.raw_of in
+      g.V-TrainArith.fixed ≡ true → IsFormat g.V-TrainArith.bits g.V-TrainArith.frac
+          → Stepping (λ i before after. raw after ≡ saturated g.V-TrainArith.bits (started now.accumulate (raw before)
+                      +ℤ taps_total g.V-TrainArith.up g.V-TrainArith.frac (tap_most (length now.weights.now)) raw i now.out.now now.scales.now.weight_scales.now now.weights.now))
+              now.i-iterator-initial.count now.i-iterator-initial.source.rest.old now.i-iterator-initial.source.rest.new
+              now.i-iterator.count now.i-iterator.source.rest.old now.i-iterator.source.rest.new;
 }

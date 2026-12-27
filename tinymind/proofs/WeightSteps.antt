@@ -1,0 +1,267 @@
+-- Steps on the weights of int8 layers: the fast sums give the exact step where they are used, and the exact ones always.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use Lift, eqb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use negative, negsuc, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, LendsAt
+from RattleLanguage.Syntax use i8
+from RattleTyping.Scalars use InRange, int_sort
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from Rattle.core.specs.Traits.Iterator use Answers, Drains, Lifted, Mapping, YieldsFirstRef, Runs, SeeksMapped, Steps, begins, turns
+from Rattle.tinymind.crate.proofs.Backward use raw_there
+from Rattle.tinymind.crate.proofs.Handed use Hands, all_handed, refs, slice_lent
+from Rattle.tinymind.specs use AllWithin, Along, At, CalledWith, ColumnWithin, Each, ListWithin, column_of, descended, each_placed, gradient_of, most_of, nearest, int8_weight_after, raw_at, rounded, size, symmetric, weights_trained
+from native.List use get_elem?, get_or, length, length-set, set, set_of_length-le
+from native.Nat use div-lt_iff_lt-mul, div-mul-le_self, mul-le-mul, pow-le-pow_right
+from std.Bool use cond
+from std.List use List, [], foldl, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- What `filter_map` gives of one place of each row
+
+pub column_first : {A : Type 0} (row : List A) (rows : List (List A)) (j : ℕ) (a : A) → At row j a → column_of (row ∷ rows) j ≡ a ∷ column_of rows j
+column_first {A} row rows j a at = ap (λ (o : Option A). elim o [ some x ↦ x ∷ column_of rows j | none ↦ column_of rows j ]) at
+
+pub filter_hands {ℓ} : {R F A : Type 0} (steps : Steps {ℓ} R (RefValue (List A))) (post : F → RefValue (List A) → Option (RefValue A) → F → Type ℓ) (function : F) (j : ℕ)
+    → ((r : RefValue (List A)) (it : Option (RefValue A)) (g : F) (a : A) → post function r it g → At r.now j a → (it ≡ some (record { now = a })) × (g ≡ function))
+    → (rows : List (List A)) (source : R) → ((index : ℕ) (row : List A) → At rows index row → (a : A) × At row j a) → Hands steps source (refs rows)
+    → Hands (SeeksMapped steps post) (record { source = source; function = function }) (refs (column_of rows j))
+filter_hands {R} {F} {A} steps post function j gives rows source long hands = go rows source long hands
+  where
+    stays : (rows : List (List A)) (source : R) → ((index : ℕ) (row : List A) → At rows index row → (a : A) × At row j a) → Hands steps source (refs rows)
+        → (rest : R) (f : F) (kept : ⊤) → Runs steps (Answers post none) source function _ rest f kept → (rest ≡ source) × (f ≡ function)
+    stays rows source long hands _ _ _ begins = (refl , refl)
+    stays [] source long hands _ _ _ (turns rest f kept x after g next runs step turned) =
+        let (same , _) = stays [] source long hands rest f kept runs in
+        absurd (grind only ((hands (some x) after (subst (λ s. steps s (some x) after) same step)).lower))
+    stays (row ∷ rows) source long hands _ _ _ (turns rest f kept x after g next runs step turned) =
+        let (same , alike) = stays (row ∷ rows) source long hands rest f kept runs in
+        let there : some x ≡ some (record { now = row }) = (hands (some x) after (subst (λ s. steps s (some x) after) same step)).0.lower in
+        let (a , at) = long 0 row refl in
+        let at' : At x.now j a = grind only (there, at) in
+        absurd (grind only ((gives x none g a (subst (λ h. post h x none g) alike turned) at').0))
+
+    empty : (source : R) (it : Option (RefValue A)) (after : Mapping R F) → Hands steps source [] → SeeksMapped steps post (record { source = source; function = function }) it after → Lift {0, ℓ} (it ≡ none)
+    empty source it after hands (rest , f , kept , runs , inl (step , ended)) = record { lower = ended.lower.0 }
+    empty source it after hands (rest , f , kept , runs , inr (x , step , (given , turned))) =
+        let (same , _) = stays [] source (λ index r at. absurd (grind only (at))) hands rest f kept runs in
+        absurd (grind only ((hands (some x) after.source (subst (λ s. steps s (some x) after.source) same step)).lower))
+
+    more : (row : List A) (rows : List (List A)) (a : A) (source : R) (it : Option (RefValue A)) (after : Mapping R F)
+        → ((index : ℕ) (r : List A) → At (row ∷ rows) index r → (a : A) × At r j a) → At row j a → Hands steps source (refs (row ∷ rows)) → SeeksMapped steps post (record { source = source; function = function }) it after
+        → Lift {0, ℓ} ((it ≡ some (record { now = a })) × (after.function ≡ function)) × Hands steps after.source (refs rows)
+    more row rows a source it after long at hands (rest , f , kept , runs , inl (step , ended)) =
+        let (same , _) = stays (row ∷ rows) source long hands rest f kept runs in
+        absurd (grind only ((hands none after.source (subst (λ s. steps s none after.source) same step)).0.lower))
+    more row rows a source it after long at hands (rest , f , kept , runs , inr (x , step , (given , turned))) =
+        let (same , alike) = stays (row ∷ rows) source long hands rest f kept runs in
+        let (first , later) = hands (some x) after.source (subst (λ s. steps s (some x) after.source) same step) in
+        let at' : At x.now j a = grind only (first.lower, at) in
+        (record { lower = gives x it after.function a (subst (λ h. post h x it after.function) alike turned) at' } , later)
+
+    go : (rows : List (List A)) (source : R) → ((index : ℕ) (row : List A) → At rows index row → (a : A) × At row j a) → Hands steps source (refs rows)
+        → Hands (SeeksMapped steps post) (record { source = source; function = function }) (refs (column_of rows j))
+    go [] source long hands = λ it after ran. empty source it after hands ran
+    go (row ∷ rows) source long hands =
+        let (a , at) = long 0 row refl in
+        subst (λ l. Hands (SeeksMapped steps post) (record { source = source; function = function }) (refs l)) (sym (column_first row rows j a at))
+            (λ it after ran.
+                let (is , later) = more row rows a source it after long at hands ran in
+                (record { lower = is.lower.0 }
+                    , subst (λ h. Hands (SeeksMapped steps post) (record { source = after.source; function = h }) (refs (column_of rows j))) (sym is.lower.1)
+                        (go rows after.source (λ index r at. long (suc index) r at) later)))
+
+-- ---- How far from zero
+
+pub size_times : (a b : ℤ) → size (a *ℤ b) ≡ size a * size b
+size_times (pos a) (pos b) = grind integers
+size_times (pos a) (negsuc b) = grind integers
+size_times (negsuc a) (pos b) = grind integers
+size_times (negsuc a) (negsuc b) = grind integers
+
+pub size_plus : (a b : ℤ) → size (a +ℤ b) ≤ size a + size b
+size_plus a b = grind integers
+
+pub byte_gap : (v z : ℤ) → negsuc 127 ≤ℤ v → v ≤ℤ pos 127 → negsuc 127 ≤ℤ z → z ≤ℤ pos 127 → size (v -ℤ z) ≤ 255
+byte_gap v z a b c d = grind (integers, a, b, c, d)
+
+-- A weight's gradient is at most this for each pixel: the largest delta times 255.
+pub gradient_small : {A : Type 0} (raw : A → ℤ) (limit output index : ℕ) (zero_point : ℤ) (deltas : List (List A)) (inputs : List (List ℤ)) → negsuc 127 ≤ℤ zero_point → zero_point ≤ℤ pos 127
+    → ((k : ℕ) (x : List ℤ) → At inputs k x → (negsuc 127 ≤ℤ get_or x index (pos 0)) × (get_or x index (pos 0) ≤ℤ pos 127))
+    → ColumnWithin raw limit output deltas inputs → size (gradient_of raw zero_point output index deltas inputs) ≤ length deltas * (limit * 255)
+gradient_small raw limit output index z [] inputs low high bytes within = omega
+gradient_small raw limit output index z (d ∷ deltas) [] low high bytes within = omega
+gradient_small raw limit output index z (d ∷ deltas) (x ∷ inputs) low high bytes (one , within) =
+    let rest = gradient_small raw limit output index z deltas inputs low high (λ k y at. bytes (suc k) y at) within in
+    let gap = byte_gap (get_or x index (pos 0)) z (bytes 0 x refl).0 (bytes 0 x refl).1 low high in
+    let product : size (raw_at raw d output *ℤ (get_or x index (pos 0) -ℤ z)) ≤ limit * 255 =
+            subst (λ n. n ≤ limit * 255) (sym (size_times (raw_at raw d output) (get_or x index (pos 0) -ℤ z))) (mul-le-mul one gap) in
+    let sum = size_plus (raw_at raw d output *ℤ (get_or x index (pos 0) -ℤ z)) (gradient_of raw z output index deltas inputs) in
+    let split : suc (length deltas) * (limit * 255) ≡ limit * 255 + length deltas * (limit * 255) = one_more (length deltas) (limit * 255) in
+    subst (λ n. size (gradient_of raw z output index (d ∷ deltas) (x ∷ inputs)) ≤ n) (sym split) (omega (sum, product, rest))
+  where
+    one_more : (a b : ℕ) → suc a * b ≡ b + a * b
+    one_more a b = grind
+
+pub within_grows : {A : Type 0} (raw : A → ℤ) (limit limit' output : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) → limit ≤ limit' → ColumnWithin raw limit output deltas inputs → ColumnWithin raw limit' output deltas inputs
+within_grows raw limit limit' output [] inputs less within = record {}
+within_grows raw limit limit' output (d ∷ deltas) [] less within = record {}
+within_grows raw limit limit' output (d ∷ deltas) (x ∷ inputs) less (one , within) = (omega (one, less) , within_grows raw limit limit' output deltas inputs less within)
+
+-- Within the limit, that many such terms fit the format.
+pub terms_fit : (bits terms limit : ℕ) → limit ≡ most_of bits 255 terms 1 → terms * (limit * 255) ≤ 2 ^ (bits - 1) - 1
+terms_fit bits zero limit is = omega
+terms_fit bits (suc t) limit is =
+    let most = 2 ^ (bits - 1) - 1 in
+    let is' : limit ≡ most / 1 / 255 / suc t = is ∙ grind in
+    let one : limit * suc t ≤ most / 1 / 255 = subst (λ l. l * suc t ≤ most / 1 / 255) (sym is') (div-mul-le_self (most / 1 / 255) (suc t)) in
+    let two : most / 1 / 255 * 255 ≤ most = omega in
+    let same : suc t * (limit * 255) ≡ limit * suc t * 255 = grind in
+    omega (one, two, same)
+
+-- ---- One step
+
+pub kept_small : (bits : ℕ) (n : ℤ) → 1 ≤ bits → size n ≤ 2 ^ (bits - 1) - 1 → saturated bits n ≡ n
+kept_small bits n least_one small = grind (integers, small)
+
+pub in_format : (bits : ℕ) (n : ℤ) → size n ≤ 2 ^ (bits - 1) - 1 → (least bits ≤ℤ n) × (n ≤ℤ greatest bits)
+in_format bits n small = (grind (integers, small) , grind (integers, small))
+
+pub size_symmetric : (extra n : ℕ) (m : ℤ) → size (symmetric extra n m) ≡ (size m + extra) / n
+size_symmetric extra n (pos m) = grind integers
+size_symmetric extra n (negsuc m) = size_negative ((suc m + extra) / n) ∙ ap (λ k. k / n) (plain m extra)
+  where
+    plain : (m extra : ℕ) → suc m + extra ≡ size (negsuc m) + extra
+    plain m extra = omega
+    size_negative : (k : ℕ) → size (negative k) ≡ k
+    size_negative zero = refl
+    size_negative (suc k) = omega
+
+halves : (frac : ℕ) → 1 ≤ frac → 2 ^ frac ≡ 2 * 2 ^ (frac - 1)
+halves zero least_one = absurd (omega (least_one))
+halves (suc frac) least_one = grind
+
+pub rounds_down : (frac : ℕ) (rate sum : ℤ) → 1 ≤ frac → size rate ≤ 2 ^ frac → size (nearest frac (rate *ℤ sum)) ≤ size sum
+rounds_down frac rate sum least_one small =
+    let same_size : size sum ≤ size sum = omega in
+    let product : size (rate *ℤ sum) ≤ 2 ^ frac * size sum = subst (λ n. n ≤ 2 ^ frac * size sum) (sym (size_times rate sum)) (mul-le-mul small same_size) in
+    let two : 2 ^ frac ≡ 2 * 2 ^ (frac - 1) = halves frac least_one in
+    let up : 0 < 2 ^ (frac - 1) = grind in
+    let whole : (size sum + 1) * 2 ^ frac ≡ 2 ^ frac * size sum + 2 ^ frac = grind in
+    let under : (size (rate *ℤ sum) + 2 ^ (frac - 1)) / 2 ^ frac < size sum + 1 =
+            (div-lt_iff_lt-mul (omega (two, up))).1 (omega (product, two, up, whole)) in
+    omega (subst (λ n. n < size sum + 1) (sym (size_symmetric (2 ^ (frac - 1)) (2 ^ frac) (rate *ℤ sum))) under)
+
+-- While nothing leaves the format, a step in the format's own numbers is the exact one.
+pub fast_is_exact : (bits frac : ℕ) (rate n : ℤ) → ((m : ℤ) → least bits ≤ℤ m → m ≤ℤ greatest bits → wrapped bits m ≡ m) → 1 ≤ bits → 1 ≤ frac → size rate ≤ 2 ^ frac → size n ≤ 2 ^ (bits - 1) - 1
+    → wrapped bits (nearest frac (rate *ℤ wrapped bits n)) ≡ descended bits frac rate n
+fast_is_exact bits frac rate n wraps some_bits some_frac slow small =
+    let (low , high) = in_format bits n small in
+    let step_small : size (nearest frac (rate *ℤ n)) ≤ 2 ^ (bits - 1) - 1 = omega (rounds_down frac rate n some_frac slow, small) in
+    let (low' , high') = in_format bits (nearest frac (rate *ℤ n)) step_small in
+    ap (λ m. wrapped bits (nearest frac (rate *ℤ m))) (wraps n low high) ∙ wraps (nearest frac (rate *ℤ n)) low' high'
+        ∙ sym (kept_small bits (nearest frac (rate *ℤ n)) some_bits step_small)
+        ∙ ap (λ m. saturated bits (nearest frac (rate *ℤ m))) (sym (kept_small bits n some_bits small))
+
+-- A sum over 2 ^ 24 pixels is exact in 64 bits.
+pub long_is_exact : (bits count : ℕ) (n : ℤ) → bits ≤ 32 → count ≤ 2 ^ 24 → size n ≤ count * (2 ^ (bits - 1) * 255) → wrapped 64 n ≡ n
+long_is_exact bits count n few pixels small =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    let factor : 2 ^ (bits - 1) * 255 ≤ 2 ^ 31 * 255 = omega (power) in
+    let most : count * (2 ^ (bits - 1) * 255) ≤ 2 ^ 24 * (2 ^ 31 * 255) = mul-le-mul pixels factor in
+    let bound : size n ≤ 9187343239835811840 = omega (small, most) in
+    fits_64 n bound
+  where
+    fits_64 : (n : ℤ) → size n ≤ 9187343239835811840 → wrapped 64 n ≡ n
+    fits_64 n bound = grind (integers, bound)
+
+-- ---- One row
+
+pub placed_is {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (f : ℕ → A → B) → ((i : ℕ) (old : A) (new : B) → Is i old new → new ≡ f i old)
+    → (first : ℕ) (olds : List A) (news : List B) → Each Is first olds news → news ≡ each_placed f first olds
+placed_is Is f so first [] [] each = refl
+placed_is Is f so first [] (new ∷ news) each = absurd each.lower
+placed_is Is f so first (old ∷ olds) [] each = absurd each.lower
+placed_is Is f so first (old ∷ olds) (new ∷ news) (is , each) =
+    ap (λ n. n ∷ news) (so first old new is) ∙ ap (λ l. f first old ∷ l) (placed_is Is f so (suc first) olds news each)
+
+pub column_within : {A : Type 0} (raw : A → ℤ) (limit output : ℕ) (deltas : List (List A)) (inputs : List (List ℤ))
+    → ((index : ℕ) (row : List A) → At deltas index row → (a : A) × At row output a) → AllWithin raw limit (refs (column_of deltas output)) → ColumnWithin raw limit output deltas inputs
+column_within raw limit output [] inputs long all = record {}
+column_within raw limit output (d ∷ deltas) [] long all = record {}
+column_within {A} raw limit output (d ∷ deltas) (x ∷ inputs) long all =
+    let (a , at) = long 0 d refl in
+    let (one , rest) = subst (λ l. AllWithin raw limit (refs l)) (column_first d deltas output a at) all in
+    (subst (λ n. size n ≤ limit) (sym (raw_there raw d output a at)) one , column_within raw limit output deltas inputs (λ index r at'. long (suc index) r at') rest)
+
+-- ---- The outputs, one after another
+
+pub all_trained {ℓ} : {F H : Type 0} (Post : F → ℕ → ⊤ → F → Type ℓ) (holding : H → F) (stepped : H → ℕ → H) (outputs : List ℕ) (h : H) (last : F) → CalledWith Post (holding h) outputs last
+    → ((h : H) (o : ℕ) (after : F) → Post (holding h) o tt after → after ≡ holding (stepped h o)) → last ≡ holding (foldl stepped h outputs)
+all_trained Post holding stepped [] h last called each = called.lower
+all_trained Post holding stepped (o ∷ outputs) h last (next , post , called) each =
+    all_trained Post holding stepped outputs (stepped h o) last (subst (λ f. CalledWith Post f outputs last) (each h o next post) called) each
+
+pub byte_or {𝓁} : (x : List ℤ) → ((j : ℕ) (v : ℤ) → At x j v → InRange {𝓁} (int_sort i8) v) → (index : ℕ) → (negsuc 127 ≤ℤ get_or x index (pos 0)) × (get_or x index (pos 0) ≤ℤ pos 127)
+byte_or [] fits index = grind
+byte_or (v ∷ x) fits zero = grind (fits 0 v refl)
+byte_or (v ∷ x) fits (suc index) = byte_or x (λ j w at. fits (suc j) w at) index
+
+pub at_inside : {A : Type 0} (items : List A) (index : ℕ) (item : A) → At items index item → index < length items
+at_inside [] index item at = absurd (grind only (at))
+at_inside (x ∷ items) zero item at = omega
+at_inside (x ∷ items) (suc index) item at = omega (at_inside items index item at)
+
+pub some_at : {A : Type 0} (items : List A) (index : ℕ) → index < length items → (a : A) × At items index a
+some_at [] index inside = absurd (omega (inside))
+some_at (x ∷ items) zero inside = (x , refl)
+some_at (x ∷ items) (suc index) inside = some_at items index (omega (inside))
+
+pub or_there : {A : Type 0} (items : List A) (index : ℕ) (item default : A) → At items index item → item ≡ get_or items index default
+or_there [] index item default at = absurd (grind only (at))
+or_there (x ∷ items) zero item default at = grind (at)
+or_there (x ∷ items) (suc index) item default at = or_there items index item default at
+
+pub kept_gone : {A : Type 0} (rows new : List A) (o : ℕ) (row : A) (got : Option (MutValue A))
+    → GetsOr (o < length rows) (LendsAt (record { old = rows; new = new }) o) (new ≡ rows) got → got ≡ none → new ≡ set rows o row
+kept_gone rows new o row none gets is = gets.1 ∙ sym (set_of_length-le rows o row (omega (gets.0)))
+kept_gone rows new o row (some cell) gets is = absurd (grind only (is))
+
+pub never_gone : {A B : Type 0} (rows new : List A) (others : List B) (o count : ℕ) (cell : MutValue A) (got : Option (MutValue A)) (other : Option (RefValue B)) (Picks : RefValue B → Type 0)
+    → GetsOr (o < length rows) (LendsAt (record { old = rows; new = new }) o) (new ≡ rows) got → got ≡ some cell → Gets (o < length others) Picks other → other ≡ none
+    → length new ≡ count → length others ≡ count → ⊥
+never_gone rows new others o count cell none other Picks gets is gets' is' long long' = absurd (grind only (is))
+never_gone rows new others o count cell (some c) (some x) Picks gets is gets' is' long long' = absurd (grind only (is'))
+never_gone rows new others o count cell (some c) none Picks gets is gets' is' long long' =
+    let same : length new ≡ length rows = ap length gets.1.1 ∙ length-set rows o c.new in
+    gets' (omega (gets.0, same, long, long'))
+
+pub all_listed {ℓ} : {A : Type 0} (raw : A → ℤ) (limit : ℕ) (xs : List A) (items : List (RefValue A)) → Drains (Lifted {ℓ} YieldsFirstRef) xs items → AllWithin raw limit items → ListWithin raw limit xs
+all_listed {A} raw limit xs items drains all = listed xs (subst (AllWithin raw limit) (all_handed _ xs (refs xs) items (slice_lent xs) drains) all)
+  where
+    listed : (xs : List A) → AllWithin raw limit (refs xs) → ListWithin raw limit xs
+    listed [] all = record {}
+    listed (x ∷ xs) (one , all) = (one , listed xs all)
+
+pub each_of_along : {A : Type 0} (R : A → A → Type 0) (olds mids news : List A) (first : ℕ) → Along (λ o _ n. R o n) olds mids news → Each (λ _ o n. R o n) first olds news
+each_of_along R [] mids [] first along = record { lower = tt }
+each_of_along R [] mids (n ∷ news) first along = absurd along
+each_of_along R (o ∷ olds) [] news first along = absurd along
+each_of_along R (o ∷ olds) (m ∷ mids) [] first along = absurd along
+each_of_along R (o ∷ olds) (m ∷ mids) (n ∷ news) first (one , along) = (one , each_of_along R olds mids news (suc first) along)
+
+pub one_exact : (bits : ℕ) (empty raw : ℤ) → bits ≤ 32 → empty ≡ pos 0 → size raw ≤ 2 ^ (bits - 1) → wrapped 64 (empty +ℤ raw *ℤ pos 1) ≡ raw
+one_exact bits empty raw few is small =
+    let two : 0 < 2 = omega in
+    let short : bits - 1 ≤ 31 = omega (few) in
+    let power : 2 ^ (bits - 1) ≤ 2 ^ 31 = pow-le-pow_right two short in
+    let bound : size raw ≤ 2147483648 = omega (small, power) in
+    ap (λ e. wrapped 64 (e +ℤ raw *ℤ pos 1)) is ∙ once raw bound
+  where
+    once : (r : ℤ) → size r ≤ 2147483648 → wrapped 64 (pos 0 +ℤ r *ℤ pos 1) ≡ r
+    once r bound = grind (integers, bound)

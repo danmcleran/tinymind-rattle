@@ -1,0 +1,244 @@
+-- The training of int8 layers: sums of deltas in a format's own type and in 64 bits, for int8/train.rt.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use refl, ltb, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIntegers.Integer use floor_div, ltb_ℤ, negative, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i64
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.core.specs.Traits.Cmp use greatest, int_cmp, least, nat_cmp
+from Rattle.tinymind.crate.proofs.Rounding use power_most
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.tinymind.crate.proofs.Recurrent use along_none, along_put
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.specs use AllWithin, Along, At, ColumnWithin, Each, clipped, gradient_of, raw_at, item_pairs, nearest, size, sum_over
+from native.List use get_elem?, get_or, length
+from std.List use List, foldl, map, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Rounding a product, as `round_product` does
+
+pub rounds_above : (k : ℕ) (p : ℤ) → pos 0 ≤ℤ p → floor_div (p +ℤ pos (2 ^ (k - 1))) (2 ^ k) ≡ nearest k p
+rounds_above k (pos m) above = refl
+rounds_above k (negsuc m) above = absurd (grind (integers, above))
+
+pub rounds_below : (k : ℕ) (p : ℤ) → p <ℤ pos 0 → neg_ℤ (floor_div (pos (2 ^ (k - 1)) -ℤ p) (2 ^ k)) ≡ nearest k p
+rounds_below k (pos m) below = absurd (grind (integers, below))
+rounds_below k (negsuc m) below =
+    let sum : pos (2 ^ (k - 1)) -ℤ negsuc m ≡ pos (suc m + 2 ^ (k - 1)) = grind integers in
+    ap (λ it. neg_ℤ (floor_div it (2 ^ k))) sum ∙ grind integers
+
+-- The shape of the code: which way it goes is the product's sign.
+pub rounds_product : (frac : ℕ) (a b half value : ℤ) (shift : ℕ) → 1 ≤ frac → frac < 32 → shift ≡ 2 * (frac % (2 ^ 32)) → half ≡ wrap i64 (pos 1 *ℤ pos (2 ^ (shift - 1)))
+    → ((pos 0 ≤ℤ a *ℤ b) × (value ≡ floor_div (a *ℤ b +ℤ half) (2 ^ shift))) ⊎ ((a *ℤ b <ℤ pos 0) × (value ≡ neg_ℤ (floor_div (half -ℤ a *ℤ b) (2 ^ shift))))
+    → value ≡ nearest (2 * frac) (a *ℤ b)
+rounds_product frac a b half value shift some few shifts halves way =
+    let same : shift ≡ 2 * frac = omega (shifts, few) in
+    let room : 2 ^ (shift - 1) ≤ 2 ^ 62 = power_most 62 (shift - 1) (omega (same, few)) in
+    let is : half ≡ pos (2 ^ (shift - 1)) = grind (integers, halves, room) in
+    let at : value ≡ nearest shift (a *ℤ b) = elim way [
+        | inl up ↦ up.1 ∙ ap (λ h. floor_div (a *ℤ b +ℤ h) (2 ^ shift)) is ∙ rounds_above shift (a *ℤ b) up.0
+        | inr down ↦ down.1 ∙ ap (λ h. neg_ℤ (floor_div (h -ℤ a *ℤ b) (2 ^ shift))) is ∙ rounds_below shift (a *ℤ b) down.0 ] in
+    at ∙ ap (λ k. nearest k (a *ℤ b)) same
+
+-- ---- A tap of an exact sum
+
+pub scaled_tap : (sum given product most lower held times weight result : ℤ) → pos 0 ≤ℤ most
+    → given ≡ product → lower ≡ least int_cmp given most → held ≡ greatest int_cmp lower (neg_ℤ most)
+    → times ≡ wrapped 64 (held *ℤ weight) → result ≡ wrapped 64 (sum +ℤ times)
+    → result ≡ wrapped 64 (sum +ℤ clipped (negative (positive_part most)) most product *ℤ weight)
+scaled_tap sum given product (pos m) lower held times weight result above same_product lowers holds is adds =
+    let same : held ≡ clipped (negative m) (pos m) product = grind (integers, same_product, lowers, holds) in
+    adds ∙ ap (λ t. wrapped 64 (sum +ℤ t)) is ∙ wrapped_after sum (held *ℤ weight) ∙ ap (λ h. wrapped 64 (sum +ℤ h *ℤ weight)) same
+scaled_tap sum given product (negsuc m) lower held times weight result above same_product lowers holds is adds = absurd (grind (integers, above))
+
+-- ---- Loops that write each value of a slice from what it is paired with
+
+-- What is left of such a loop: there is still something for each value, and if the rest comes out as `R` says, all does.
+abbrev pub Going : {A B C : Type 0} (R : A → B → C → Type 0) (olds₀ : List A) (mids₀ : List B) (news₀ : List C) (olds : List A) (mids : List B) (news : List C) → Type 0
+Going R olds₀ mids₀ news₀ olds mids news =
+    (length olds₀ ≤ length mids₀ → length olds ≤ length mids)
+        × (length news₀ ≡ length olds₀ → length news ≡ length olds)
+        × (Along R olds mids news → Along R olds₀ mids₀ news₀)
+
+pub going_on : {A B C : Type 0} (R : A → B → C → Type 0) (olds₀ : List A) (mids₀ : List B) (news₀ : List C)
+    (olds olds' : List A) (mids mids' : List B) (news news' : List C) (o : A) (m : B) (n : C)
+    → olds ≡ o ∷ olds' → mids ≡ m ∷ mids' → news ≡ n ∷ news' → R o m n
+    → Going R olds₀ mids₀ news₀ olds mids news → Going R olds₀ mids₀ news₀ olds' mids' news'
+going_on R olds₀ mids₀ news₀ olds olds' mids mids' news news' o m n one two three is (longer , kept , all) =
+    ((λ l. grind only (longer l, one, two)) , (λ l. grind only (kept l, one, three)) , λ rest. all (along_put R olds olds' mids mids' news news' o m n one two three is rest))
+
+pub going_ended : {A B C : Type 0} (R : A → B → C → Type 0) (olds₀ : List A) (mids₀ : List B) (news₀ : List C) (olds : List A) (mids : List B) (news : List C)
+    → (olds ≡ []) ⊎ (mids ≡ []) → length olds₀ ≤ length mids₀ → length news₀ ≡ length olds₀ → Going R olds₀ mids₀ news₀ olds mids news → Along R olds₀ mids₀ news₀
+going_ended R olds₀ mids₀ news₀ olds mids news ends long same (longer , kept , all) =
+    let none_left : olds ≡ [] = none_in olds (elim ends [
+        | inl it ↦ ap length it
+        | inr it ↦ omega (longer long, ap length it) ]) in
+    all (along_none R olds mids news none_left (none_in news (kept same ∙ ap length none_left)))
+  where
+    none_in : {A : Type 0} (items : List A) → length items ≡ 0 → items ≡ []
+    none_in [] none_ = refl
+    none_in (x ∷ items) none_ = absurd (omega none_)
+
+pub pairs_length : {A B : Type 0} (xs : List A) (ys : List B) → length xs ≡ length ys → length (item_pairs xs ys) ≡ length xs
+pairs_length [] ys same = refl
+pairs_length (x ∷ xs) [] same = absurd (omega same)
+pairs_length (x ∷ xs) (y ∷ ys) same = ap suc (pairs_length xs ys (omega same))
+
+-- The same with the place of each value, counted from `first`.
+abbrev pub GoingAt : {A B C : Type 0} (Is : ℕ → A × B → C → Type 0) (first₀ : ℕ) (olds₀ : List A) (mids₀ : List B) (news₀ : List C) (first : ℕ) (olds : List A) (mids : List B) (news : List C) → Type 0
+GoingAt Is first₀ olds₀ mids₀ news₀ first olds mids news =
+    (length olds₀ ≡ length mids₀ → length olds ≡ length mids)
+        × (first + length olds ≡ first₀ + length olds₀)
+        × (Each Is first (item_pairs olds mids) news → Each Is first₀ (item_pairs olds₀ mids₀) news₀)
+
+pub going_at : {A B C : Type 0} (Is : ℕ → A × B → C → Type 0) (first₀ : ℕ) (olds₀ : List A) (mids₀ : List B) (news₀ : List C)
+    (first first' : ℕ) (olds olds' : List A) (mids mids' : List B) (news news' : List C) (o : A) (m : B) (n : C)
+    → olds ≡ o ∷ olds' → mids ≡ m ∷ mids' → news ≡ n ∷ news' → first' ≡ suc first → Is first (o , m) n
+    → GoingAt Is first₀ olds₀ mids₀ news₀ first olds mids news → GoingAt Is first₀ olds₀ mids₀ news₀ first' olds' mids' news'
+going_at Is first₀ olds₀ mids₀ news₀ first first' olds olds' mids mids' news news' o m n one two three next is (longer , placed , all) =
+    ((λ l. grind only (longer l, one, two)) , omega (placed, next, ap length one) , λ rest. all
+        (subst (λ l. Each Is first (item_pairs l mids) news) (sym one) (subst (λ l. Each Is first (item_pairs (o ∷ olds') l) news) (sym two)
+            (subst (λ l. Each Is first (item_pairs (o ∷ olds') (m ∷ mids')) l) (sym three) (is , subst (λ k. Each Is k (item_pairs olds' mids') news') next rest)))))
+
+pub going_at_end : {A B C : Type 0} (Is : ℕ → A × B → C → Type 0) (first₀ : ℕ) (olds₀ : List A) (mids₀ : List B) (news₀ : List C)
+    (first : ℕ) (olds : List A) (mids : List B) (news : List C) → olds ≡ [] → news ≡ []
+    → GoingAt Is first₀ olds₀ mids₀ news₀ first olds mids news → Each Is first₀ (item_pairs olds₀ mids₀) news₀
+going_at_end Is first₀ olds₀ mids₀ news₀ first olds mids news none none' (longer , placed , all) =
+    all (subst (λ l. Each Is first (item_pairs l mids) news) (sym none) (subst (λ l. Each Is first (item_pairs [] mids) l) (sym none') (record { lower = record {} })))
+
+-- ---- A sum of deltas in 64 bits
+
+-- The sum so far: the exact one, and no further from zero than that many of the largest 32-bit numbers.
+abbrev pub SumSoFar : (term : ℕ → ℤ) (at : ℕ) (sum : ℤ) → Type 0
+SumSoFar term at sum = (sum ≡ sum_over at term) × (negative (at * 2147483648) ≤ℤ sum) × (sum ≤ℤ pos (at * 2147483648))
+
+pub sum_on : (term : ℕ → ℤ) (bits at : ℕ) (sum raw sum' : ℤ) → bits ≤ 32 → at < 2 ^ 31 → SumSoFar term at sum → raw ≡ term at → size raw ≤ 2 ^ (bits - 1)
+    → sum' ≡ wrapped 64 (sum +ℤ raw *ℤ pos 1) → SumSoFar term (at + 1) sum'
+sum_on term bits at sum raw sum' few room (is , low , high) read small made =
+    let one : suc at ≡ at + 1 = omega in
+    let small' : size raw ≤ 2147483648 = omega (small, power_most 31 (bits - 1) (omega few)) in
+    let exact : sum' ≡ sum +ℤ raw = grind (integers, made, small', low, high, room) in
+    (exact ∙ ap (λ s. s +ℤ raw) is ∙ ap (λ r. sum_over at term +ℤ r) read ∙ ap (λ k. sum_over k term) one , grind (integers, exact, small', low) , grind (integers, exact, small', high))
+
+pub from_none : (x : ℤ) → pos 0 +ℤ x ≡ x
+from_none x = grind integers
+
+pub each_same_lists : {A B C : Type 0} (Is : ℕ → A × B → C → Type 0) (first first' : ℕ) (olds olds' : List A) (mids mids' : List B) (news news' : List C)
+    → first ≡ first' → olds ≡ olds' → mids ≡ mids' → news ≡ news' → Each Is first (item_pairs olds mids) news → Each Is first' (item_pairs olds' mids') news'
+each_same_lists Is first first' olds olds' mids mids' news news' zero_ one two three all =
+    subst (λ k. Each Is k (item_pairs olds' mids') news') zero_ (subst (λ l. Each Is first (item_pairs l mids') news') one
+        (subst (λ l. Each Is first (item_pairs olds l) news') two (subst (λ l. Each Is first (item_pairs olds mids) l) three all)))
+
+-- ---- One list, each value with its place
+
+abbrev pub Stepping {ℓ} : {A C : Type 0} (Is : ℕ → A → C → Type ℓ) (first₀ : ℕ) (olds₀ : List A) (news₀ : List C) (first : ℕ) (olds : List A) (news : List C) → Type ℓ
+Stepping Is first₀ olds₀ news₀ first olds news = (first + length olds ≡ first₀ + length olds₀) × (Each Is first olds news → Each Is first₀ olds₀ news₀)
+
+pub stepping_on {ℓ} : {A C : Type 0} (Is : ℕ → A → C → Type ℓ) (first₀ : ℕ) (olds₀ : List A) (news₀ : List C) (first first' : ℕ) (olds olds' : List A) (news news' : List C) (o : A) (n : C)
+    → olds ≡ o ∷ olds' → news ≡ n ∷ news' → first' ≡ suc first → Is first o n → Stepping Is first₀ olds₀ news₀ first olds news → Stepping Is first₀ olds₀ news₀ first' olds' news'
+stepping_on Is first₀ olds₀ news₀ first first' olds olds' news news' o n one three next is (placed , all) =
+    (omega (placed, next, ap length one) , λ rest. all (subst (λ l. Each Is first l news) (sym one) (subst (λ l. Each Is first (o ∷ olds') l) (sym three)
+        (is , subst (λ k. Each Is k olds' news') next rest))))
+
+pub stepping_end {ℓ} : {A C : Type 0} (Is : ℕ → A → C → Type ℓ) (first₀ : ℕ) (olds₀ : List A) (news₀ : List C) (first : ℕ) (olds : List A) (news : List C)
+    → olds ≡ [] → news ≡ [] → Stepping Is first₀ olds₀ news₀ first olds news → Each Is first₀ olds₀ news₀
+stepping_end Is first₀ olds₀ news₀ first olds news none none' (placed , all) =
+    all (subst (λ l. Each Is first l news) (sym none) (subst (λ l. Each Is first [] l) (sym none') (record { lower = record {} })))
+
+-- ---- Reading a list
+
+pub raw_there : {A : Type 0} (raw : A → ℤ) (items : List A) (index : ℕ) (x : A) → At items index x → raw_at raw items index ≡ raw x
+raw_there raw [] index x at = absurd (grind only (at))
+raw_there raw (y ∷ items) zero x at = grind only (at)
+raw_there raw (y ∷ items) (suc index) x at = raw_there raw items index x at
+
+pub raw_past : {A : Type 0} (raw : A → ℤ) (items : List A) (index : ℕ) → (index < length items → ⊥) → raw_at raw items index ≡ pos 0
+raw_past raw [] index past = refl
+raw_past raw (y ∷ items) zero past = absurd (past (omega))
+raw_past raw (y ∷ items) (suc index) past = raw_past raw items index (λ inside. past (omega inside))
+
+pub int_there : (items : List ℤ) (index : ℕ) (x : ℤ) → At items index x → get_or items index (pos 0) ≡ x
+int_there [] index x at = absurd (grind only (at))
+int_there (y ∷ items) zero x at = grind only (at)
+int_there (y ∷ items) (suc index) x at = int_there items index x at
+
+-- ---- The gradient of a weight, as far as it has been summed
+
+abbrev pub Gradient : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (zero_point : ℤ) (output index : ℕ) (all : ℤ) (deltas : List (List A)) (inputs : List (List ℤ)) (sum : S) → Type 0
+Gradient raw holds zero_point output index all deltas inputs sum = (n : ℤ) × holds sum n × (n +ℤ gradient_of raw zero_point output index deltas inputs ≡ all)
+
+pub gradient_on : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (zero_point : ℤ) (output index : ℕ) (all : ℤ)
+    (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ) (delta : A) (value : ℤ) (sum sum' : S)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → At d output delta → At x index value
+    → ((n : ℤ) → holds sum n → holds sum' (n +ℤ raw delta *ℤ (value -ℤ zero_point)))
+    → Gradient raw holds zero_point output index all deltas inputs sum → Gradient raw holds zero_point output index all deltas' inputs' sum'
+gradient_on raw holds zero_point output index all deltas deltas' inputs inputs' d x delta value sum sum' one two at at' added (n , held , total) =
+    let term = raw delta *ℤ (value -ℤ zero_point) in
+    let rest = gradient_of raw zero_point output index deltas' inputs' in
+    let is : gradient_of raw zero_point output index deltas inputs ≡ term +ℤ rest =
+            ap (λ l. gradient_of raw zero_point output index l inputs) one ∙ ap (λ l. gradient_of raw zero_point output index (d ∷ deltas') l) two
+                ∙ ap (λ r. r *ℤ (get_or x index (pos 0) -ℤ zero_point) +ℤ rest) (raw_there raw d output delta at)
+                ∙ ap (λ r. raw delta *ℤ (r -ℤ zero_point) +ℤ rest) (int_there x index value at') in
+    (n +ℤ term , added n held , associated n term rest ∙ ap (λ r. n +ℤ r) (sym is) ∙ total)
+  where
+    associated : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    associated a b c = grind integers
+
+pub gradient_skipped : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (zero_point : ℤ) (output index : ℕ) (all : ℤ)
+    (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ) (sum : S)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → (output < length d → ⊥)
+    → Gradient raw holds zero_point output index all deltas inputs sum → Gradient raw holds zero_point output index all deltas' inputs' sum
+gradient_skipped raw holds zero_point output index all deltas deltas' inputs inputs' d x sum one two past (n , held , total) =
+    let rest = gradient_of raw zero_point output index deltas' inputs' in
+    let is : gradient_of raw zero_point output index deltas inputs ≡ rest =
+            ap (λ l. gradient_of raw zero_point output index l inputs) one ∙ ap (λ l. gradient_of raw zero_point output index (d ∷ deltas') l) two
+                ∙ ap (λ r. r *ℤ (get_or x index (pos 0) -ℤ zero_point) +ℤ rest) (raw_past raw d output past) ∙ none_times (get_or x index (pos 0) -ℤ zero_point) rest in
+    (n , held , ap (λ r. n +ℤ r) (sym is) ∙ total)
+  where
+    none_times : (a b : ℤ) → pos 0 *ℤ a +ℤ b ≡ b
+    none_times a b = grind integers
+
+pub gradient_done : {A S : Type 0} (raw : A → ℤ) (holds : S → ℤ → Type 0) (zero_point : ℤ) (output index : ℕ) (all : ℤ) (deltas : List (List A)) (inputs : List (List ℤ)) (sum : S)
+    → (deltas ≡ []) ⊎ (inputs ≡ []) → Gradient raw holds zero_point output index all deltas inputs sum → holds sum all
+gradient_done raw holds zero_point output index all deltas inputs sum ends (n , held , total) =
+    subst (holds sum) (at_end n ∙ ap (λ r. n +ℤ r) (sym (none deltas inputs ends)) ∙ total) held
+  where
+    at_end : (n : ℤ) → n ≡ n +ℤ pos 0
+    at_end n = grind integers
+    none : (deltas : List _) (inputs : List (List ℤ)) → (deltas ≡ []) ⊎ (inputs ≡ []) → gradient_of raw zero_point output index deltas inputs ≡ pos 0
+    none [] inputs ends = refl
+    none (d ∷ deltas) [] ends = refl
+    none (d ∷ deltas) (x ∷ inputs) ends = absurd (grind only (ends))
+
+-- ---- The largest of some values
+
+abbrev pub Larger : {A : Type 0} (raw : A → ℤ) (kept : ℕ) (x : RefValue A) → ℕ
+Larger raw kept x = greatest nat_cmp kept (size (raw x.now))
+
+pub larger_kept : (a b : ℕ) → (a ≤ greatest nat_cmp a b) × (b ≤ greatest nat_cmp a b)
+larger_kept a b = grind
+
+pub largest_so_far : {A : Type 0} (raw : A → ℤ) (start : ℕ) (items : List (RefValue A)) → (start ≤ foldl (Larger raw) start items) × AllWithin raw (foldl (Larger raw) start items) items
+largest_so_far raw start [] = (omega , record {})
+largest_so_far raw start (x ∷ items) =
+    let (kept , all) = largest_so_far raw (Larger raw start x) items in
+    let (a , b) = larger_kept start (size (raw x.now)) in
+    (omega (a, kept) , (omega (b, kept) , all))
+
+pub within_more : {A : Type 0} (raw : A → ℤ) (limit limit' : ℕ) (items : List (RefValue A)) → limit ≤ limit' → AllWithin raw limit items → AllWithin raw limit' items
+within_more raw limit limit' [] less all = record {}
+within_more raw limit limit' (x ∷ items) less (one , all) = (omega (one, less) , within_more raw limit limit' items less all)
+
+-- ---- The deltas that were read are within the format
+
+pub column_put : {A : Type 0} (raw : A → ℤ) (limit output : ℕ) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → size (raw_at raw d output) ≤ limit → ColumnWithin raw limit output deltas' inputs' → ColumnWithin raw limit output deltas inputs
+column_put raw limit output deltas deltas' inputs inputs' d x one two is rest =
+    subst (λ l. ColumnWithin raw limit output l inputs) (sym one) (subst (λ l. ColumnWithin raw limit output (d ∷ deltas') l) (sym two) (is , rest))
+
+pub column_none : {A : Type 0} (raw : A → ℤ) (limit output : ℕ) (deltas : List (List A)) (inputs : List (List ℤ)) → (deltas ≡ []) ⊎ (inputs ≡ []) → ColumnWithin raw limit output deltas inputs
+column_none raw limit output [] inputs ends = record {}
+column_none raw limit output (d ∷ deltas) [] ends = record {}
+column_none raw limit output (d ∷ deltas) (x ∷ inputs) ends = absurd (grind only (ends))
