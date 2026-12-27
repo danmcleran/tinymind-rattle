@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.6.0`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.6.1`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,13 +84,13 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 144 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 145 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches

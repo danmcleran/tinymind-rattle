@@ -12,11 +12,66 @@
  use super::{FastRequantizer, Requantizer, multiply_by_quantized_multiplier, saturating_shl};
  
  // The sum of the two rescaled inputs is held at the ends of `i32`, where the C++
-@@ -98,7 +103,18 @@
-     /// 256 int8 values (2 KB of stack), so an element costs two table reads, an
-     /// add and the requantizer: about a ninth of the cycles on a Cortex-M4.
-     /// The table holds the same values the element-wise form computes.
+@@ -95,7 +100,8 @@
+ /// multiply either but counts with the others: the same results, perhaps more
+ /// slowly.) On ARMv6-M every form is inlined where it was before this path
+ /// existed: 800 bytes more overflow the flash of a 32 KB part.
+-const DIRECT: bool = cfg!(all(target_has_atomic = "32", not(tinymind_armv6m_paths)));
++// A `.rt` file has no `cfg!`, and this is its value on x86-64.
++const DIRECT: bool = true;
+ 
+ /// One input of [`QAdd`], with its parameters checked once instead of for every
+ /// value: `scaled_a` or `scaled_b` as a single 64-bit rounding (C++
+@@ -122,12 +128,20 @@
+         left_shift: i32,
+         multiplier: i32,
+         shift: i32,
+-    ) -> Option<Self> {
++    ) -> Option<Self>
++        ensures {
++            (fast : _) → result ≡ Some fast
++                → specs.PreparedAdd8 zero_point left_shift multiplier shift fast.zero_point fast.scale fast.multiplier
++                    fast.nudge_high fast.negative_step fast.shift
++        }
++    {
+         let left_shift = left_shift.max(0);
+         let zp = i32::from(zero_point);
+         let span = (zp + 128).max(127 - zp);
+         if multiplier < 0
+-            || !(0..=31).contains(&shift)
++            // Upstream has `!(0..=31).contains(&shift)`, whose contract can't be seen here.
++            || shift < 0
++            || shift > 31
+             || left_shift > 29
+             || span > 1 << (29 - left_shift)
+         {
+@@ -145,7 +159,14 @@
+ 
+     /// The input `x`, less its zero point, shifted left and rescaled.
+     #[inline(always)]
+-    pub(crate) fn apply(&self, x: i8) -> i32 {
++    pub(crate) fn apply(&self, x: i8) -> i32
++        ensures {
++            (zero_point left_shift multiplier shift : ℤ)
++                → specs.PreparedAdd8 zero_point left_shift multiplier shift self.now.zero_point self.now.scale
++                    self.now.multiplier self.now.nudge_high self.now.negative_step self.now.shift
++                → result ≡ specs.add_input zero_point left_shift multiplier shift x
++        }
++    {
+         let doubled = (i32::from(x) - self.zero_point).wrapping_mul(self.scale);
+         let negative = ((doubled as u32) >> 31) & self.negative_step;
+         let nudge = (u64::from(self.nudge_high.wrapping_sub(negative)) << 32) | 0x8000_0000;
+@@ -161,11 +182,20 @@
+     ///
+     /// Inlined, so that the compiler sees the parameters of a constant layer and
+     /// folds the checks and terms that depend on them alone.
+-    #[cfg_attr(
+-        all(target_has_atomic = "32", not(tinymind_armv6m_paths)),
+-        inline(always)
+-    )]
 -    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
++    #[inline(always)]
 +    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
 +        ensures {
 +            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
@@ -29,29 +84,20 @@
 +                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
 +        }
 +    {
-         let (a, b, out) = (a.as_flat(), b.as_flat(), out.as_flat_mut());
-         if out.len() < TABLE_MIN_ELEMENTS {
-             for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-@@ -115,7 +131,13 @@
-             *ta = self.scaled_a(x);
-             *tb = self.scaled_b(x);
-         }
--        let sums = a.iter().zip(b).map(|(&x, &y)| {
-+        let sums = a.iter().zip(b).map(|pair| -> i32
-+            ensures {
-+                result ≡ saturated 32 (get_or table_a.now (modulo pair.0.now 256) (pos 0) +ℤ get_or table_b.now (modulo pair.1.now 256) (pos 0))
-+            }
-+        {
-+            // Upstream has `|(&x, &y)|`. Beside a contract, a parameter is a name.
-+            let (&x, &y) = pair;
-             table_a[usize::from(x as u8)].saturating_add(table_b[usize::from(y as u8)])
-         });
-         match FastRequantizer::new(&self.output_requantizer) {
-@@ -150,7 +172,17 @@
+         let out = out.as_flat_mut();
+         let n = out.len();
+         let triples = out.iter_mut().zip(a.as_flat()).zip(b.as_flat());
+@@ -190,11 +220,19 @@
      /// add.forward_in_place(&mut a, &b);
      /// assert_eq!(a, sum);
      /// ```
+-    #[cfg_attr(
+-        all(target_has_atomic = "32", not(tinymind_armv6m_paths)),
+-        inline(always)
+-    )]
 -    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
++    #[inline(always)]
 +    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
@@ -66,11 +112,17 @@
          let a = a.as_flat_mut();
          let n = a.len();
          self.add_elements(
-@@ -165,7 +197,17 @@
+@@ -209,11 +247,19 @@
      /// `b = a + b` element by element: [`forward`](Self::forward) with its
      /// result written over the second input (see
      /// [`forward_in_place`](Self::forward_in_place)).
+-    #[cfg_attr(
+-        all(target_has_atomic = "32", not(tinymind_armv6m_paths)),
+-        inline(always)
+-    )]
 -    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
++    #[inline(always)]
 +    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
@@ -85,10 +137,10 @@
          let b = b.as_flat_mut();
          let n = b.len();
          self.add_elements(
-@@ -181,7 +223,16 @@
-     /// arithmetic of [`forward`](Self::forward), tables included. `forward`
-     /// keeps its own loop over three slices (its code on the boards is
-     /// tuned).
+@@ -227,7 +273,16 @@
+ 
+     /// The loop over `n` (output slot, a, b) triples that the three forms share.
+     #[inline(always)]
 -    fn add_elements<'o>(&self, n: usize, elements: impl Iterator<Item = (&'o mut i8, i8, i8)>) {
 +    fn add_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, n: usize, elements: I)
 +        ensures {
@@ -103,9 +155,9 @@
          self.combine_elements(n, elements, i32::saturating_add);
      }
  
-@@ -190,12 +241,22 @@
-     /// (tabulated from 256 elements), `combine` applied to the two rescaled
-     /// values, the result requantized.
+@@ -237,12 +292,22 @@
+     /// here, which callers inline; the rest goes to
+     /// [`combine_general`](Self::combine_general).
      #[inline(always)]
 -    fn combine_elements<'o>(
 +    fn combine_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>, F: Fn(i32, i32) -> i32>(
@@ -127,10 +179,47 @@
 +                    elements
 +        }
 +    {
+         if DIRECT {
+             if let (Some((a, b)), Some(rq)) = (
+                 self.fast_inputs(),
+@@ -259,20 +324,24 @@
+ 
+     /// [`combine_elements`](Self::combine_elements) for any parameters, and the
+     /// tabulated form.
+-    #[cfg_attr(
+-        all(target_has_atomic = "32", not(tinymind_armv6m_paths)),
+-        inline(never)
+-    )]
+-    #[cfg_attr(
+-        not(all(target_has_atomic = "32", not(tinymind_armv6m_paths))),
+-        inline(always)
+-    )]
+-    fn combine_general<'o>(
++    // Upstream has this under a `cfg_attr` too: on ARMv6-M it is always inlined.
++    #[inline(never)]
++    fn combine_general<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>, F: Fn(i32, i32) -> i32>(
+         &self,
+         n: usize,
+-        elements: impl Iterator<Item = (&'o mut i8, i8, i8)>,
+-        combine: impl Fn(i32, i32) -> i32,
+-    ) {
++        elements: I,
++        combine: F,
++    )
++        ensures {
++            (f : ℤ → ℤ → ℤ) → ((x y made : ℤ) → F-Fn.post combine (x, y) made → made ≡ f x y)
++                → specs.Fills I-Iterator.next_gives
++                    (specs.combined f
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    elements
++        }
++    {
          if n < TABLE_MIN_ELEMENTS {
              for (o, x, y) in elements {
                  *o = self
-@@ -211,8 +272,14 @@
+@@ -288,8 +357,14 @@
              *ta = self.scaled_a(x);
              *tb = self.scaled_b(x);
          }
@@ -147,7 +236,24 @@
          match FastRequantizer::new(&self.output_requantizer) {
              Some(rq) => {
                  for (o, x, y) in elements {
-@@ -230,7 +297,9 @@
+@@ -306,7 +381,15 @@
+ 
+     /// Both inputs' fast forms, or `None` if either has none.
+     #[inline(always)]
+-    fn fast_inputs(&self) -> Option<(FastAddInput, FastAddInput)> {
++    fn fast_inputs(&self) -> Option<(FastAddInput, FastAddInput)>
++        ensures {
++            (a b : _) → result ≡ Some (a, b)
++                → specs.PreparedAdd8 self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift
++                        a.zero_point a.scale a.multiplier a.nudge_high a.negative_step a.shift
++                    × specs.PreparedAdd8 self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift
++                        b.zero_point b.scale b.multiplier b.nudge_high b.negative_step b.shift
++        }
++    {
+         Some((
+             FastAddInput::new(
+                 self.input_a_zero_point,
+@@ -326,7 +409,9 @@
      /// The first input less its zero point, shifted left and rescaled to the
      /// common scale.
      #[inline]
@@ -158,7 +264,7 @@
          let a_minus_zp = i32::from(a) - i32::from(self.input_a_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(a_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -241,7 +310,9 @@
+@@ -337,7 +422,9 @@
  
      /// The same for the second input.
      #[inline]
@@ -169,7 +275,7 @@
          let b_minus_zp = i32::from(b) - i32::from(self.input_b_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(b_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -319,7 +390,18 @@
+@@ -415,7 +502,18 @@
  
  impl QAddBroadcast {
      /// The same parameters as a [`QAdd`], whose arithmetic this layer runs.
@@ -189,10 +295,10 @@
          QAdd {
              input_a_zero_point: self.input_a_zero_point,
              input_b_zero_point: self.input_b_zero_point,
-@@ -335,7 +417,17 @@
+@@ -430,7 +528,17 @@
+ 
      /// `out[i] = a[i] + b[i % NB]`. `out` has `a`'s type; `b`'s size must
-     /// divide `a`'s (a compile error otherwise). From 256 elements each
-     /// input's rescaling is tabulated first, as in [`QAdd::forward`].
+     /// divide `a`'s (a compile error otherwise).
 -    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
 +    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
 +        ensures {
@@ -208,7 +314,7 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -355,7 +447,17 @@
+@@ -450,7 +558,17 @@
      /// `a[i] = a[i] + b[i % NB]`: [`forward`](Self::forward) with its result
      /// written over `a`, as a generated model runs an Add whose first input
      /// dies there. Each element is read before it is written.
@@ -227,7 +333,7 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -433,7 +535,18 @@
+@@ -528,7 +646,18 @@
      input_b_multiplier: i32,
      input_b_shift: i32,
      output_requantizer: Requantizer,
@@ -247,7 +353,7 @@
      QAdd {
          input_a_zero_point,
          input_b_zero_point,
-@@ -447,7 +560,18 @@
+@@ -542,7 +671,18 @@
  }
  
  impl QSub {
@@ -267,10 +373,10 @@
          add_with(
              self.input_a_zero_point,
              self.input_b_zero_point,
-@@ -463,7 +587,17 @@
+@@ -557,7 +697,17 @@
+ 
      /// `out = a - b` element by element; the three tensors have one type, as
-     /// in [`QAdd::forward`]. From 256 elements each input's rescaling is
-     /// tabulated first.
+     /// in [`QAdd::forward`].
 -    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
 +    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
 +        ensures {
@@ -286,10 +392,10 @@
          let out = out.as_flat_mut();
          let n = out.len();
          let triples = out.iter_mut().zip(a.as_flat()).zip(b.as_flat());
-@@ -475,7 +609,17 @@
-     }
+@@ -570,7 +720,17 @@
  
      /// `a = a - b`: [`forward`](Self::forward) written over the first input.
+     #[inline]
 -    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
 +    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
 +        ensures {
@@ -305,10 +411,10 @@
          let a = a.as_flat_mut();
          let n = a.len();
          let pairs = a.iter_mut().zip(b.as_flat());
-@@ -490,7 +634,17 @@
-     }
+@@ -586,7 +746,17 @@
  
      /// `b = a - b`: [`forward`](Self::forward) written over the second input.
+     #[inline]
 -    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
 +    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
 +        ensures {
@@ -324,7 +430,7 @@
          let b = b.as_flat_mut();
          let n = b.len();
          let pairs = b.iter_mut().zip(a.as_flat());
-@@ -551,7 +705,18 @@
+@@ -647,7 +817,18 @@
  }
  
  impl<const REVERSED: bool> QSubBroadcast<REVERSED> {
@@ -344,7 +450,7 @@
          add_with(
              self.input_a_zero_point,
              self.input_b_zero_point,
-@@ -565,7 +730,9 @@
+@@ -661,7 +842,9 @@
      }
  
      /// The rescaled operands' difference in the layer's order.
@@ -355,7 +461,7 @@
          if REVERSED {
              sb.saturating_sub(sa)
          } else {
-@@ -576,7 +743,17 @@
+@@ -672,7 +855,17 @@
      /// `out[i] = a[i] - b[i % NB]` (`b[i % NB] - a[i]` when `REVERSED`).
      /// `out` has `a`'s type; `b`'s size must divide `a`'s (a compile error
      /// otherwise).
@@ -374,7 +480,7 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -594,7 +771,17 @@
+@@ -690,7 +883,17 @@
      }
  
      /// [`forward`](Self::forward) written over `a`.
@@ -393,7 +499,7 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -626,14 +813,20 @@
+@@ -722,14 +925,20 @@
  pub trait Tensor: sealed::Sealed {
      /// The number of elements.
      fn flat_len() -> usize;
@@ -416,7 +522,7 @@
      fn flat_len() -> usize {
          N
      }
-@@ -647,6 +840,7 @@
+@@ -743,6 +952,7 @@
  
  impl<const W: usize, const C: usize> sealed::Sealed for [[i8; C]; W] {}
  impl<const W: usize, const C: usize> Tensor for [[i8; C]; W] {
@@ -424,7 +530,7 @@
      fn flat_len() -> usize {
          W * C
      }
-@@ -660,6 +854,7 @@
+@@ -756,6 +966,7 @@
  
  impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i8; C]; W]; H] {}
  impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i8; C]; W]; H] {

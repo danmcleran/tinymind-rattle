@@ -25,12 +25,12 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on x86-64 Linux:
 
 | | |
 |---|---|
 | **The whole crate builds proved** | About 37,000 lines, with the `std` feature, in under two minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 144 unit tests pass under Rattle** | The same 144 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **All 145 unit tests pass under Rattle** | The same 145 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 43 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, and saturating multiplication and division by a whole number never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
@@ -38,7 +38,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on x86-64 Linux:
 | **Exact integer math is proved** | The roots and rounded quotients that feature extraction, the audio front end and test-time adaptation use return the exact result, rounded as documented, and never panic. |
 | **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact with up to 65,793 inputs, the most that tinymind-rs now compiles. The faster form, four rows at a time, gives the same sums. |
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
-| **Int8 addition, subtraction and multiplication are proved** | Each element is what the definition gives, for any size and every setting: from lookup tables or directly, written over an input, and with a smaller second input that repeats. |
+| **Int8 addition, subtraction and multiplication are proved** | Each element is what the definition gives, for any size and every setting: with one rounding per input, two, or lookup tables, written over an input, and with a smaller second input that repeats. |
 | **Uncertainty scores are proved** | The two scores are what their definitions say, for any number of classes. The histogram's total is always the sum of its bins, and the conformal threshold is the first bin that holds enough scores. |
 | **Concatenation and padding are proved** | `QConcat`, `QConcatSlice` and `QPad2D`, of any size, put every channel and pixel in the right place, and leave the other channels as they were. |
 | **Checksums and packed weights are proved** | The CRC-32 matches its definition for data of any length. Weights packed as 4-bit numbers come back as they were, and a dense layer computes the exact result from them. |
@@ -46,7 +46,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.0`, on x86-64 Linux:
 | **Whole int8 dense layers are proved** | `QDense` and `QDensePerChannel`, of any size, give for every output the dot product plus its bias, held within 32 bits and rescaled as above. No row is skipped, and no bias or scale is one place off. |
 | **Batch normalization is proved** | `QBatchNorm1D` and `QBatchNorm2D`, of any size, rescale, offset and clamp every value with its own channel's parameters. |
 | **The int16 dense layers are proved** | `int16x8::QDense` and `QDensePerChannel`, of any size, give the dot product plus the bias, rescaled. Adding 255 products at a time in 32 bits never overflows. |
-| **Convolution is proved** | `QConv2D` and `QConv2DPerChannel`, for any size, channels, kernel, stride and padding, give the bias plus each window's products, rescaled. |
+| **Convolution is proved** | `QConv2D` and `QConv2DPerChannel`, for any size, channels, kernel, stride and padding, give the bias plus each window's products, rescaled. The sums in blocks of eight products lose none. |
 | **Depthwise convolution is proved** | `QDepthwiseConv2D` does the same for each channel with its own filter, on all three of its paths, and the arm that the code calls unreachable is. |
 | **Pointwise convolution is proved** | `QPointwiseConv2D` and its per-channel form give every pixel what the int8 dense layer gives, whether the code takes filters and pixels one, two or four at a time. |
 | **Layer norm is proved** | `QLayerNorm1D`, for rows of any length up to 2³¹ − 1, gives the rounded mean and variance, the inverse square root, and each item scaled, shifted and clamped by them. |

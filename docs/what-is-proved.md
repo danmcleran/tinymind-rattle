@@ -351,15 +351,23 @@ Nine breaks were refused, among them a zero point left out, a limit that is far 
 
 ## Int8 addition, subtraction and multiplication
 
-`QAdd` adds two int8 tensors that have different scales. Each input is rescaled to a common scale, the two are added, and the sum is rescaled to the output's scale. From 256 elements up, the code first computes what every possible `i8` becomes, in two tables, and then only looks numbers up. Below that it computes each element directly.
+`QAdd` adds two int8 tensors that have different scales. Each input is rescaled to a common scale, the two are added, and the sum is rescaled to the output's scale. The code has three ways to do it:
 
-The contract doesn't mention tables. Whichever path runs, element by element, the output is
+- **One rounding per input.** The reference rounds twice when it rescales an input. `FastAddInput` prepares a layer's settings so that a single 64-bit sum and shift give the same number. Layers use this way unless a setting of an input or of the output is out of the ordinary, such as a negative multiplier.
+- **Directly**, with both roundings, for up to 255 elements.
+- **Tables.** From 256 elements up, it first computes what every possible `i8` becomes, in two tables, and then only looks numbers up.
+
+The last two are what is left for the other settings. They are also all that processors without 32-bit atomics use.
+
+The contract doesn't mention any of this. Whichever path runs, element by element, the output is
 
 ```
 requantized … (saturated 32 (add_input … x + add_input … y))
 ```
 
-for tensors of one, two or three dimensions, of any size, and for every setting of the layer. `add_input` is the difference from the zero point, scaled up with saturation and then rescaled. So a layer gives the same numbers when it grows past 256 elements, and also when the output's rescaling can't take the faster form that is prepared once.
+for tensors of one, two or three dimensions, of any size, and for every setting of the layer. `add_input` is the difference from the zero point, scaled up with saturation and then rescaled. So a layer gives the same numbers when it grows past 256 elements, and also when an input or the output can't take the faster form that is prepared once.
+
+For the single rounding, the proof shows that `FastAddInput::new` accepts only settings where the doubled input stays within ±2³⁰, for all 256 inputs. Then nothing in `apply` overflows, and the two roundings fall together.
 
 The proof follows the tables from where they are filled to where they are read. Entry `i` is the value for the `i8` whose byte is `i`, and an `i8` that is turned into a byte and back is the same `i8`.
 
@@ -367,9 +375,11 @@ The proof follows the tables from where they are filled to where they are read. 
 
 Six breaks were refused: a difference instead of a sum on the direct path, a second table filled from the first input's settings, tables filled with the wrong numbers, the two inputs swapped in the lookup, a scaling left out, and the other input's shift.
 
+For the single rounding, which came with 0.6.1, 19 more were refused, among them a check that lets the inputs be four times too large, an input that isn't doubled, a nudge that is off for negative values, and the second input's value from the first input's form. So were two false contracts.
+
 ### Subtraction, multiplication and broadcasting
 
-`QSub`, `QMul`, and the forms of `QAdd` that write over an input share two loops. Such a loop takes any iterator over an output slot and its two inputs. Its contract speaks of whatever iterator it gets: the iterator is used up, and each slot that it lent ends as the layer's function of the two inputs beside it. Each layer's result follows from what its own iterator lends.
+`QMul` has a loop of its own, and `QAdd` and `QSub` share theirs, in all their forms. Such a loop takes any iterator over an output slot and its two inputs. Its contract speaks of whatever iterator it gets: the iterator is used up, and each slot that it lent ends as the layer's function of the two inputs beside it. Each layer's result follows from what its own iterator lends.
 
 | Function | What it is proved to give for each element |
 |---|---|
@@ -486,7 +496,11 @@ window_sum zero_point channels rows top left row column (taps ∷ filter) =
 
 `padded_pixel` is the input's pixel at a padded position, or a pixel of zero points in the padding.
 
-The code doesn't work that way, and it has two paths. With two or more input channels, for each output row it widens the input rows that the kernel covers to 16 bits, with the zero point taken off, and notes which of them exist. It widens each filter's weights too. A window that lies within the input's columns then takes one dot product of a whole run of values per row, two products at a time, and one that reaches into the padding there goes pixel by pixel. The proof shows that all of this gives the same sums, that each filter writes only its own outputs, and that all of them are written.
+The code doesn't work that way, and it has two paths. With two or more input channels, for each output row it widens the input rows that the kernel covers to 16 bits, with the zero point taken off, and notes which of them exist. It widens each filter's weights too. A window that lies within the input's columns then takes one dot product of a whole run of values per row. A window that reaches into the padding takes one of the part that lies inside.
+
+A run is added eight products at a time, and then what is left, two at a time. `dot16_blocks` takes the number of blocks as an argument, so that the compiler can't see it. A number that is too small would lose products without a word, so its contract asks for one that is large enough, and for rows of equal length, and the proof shows that both hold at each call. Rows of fewer than eight values go without blocks, and pixel by pixel in the padding, as all rows do on processors without 32-bit atomics.
+
+The proof shows that all of this gives the same sums, that each filter writes only its own outputs, and that all of them are written.
 
 The requantizers come from an iterator of any type. The contracts of the two inner functions, `conv2d_band` and `conv2d_gather`, ask of it only that a clone is the same as the original, and that it hands out a known item at each step. The two layers show that for `repeat` and for a slice's iterator.
 
@@ -499,6 +513,8 @@ The filter's weights reach their sum through three calls of `flatten`. Rattle's 
 The [depthwise](#depthwise-convolution) and [pointwise](#pointwise-convolution) layers follow.
 
 Eleven breaks were refused, among them one product used twice, strides or paddings taken for each other, a window that is one column off, a zero point that is added, negated weights, and the first filter's bias for all. On the path for one channel, twelve more were refused, among them padding with 0 in place of the zero point, a tap's row and column swapped, a filter that takes the other's sum, bias or requantizer, and a zero point that is folded in with the wrong sign.
+
+For the sums in blocks, 19 more were refused, among them blocks that are skipped or start one value late, one block too few, a product that counts twice, taps that are skipped on the wrong side, and a window in the padding that runs past the row. So were four false contracts, one of which allowed too few blocks.
 
 ### Depthwise convolution
 
@@ -1510,6 +1526,15 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
 Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
+
+## The move to tinymind-rs 0.6.1
+
+tinymind-rs 0.6.1 makes two int8 layers faster on Cortex-M4 and Cortex-M7 processors, and says that the results stay the same. No contract of a layer changed here, so the proofs confirm it, for every input and every setting:
+
+- **[Addition and subtraction](#int8-addition-subtraction-and-multiplication)** round each input once, with `FastAddInput`, where they used tables.
+- **[Convolutions](#convolution)** with several input channels add their products in blocks of eight, and in the padding too.
+
+Kani proofs in tinymind-rs check the first of these too. The code for processors without 32-bit atomics keeps the older forms. This crate is built for x86-64, where they run only for unusual settings and short rows, but the same proofs also pass with the two constants set the other way.
 
 ## What is trusted
 
