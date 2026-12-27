@@ -218,6 +218,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
   number of steps, gives exactly what a short definition of one step gives when
   repeated. `QSvdf` moves every filter's history by one entry per frame, and
   each output comes from its own filters.
+- **The int8 state-space layers are proved**, the plain one and the one with an
+  input gate, for any number of channels and steps. Each channel depends only on
+  itself, and a stream can be cut anywhere without changing its outputs.
 - **The int16 softmax is proved.** For every row that the code accepts, each
   share is exactly what the two tables define, and a larger input never gets a
   smaller share.

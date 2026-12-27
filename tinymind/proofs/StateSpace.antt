@@ -1,0 +1,93 @@
+-- The diagonal state-space layers, for int8/ssm.rs.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌⊎◌, ◌≡◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use negsuc, pos, floor_div, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i8, i32
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.Exponential use product_within
+from Rattle.tinymind.specs use Shaped, clipped, high_product, rescaled, rounded, scaled_down, ssm_last, ssm_outputs, ssm_run, ssm_states
+from Rattle.tinymind.types use int8-ssm-Core
+from std.Bool use true
+from native.List use get_or, length, replicate
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Actions use read_or
+from std.Option use Option, none, some
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+-- A coefficient that isn't there counts as 0.
+pub no_channel : (x : ℤ) → rescaled (pos 0) (pos 0) x ≡ pos 0
+no_channel x = none_left (saturated 32 (x *ℤ pos (2 ^ 0)))
+  where
+    none_left : (n : ℤ) → scaled_down (pos 0) (high_product n (pos 0)) ≡ pos 0
+    none_left n = grind (integers)
+
+-- What `get` finds at an index is the entry there.
+pub got_at : (items : List ℤ) (index : ℕ) (got : Option (RefValue ℤ)) → Gets (index < length items) (λ it. HasAt items index it.now) got
+    → (entry : RefValue ℤ) → got ≡ some entry → entry.now ≡ get_or items index (pos 0)
+got_at items index got gets entry is = sym (ap (λ found. elim found [ some it ↦ it.now | none ↦ pos 0 ]) is) ∙ read_or items index (pos 0) got gets
+
+-- And where it finds nothing, there is none.
+pub ended_at : (items : List ℤ) (index : ℕ) (got : Option (RefValue ℤ)) → Gets (index < length items) (λ it. HasAt items index it.now) got → got ≡ none → length items ≤ index
+ended_at items index none gets is = grind only (gets)
+ended_at items index (some it) gets is = absurd (grind only (is))
+
+pub past_last : (items : List ℤ) (index : ℕ) → length items ≤ index → get_or items index (pos 0) ≡ pos 0
+past_last [] index over = refl
+past_last (x ∷ items) zero over = absurd (omega over)
+past_last (x ∷ items) (suc index) over = past_last items index (omega over)
+
+-- The same when it is copied out, with a default.
+pub read_through : (got : Option (RefValue ℤ)) (copy : Option ℤ) (default out : ℤ) → copy ≡ elim got [ some it ↦ some it.now | none ↦ none ]
+    → out ≡ elim copy [ some it ↦ it | none ↦ default ] → elim got [ some it ↦ it.now | none ↦ default ] ≡ out
+read_through (some it) copy default out copy_is out_is = grind only (copy_is, out_is)
+read_through none copy default out copy_is out_is = grind only (copy_is, out_is)
+
+-- The two ifs that clip a sum to the output's range.
+abbrev pub Raised : (low v raised : ℤ) → Type 0
+Raised low v raised = ((v <ℤ low) × (raised ≡ low)) ⊎ ((low ≤ℤ v) × (raised ≡ v))
+
+abbrev pub Lowered : (high raised last : ℤ) → Type 0
+Lowered high raised last = ((high <ℤ raised) × (last ≡ high)) ⊎ ((raised ≤ℤ high) × (last ≡ raised))
+
+pub clipped_8 : (low high v raised last : ℤ) → negsuc 127 ≤ℤ low → negsuc 127 ≤ℤ high → high ≤ℤ pos 127 → Raised low v raised → Lowered high raised last
+    → wrap i8 last ≡ clipped low high v
+clipped_8 low high v raised last low_in high_low high_in up down = grind (integers, low_in, high_low, high_in, up, down)
+
+-- A table without its first row.
+pub row_shaped : {A : Type 0} (xs left : List A) (x : A) (rows rest : List (List ℤ)) (row : List ℤ) {columns : ℕ} → xs ≡ x ∷ left → rows ≡ row ∷ rest
+    → Shaped (length xs) columns rows → (length row ≡ columns) × Shaped (length left) columns rest
+unfolding replicate
+row_shaped xs left x rows rest row {columns} xs_is rows_is shaped =
+    let whole : length row ∷ map length rest ≡ columns ∷ replicate (length left) columns =
+            ap (map length) (sym rows_is) ∙ shaped ∙ ap (λ l. replicate (length l) columns) xs_is in
+    (grind only (whole) , grind only (whole))
+
+pub gate_within : (n : ℤ) → (pos 0 ≤ℤ clipped (pos 0) (pos 32767) n) × (clipped (pos 0) (pos 32767) n ≤ℤ pos 32767)
+gate_within n = (grind (integers) , grind (integers))
+
+-- A drive times a gate of at most 1 still fits 32 bits.
+pub gated_fits : (drive gate : ℤ) → negsuc 2147483647 ≤ℤ drive → drive ≤ℤ pos 2147483647 → pos 0 ≤ℤ gate → gate ≤ℤ pos 32767
+    → wrap i32 (rounded true 15 (drive *ℤ gate)) ≡ rounded true 15 (drive *ℤ gate)
+gated_fits drive gate d_low d_high g_low g_high =
+    let within = product_within drive gate 2147483648 32767 (grind (integers, d_low)) (grind (integers, d_high)) (grind (integers, g_low)) (grind (integers, g_high)) in
+    fits (drive *ℤ gate) (grind (integers, within.0)) (grind (integers, within.1))
+  where
+    fits : (n : ℤ) → negsuc 70366596694015 ≤ℤ n → n ≤ℤ pos 70366596694016 → wrap i32 (floor_div (n +ℤ pos 16384) 32768) ≡ floor_div (n +ℤ pos 16384) 32768
+    fits n low high = grind (integers, low, high)
+
+-- A stream can be cut anywhere: going on from the state that the first part leaves gives the same as the whole.
+pub stream_state : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (state : List ℤ) (first second : List (List ℤ))
+    → ssm_last core law state (first ++ second) ≡ ssm_last core law (ssm_last core law state first) second
+stream_state core law state [] second = refl
+stream_state core law state (input ∷ first) second = stream_state core law (ssm_states core law 0 input state) first second
+
+pub stream_outputs : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (state : List ℤ) (first second : List (List ℤ))
+    → ssm_run core law state (first ++ second) ≡ ssm_run core law state first ++ ssm_run core law (ssm_last core law state first) second
+stream_outputs core law state [] second = refl
+stream_outputs core law state (input ∷ first) second =
+    let after = ssm_states core law 0 input state in
+    ap (λ l. ssm_outputs core 0 input after ∷ l) (stream_outputs core law after first second)

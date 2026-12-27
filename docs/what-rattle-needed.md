@@ -139,7 +139,7 @@ The patch of `int8/recurrent.rs` gives the trait `CellStorage` one more hidden m
 
 The patch of `int8/sequence.rs` does the same for the trait `SvdfState`, with `widen` in place of `into()` in three places. Two more lines of `QSvdf::forward` are written another way. A contract can't name a trait's constants, so where the code said `v.clamp(S::MIN, S::MAX)` it now says `S::saturate(v).widen()`, which clamps to the same two numbers. And the loop over `filters.by_ref().take(RANK)` now counts to `RANK` and calls `filters.next()` each time, because Rattle doesn't tell the proof what a `Take` leaves behind. Both loops stop early if no filter is left, and take the same filters.
 
-The patch of `int8/cross_attention.rs` changes no code. It gives the one closure there, in `part`, a contract and a result type.
+The patch of `int8/cross_attention.rs` changes no code. It gives the one closure there, in `part`, a contract and a result type. The patch of `int8/ssm.rs` changes none either, and does the same for the two closures that go into `step`.
 
 The patch of `optimizer.rs` gives the private trait of the optimizers four ghost members, one for each of its methods. It settles the build choices for floats like that of `activation.rs`. The macro in `activation.rs` that writes `Tanh` and `Sigmoid` takes two more parameters, which only their contracts read.
 

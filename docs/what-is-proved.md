@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -994,6 +994,36 @@ As for the cells, some promises ask that an array have as many entries after the
 Fifty-one breaks were refused, and so were twelve false contracts. Among the breaks are two gates swapped, the sigmoid where tanh belongs, a limit applied to one side only, a cell state cut to 8 bits, an output written before its step, states that start anew at each step, a history that moves the wrong way or not at all, and one filter too few or too many. The false contracts include a hidden state that comes from the old cell state, any number of filters, and an exact sum with up to 2³³ products. Nine more tries were refused only because a fact that the proof names had gone, or for how they were written, so they don't count here.
 
 Not proved: that the settings fit a model, or that TensorFlow Lite computes the same. The definitions are ours, read from the code and its comments.
+
+## State-space layers
+
+`int8/ssm.rs` has two diagonal state-space layers. Each channel has one 32-bit state and works by itself. In `QStateSpace1D`, the coefficients are the same at every step. In `QSelectiveStateSpace1D`, the kind that a Mamba-style model uses, a gate decides from the input how much of it enters the state. Both are proved, to the last bit, for any number of channels and steps and any coefficients:
+
+```
+state after = saturated 32 (times a (state before) + law (times b x))
+output = clipped qmin qmax (saturated 32 (saturated 32 (times c (state after) + times d x) + zero))
+```
+
+`x` is the input less its zero point. `times` multiplies by a channel's coefficient and rounds, as in [the int8 rescaling](#the-int8-rescaling). The `d` part is optional. `law` changes nothing in the first layer. In the second it is
+
+```
+law drive = (drive * gate + 2^14) / 2^15, rounded down
+gate = clipped 0 32767 (saturated 32 (times gate_weight x + gate_bias))
+```
+
+What the contracts say:
+
+- **One step gives every channel its own result.** A channel's new state and output depend only on its own input, state and coefficients. The output reads the new state.
+- **A whole sequence is that step, repeated.** `forward` starts from a state of 0, whatever the state held before. It leaves the state that the last step left.
+- **A stream can be cut anywhere.** Going on from the state that the first part left gives the same outputs as the whole sequence would. Those are the theorems `stream_state` and `stream_outputs`, in [`StateSpace.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/StateSpace.antt).
+- **The gated drive always fits 32 bits**, as a comment in the code says.
+- **They never panic**, except for 0 channels or 0 steps, which tinymind-rs refuses when it is compiled. That holds for crossed limits too: with `qmin` above `qmax`, every output is `qmax`.
+
+As for the other layers, some promises ask that an array have the same shape after the call as before. For a Rust array that is always so.
+
+Thirty-five breaks were refused, and so were twelve false contracts. Among the breaks are a channel that uses another one's shift, the drive's coefficient for the decay, an output that reads the old state, the two limits swapped, a skip path left out, a gate that may be negative or go up to 32,768, a gated drive that is rounded down, and a sequence that doesn't start from 0. The false contracts include a step that never panics, not even for 0 channels, a sequence that goes on from the old state, and a stream that starts again where it is cut. Three more tries were refused only because a fact that the proof names had gone, so they don't count here.
+
+Not proved: that the coefficients fit a model, or how close the layers come to a state space on real numbers. The definitions are ours, read from the code and its comments.
 
 ## Depthwise convolution for int16
 

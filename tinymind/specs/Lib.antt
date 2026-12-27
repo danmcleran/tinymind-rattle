@@ -1,4 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
@@ -2886,3 +2887,65 @@ abbrev pub memory_row : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) 
 memory_row layer size keys values x =
     let r = layer.output_requantizer in
     times_columns (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) layer.attn_zero_point layer.v_zero_point size values (memory_weights layer size keys x)
+
+-- ---- Diagonal state-space layers
+
+-- A table of `rows` rows of `columns` numbers, as every Rust array of arrays is.
+abbrev pub Shaped : (rows columns : ℕ) (table : List (List ℤ)) → Type 0
+Shaped rows columns table = map length table ≡ replicate rows columns
+
+-- `x` times a channel's coefficient, rounded, or 0 past the last channel.
+abbrev pub channel_times : (by : int8-ssm-SsmCoefficients) (channel : ℕ) (x : ℤ) → ℤ
+channel_times by channel x = rescaled (get_or by.multiplier channel (pos 0)) (get_or by.shift channel (pos 0)) x
+
+-- What a law makes of a channel's input drive, given the input: the drive itself for the time-invariant layer.
+abbrev pub open_drive : (channel : ℕ) (x drive : ℤ) → ℤ
+open_drive channel x drive = drive
+
+-- A channel's gate, from 0 to 32767, where 32768 would be 1.
+abbrev pub gate_value : (layer : int8-ssm-QSelectiveStateSpace1D) (channel : ℕ) (x : ℤ) → ℤ
+gate_value layer channel x = clipped (pos 0) (pos 32767) (saturated 32 (channel_times layer.gate.now channel x +ℤ get_or layer.gate_bias.now channel (pos 0)))
+
+-- The drive times the gate, rounded.
+abbrev pub gated_drive : (layer : int8-ssm-QSelectiveStateSpace1D) (channel : ℕ) (x drive : ℤ) → ℤ
+gated_drive layer channel x drive = rounded true 15 (drive *ℤ gate_value layer channel x)
+
+-- What the two layers share.
+abbrev pub time_invariant : (layer : int8-ssm-QStateSpace1D) → int8-ssm-Core
+time_invariant layer = record { input_zero_point = layer.input_zero_point; output_zero_point = layer.output_zero_point; qmin = layer.qmin; qmax = layer.qmax; a = layer.a; b = layer.b; c = layer.c; d = layer.d }
+
+abbrev pub selective : (layer : int8-ssm-QSelectiveStateSpace1D) → int8-ssm-Core
+selective layer = record { input_zero_point = layer.input_zero_point; output_zero_point = layer.output_zero_point; qmin = layer.qmin; qmax = layer.qmax; a = layer.a; b = layer.b; c = layer.c; d = layer.d }
+
+-- A channel's state after a step: its decayed state plus the drive that the law lets in.
+abbrev pub ssm_state : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (channel : ℕ) (x before : ℤ) → ℤ
+ssm_state core law channel x before = saturated 32 (channel_times core.a.now channel before +ℤ law channel x (channel_times core.b.now channel x))
+
+-- With the skip path, if there is one.
+abbrev pub with_skip : (skip : Option (RefValue int8-ssm-SsmCoefficients)) (channel : ℕ) (x read : ℤ) → ℤ
+with_skip (some skip) channel x read = saturated 32 (read +ℤ channel_times skip.now channel x)
+with_skip none channel x read = read
+
+-- A channel's output, from its new state.
+abbrev pub ssm_output : (core : int8-ssm-Core) (channel : ℕ) (x after : ℤ) → ℤ
+ssm_output core channel x after = clipped core.qmin core.qmax (saturated 32 (with_skip core.d channel x (channel_times core.c.now channel after) +ℤ core.output_zero_point))
+
+-- Each channel by itself, from channel `first` on.
+abbrev pub ssm_states : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (first : ℕ) (inputs states : List ℤ) → List ℤ
+ssm_states core law first (input ∷ inputs) (before ∷ states) = ssm_state core law first (input -ℤ core.input_zero_point) before ∷ ssm_states core law (suc first) inputs states
+ssm_states _ _ _ _ _ = []
+
+abbrev pub ssm_outputs : (core : int8-ssm-Core) (first : ℕ) (inputs states : List ℤ) → List ℤ
+ssm_outputs core first (input ∷ inputs) (after ∷ states) = ssm_output core first (input -ℤ core.input_zero_point) after ∷ ssm_outputs core (suc first) inputs states
+ssm_outputs _ _ _ _ = []
+
+-- The state that a sequence leaves, and the outputs of its steps.
+abbrev pub ssm_last : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (state : List ℤ) (inputs : List (List ℤ)) → List ℤ
+ssm_last core law state [] = state
+ssm_last core law state (input ∷ inputs) = ssm_last core law (ssm_states core law 0 input state) inputs
+
+abbrev pub ssm_run : (core : int8-ssm-Core) (law : ℕ → ℤ → ℤ → ℤ) (state : List ℤ) (inputs : List (List ℤ)) → List (List ℤ)
+ssm_run core law state [] = []
+ssm_run core law state (input ∷ inputs) =
+    let after = ssm_states core law 0 input state in
+    ssm_outputs core 0 input after ∷ ssm_run core law after inputs

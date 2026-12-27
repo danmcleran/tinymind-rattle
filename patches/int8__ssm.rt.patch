@@ -1,0 +1,122 @@
+--- a/int8/ssm.rt
++++ b/int8/ssm.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from RattleGenerated.Prelude use ◌⊎◌ };
++ghost { from RattleIntegers.Integer use pos, ℤ };
++ghost { from native.List use length, replicate };
+ //! Int8 diagonal state-space layers, ported from tinymind (C++)
+ //! `cpp/qssm.hpp`. Re-exported from [`int8`](super).
+ 
+@@ -20,7 +23,10 @@
+ 
+ impl<const C: usize> SsmCoefficients<C> {
+     /// `x` times channel `c`'s coefficient; 0 past the last channel.
+-    fn apply(&self, c: usize, x: i32) -> i32 {
++    #[total]
++    fn apply(&self, c: usize, x: i32) -> i32
++        ensures { result ≡ specs.channel_times self.now c x }
++    {
+         match (self.multiplier.get(c), self.shift.get(c)) {
+             (Some(&m), Some(&s)) => multiply_by_quantized_multiplier(x, m, s),
+             _ => 0,
+@@ -179,7 +185,15 @@
+         state: &mut [i32; C],
+         y: &mut [i8; C],
+         gate: impl Fn(usize, i32, i32) -> i32,
+-    ) {
++    )
++        requires callable { (channel : ℕ) (x drive : ℤ) → impl-Fn-Fn.pre gate (channel, x, drive) }
++        ensures state {
++            (law : ℕ → ℤ → ℤ → ℤ) → ((channel : ℕ) (x drive made : ℤ) → impl-Fn-Fn.post gate (channel, x, drive) made → made ≡ law channel x drive)
++                → length state.new ≡ C → state.new ≡ specs.ssm_states self.now law 0 x.now state.old
++        }
++        ensures output { length state.new ≡ C → length y.new ≡ C → y.new ≡ specs.ssm_outputs self.now 0 x.now state.new }
++        spec { λ run. partial (λ call _ _ _ _ _. panics_only_if ((C ≡ 0) ⊎ bounds-panic call)) requires run ensures }
++    {
+         { assert!(C > 0, "a state-space layer needs at least one channel") }
+         let in_zp = i32::from(self.input_zero_point);
+         let out_zp = i32::from(self.output_zero_point);
+@@ -208,7 +222,10 @@
+ }
+ 
+ impl<const C: usize> QStateSpace1D<'_, C> {
+-    fn core(&self) -> Core<'_, C> {
++    #[total]
++    fn core(&self) -> Core<'_, C>
++        ensures { result ≡ specs.time_invariant self.now }
++    {
+         Core {
+             input_zero_point: self.input_zero_point,
+             output_zero_point: self.output_zero_point,
+@@ -223,8 +240,12 @@
+ 
+     /// Advance one timestep: read `x`, update `state` and write `y`. Start a
+     /// sequence from a zeroed state.
+-    pub fn step(&self, x: &[i8; C], state: &mut [i32; C], y: &mut [i8; C]) {
+-        self.core().step(x, state, y, |_, _, b_term| b_term);
++    pub fn step(&self, x: &[i8; C], state: &mut [i32; C], y: &mut [i8; C])
++        panics_only_if { C ≡ 0 }
++        ensures state { length state.new ≡ C → state.new ≡ specs.ssm_states (specs.time_invariant self.now) specs.open_drive 0 x.now state.old }
++        ensures output { length state.new ≡ C → length y.new ≡ C → y.new ≡ specs.ssm_outputs (specs.time_invariant self.now) 0 x.now state.new }
++    {
++        self.core().step(x, state, y, |_, _, b_term| -> i32 panics_only_if { ⊥ } ensures { result ≡ b_term } { b_term });
+     }
+ 
+     /// Clear `state`, then step through `seq` (`T` timesteps of `C`
+@@ -234,7 +255,11 @@
+         seq: &[[i8; C]; T],
+         state: &mut [i32; C],
+         out: &mut [[i8; C]; T],
+-    ) {
++    )
++        panics_only_if { (C ≡ 0) ⊎ (T ≡ 0) }
++        ensures state { state.new ≡ specs.ssm_last (specs.time_invariant self.now) specs.open_drive (replicate C (pos 0)) seq.now }
++        ensures output { specs.Shaped T C out.new → out.new ≡ specs.ssm_run (specs.time_invariant self.now) specs.open_drive (replicate C (pos 0)) seq.now }
++    {
+         { assert!(T > 0, "a sequence needs at least one step") }
+         state.fill(0);
+         for (x, y) in seq.iter().zip(out.iter_mut()) {
+@@ -244,7 +269,10 @@
+ }
+ 
+ impl<const C: usize> QSelectiveStateSpace1D<'_, C> {
+-    fn core(&self) -> Core<'_, C> {
++    #[total]
++    fn core(&self) -> Core<'_, C>
++        ensures { result ≡ specs.selective self.now }
++    {
+         Core {
+             input_zero_point: self.input_zero_point,
+             output_zero_point: self.output_zero_point,
+@@ -259,8 +287,15 @@
+ 
+     /// Advance one timestep: read `x`, update `state` and write `y`. Start a
+     /// sequence from a zeroed state.
+-    pub fn step(&self, x: &[i8; C], state: &mut [i32; C], y: &mut [i8; C]) {
+-        self.core().step(x, state, y, |c, xv, b_term| {
++    pub fn step(&self, x: &[i8; C], state: &mut [i32; C], y: &mut [i8; C])
++        panics_only_if { C ≡ 0 }
++        ensures state { length state.new ≡ C → state.new ≡ specs.ssm_states (specs.selective self.now) (specs.gated_drive self.now) 0 x.now state.old }
++        ensures output { length state.new ≡ C → length y.new ≡ C → y.new ≡ specs.ssm_outputs (specs.selective self.now) 0 x.now state.new }
++    {
++        self.core().step(x, state, y, |c, xv, b_term| -> i32
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.gated_drive self.now c xv b_term }
++        {
+             let bias = self.gate_bias.get(c).copied().unwrap_or(0);
+             // Constant bounds, 0 <= GATE_ONE: `clamp` cannot panic here.
+             let g = self
+@@ -281,7 +316,11 @@
+         seq: &[[i8; C]; T],
+         state: &mut [i32; C],
+         out: &mut [[i8; C]; T],
+-    ) {
++    )
++        panics_only_if { (C ≡ 0) ⊎ (T ≡ 0) }
++        ensures state { state.new ≡ specs.ssm_last (specs.selective self.now) (specs.gated_drive self.now) (replicate C (pos 0)) seq.now }
++        ensures output { specs.Shaped T C out.new → out.new ≡ specs.ssm_run (specs.selective self.now) (specs.gated_drive self.now) (replicate C (pos 0)) seq.now }
++    {
+         { assert!(T > 0, "a sequence needs at least one step") }
+         state.fill(0);
+         for (x, y) in seq.iter().zip(out.iter_mut()) {

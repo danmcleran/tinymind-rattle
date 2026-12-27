@@ -3,6 +3,7 @@ from RattleGenerated.Prelude use Some, ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Training
+pub mod StateSpace
 pub mod Sequences
 pub mod Gated
 pub mod Layers
@@ -87,6 +88,12 @@ from RattleIntegers.Integer use floor_div, ltb_ℤ, magnitude, modulo, neg_ℤ, 
 from RattleLanguage.Operators use bitwise, wrap
 from RattleLanguage.Value use from_bits
 from RattleLanguage.Syntax use i8, i32, i64
+from Rattle.tinymind.crate.needs use int8-ssm-impl-SsmCoefficients-C-apply-returns-goal, int8-ssm-impl-QSelectiveStateSpace1D-C-step-closure-1-Fn-call-returns-goal, int8-ssm-impl-Core-C-step-gate-allowed-goal, int8-ssm-impl-Core-C-step-loop-c-preserved-goal
+from Rattle.tinymind.specs use channel_times, gate_value, with_skip, ssm_output, ssm_outputs, ssm_state, ssm_states
+from Rattle.tinymind.crate.proofs.StateSpace use Lowered, Raised, clipped_8, gated_fits, ended_at, gate_within, got_at, no_channel, past_last, read_through
+from Rattle.tinymind.crate.needs use int8-ssm-impl-QStateSpace1D-C-forward-loop-x-preserved-goal, int8-ssm-impl-QSelectiveStateSpace1D-C-forward-loop-x-preserved-goal
+from Rattle.tinymind.specs use gated_drive, open_drive, selective, ssm_last, ssm_run, time_invariant
+from Rattle.tinymind.crate.proofs.StateSpace use row_shaped
 from Rattle.tinymind.crate.needs use int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-loop-j-preserved-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-query-loop-j-preserved-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-query-loop-s-preserved-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-query-loop-p-preserved-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-returns-clause-keys-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-returns-clause-values-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-prefill-loop-m-preserved-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-prefill-returns-clause-keys-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-prefill-returns-clause-values-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-query-returns-clause-output-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-forward-returns-clause-output-goal
 from Rattle.tinymind.specs use cross_key, cross_query, cross_row, cross_table, cross_value, memory_key, memory_query, memory_row, memory_scores, memory_value, memory_weights
 from Rattle.tinymind.crate.needs use int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-loop-j-preserved-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-query-loop-j-preserved-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-query-loop-s-preserved-goal, int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-query-loop-p-preserved-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-returns-clause-keys-goal, int8-cross_attention-impl-QCrossAttention1D-DEC-ENC-E-P-prefill-returns-clause-values-goal
@@ -20690,3 +20697,131 @@ int8-cross_attention-impl-QCrossAttentionSoftmax1D-DEC-ENC-E-P-forward-returns-c
     let values_are : take cache.length cache.v ≡ map (memory_value it g.P) known.args.memory.now =
             take_all cache.v cache.length (known.ranges-returned-cache.cache-v-length ∙ sym size_is) ∙ known.prefill.ensures.values in
     made ∙ ap (λ ks. row_of ks (take cache.length cache.v)) keys_are ∙ ap (row_of (map (memory_key it g.P) known.args.memory.now)) values_are
+
+-- ---- Diagonal state-space layers
+
+pub int8-ssm-impl-SsmCoefficients-C-apply-returns {𝓁} : int8-ssm-impl-SsmCoefficients-C-apply-returns-goal {𝓁}
+int8-ssm-impl-SsmCoefficients-C-apply-returns g known =
+    let ms = known.args.self.now.multiplier in
+    let ss = known.args.self.now.shift in
+    let c = known.args.c in
+    let x = known.args.x in
+    elim known.after-match.branch [
+      inl way ↦
+        let m_is : way.in-Some.field-0.now ≡ get_or ms c (pos 0) = (got_at ms c known.get.result known.get.ensures.value way.in-Some.field-0 way.in-Some.is) in
+        let s_is : way.in-Some-2.field-0.now ≡ get_or ss c (pos 0) = got_at ss c known.get-2.result known.get-2.ensures.value way.in-Some-2.field-0 way.in-Some-2.is in
+        way.value-is ∙ way.multiply_by_quantized_multiplier.ensures.value ∙ ap (λ m. rescaled m way.in-Some-2.field-0.now x) m_is ∙ ap (λ s. rescaled (get_or ms c (pos 0)) s x) s_is
+    | inr way ↦
+        let over : length ms ≤ c = elim way.not-in-Some.branch [
+              inl gone ↦ ended_at ms c known.get.result known.get.ensures.value gone.in-None.is
+            | inr gone ↦ grind only (ended_at ss c known.get-2.result known.get-2.ensures.value gone.in-None-2.is, known.ranges.self-multiplier-length, known.ranges.self-shift-length) ] in
+        let m_none = past_last ms c over in
+        let s_none = past_last ss c (grind only (over, known.ranges.self-multiplier-length, known.ranges.self-shift-length)) in
+        way.value-is ∙ sym (no_channel x) ∙ ap (λ m. rescaled m (pos 0) x) (sym m_none) ∙ ap (λ s. rescaled (get_or ms c (pos 0)) s x) (sym s_none) ]
+
+pub int8-ssm-impl-Core-C-step-gate-allowed {𝓁} : int8-ssm-impl-Core-C-step-gate-allowed-goal {𝓁}
+int8-ssm-impl-Core-C-step-gate-allowed g known = λ may. inr (inl (inl (_ , (_ , may))))
+
+pub int8-ssm-impl-Core-C-step-loop-c-preserved {𝓁} : int8-ssm-impl-Core-C-step-loop-c-preserved-goal {𝓁}
+int8-ssm-impl-Core-C-step-loop-c-preserved g known =
+    let a = known.args in
+    let it = a.self.now in
+    let before = known.loop-c.c-iterator.source in
+    let after = known.borrow-next.new.source in
+    let at = known.loop-c.c-iterator.count in
+    let input = known.in-Some.field-0.1.0.0.now in
+    let s = known.in-Some.field-0.1.0.1 in
+    let out = known.in-Some.field-0.1.1 in
+    let x = input -ℤ it.input_zero_point in
+    let (room , s_old , o_old , s_new , o_new , states , outs) = known.loop-c.invariant in
+    let counted : known.in-Some.field-0.0 ≡ at = grind only (known.next.ensures.value, known.in-Some.is) in
+    let xs_is : before.left.left ≡ input ∷ after.left.left = grind only (known.next.ensures.value, known.in-Some.is) in
+    let next : known.borrow-next.new.count ≡ at + 1 = grind (known.next.ensures.value, known.in-Some.is, room, xs_is, known.ranges.generics-C, known.target-width) in
+    let olds : before.left.right.rest.old ≡ s.old ∷ after.left.right.rest.old = grind only (known.next.ensures.value, known.in-Some.is) in
+    let news : before.left.right.rest.new ≡ s.new ∷ after.left.right.rest.new = grind only (known.next.ensures.value, known.in-Some.is) in
+    let out_olds : before.right.rest.old ≡ out.old ∷ after.right.rest.old = grind only (known.next.ensures.value, known.in-Some.is) in
+    let out_news : before.right.rest.new ≡ out.new ∷ after.right.rest.new = grind only (known.next.ensures.value, known.in-Some.is) in
+    let less : known.xv.result ≡ x = grind only (known.xv.is, known.from.ensures.value, known.from-in_zp.ensures.value) in
+    ( grind (next, room, xs_is) , grind (olds, xs_is, s_old) , grind (out_olds, xs_is, o_old)
+    , (λ whole. grind (s_new whole, news, xs_is)) , (λ whole. grind (o_new whole, out_news, xs_is))
+    , (λ law lawful rest.
+        let made = lawful known.in-Some.field-0.0 known.xv.result known.apply-b_term.result known.gate.result known.gate.ensures.value in
+        let state_is : s.new ≡ ssm_state it law at x s.old =
+                grind only (known.end-s, known.saturating_add-s.ensures.value, known.apply-a_term.ensures.value, known.apply-b_term.ensures.value, made, less, counted) in
+        states law lawful (grind only (news, olds, xs_is, state_is, rest, next)))
+    , (λ rest.
+        let read = channel_times it.c.now at s.new in
+        let read_is : known.apply-acc.result ≡ read = grind only (known.apply-acc.ensures.value, known.end-s, counted) in
+        let sum_is : known.after-match-d.acc ≡ with_skip it.d at x read = elim known.after-match-d.branch [
+              inl way ↦ grind only (way.acc-is, way.saturating_add-acc.ensures.value, way.apply.ensures.value, way.in-Some-d.is, read_is, counted, less)
+            | inr way ↦ grind only (way.acc-is, way.in-None.is, read_is) ] in
+        let v = known.saturating_add-v.result in
+        let v_is : v ≡ saturated 32 (with_skip it.d at x read +ℤ it.output_zero_point) = grind only (known.saturating_add-v.ensures.value, known.from-out_zp.ensures.value, sum_is) in
+        let low_is : known.from-lo.result ≡ it.qmin = grind only (known.from-lo.ensures.value) in
+        let high_is : known.from-hi.result ≡ it.qmax = grind only (known.from-hi.ensures.value) in
+        let raised : Raised it.qmin v known.if-v-lo.v = elim known.if-v-lo.branch [
+              inl way ↦ inl (grind only (way.if-v-lo.is, low_is) , way.v-is ∙ low_is) | inr way ↦ inr (grind only (way.if-v-lo.is, low_is) , way.v-is) ] in
+        let lowered : Lowered it.qmax known.if-v-lo.v known.if-v-hi.v = elim known.if-v-hi.branch [
+              inl way ↦ inl (grind only (way.if-v-hi.is, high_is) , way.v-is ∙ high_is) | inr way ↦ inr (grind only (way.if-v-hi.is, high_is) , way.v-is) ] in
+        let kept = clipped_8 it.qmin it.qmax v known.if-v-lo.v known.if-v-hi.v (grind (known.ranges.self-qmin)) (grind (known.ranges.self-qmax)) (grind (known.ranges.self-qmax)) raised lowered in
+        let out_is : out.new ≡ ssm_output it at x s.new = known.end-out ∙ kept ∙ ap (clipped it.qmin it.qmax) v_is in
+        outs (grind only (news, out_news, xs_is, out_is, rest, next))) )
+
+pub int8-ssm-impl-QSelectiveStateSpace1D-C-step-closure-1-Fn-call-returns {𝓁} : int8-ssm-impl-QSelectiveStateSpace1D-C-step-closure-1-Fn-call-returns-goal {𝓁}
+int8-ssm-impl-QSelectiveStateSpace1D-C-step-closure-1-Fn-call-returns g known =
+    let it = known.args.self.now.self.now in
+    let c = known.args.parameter-1.0 in
+    let x = known.args.parameter-1.1 in
+    let bias : known.unwrap_or-bias.result ≡ get_or it.gate_bias.now c (pos 0) = sym (read_through known.get.result known.copied.result (pos 0) known.unwrap_or-bias.result known.copied.ensures.value known.unwrap_or-bias.ensures.chooses) ∙ read_or it.gate_bias.now c (pos 0) known.get.result known.get.ensures.value in
+    let gate : known.clamp-g.result ≡ gate_value it c x =
+            grind (integers, known.clamp-g.ensures.value, known.saturating_add.ensures.value, known.apply.ensures.value, bias) in
+    let value = known.from.result in
+    let in_gate = gate_within (saturated 32 (channel_times it.gate.now c x +ℤ get_or it.gate_bias.now c (pos 0))) in
+    let held = gated_fits value known.clamp-g.result (grind (known.from.range, known.ranges)) (grind (known.from.range, known.ranges)) (subst (λ n. pos 0 ≤ℤ n) (sym gate) in_gate.0) (subst (λ n. n ≤ℤ pos 32767) (sym gate) in_gate.1) in
+    record { lower = ap (λ n. wrap i32 (floor_div (value *ℤ n +ℤ pos 16384) 32768)) known.from-2.ensures.value ∙ held ∙ ap (λ n. rounded true 15 (value *ℤ n)) gate ∙ ap (λ n. rounded true 15 (n *ℤ gate_value it c x)) known.from.ensures.value }
+
+pub int8-ssm-impl-QStateSpace1D-C-forward-loop-x-preserved {𝓁} : int8-ssm-impl-QStateSpace1D-C-forward-loop-x-preserved-goal {𝓁}
+int8-ssm-impl-QStateSpace1D-C-forward-loop-x-preserved g known =
+    let it = known.args.self.now in
+    let core = time_invariant it in
+    let law = open_drive in
+    let before = known.loop-x.x-iterator in
+    let after = known.borrow-next.new in
+    let x = known.in-Some.field-0.0.now in
+    let y = known.in-Some.field-0.1 in
+    let old = known.loop-x.state in
+    let new = known.borrow-step-2.new in
+    let (olds , shaped , lasts , outs) = known.loop-x.invariant in
+    let xs_is : before.left ≡ x ∷ after.left = grind only (known.next.ensures.value, known.in-Some.is) in
+    let y_olds : before.right.rest.old ≡ y.old ∷ after.right.rest.old = grind only (known.next.ensures.value, known.in-Some.is) in
+    let y_news : before.right.rest.new ≡ y.new ∷ after.right.rest.new = grind only (known.next.ensures.value, known.in-Some.is) in
+    let state_is : new ≡ ssm_states core law 0 x old = known.step.ensures.state known.ranges-returned-state-2.state-length in
+    ( grind only (olds, xs_is, y_olds)
+    , (λ whole. (row_shaped _ _ _ _ _ _ xs_is y_news (shaped whole)).1)
+    , ap (λ s. ssm_last core law s after.left) state_is ∙ ap (ssm_last core law old) (sym xs_is) ∙ lasts
+    , (λ whole rest. outs whole (y_news ∙ ap (λ l. y.new ∷ l) rest
+            ∙ ap (λ row. row ∷ ssm_run core law new after.left) (known.step.ensures.output known.ranges-returned-state-2.state-length (row_shaped _ _ _ _ _ _ xs_is y_news (shaped whole)).0)
+            ∙ ap (λ s. ssm_outputs core 0 x s ∷ ssm_run core law s after.left) state_is ∙ ap (ssm_run core law old) (sym xs_is))) )
+
+pub int8-ssm-impl-QSelectiveStateSpace1D-C-forward-loop-x-preserved {𝓁} : int8-ssm-impl-QSelectiveStateSpace1D-C-forward-loop-x-preserved-goal {𝓁}
+int8-ssm-impl-QSelectiveStateSpace1D-C-forward-loop-x-preserved g known =
+    let it = known.args.self.now in
+    let core = selective it in
+    let law = (gated_drive it) in
+    let before = known.loop-x.x-iterator in
+    let after = known.borrow-next.new in
+    let x = known.in-Some.field-0.0.now in
+    let y = known.in-Some.field-0.1 in
+    let old = known.loop-x.state in
+    let new = known.borrow-step-2.new in
+    let (olds , shaped , lasts , outs) = known.loop-x.invariant in
+    let xs_is : before.left ≡ x ∷ after.left = grind only (known.next.ensures.value, known.in-Some.is) in
+    let y_olds : before.right.rest.old ≡ y.old ∷ after.right.rest.old = grind only (known.next.ensures.value, known.in-Some.is) in
+    let y_news : before.right.rest.new ≡ y.new ∷ after.right.rest.new = grind only (known.next.ensures.value, known.in-Some.is) in
+    let state_is : new ≡ ssm_states core law 0 x old = known.step.ensures.state known.ranges-returned-state-2.state-length in
+    ( grind only (olds, xs_is, y_olds)
+    , (λ whole. (row_shaped _ _ _ _ _ _ xs_is y_news (shaped whole)).1)
+    , ap (λ s. ssm_last core law s after.left) state_is ∙ ap (ssm_last core law old) (sym xs_is) ∙ lasts
+    , (λ whole rest. outs whole (y_news ∙ ap (λ l. y.new ∷ l) rest
+            ∙ ap (λ row. row ∷ ssm_run core law new after.left) (known.step.ensures.output known.ranges-returned-state-2.state-length (row_shaped _ _ _ _ _ _ xs_is y_news (shaped whole)).0)
+            ∙ ap (λ s. ssm_outputs core 0 x s ∷ ssm_run core law s after.left) state_is ∙ ap (ssm_run core law old) (sym xs_is))) )
