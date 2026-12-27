@@ -294,7 +294,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **Q-learning's update is proved**, and so is its choice of the best action.
 - **Attention is proved.** The five int8 self-attention layers (linear, with
   several heads, softmax, and the causal form of linear and softmax) give exactly
-  what short definitions give, with each rounding and clamp.
+  what short definitions give, with each rounding and clamp. So do the two
+  cross-attention layers, linear and softmax.
 - **Training int8 layers is proved.** For the dense layer and for the pointwise,
   standard and depthwise convolutions, of any size and in every Q format, the
   deltas handed back, the bias steps and the weight steps are the exact sums,

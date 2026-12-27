@@ -1,0 +1,127 @@
+--- a/int8/cross_attention.rt
++++ b/int8/cross_attention.rt
+@@ -7,6 +7,8 @@
+ //! prefilled once; each decoder token then costs one query projection and
+ //! one attention read. A sum past the `i32` range is held at the end of it.
+ 
++ghost { from native.List use get_or, length, take };
++ghost { from std.List use List, [], map };
+ use super::Requantizer;
+ use super::attention::{
+     QSoftmaxKvCache, SOFTMAX_EXP_LUT_SIZE, centered_sum, column, lut_softmax, project,
+@@ -98,8 +100,17 @@
+     weights: &'w [[[i8; P]; E]; 3],
+     biases: Option<&'w [[i32; P]; 3]>,
+     g: usize,
+-) -> (Option<&'w [[i8; P]; E]>, Option<&'w [i32; P]>) {
+-    (weights.get(g), biases.and_then(|b| b.get(g)))
++) -> (Option<&'w [[i8; P]; E]>, Option<&'w [i32; P]>)
++    ensures { g < 3 → (result.0 ≡ Some (record { now = get_or weights.now g [] })) × (result.1 ≡ specs.biases_of biases g) }
++{
++    (
++        weights.get(g),
++        biases.and_then(|b| -> Option<&'w [i32; P]>
++            ensures { g.now < 3 → result ≡ Some (record { now = get_or b.now g.now [] }) }
++        {
++            b.get(g)
++        }),
++    )
+ }
+ 
+ impl<const DEC: usize, const ENC: usize, const E: usize, const P: usize>
+@@ -118,7 +129,11 @@
+         k: &mut [[i8; P]; ENC],
+         v: &mut [[i8; P]; ENC],
+         kv: &mut [[i8; P]; P],
+-    ) {
++    )
++        ensures keys { k.new ≡ map (specs.cross_key self.now P) memory.now }
++        ensures values { v.new ≡ map (specs.cross_value self.now P) memory.now }
++        ensures table { ENC ≤ 2 ^ 47 → kv.new ≡ specs.cross_table self.now P memory.now }
++    {
+         { Self::check_const() };
+         let (w_k, b_k) = part(self.weights, self.biases, 1);
+         let (w_v, b_v) = part(self.weights, self.biases, 2);
+@@ -154,7 +169,10 @@
+ 
+     /// Cross-attend one decoder row `x` against the prefilled `kv`, writing
+     /// its projected query to `q` and its output to `out`.
+-    pub fn query(&self, x: &[i8; E], kv: &[[i8; P]; P], q: &mut [i8; P], out: &mut [i8; P]) {
++    pub fn query(&self, x: &[i8; E], kv: &[[i8; P]; P], q: &mut [i8; P], out: &mut [i8; P])
++        ensures query { q.new ≡ specs.cross_query self.now P x.now }
++        ensures output { P ≤ 2 ^ 47 → out.new ≡ specs.cross_row self.now P kv.now x.now }
++    {
+         { Self::check_const() };
+         let (w_q, b_q) = part(self.weights, self.biases, 0);
+         if let Some(w_q) = w_q {
+@@ -175,7 +193,15 @@
+         memory: &[[i8; E]; ENC],
+         scratch: &mut QCrossAttentionScratch<DEC, ENC, P>,
+         output: &mut [[i8; P]; DEC],
+-    ) {
++    )
++        ensures queries { scratch.new.q ≡ map (specs.cross_query self.now P) decoder.now }
++        ensures keys { scratch.new.k ≡ map (specs.cross_key self.now P) memory.now }
++        ensures values { scratch.new.v ≡ map (specs.cross_value self.now P) memory.now }
++        ensures table { ENC ≤ 2 ^ 47 → scratch.new.kv ≡ specs.cross_table self.now P memory.now }
++        ensures output {
++            ENC ≤ 2 ^ 47 → P ≤ 2 ^ 47 → length output.new ≡ DEC → output.new ≡ map (specs.cross_row self.now P (specs.cross_table self.now P memory.now)) decoder.now
++        }
++    {
+         let QCrossAttentionScratch { q, k, v, kv } = scratch;
+         self.prefill(memory, k, v, kv);
+         for (x, (q_row, o_row)) in decoder.iter().zip(q.iter_mut().zip(output.iter_mut())) {
+@@ -278,7 +304,11 @@
+     /// Reset `cache` and fill it with the keys and values of every row of
+     /// the encoder `memory`. Run once per encoder output, then
+     /// [`query`](Self::query) each decoder token.
+-    pub fn prefill(&self, memory: &[[i8; E]; ENC], cache: &mut QSoftmaxKvCache<ENC, P>) {
++    pub fn prefill(&self, memory: &[[i8; E]; ENC], cache: &mut QSoftmaxKvCache<ENC, P>)
++        ensures size { cache.new.length ≡ ENC }
++        ensures keys { cache.new.k ≡ map (specs.memory_key self.now P) memory.now }
++        ensures values { cache.new.v ≡ map (specs.memory_value self.now P) memory.now }
++    {
+         { Self::check_const() };
+         cache.reset();
+         let (w_k, b_k) = part(self.weights, self.biases, 1);
+@@ -322,7 +352,21 @@
+         score: &mut [i8; ENC],
+         attn: &mut [i8; ENC],
+         out: &mut [i8; P],
+-    ) {
++    )
++        ensures query { q.new ≡ specs.memory_query self.now P x.now }
++        ensures scores {
++            P ≤ 2 ^ 47 → cache.now.length ≤ ENC
++                → take cache.now.length score.new ≡ specs.memory_scores self.now P (take cache.now.length cache.now.k) x.now
++        }
++        ensures weights {
++            P ≤ 2 ^ 47 → cache.now.length ≤ ENC
++                → take cache.now.length attn.new ≡ specs.memory_weights self.now P (take cache.now.length cache.now.k) x.now
++        }
++        ensures output {
++            P ≤ 2 ^ 47 → ENC ≤ 2 ^ 47 → cache.now.length ≤ ENC
++                → out.new ≡ specs.memory_row self.now P (take cache.now.length cache.now.k) (take cache.now.length cache.now.v) x.now
++        }
++    {
+         { Self::check_const() };
+         let (w_q, b_q) = part(self.weights, self.biases, 0);
+         if let Some(w_q) = w_q {
+@@ -363,7 +407,16 @@
+         cache: &mut QSoftmaxKvCache<ENC, P>,
+         scratch: &mut QCrossSoftmaxScratch<DEC, ENC, P>,
+         output: &mut [[i8; P]; DEC],
+-    ) {
++    )
++        ensures size { cache.new.length ≡ ENC }
++        ensures keys { cache.new.k ≡ map (specs.memory_key self.now P) memory.now }
++        ensures values { cache.new.v ≡ map (specs.memory_value self.now P) memory.now }
++        ensures queries { scratch.new.q ≡ map (specs.memory_query self.now P) decoder.now }
++        ensures output {
++            P ≤ 2 ^ 47 → ENC ≤ 2 ^ 47 → length output.new ≡ DEC
++                → output.new ≡ map (specs.memory_row self.now P (map (specs.memory_key self.now P) memory.now) (map (specs.memory_value self.now P) memory.now)) decoder.now
++        }
++    {
+         self.prefill(memory, cache);
+         let QCrossSoftmaxScratch { q, score, attn } = scratch;
+         for (x, (q_row, o_row)) in decoder.iter().zip(q.iter_mut().zip(output.iter_mut())) {

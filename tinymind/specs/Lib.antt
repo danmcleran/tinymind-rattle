@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
+from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
@@ -2833,3 +2833,56 @@ svdf_outputs layer rank zero_point [] histories weights = []
 svdf_outputs layer rank zero_point (bias ∷ biases) histories weights =
     svdf_output layer zero_point bias (take rank histories) (take rank weights)
         ∷ svdf_outputs layer rank zero_point biases (drop rank histories) (drop rank weights)
+
+-- ---- Attention to another sequence (cross-attention)
+
+-- A projection of one row, with the requantizer's fields taken apart.
+abbrev pub row_by : (size : ℕ) (weights : List (List (List ℤ))) (biases : Option (RefValue (List (List ℤ)))) (index : ℕ) (zero_point : ℤ) (r : int8-Requantizer) (x : List ℤ) → List ℤ
+row_by size weights biases index zero_point r x =
+    projected size zero_point (get_or weights index []) (biases_of biases index) (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) x
+
+-- The key and value of a memory row, and the query of a decoder row. The memory and the decoder have a zero point each.
+abbrev pub cross_key : (layer : int8-cross_attention-QCrossAttention1D) (size : ℕ) (m : List ℤ) → List ℤ
+cross_key layer size m = row_by size layer.weights.now layer.biases 1 layer.kv_input_zero_point layer.k_requantizer m
+
+abbrev pub cross_value : (layer : int8-cross_attention-QCrossAttention1D) (size : ℕ) (m : List ℤ) → List ℤ
+cross_value layer size m = row_by size layer.weights.now layer.biases 2 layer.kv_input_zero_point layer.v_requantizer m
+
+abbrev pub cross_query : (layer : int8-cross_attention-QCrossAttention1D) (size : ℕ) (x : List ℤ) → List ℤ
+cross_query layer size x = row_by size layer.weights.now layer.biases 0 layer.q_input_zero_point layer.q_requantizer x
+
+-- What linear cross-attention keeps of the memory, and a decoder row's output from it.
+abbrev pub cross_table : (layer : int8-cross_attention-QCrossAttention1D) (size : ℕ) (memory : List (List ℤ)) → List (List ℤ)
+cross_table layer size memory =
+    let r = layer.kv_requantizer in
+    key_values (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) layer.k_zero_point layer.v_zero_point size
+        (map (cross_key layer size) memory) (map (cross_value layer size) memory)
+
+abbrev pub cross_row : (layer : int8-cross_attention-QCrossAttention1D) (size : ℕ) (table : List (List ℤ)) (x : List ℤ) → List ℤ
+cross_row layer size table x =
+    let r = layer.output_requantizer in
+    times_columns (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) layer.q_zero_point layer.kv_zero_point size table (cross_query layer size x)
+
+-- The same for softmax cross-attention, which keeps all keys and values.
+abbrev pub memory_key : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (m : List ℤ) → List ℤ
+memory_key layer size m = row_by size layer.weights.now layer.biases 1 layer.kv_input_zero_point layer.k_requantizer m
+
+abbrev pub memory_value : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (m : List ℤ) → List ℤ
+memory_value layer size m = row_by size layer.weights.now layer.biases 2 layer.kv_input_zero_point layer.v_requantizer m
+
+abbrev pub memory_query : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (x : List ℤ) → List ℤ
+memory_query layer size x = row_by size layer.weights.now layer.biases 0 layer.q_input_zero_point layer.q_requantizer x
+
+-- A decoder row's score against each key, these scores as weights, and the row of the weights times the values.
+abbrev pub memory_scores : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (keys : List (List ℤ)) (x : List ℤ) → List ℤ
+memory_scores layer size keys x =
+    let r = layer.score_requantizer in
+    scores_of (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) layer.q_zero_point layer.k_zero_point keys (memory_query layer size x)
+
+abbrev pub memory_weights : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (keys : List (List ℤ)) (x : List ℤ) → List ℤ
+memory_weights layer size keys x = lut_weights layer.softmax_exp_lut.now layer.attn_zero_point layer.attn_qmin layer.attn_qmax (memory_scores layer size keys x)
+
+abbrev pub memory_row : (layer : int8-cross_attention-QCrossAttentionSoftmax1D) (size : ℕ) (keys values : List (List ℤ)) (x : List ℤ) → List ℤ
+memory_row layer size keys values x =
+    let r = layer.output_requantizer in
+    times_columns (requantized r.multiplier r.shift r.zero_point r.qmin r.qmax) layer.attn_zero_point layer.v_zero_point size values (memory_weights layer size keys x)
