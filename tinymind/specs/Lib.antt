@@ -1,4 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
@@ -10,6 +11,7 @@ from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wra
 from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
+from RattleGenerated.Prelude use inl, inr, refl
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
 from native.Bool use eqb, leb
 from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
@@ -2949,3 +2951,32 @@ ssm_run core law state [] = []
 ssm_run core law state (input ∷ inputs) =
     let after = ssm_states core law 0 input state in
     ssm_outputs core 0 input after ∷ ssm_run core law after inputs
+
+-- ---- Between the int8 grid and the Q formats
+
+-- The sizes that a raw word comes in.
+abbrev pub IsWord : (bits : ℕ) → Type 0
+IsWord bits = (bits ≡ 16) ⊎ (bits ≡ 32)
+
+pub word_16 : IsWord 16
+word_16 = inl refl
+
+pub word_32 : IsWord 32
+word_32 = inr refl
+
+abbrev pub raw_saturating_up : qformat-Saturating (qformat-QValueRoundUp ℤ) → ℤ
+raw_saturating_up it = it.field-0.field-0
+
+-- The raw word for an int8 value: its distance from the zero point, rescaled, and held to the format's range.
+abbrev pub raw_from_affine : (bits : ℕ) (by : int8-bridge-AffineToQValueIntParams) (value : ℤ) → ℤ
+raw_from_affine bits by value = saturated bits (rescaled by.multiplier by.shift (saturated 32 (value -ℤ by.zero_point)))
+
+-- The int8 value for a raw word: rescaled, plus the zero point, clipped, and then cut to 8 bits.
+abbrev pub affine_from_raw : (by : int8-bridge-QValueToAffineIntParams) (raw : ℤ) → ℤ
+affine_from_raw by raw = wrapped 8 (clipped by.qmin by.qmax (saturated 32 (rescaled by.multiplier by.shift raw +ℤ by.zero_point)))
+
+-- Each entry of `made` is the conversion of the entry of `source` at its place, as far as both `source` and `old` go.
+abbrev pub Converted : {A B : Type 0} (number : B → ℤ) (convert : A → ℤ) (source : List A) (old made : List B) → Type 0
+Converted number convert (x ∷ source) (_ ∷ old) (y ∷ made) = (number y ≡ convert x) × Converted number convert source old made
+Converted number convert (_ ∷ _) (_ ∷ _) [] = ⊥
+Converted number convert _ _ _ = ⊤
