@@ -1,0 +1,88 @@
+--- a/int8/conv_general.rt
++++ b/int8/conv_general.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use ◌+ℤ◌ };
++ghost { from native.List use get_or };
++ghost { from std.List use [] };
++ghost { from std.Bool use true };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
+ //! The general and transposed int8 convolutions, ported from tinymind (C++)
+ //! `cpp/qconvgeneral.hpp` and `cpp/qconvtranspose2d.hpp`: dilation, groups,
+ //! depth multipliers and upsampling, the cases the fast convolution layers
+@@ -15,7 +20,9 @@
+ 
+ /// `dilation * (kernel - 1) + 1`, the extent of a dilated kernel, or `None`
+ /// for a zero kernel or dilation or an overflow.
+-const fn extent(kernel: usize, dilation: usize) -> Option<usize> {
++const fn extent(kernel: usize, dilation: usize) -> Option<usize>
++    ensures { specs.Spread kernel dilation result }
++{
+     if kernel == 0 || dilation == 0 {
+         return None;
+     }
+@@ -35,7 +42,9 @@
+     before: usize,
+     after: usize,
+     out: usize,
+-) -> bool {
++) -> bool
++    ensures { result ≡ true → specs.AllFitIn (input + before + after) (dilation * (kernel - 1) + 1) stride out }
++{
+     match extent(kernel, dilation) {
+         Some(e) => super::conv::window_fits(input, e, stride, before, after, out),
+         None => false,
+@@ -43,7 +52,9 @@
+ }
+ 
+ /// `a * b == c`, without overflowing.
+-const fn product_is(a: usize, b: usize, c: usize) -> bool {
++const fn product_is(a: usize, b: usize, c: usize) -> bool
++    ensures { result ≡ true → a * b ≡ c }
++{
+     match a.checked_mul(b) {
+         Some(p) => p == c,
+         None => false,
+@@ -167,7 +178,14 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
++                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.general_total self.now.input_zero_point GC F G input.now PT PL DH DW self.now.biases f (oh * SH) (ow * SW)
++                        (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 GC > 0
+@@ -274,7 +292,9 @@
+ /// The input index a tap at `kernel` reaches output position `out` from, at
+ /// `stride` with `pad` leading padding, if there is one below `size`.
+ #[inline]
+-fn source(out: usize, pad: usize, kernel: usize, stride: usize, size: usize) -> Option<usize> {
++fn source(out: usize, pad: usize, kernel: usize, stride: usize, size: usize) -> Option<usize>
++    ensures { specs.Source out pad kernel stride size result }
++{
+     let d = (out + pad).checked_sub(kernel)?;
+     if d.checked_rem(stride)? != 0 {
+         return None;
+@@ -301,7 +321,14 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        ensures {
++            specs.Every (λ oy row. specs.Every (λ ox pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
++                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (saturated 32 (specs.bias_at self.now.biases f
++                        +ℤ specs.met_sum self.now.input_zero_point H W KH KW SH SW PT PL input.now (get_or self.now.weights.now f []) oy ox))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 SH > 0 && SW > 0 && H > 0 && W > 0 && C > 0 && F > 0 && OH > 0 && OW > 0,

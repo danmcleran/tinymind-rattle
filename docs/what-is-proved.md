@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -894,6 +894,35 @@ No loop or calculation of the layer was changed. Besides the contracts, the patc
 
 Twelve breaks were refused: strides swapped in the copied window and in the layer, a second pixel copied from the first's place, two of the four sums swapped, a second filter with the first's bias or the first's requantizer, an odd filter that gives the second pixel the first's sum, single pixels that start one late or leave out the zero point, paddings swapped in the tap-by-tap path, one window used twice in the two-by-two dot product, and the first filter's requantizer for all filters. Five more were refused only because a fact that the proof names had gone, so they don't count here.
 
+## General and transposed convolution
+
+`QConv2DGeneral` and `QConvTranspose2D`, in `int8/conv_general.rs`, are the convolutions that the fast layers leave out. Both are proved for any size, kernel, stride and padding that they accept, and any number of channels and filters.
+
+**The general one** has dilation, where the taps of a kernel lie some rows and columns apart, and groups, where a filter sees only its own group's channels. The specification follows that:
+
+```
+channels_of first count rows = map (map (λ pixel. take count (drop first pixel))) rows
+
+general_total zero_point channels filters groups rows top left down across biases f row column filter =
+    saturated 32 (bias_at biases f
+        +ℤ spread_sum zero_point channels (channels_of (f / (filters / groups) * channels) channels rows)
+               top left down across row column filter)
+```
+
+`spread_sum` is the sum of [the plain convolution](#convolution), but for its steps from tap to tap, `down` and `across`. With one group and no dilation the two are proved to be the same, so there the layer gives what `QConv2DPerChannel` gives. The code skips a tap whose channels it can't read, without a word. The proof shows that this happens in the padding only, because the size check makes every group lie within the pixel.
+
+**The transposed one** makes an image larger. An input pixel spreads over the outputs that the kernel covers, so TensorFlow Lite Micro goes through the inputs and adds each one's products to a buffer as large as the output. tinymind-rs goes through the outputs, and looks for the pixels that reach each one. Its documentation says that the sums are the same, and the contract makes it a theorem. It sums over every tap and every pixel, and counts the products of those that meet at the output:
+
+```
+meets stride pad out index tap = eqb (index * stride + tap) (out + pad)
+```
+
+A tap meets at most one pixel in each direction, and only one tap in `stride` meets any. The size check relies on that: it limits the taps that can meet a pixel, not all taps, to what always fits in 32 bits. The proof counts them, so a sum never wraps, and a large bias stops at the end of the range.
+
+No code of these layers was changed but for [their size checks]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
+
+Thirty-four breaks were refused, and so were eight false contracts. Among the breaks are the dilation of the rows used for the columns, a group that starts one channel late, a bias of the next filter, a tap that loses the sum so far, a pixel found although the stride doesn't divide its place, a row looked up with the stride of the columns, and a size check that forgets the channels. The false contracts include the convolution without its dilation, with a single group, and with the wrong filter's bias.
+
 ## Weights from a palette
 
 A palettized layer stores each weight as an index of 1 to 7 bits into a table of values. The indices are packed into one stream, highest bit first, without gaps, so an index can cross from one byte to the next. `palette_index` says what index `k` is, one at a time. The layers need them faster, and get them in two other ways.
@@ -1478,7 +1507,7 @@ specs.Every (λ place made. specs.At input.now (specs.transposed_from D0 D1 D2 D
 
 Eight breaks were refused in the first version of these layers: a requantizer that is skipped, a token's neighbouring row, half the offset, a neighbouring column, a maximum that starts at 0, one that forgets the old value, a tie that goes to the last place, and a place that is one off.
 
-Ten breaks of the transpose were refused as well: two steps of the input swapped, a last step of 2, two sizes swapped, loops that run over the wrong sizes, two loops that take each other\'s step, two that take each other\'s index, a row that starts one too late, one that is read at another step, one that is one value short, and an order that names a dimension twice.
+Ten breaks of the transpose were refused as well: two steps of the input swapped, a last step of 2, two sizes swapped, loops that run over the wrong sizes, two loops that take each other's step, two that take each other's index, a row that starts one too late, one that is read at another step, one that is one value short, and an order that names a dimension twice.
 
 ## glibc's rand
 
@@ -1525,7 +1554,7 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
-Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) have no contracts either.
+Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) got theirs [later](#general-and-transposed-convolution).
 
 ## The move to tinymind-rs 0.6.1
 

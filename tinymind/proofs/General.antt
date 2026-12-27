@@ -1,0 +1,510 @@
+-- The general and the transposed int8 convolution: a group's channels, taps that lie apart, and taps that meet a pixel only now and then.
+
+from Prim.Native.Nat use suc, zero, min
+from RattleGenerated.Prelude use Option, Some, eqb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i8
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.core.specs.Numbers.Unsigned use div_ceil
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Bounds use All, All2, All3, Small, all_same, dot_most, fits_32, got_good, none_bad, padded_good, small_none, small_sum, smaller, terms_8
+from Rattle.tinymind.crate.proofs.Copies use same_item
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Gather use Deep, Wide
+from Rattle.tinymind.crate.proofs.LargePooling use first_term
+from Rattle.tinymind.crate.proofs.Paired use tap_missing, tap_there
+from Rattle.tinymind.specs use Fits32, Source, Tapped, bias_at, channels_of, conv_total, dot, general_total, meets, met_row, met_sum, padded_pixel, row_products, spread_row, spread_sum, sum_over, window_sum
+from native.List use drop, get_elem?, get_or, length, length-drop, replicate, take
+from std.List use map
+from native.Nat use div-add-mod, div-eq_of_lt, div-one, mod-lt, mul-le-mul_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The channels of one group
+
+got_mapped : {A B : Type 0} (f : A → B) (items : List A) (at : ℕ) (default : A) → f (get_or items at default) ≡ get_or (map f items) at (f default)
+got_mapped f [] at default = refl
+got_mapped f (x ∷ items) zero default = refl
+got_mapped f (x ∷ items) (suc at) default = got_mapped f items at default
+
+padded_mapped : (f : List ℤ → List ℤ) (blank : List ℤ) (rows : List (List (List ℤ))) (top left row column : ℕ)
+    → f (padded_pixel blank rows top left row column) ≡ padded_pixel (f blank) (map (map f) rows) top left row column
+padded_mapped f blank rows top left row column = pick (ltb row top) (ltb column left)
+  where
+    pick : (a b : Bool) → f (cond a blank (cond b blank (get_or (get_or rows (row - top) []) (column - left) blank)))
+            ≡ cond a (f blank) (cond b (f blank) (get_or (get_or (map (map f) rows) (row - top) []) (column - left) (f blank)))
+    pick true b = refl
+    pick false true = refl
+    pick false false = got_mapped f (get_or rows (row - top) []) (column - left) blank
+        ∙ ap (λ cells. get_or cells (column - left) (f blank)) (got_mapped (map f) rows (row - top) [])
+
+-- A pixel of zero points that is long enough to cut the group's channels from.
+abbrev long_blank : (zero_point : ℤ) (first count : ℕ) → List ℤ
+long_blank zero_point zero count = replicate count zero_point
+long_blank zero_point (suc first) count = zero_point ∷ long_blank zero_point first count
+
+all_of_blank : (zero_point : ℤ) (count : ℕ) → take count (replicate count zero_point) ≡ replicate count zero_point
+unfolding replicate
+all_of_blank zero_point zero = refl
+all_of_blank zero_point (suc count) = ap (λ items. zero_point ∷ items) (all_of_blank zero_point count)
+
+cut_blank : (zero_point : ℤ) (first count : ℕ) → take count (drop first (long_blank zero_point first count)) ≡ replicate count zero_point
+cut_blank zero_point zero count = all_of_blank zero_point count
+cut_blank zero_point (suc first) count = cut_blank zero_point first count
+
+pub group_there : (zero_point : ℤ) (first count : ℕ) (rows : List (List (List ℤ))) (row column top left : ℕ) (it : Option (RefValue (List ℤ))) (taken : RefValue (List ℤ))
+    → Tapped rows row column top left it → it ≡ some taken
+    → take count (drop first taken.now) ≡ padded_pixel (replicate count zero_point) (channels_of first count rows) top left row column
+group_there zero_point first count rows row column top left it taken tapped is =
+    let cut = λ (pixel : List ℤ). take count (drop first pixel) in
+    let blank = long_blank zero_point first count in
+    ap cut (tap_there blank rows row column top left it taken tapped is) ∙ padded_mapped cut blank rows top left row column
+        ∙ ap (λ b. padded_pixel b (channels_of first count rows) top left row column) (cut_blank zero_point first count)
+
+pub group_missing : (zero_point : ℤ) (first count : ℕ) (rows : List (List (List ℤ))) (row column top left : ℕ) (it : Option (RefValue (List ℤ)))
+    → Tapped rows row column top left it → it ≡ none
+    → replicate count zero_point ≡ padded_pixel (replicate count zero_point) (channels_of first count rows) top left row column
+group_missing zero_point first count rows row column top left it tapped is =
+    let cut = λ (pixel : List ℤ). take count (drop first pixel) in
+    let blank = long_blank zero_point first count in
+    sym (cut_blank zero_point first count) ∙ ap cut (tap_missing blank rows row column top left it tapped is) ∙ padded_mapped cut blank rows top left row column
+        ∙ ap (λ b. padded_pixel b (channels_of first count rows) top left row column) (cut_blank zero_point first count)
+
+-- Filter `f`'s group ends within the pixel.
+pub group_inside : (f filters groups channels all : ℕ) → f < filters → 0 < groups → filters % groups ≡ 0 → channels * groups ≡ all
+    → f / (filters / groups) * channels + channels ≤ all
+group_inside f filters groups channels all inside some_groups even all_is =
+    let per = filters / groups in
+    let whole : groups * per ≡ filters = whole_groups (div-add-mod filters groups) even in
+    let split : per * (f / per) + f % per ≡ f = div-add-mod f per in
+    let below : f / per < groups = fewer per (f / per) groups f (f % per) split (subst (λ n. f < n) (sym whole) inside) in
+    let most : suc (f / per) * channels ≤ groups * channels = mul-le-mul_right channels below in
+    subst (λ n. f / per * channels + channels ≤ n) all_is (grind only (most))
+  where
+    whole_groups : {n q r : ℕ} → q + r ≡ n → r ≡ 0 → q ≡ n
+    whole_groups is none_ = omega (is, none_)
+    fewer : (per at groups f rest : ℕ) → per * at + rest ≡ f → f < groups * per → at < groups
+    fewer per at groups f rest is less = pick (ltb at groups) refl
+      where
+        pick : (b : Bool) → ltb at groups ≡ b → at < groups
+        pick true below = grind only (below)
+        pick false above =
+            let more : groups * per ≤ at * per = mul-le-mul_right per (grind only (above)) in
+            absurd (grind only (more, is, less))
+
+-- ---- Taps that lie apart
+
+pub next_apart : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left across row start count next : ℕ) (old after : List (List ℤ)) (w : List ℤ)
+    → old ≡ w ∷ after → next ≡ count + 1
+    → dot zero_point (padded_pixel (replicate channels zero_point) rows top left row (start + count * across)) w
+            +ℤ spread_row zero_point channels rows top left across row (start + next * across) after
+        ≡ spread_row zero_point channels rows top left across row (start + count * across) old
+next_apart zero_point channels rows top left across row start count next old after w old_is next_is =
+    ap (λ n. dot zero_point (padded_pixel (replicate channels zero_point) rows top left row (start + count * across)) w
+            +ℤ spread_row zero_point channels rows top left across row n after)
+        (ap (λ n. start + n * across) next_is ∙ further start count across)
+        ∙ ap (spread_row zero_point channels rows top left across row (start + count * across)) (sym old_is)
+  where
+    further : (start count across : ℕ) → start + (count + 1) * across ≡ start + count * across + across
+    further start count across = grind
+
+pub next_line_apart : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left down across start column count next : ℕ)
+    (old after : List (List (List ℤ))) (taps : List (List ℤ)) → old ≡ taps ∷ after → next ≡ count + 1
+    → spread_row zero_point channels rows top left across (start + count * down) column taps
+            +ℤ spread_sum zero_point channels rows top left down across (start + next * down) column after
+        ≡ spread_sum zero_point channels rows top left down across (start + count * down) column old
+next_line_apart zero_point channels rows top left down across start column count next old after taps old_is next_is =
+    ap (λ n. spread_row zero_point channels rows top left across (start + count * down) column taps
+            +ℤ spread_sum zero_point channels rows top left down across n column after)
+        (ap (λ n. start + n * down) next_is ∙ further start count down)
+        ∙ ap (spread_sum zero_point channels rows top left down across (start + count * down) column) (sym old_is)
+  where
+    further : (start count down : ℕ) → start + (count + 1) * down ≡ start + count * down + down
+    further start count down = grind
+
+taken_good : (Good : ℤ → Type 0) (count : ℕ) (items : List ℤ) → All Good items → All Good (take count items)
+taken_good Good zero items good i item is = none_bad Good i item is
+taken_good Good (suc count) [] good i item is = none_bad Good i item is
+taken_good Good (suc count) (x ∷ items) good zero item is = good 0 item is
+taken_good Good (suc count) (x ∷ items) good (suc i) item is = taken_good Good count items (λ i. good (suc i)) i item is
+
+dropped_good : (Good : ℤ → Type 0) (count : ℕ) (items : List ℤ) → All Good items → All Good (drop count items)
+dropped_good Good zero items good i item is = good i item is
+dropped_good Good (suc count) [] good i item is = none_bad Good i item is
+dropped_good Good (suc count) (x ∷ items) good i item is = dropped_good Good count items (λ i. good (suc i)) i item is
+
+mapped_good : {A B : Type 0} (Good : A → Type 0) (Fine : B → Type 0) (f : A → B) → ((x : A) → Good x → Fine (f x)) → (items : List A)
+    → ((i : ℕ) (item : A) → get_elem? items i ≡ Some item → Good item) → (i : ℕ) (item : B) → get_elem? (map f items) i ≡ Some item → Fine item
+mapped_good Good Fine f fine [] good i item is = none_bad Fine i item is
+mapped_good Good Fine f fine (x ∷ items) good zero item is = subst Fine (grind only (is)) (fine x (good 0 x refl))
+mapped_good Good Fine f fine (x ∷ items) good (suc i) item is = mapped_good Good Fine f fine items (λ i. good (suc i)) i item is
+
+channels_good : (Good : ℤ → Type 0) (first count : ℕ) (rows : List (List (List ℤ))) → All3 Good rows → All3 Good (channels_of first count rows)
+channels_good Good first count rows good =
+    let cut = λ (pixel : List ℤ). take count (drop first pixel) in
+    mapped_good (All2 Good) (All2 Good) (map cut)
+        (λ row good_row. mapped_good (All Good) (All Good) cut (λ pixel fine. taken_good Good count (drop first pixel) (dropped_good Good first pixel fine)) row good_row) rows good
+
+apart_row_most : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left across row column : ℕ) (taps : List (List ℤ))
+    → Fits i8 zero_point → All3 (Fits i8) rows → All2 (Fits i8) taps → Wide channels taps
+    → Small (length taps * (channels * 32640)) (spread_row zero_point channels rows top left across row column taps)
+apart_row_most zero_point channels rows top left across row column [] zero_good good_x good_w wide = small_none (0 * (channels * 32640))
+apart_row_most zero_point channels rows top left across row column (tap ∷ taps) zero_good good_x good_w (tap_wide , wide) =
+    let pixel = padded_pixel (replicate channels zero_point) rows top left row column in
+    let one = dot_most (Fits i8) 32640 zero_point pixel tap (terms_8 zero_point zero_good)
+            (padded_good (Fits i8) (replicate channels zero_point) rows top left row column (all_same (Fits i8) channels zero_point zero_good) good_x) (good_w 0 tap refl) in
+    small_sum (channels * 32640) (length taps * (channels * 32640)) (suc (length taps) * (channels * 32640)) _ _
+        (subst (λ n. Small (n * 32640) (dot zero_point pixel tap)) tap_wide one)
+        (apart_row_most zero_point channels rows top left across row (column + across) taps zero_good good_x (λ i. good_w (suc i)) wide) (grind)
+
+apart_most : (zero_point : ℤ) (width channels : ℕ) (rows : List (List (List ℤ))) (top left down across row column : ℕ) (filter : List (List (List ℤ)))
+    → Fits i8 zero_point → All3 (Fits i8) rows → All3 (Fits i8) filter → Deep width channels filter
+    → Small (length filter * (width * (channels * 32640))) (spread_sum zero_point channels rows top left down across row column filter)
+apart_most zero_point width channels rows top left down across row column [] zero_good good_x good_w deep = small_none (0 * (width * (channels * 32640)))
+apart_most zero_point width channels rows top left down across row column (taps ∷ filter) zero_good good_x good_w (long , wide , deep) =
+    small_sum (width * (channels * 32640)) (length filter * (width * (channels * 32640))) (suc (length filter) * (width * (channels * 32640))) _ _
+        (subst (λ n. Small (n * (channels * 32640)) (spread_row zero_point channels rows top left across row column taps)) long
+            (apart_row_most zero_point channels rows top left across row column taps zero_good good_x (good_w 0 taps refl) wide))
+        (apart_most zero_point width channels rows top left down across (row + down) column filter zero_good good_x (λ i. good_w (suc i)) deep) (grind)
+
+pub group_fits : (zero_point : ℤ) (first height width channels : ℕ) (rows : List (List (List ℤ))) (top left down across row column : ℕ) (filter : List (List (List ℤ)))
+    → Fits i8 zero_point → All3 (Fits i8) rows → All3 (Fits i8) filter → length filter ≡ height → Deep width channels filter → height * (width * (channels * 1)) ≤ 65793
+    → Fits32 (spread_sum zero_point channels (channels_of first channels rows) top left down across row column filter)
+group_fits zero_point first height width channels rows top left down across row column filter zero_good good_x good_w tall deep few =
+    let sum = spread_sum zero_point channels (channels_of first channels rows) top left down across row column filter in
+    fits_32 (height * (width * (channels * 1))) sum few
+        (subst (λ n. Small n sum) (ap (λ n. n * (width * (channels * 32640))) tall ∙ grind)
+            (apart_most zero_point width channels (channels_of first channels rows) top left down across row column filter zero_good
+                (channels_good (Fits i8) first channels rows good_x) good_w deep))
+
+-- ---- Taps and pixels that meet
+
+none_of : (count : ℕ) (term : ℕ → ℤ) → ((k : ℕ) → k < count → term k ≡ pos 0) → sum_over count term ≡ pos 0
+none_of zero term gone = refl
+none_of (suc count) term gone =
+    ap (λ s. s +ℤ term count) (none_of count term (λ k less. gone k (omega less))) ∙ ap (λ t. pos 0 +ℤ t) (gone count (omega))
+
+only_one : (count : ℕ) (term : ℕ → ℤ) (at : ℕ) → at < count → ((k : ℕ) → k < count → k ≢ at → term k ≡ pos 0) → sum_over count term ≡ term at
+only_one zero term at inside others = absurd (omega inside)
+only_one (suc count) term at inside others = pick (λ inside others. only_one count term at inside others) (eqb count at) refl
+  where
+    front : (x : ℤ) → pos 0 +ℤ x ≡ x
+    front x = grind integers
+    back : (x : ℤ) → x +ℤ pos 0 ≡ x
+    back x = grind integers
+    pick : (at < count → ((k : ℕ) → k < count → k ≢ at → term k ≡ pos 0) → sum_over count term ≡ term at) → (b : Bool) → eqb count at ≡ b → sum_over (suc count) term ≡ term at
+    pick before true is =
+        let same : count ≡ at = grind only (is) in
+        ap (λ s. s +ℤ term count) (none_of count term (λ k less. others k (omega less) (λ k_is. absurd (omega (less, k_is, same))))) ∙ front (term count) ∙ ap term same
+    pick before false is =
+        let other : count ≢ at = grind only (is) in
+        ap (λ t. sum_over count term +ℤ t) (others count (omega) other) ∙ back (sum_over count term)
+            ∙ before (omega (inside, other)) (λ k less. others k (omega less))
+
+-- Two pixels a stride apart can't reach the same place through one tap.
+one_index : (stride a b tap to : ℕ) → 0 < stride → a * stride + tap ≡ to → b * stride + tap ≡ to → a ≡ b
+one_index stride a b tap to some_stride a_is b_is = pick (ltb a b) (ltb b a) refl refl
+  where
+    apart : (a b : ℕ) → a * stride + tap ≡ to → b * stride + tap ≡ to → a < b → ⊥
+    apart a b a_is b_is less =
+        let more : suc a * stride ≤ b * stride = mul-le-mul_right stride less in
+        grind only (more, a_is, b_is, some_stride)
+    pick : (p q : Bool) → ltb a b ≡ p → ltb b a ≡ q → a ≡ b
+    pick true q is _ = absurd (apart a b a_is b_is (grind only (is)))
+    pick false true _ is = absurd (apart b a b_is a_is (grind only (is)))
+    pick false false one two = grind only (one, two)
+
+apart_none : (stride pad out index tap : ℕ) (x : ℤ) → index * stride + tap ≢ out + pad → cond (meets stride pad out index tap) x (pos 0) ≡ pos 0
+apart_none stride pad out index tap x never = pick (eqb (index * stride + tap) (out + pad)) refl
+  where
+    pick : (b : Bool) → eqb (index * stride + tap) (out + pad) ≡ b → cond b x (pos 0) ≡ pos 0
+    pick true is = absurd (never (grind only (is)))
+    pick false is = refl
+
+pub met_there : (out pad tap stride size : ℕ) (found : Option ℕ) (index : ℕ) (term : ℕ → ℤ) → 0 < stride → Source out pad tap stride size found → found ≡ some index
+    → sum_over size (λ i. cond (meets stride pad out i tap) (term i) (pos 0)) ≡ term index
+met_there out pad tap stride size none index term some_stride source is = absurd (grind only (is))
+met_there out pad tap stride size (some at) index term some_stride (inside , at_is) is =
+    let same : at ≡ index = grind only (is) in
+    only_one size (λ i. cond (meets stride pad out i tap) (term i) (pos 0)) at inside
+            (λ k _ other. apart_none stride pad out k tap (term k) (λ k_is. other (one_index stride k at tap (out + pad) some_stride k_is at_is)))
+        ∙ ap (λ b. cond b (term at) (pos 0)) (yes (at * stride + tap) (out + pad) at_is) ∙ ap term same
+  where
+    yes : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+    yes a b is = grind only (is)
+
+pub met_nowhere : (out pad tap stride size : ℕ) (found : Option ℕ) (term : ℕ → ℤ) → 0 < stride → Source out pad tap stride size found → found ≡ none
+    → sum_over size (λ i. cond (meets stride pad out i tap) (term i) (pos 0)) ≡ pos 0
+met_nowhere out pad tap stride size (some at) term some_stride source is = absurd (grind only (is))
+met_nowhere out pad tap stride size none term some_stride source is =
+    none_of size (λ i. cond (meets stride pad out i tap) (term i) (pos 0)) (λ k inside. apart_none stride pad out k tap (term k) (source some_stride k inside))
+
+-- ---- How many taps meet a pixel
+
+-- Whether any pixel reaches the output through this tap.
+abbrev reached : (stride pad out size tap : ℕ) → Bool
+reached stride pad out zero tap = false
+reached stride pad out (suc size) tap = cond (meets stride pad out size tap) true (reached stride pad out size tap)
+
+reached_from : (stride pad out size tap : ℕ) → reached stride pad out size tap ≡ true → (index : ℕ) × (index < size) × (index * stride + tap ≡ out + pad)
+reached_from stride pad out zero tap is = absurd (grind only (is))
+reached_from stride pad out (suc size) tap is = pick (λ is. reached_from stride pad out size tap is) (eqb (size * stride + tap) (out + pad)) refl is
+  where
+    pick : (reached stride pad out size tap ≡ true → (index : ℕ) × (index < size) × (index * stride + tap ≡ out + pad))
+        → (b : Bool) → eqb (size * stride + tap) (out + pad) ≡ b → cond b true (reached stride pad out size tap) ≡ true
+        → (index : ℕ) × (index < suc size) × (index * stride + tap ≡ out + pad)
+    pick before true here _ = (size , omega , grind only (here))
+    pick before false _ is =
+        let (index , inside , index_is) = before is in
+        (index , omega inside , index_is)
+
+never_reached : (stride pad out size tap : ℕ) → reached stride pad out size tap ≡ false → (index : ℕ) → index < size → index * stride + tap ≢ out + pad
+never_reached stride pad out zero tap is index inside = absurd (omega inside)
+never_reached stride pad out (suc size) tap is index inside = pick (λ is. never_reached stride pad out size tap is index) (eqb (size * stride + tap) (out + pad)) refl is
+  where
+    decide : (reached stride pad out size tap ≡ false → index < size → index * stride + tap ≢ out + pad) → reached stride pad out size tap ≡ false
+        → size * stride + tap ≢ out + pad → (b : Bool) → eqb index size ≡ b → index * stride + tap ≢ out + pad
+    decide before is here true same = subst (λ i. i * stride + tap ≢ out + pad) {x = size} {y = index} (grind only (same)) here
+    decide before is here false other = before is (grind only (other, inside))
+    pick : (reached stride pad out size tap ≡ false → index < size → index * stride + tap ≢ out + pad)
+        → (b : Bool) → eqb (size * stride + tap) (out + pad) ≡ b → cond b true (reached stride pad out size tap) ≡ false → index * stride + tap ≢ out + pad
+    pick before true _ is = absurd (grind only (is))
+    pick before false here is = decide before is (grind only (here)) (eqb index size) refl
+
+-- One tap adds no more than one pixel's part.
+one_tap_small : (stride pad out size tap most : ℕ) (term : ℕ → ℤ) → 0 < stride → ((i : ℕ) → Small most (term i))
+    → Small most (sum_over size (λ i. cond (meets stride pad out i tap) (term i) (pos 0)))
+one_tap_small stride pad out size tap most term some_stride small = pick (reached stride pad out size tap) refl
+  where
+    Whole : ℤ
+    Whole = sum_over size (λ i. cond (meets stride pad out i tap) (term i) (pos 0))
+    pick : (b : Bool) → reached stride pad out size tap ≡ b → Small most Whole
+    pick true is =
+        let (index , inside , index_is) = reached_from stride pad out size tap is in
+        subst (Small most) (sym (met_there out pad tap stride size (some index) index term some_stride (inside , index_is) refl)) (small index)
+    pick false is =
+        subst (Small most) (sym (met_nowhere out pad tap stride size none term some_stride (λ _. never_reached stride pad out size tap is) refl)) (small_none most)
+
+-- Terms that are nothing but where `hit` holds, which it does at most once in `stride` places.
+abbrev Sparse : (stride most : ℕ) (hit : ℕ → Bool) (term : ℕ → ℤ) → Type 0
+Sparse stride most hit term = ((k : ℕ) → Small most (term k)) × ((k : ℕ) → hit k ≡ false → term k ≡ pos 0)
+    × ((j k : ℕ) → j < k → hit j ≡ true → hit k ≡ true → j + stride ≤ k)
+
+few_places : (stride most count : ℕ) (hit : ℕ → Bool) (term : ℕ → ℤ) → count ≤ stride → Sparse stride most hit term → Small most (sum_over count term)
+few_places stride most zero hit term few sparse = small_none most
+few_places stride most (suc count) hit term few (small , gone , apart) =
+    pick (few_places stride most count hit term (omega few) (small , gone , apart)) (hit count) refl
+  where
+    front : (x : ℤ) → x ≡ pos 0 +ℤ x
+    front x = grind integers
+    back : (x : ℤ) → x ≡ x +ℤ pos 0
+    back x = grind integers
+    missed : (k : ℕ) → k < count → hit count ≡ true → (b : Bool) → hit k ≡ b → hit k ≡ false
+    missed k less is true there = absurd (omega (apart k count less there is, few))
+    missed k less is false there = there
+    pick : Small most (sum_over count term) → (b : Bool) → hit count ≡ b → Small most (sum_over count term +ℤ term count)
+    pick before true is =
+        let nothing : sum_over count term ≡ pos 0 = none_of count term (λ k less. gone k (missed k less is (hit k) refl)) in
+        subst (Small most) (front (term count) ∙ ap (λ s. s +ℤ term count) (sym nothing)) (small count)
+    pick before false is =
+        subst (Small most) (back (sum_over count term) ∙ ap (λ t. sum_over count term +ℤ t) (sym (gone count is))) before
+
+in_two : (first more : ℕ) (term : ℕ → ℤ) → sum_over (more + first) term ≡ sum_over first term +ℤ sum_over more (λ k. term (k + first))
+in_two first zero term = grind integers
+in_two first (suc more) term = ap (λ n. sum_over n term) {x = suc more + first} {y = suc (more + first)} omega ∙ ap (λ s. s +ℤ term (more + first)) (in_two first more term) ∙ grouped (sum_over first term) (sum_over more (λ k. term (k + first))) (term (more + first))
+  where
+    grouped : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    grouped a b c = grind integers
+
+many_places : (stride most times count : ℕ) (hit : ℕ → Bool) (term : ℕ → ℤ) → count ≤ times * stride → Sparse stride most hit term → Small (times * most) (sum_over count term)
+many_places stride most zero count hit term few sparse = subst (λ n. Small (0 * most) (sum_over n term)) {x = 0} {y = count} (omega few) (small_none (0 * most))
+many_places stride most (suc times) count hit term few (small , gone , apart) =
+    pick (λ less. many_places stride most times (count - stride) hit term less (small , gone , apart)) (ltb stride count) refl
+  where
+    fewer : (times count : ℕ) → count ≤ suc times * stride → count - stride ≤ times * stride
+    fewer times count few = grind only (few)
+    pick : (count - stride ≤ times * stride → Small (times * most) (sum_over (count - stride) term)) → (b : Bool) → ltb stride count ≡ b
+        → Small (suc times * most) (sum_over count term)
+    pick before true more =
+        let first = count - stride in
+        let whole : stride + first ≡ count = grind only (more) in
+        subst (λ n. Small (suc times * most) (sum_over n term)) whole
+            (subst (Small (suc times * most)) (sym (in_two first stride term))
+                (small_sum (times * most) most (suc times * most) _ _ (before (fewer times count few))
+                    (few_places stride most stride (λ k. hit (k + first)) (λ k. term (k + first)) (omega)
+                        ((λ k. small (k + first)) , (λ k. gone (k + first)) , (λ j k less one two. omega (apart (j + first) (k + first) (omega less) one two)))) (grind)))
+    pick before false more = smaller most (suc times * most) (sum_over count term) (grind) (few_places stride most count hit term (grind only (more)) (small , gone , apart))
+
+-- Rounded up, the taps over the stride are enough.
+ceil_enough : (size stride : ℕ) → 0 < stride → size ≤ div_ceil size stride * stride
+ceil_enough size stride some_stride =
+    enough (size / stride) (size % stride) (div-add-mod size stride) (mod-lt size some_stride)
+  where
+    enough : (whole rest : ℕ) → stride * whole + rest ≡ size → rest < stride → size ≤ (whole + min 1 rest) * stride
+    enough whole zero is less = grind only (is)
+    enough whole (suc rest) is less = grind only (is, less)
+
+-- Two taps that both reach the output are a stride apart.
+taps_apart : (stride pad out size : ℕ) (j k : ℕ) → j < k → reached stride pad out size j ≡ true → reached stride pad out size k ≡ true → j + stride ≤ k
+taps_apart stride pad out size j k less one two =
+    let (a , _ , a_is) = reached_from stride pad out size j one in
+    let (b , _ , b_is) = reached_from stride pad out size k two in
+    pick a b a_is b_is (ltb b a) refl
+  where
+    pick : (a b : ℕ) → a * stride + j ≡ out + pad → b * stride + k ≡ out + pad → (p : Bool) → ltb b a ≡ p → j + stride ≤ k
+    pick a b a_is b_is true is =
+        let more : suc b * stride ≤ a * stride = mul-le-mul_right stride (grind only (is)) in
+        grind only (more, a_is, b_is)
+    pick a b a_is b_is false is =
+        let more : a * stride ≤ b * stride = mul-le-mul_right stride (grind only (is)) in
+        absurd (grind only (more, a_is, b_is, less))
+
+taps_small : (stride pad out size kernel most : ℕ) (term : ℕ → ℕ → ℤ) → 0 < stride → ((tap i : ℕ) → Small most (term tap i))
+    → Small (div_ceil kernel stride * most) (sum_over kernel (λ tap. sum_over size (λ i. cond (meets stride pad out i tap) (term tap i) (pos 0))))
+taps_small stride pad out size kernel most term some_stride small =
+    many_places stride most (div_ceil kernel stride) kernel (reached stride pad out size) (λ tap. sum_over size (λ i. cond (meets stride pad out i tap) (term tap i) (pos 0)))
+        (ceil_enough kernel stride some_stride)
+        ((λ tap. one_tap_small stride pad out size tap most (term tap) some_stride (small tap))
+            , (λ tap is. met_nowhere out pad tap stride size none (term tap) some_stride (λ _. never_reached stride pad out size tap is) refl)
+            , taps_apart stride pad out size)
+
+pub met_fits : (zero_point : ℤ) (height width channels tall wide down across top left : ℕ) (rows filter : List (List (List ℤ))) (oy ox : ℕ)
+    → 0 < down → 0 < across → Fits i8 zero_point → All3 (Fits i8) rows → All3 (Fits i8) filter
+    → ((ky kx : ℕ) → length (get_or (get_or filter ky []) kx []) ≤ channels)
+    → div_ceil tall down * (div_ceil wide across * (channels * 1)) ≤ 65793
+    → Fits32 (met_sum zero_point height width tall wide down across top left rows filter oy ox)
+met_fits zero_point height width channels tall wide down across top left rows filter oy ox some_down some_across zero_good good_x good_w short few =
+    let sum = met_sum zero_point height width tall wide down across top left rows filter oy ox in
+    let one : (ky iy kx ix : ℕ) → Small (channels * 32640) (dot zero_point (get_or (get_or rows iy []) ix []) (get_or (get_or filter ky []) kx [])) = λ ky iy kx ix.
+            let x = get_or (get_or rows iy []) ix [] in
+            let w = get_or (get_or filter ky []) kx [] in
+            smaller (length w * 32640) (channels * 32640) (dot zero_point x w) (mul-le-mul_right 32640 (short ky kx))
+                (dot_most (Fits i8) 32640 zero_point x w (terms_8 zero_point zero_good) (pixel_good rows iy ix good_x) (pixel_good filter ky kx good_w)) in
+    fits_32 (div_ceil tall down * (div_ceil wide across * (channels * 1))) sum few
+        (subst (λ n. Small n sum) (sizes (div_ceil tall down) (div_ceil wide across) channels)
+            (taps_small down top oy height tall (div_ceil wide across * (channels * 32640))
+                (λ ky iy. sum_over wide (met_row zero_point width across left ox (get_or rows iy []) (get_or filter ky []))) some_down
+                (λ ky iy. taps_small across left ox width wide (channels * 32640)
+                    (λ kx ix. dot zero_point (get_or (get_or rows iy []) ix []) (get_or (get_or filter ky []) kx [])) some_across (one ky iy))))
+  where
+    pixel_good : (rows : List (List (List ℤ))) (a b : ℕ) → All3 (Fits i8) rows → All (Fits i8) (get_or (get_or rows a []) b [])
+    pixel_good rows a b good = got_good (All (Fits i8)) (get_or rows a []) b [] (got_good (All2 (Fits i8)) rows a [] good (none_bad (All (Fits i8)))) (none_bad (Fits i8))
+    sizes : (a b c : ℕ) → a * (b * (c * 32640)) ≡ 32640 * (a * (b * (c * 1)))
+    sizes a b c = grind
+
+-- ---- What the code's options say
+
+pub cut_from {ℓ} : (first count : ℕ) (tapped : Option (RefValue (List ℤ))) {Slice : Type 0} (items : Slice → List ℤ) (rest : Option Slice) (group : Option (RefValue (List ℤ)))
+    (Rest : RefValue (List ℤ) → Type ℓ) (NoRest : Type ℓ) (Group : Slice → Type ℓ) (NoGroup : Type ℓ)
+    → ((it : RefValue (List ℤ)) → Rest it → Gets (first ≤ length it.now) (λ part. items part ≡ drop first it.now) rest) → (NoRest → rest ≡ none)
+    → elim tapped [ some it ↦ Rest it | none ↦ NoRest ]
+    → ((it : Slice) → Group it → Gets (count ≤ length (items it)) (λ part. part.now ≡ take count (items it)) group) → (NoGroup → group ≡ none)
+    → elim rest [ some it ↦ Group it | none ↦ NoGroup ]
+    → ((it : RefValue (List ℤ)) → tapped ≡ some it → first + count ≤ length it.now)
+    → (group ≡ none → tapped ≡ none)
+        × ((x : RefValue (List ℤ)) → group ≡ some x → (it : RefValue (List ℤ)) × (tapped ≡ some it) × (x.now ≡ take count (drop first it.now)))
+cut_from first count none items (some part) group Rest NoRest Group NoGroup cuts none_cut cut chunks none_chunk chunk room = absurd (grind only (none_cut cut))
+cut_from first count none items none group Rest NoRest Group NoGroup cuts none_cut cut chunks none_chunk chunk room =
+    (λ _. refl , λ x is. absurd (grind only (is, none_chunk chunk)))
+cut_from first count (some it) items none group Rest NoRest Group NoGroup cuts none_cut cut chunks none_chunk chunk room =
+    absurd (cuts it cut (omega (room it refl)))
+cut_from first count (some it) items (some part) none Rest NoRest Group NoGroup cuts none_cut cut chunks none_chunk chunk room =
+    let long : length (items part) ≡ length it.now - first = ap length (cuts it cut).1 ∙ length-drop first it.now in
+    absurd (chunks part chunk (omega (room it refl, long)))
+cut_from first count (some it) items (some part) (some y) Rest NoRest Group NoGroup cuts none_cut cut chunks none_chunk chunk room =
+    (λ is. absurd (grind only (is)) , λ x is. (it , refl , ap (λ v. v.now) (same_item (sym is)) ∙ (chunks part chunk).1 ∙ ap (take count) (cuts it cut).1))
+
+pub found_there {ℓ} : {A : Type 0} (items : List A) (default : A) (found : Option ℕ) (taken : Option (RefValue A)) (Got : ℕ → Type ℓ) (Gone : Type ℓ)
+    → ((i : ℕ) → Got i → Gets (i < length items) (λ part. HasAt items i part.now) taken) → (Gone → taken ≡ none)
+    → elim found [ some i ↦ Got i | none ↦ Gone ] → ((i : ℕ) → found ≡ some i → i < length items)
+    → (taken ≡ none → found ≡ none) × ((part : RefValue A) → taken ≡ some part → (i : ℕ) × (found ≡ some i) × (part.now ≡ get_or items i default))
+found_there items default none taken Got Gone gets gone made inside = (λ _. refl , λ part is. absurd (grind only (is, gone made)))
+found_there items default (some i) none Got Gone gets gone made inside = absurd (gets i made (inside i refl))
+found_there items default (some i) (some it) Got Gone gets gone made inside =
+    (λ is. absurd (grind only (is)) , λ part is. (i , refl , ap (λ v. v.now) (same_item (sym is)) ∙ sym (got items i it.now (gets i made).1)))
+  where
+    got : (items : List _) (i : ℕ) (item : _) → get_elem? items i ≡ some item → get_or items i default ≡ item
+    got [] i item is = absurd (grind only (is))
+    got (x ∷ items) zero item is = grind only (is)
+    got (x ∷ items) (suc i) item is = got items i item is
+
+pub source_inside : (out pad tap stride size : ℕ) (found : Option ℕ) (long : ℕ) → Source out pad tap stride size found → long ≡ size → (i : ℕ) → found ≡ some i → i < long
+source_inside out pad tap stride size none long source long_is i is = absurd (grind only (is))
+source_inside out pad tap stride size (some at) long (inside , _) long_is i is = grind only (inside, long_is, is)
+
+pub same_terms : (count : ℕ) (a b : ℕ → ℤ) → ((k : ℕ) → a k ≡ b k) → sum_over count a ≡ sum_over count b
+same_terms zero a b same = refl
+same_terms (suc count) a b same = ap (λ s. s +ℤ a count) (same_terms count a b same) ∙ ap (λ t. sum_over count b +ℤ t) (same count)
+
+pub whole_sum : (count : ℕ) (term : ℕ → ℤ) → sum_over count (λ k. term (0 + k)) ≡ sum_over count term
+whole_sum count term = same_terms count (λ k. term (0 + k)) term (λ k. ap term {x = 0 + k} {y = k} omega)
+
+pub next_term : (term : ℕ → ℤ) (at next more total : ℕ) → total ≡ suc more → next ≡ at + 1
+    → term at +ℤ sum_over more (λ k. term (next + k)) ≡ sum_over total (λ k. term (at + k))
+next_term term at next more total total_is next_is =
+    ap (λ t. t +ℤ sum_over more (λ k. term (next + k))) (ap term {x = at} {y = at + 0} omega)
+        ∙ ap (λ s. term (at + 0) +ℤ s) (same_terms more (λ k. term (next + k)) (λ k. term (at + suc k)) (λ k. ap term {x = next + k} {y = at + suc k} (omega next_is)))
+        ∙ sym (first_term more (λ k. term (at + k))) ∙ ap (λ n. sum_over n (λ k. term (at + k))) (sym total_is)
+
+pub short_taps : (channels : ℕ) (filter : List (List (List ℤ)))
+    → ((i : ℕ) (item : List (List ℤ)) → get_elem? filter i ≡ Some item → (j : ℕ) (cell : List ℤ) → get_elem? item j ≡ Some cell → length cell ≡ channels)
+    → (ky kx : ℕ) → length (get_or (get_or filter ky []) kx []) ≤ channels
+short_taps channels filter long ky kx =
+    let Short = λ (cell : List ℤ). length cell ≤ channels in
+    let empty : Short [] = omega in
+    got_good Short (get_or filter ky []) kx []
+        (got_good (λ (taps : List (List ℤ)). (j : ℕ) (cell : List ℤ) → get_elem? taps j ≡ Some cell → Short cell) filter ky []
+            (λ i item is j cell cell_is. omega (long i item is j cell cell_is)) (λ j cell is. absurd (grind only (is))))
+        empty
+
+-- ---- With one group and no dilation, it is the plain convolution
+
+same_row : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column : ℕ) (taps : List (List ℤ))
+    → spread_row zero_point channels rows top left 1 row column taps ≡ row_products zero_point channels rows top left row column taps
+same_row zero_point channels rows top left row column [] = refl
+same_row zero_point channels rows top left row column (tap ∷ taps) =
+    ap (λ s. dot zero_point (padded_pixel (replicate channels zero_point) rows top left row column) tap +ℤ s)
+        (ap (λ n. spread_row zero_point channels rows top left 1 row n taps) {x = column + 1} {y = suc column} omega
+            ∙ same_row zero_point channels rows top left row (suc column) taps)
+
+same_window : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left row column : ℕ) (filter : List (List (List ℤ)))
+    → spread_sum zero_point channels rows top left 1 1 row column filter ≡ window_sum zero_point channels rows top left row column filter
+same_window zero_point channels rows top left row column [] = refl
+same_window zero_point channels rows top left row column (taps ∷ filter) =
+    ap (λ s. s +ℤ spread_sum zero_point channels rows top left 1 1 (row + 1) column filter) (same_row zero_point channels rows top left row column taps)
+        ∙ ap (λ s. row_products zero_point channels rows top left row column taps +ℤ s)
+            (ap (λ n. spread_sum zero_point channels rows top left 1 1 n column filter) {x = row + 1} {y = suc row} omega
+                ∙ same_window zero_point channels rows top left (suc row) column filter)
+
+taken_whole : (items : List ℤ) (count : ℕ) → length items ≡ count → take count items ≡ items
+taken_whole [] zero long = refl
+taken_whole [] (suc count) long = refl
+taken_whole (x ∷ items) zero long = absurd (grind only (long))
+taken_whole (x ∷ items) (suc count) long = ap (λ rest. x ∷ rest) (taken_whole items count (omega long))
+
+all_channels : (width channels : ℕ) (rows : List (List (List ℤ))) → Deep width channels rows → channels_of 0 channels rows ≡ rows
+all_channels width channels [] deep = refl
+all_channels width channels (row ∷ rows) (_ , wide , deep) =
+    ap (λ r. r ∷ channels_of 0 channels rows) (each row wide) ∙ ap (λ rest. row ∷ rest) (all_channels width channels rows deep)
+  where
+    each : (row : List (List ℤ)) → Wide channels row → map (λ pixel. take channels (drop 0 pixel)) row ≡ row
+    each [] wide = refl
+    each (pixel ∷ row) (long , wide) =
+        ap (λ p. p ∷ map (λ pixel. take channels (drop 0 pixel)) row) (taken_whole pixel channels long) ∙ ap (λ rest. pixel ∷ rest) (each row wide)
+
+pub plain_convolution : (zero_point : ℤ) (width channels filters : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ)
+    (filter : List (List (List ℤ))) → Deep width channels rows → f < filters
+    → general_total zero_point channels filters 1 rows top left 1 1 biases f row column filter ≡ conv_total zero_point channels rows top left biases f row column filter
+plain_convolution zero_point width channels filters rows top left biases f row column filter deep inside =
+    let first : f / (filters / 1) * channels ≡ 0 = ap (λ n. f / n * channels) (div-one filters) ∙ ap (λ n. n * channels) (div-eq_of_lt inside) ∙ nothing in
+    ap (λ s. saturated 32 (bias_at biases f +ℤ s))
+        (ap (λ n. spread_sum zero_point channels (channels_of n channels rows) top left 1 1 row column filter) first
+            ∙ ap (λ r. spread_sum zero_point channels r top left 1 1 row column filter) (all_channels width channels rows deep)
+            ∙ same_window zero_point channels rows top left row column filter)
+  where
+    nothing : 0 * channels ≡ 0
+    nothing = omega

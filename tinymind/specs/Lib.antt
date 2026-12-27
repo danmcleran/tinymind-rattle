@@ -675,6 +675,57 @@ abbrev pub conv_total : (zero_point : ℤ) (channels : ℕ) (rows : List (List (
 conv_total zero_point channels rows top left biases output row column filter =
     saturated 32 (bias_at biases output +ℤ window_sum zero_point channels rows top left row column filter)
 
+-- The extent of a kernel whose taps are `dilation` apart, or `none` for a kernel of no taps or taps in one place.
+abbrev pub Spread : (kernel dilation : ℕ) → Option ℕ → Type 0
+Spread kernel dilation (some extent) = (kernel ≢ 0) × (dilation ≢ 0) × (extent ≡ dilation * (kernel - 1) + 1)
+Spread kernel dilation none = ⊤
+
+-- What the filters of one group see of the input: `count` channels of each pixel, from the channel `first` on.
+abbrev pub channels_of : (first count : ℕ) (rows : List (List (List ℤ))) → List (List (List ℤ))
+channels_of first count rows = map (map (λ pixel. take count (drop first pixel))) rows
+
+-- One row of a window whose taps are `across` columns apart.
+abbrev pub spread_row : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left across row column : ℕ) (taps : List (List ℤ)) → ℤ
+spread_row zero_point channels rows top left across row column [] = pos 0
+spread_row zero_point channels rows top left across row column (tap ∷ taps) =
+    dot zero_point (padded_pixel (replicate channels zero_point) rows top left row column) tap
+        +ℤ spread_row zero_point channels rows top left across row (column + across) taps
+
+-- All the rows of such a window, `down` rows apart.
+abbrev pub spread_sum : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left down across row column : ℕ)
+    (filter : List (List (List ℤ))) → ℤ
+spread_sum zero_point channels rows top left down across row column [] = pos 0
+spread_sum zero_point channels rows top left down across row column (taps ∷ filter) =
+    spread_row zero_point channels rows top left across row column taps
+        +ℤ spread_sum zero_point channels rows top left down across (row + down) column filter
+
+-- One filter's output, before it is rescaled. Of `filters` filters in `groups` groups, filter `f` sees its own group's channels only.
+abbrev pub general_total : (zero_point : ℤ) (channels filters groups : ℕ) (rows : List (List (List ℤ))) (top left down across : ℕ)
+    (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ))) → ℤ
+general_total zero_point channels filters groups rows top left down across biases f row column filter =
+    saturated 32 (bias_at biases f
+        +ℤ spread_sum zero_point channels (channels_of (f / (filters / groups) * channels) channels rows) top left down across row column filter)
+
+-- In a transposed convolution, the input at `index` reaches the output at `out` through the tap `tap`.
+abbrev pub meets : (stride pad out index tap : ℕ) → Bool
+meets stride pad out index tap = eqb (index * stride + tap) (out + pad)
+
+-- The input index that reaches `out` through `tap`, or `none` if there is no such input.
+abbrev pub Source : (out pad tap stride size : ℕ) → Option ℕ → Type 0
+Source out pad tap stride size (some index) = (index < size) × (index * stride + tap ≡ out + pad)
+Source out pad tap stride size none = 0 < stride → (index : ℕ) → index < size → index * stride + tap ≢ out + pad
+
+-- What one row of taps adds to an output from one row of the input: the products of each tap and pixel that meet there.
+abbrev pub met_row : (zero_point : ℤ) (width stride pad out : ℕ) (cells taps : List (List ℤ)) (kx : ℕ) → ℤ
+met_row zero_point width stride pad out cells taps kx =
+    sum_over width (λ ix. cond (meets stride pad out ix kx) (dot zero_point (get_or cells ix []) (get_or taps kx [])) (pos 0))
+
+-- The products of every tap and every input pixel that meet at the output (`oy`, `ox`).
+abbrev pub met_sum : (zero_point : ℤ) (height width tall wide down across top left : ℕ) (rows filter : List (List (List ℤ))) (oy ox : ℕ) → ℤ
+met_sum zero_point height width tall wide down across top left rows filter oy ox =
+    sum_over tall (λ ky. sum_over height (λ iy. cond (meets down top oy iy ky)
+        (sum_over wide (met_row zero_point width across left ox (get_or rows iy []) (get_or filter ky []))) (pos 0)))
+
 -- An iterator that starts at `first` goes through these states, and its `n`-th item is `item_at n`, for the first `count`.
 abbrev pub HandsOut {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (IsClone : S → S → Type 0) (count : ℕ) (first : S)
     (state_at : ℕ → S) (item_at : ℕ → A) → Type ℓ
