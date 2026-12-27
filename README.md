@@ -214,6 +214,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
   any number of inputs and units, give every unit exactly what a short
   definition of the step gives. All gates read the state from before the step,
   and with up to 65,793 inputs and units nothing overflows.
+- **Two int8 layers over a sequence are proved.** `QLstmSequence`, for any
+  number of steps, gives exactly what a short definition of one step gives when
+  repeated. `QSvdf` moves every filter's history by one entry per frame, and
+  each output comes from its own filters.
 - **The int16 softmax is proved.** For every row that the code accepts, each
   share is exactly what the two tables define, and a larger input never gets a
   smaller share.

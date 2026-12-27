@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -939,7 +939,61 @@ The contract about the cell state asks that the array have as many entries after
 
 Fifty-two breaks were refused, and so were nine false contracts. Among the breaks are two gates swapped, a zero point left out or taken from the other input, the first gate's weights for all, a value from the wrong table, a sum that wraps in place of being held, `tanh` of the old cell state, `1 - z` one too small, and a GRU whose third gate reads the hidden state itself. The false contracts include one that says so of the GRU, and one that takes the LSTM's hidden state from the old cell state. Seven more tries were refused only because a fact that the proof names had gone, or for how they were written, so they don't count here.
 
-Not proved: that the tables hold the values of a sigmoid or tanh, or that the rescaling settings fit a model. Those come from the caller. Nor anything about a sequence of steps, whose loop is in `int8/sequence.rs`.
+Not proved: that the tables hold the values of a sigmoid or tanh, or that the rescaling settings fit a model. Those come from the caller. For whole sequences there is another layer, [the next one](#int8-layers-over-a-sequence).
+
+## Int8 layers over a sequence
+
+`int8/sequence.rs` has two layers that take their input step by step: `QLstmSequence`, TensorFlow Lite's integer LSTM, and `QSvdf`, a set of filters over the last frames that keyword-spotting models use. Both are proved for every size that they accept, with any weights and settings.
+
+**The LSTM.** It differs from [the cell above](#the-int8-lstm-and-gru-cells): the gates and the cell state have 16 bits, and the curves are the [int16 sigmoid and tanh](#sigmoid-and-tanh-for-int16). What goes into a gate's curve is `sequence_sum`:
+
+```
+sequence_sum = saturated 16
+    (saturated 16 (rescaled … (saturated 32 (bias +ℤ dot input_zero input weights)))
+        +ℤ saturated 16 (rescaled … (dot hidden_zero hidden back)))
+```
+
+Then each unit computes, where `clip` is an optional limit:
+
+```
+state after = clipped_to clip (saturated 16
+    (saturated 16 (rescaled … (f * state before)) + saturated 16 (rescaled … (i * g))))
+hidden after = clipped -128 127 (saturated 32 (zero + rescaled … (o * tanh (state after))))
+```
+
+What the contracts say:
+
+- **One step gives every unit its own result.** All four gates read the hidden state from before the step, and the new hidden state comes from the new cell state.
+- **A whole sequence is that step, repeated.** For any number of steps, `forward` starts with the hidden state at its zero point and the cell state at 0. Each step starts from the states that the one before it left, and its hidden state is that step's output. The definition is `sequence_run`.
+- **A limit of 0 or below is no limit**, and even a negative one can't cause a panic.
+- **Nothing overflows or panics** with up to 65,793 inputs and as many units.
+
+What the hidden state is, is promised for a tanh scale that the curve is defined for: a multiplier from 1 to 32,767 and a shift from 0 to 30. The cell state needs no such condition.
+
+**The filters.** `QSvdf` keeps a history for each filter. On each frame it does two things:
+
+```
+history after = the history without its oldest entry, and then
+    clipped low high (zero + clipped low high (rescaled … (dot input_zero input weights)))
+output = clipped -128 127 (rescaled … (saturated 32 (bias + sum)) + output_zero)
+```
+
+`sum` adds the products of the histories of a unit's filters with their weights over time. What the contracts say:
+
+- **Every history moves by one entry**, oldest first, and the newest is that filter's own product with the frame.
+- **Every output comes from its own filters**, the next `RANK` of them, and from the histories after the frame.
+- **It panics only for wrong sizes**: a dimension of 0, a number of filters other than units times rank, or more than 65,793 inputs. The code checks the first two itself.
+- **`reset` fills every history with the zero point** of the state.
+
+The code keeps the sum in 64 bits, and so does the definition. The theorem `svdf_exact`, in [`Sequences.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Sequences.antt), says that with fewer than 2³² products for a unit, and numbers of the sizes that the types allow, this is the exact sum.
+
+The layer works for a state of `i8` or of `i16`. The contracts allow a panic in the conversions of the state's type. Those of `i8` and `i16`, the only two types that the crate allows, are proved never to panic. The zero point of an `i16` state is always 0.
+
+As for the cells, some promises ask that an array have as many entries after the call as before. For a Rust array that is always so.
+
+Fifty-one breaks were refused, and so were twelve false contracts. Among the breaks are two gates swapped, the sigmoid where tanh belongs, a limit applied to one side only, a cell state cut to 8 bits, an output written before its step, states that start anew at each step, a history that moves the wrong way or not at all, and one filter too few or too many. The false contracts include a hidden state that comes from the old cell state, any number of filters, and an exact sum with up to 2³³ products. Nine more tries were refused only because a fact that the proof names had gone, or for how they were written, so they don't count here.
+
+Not proved: that the settings fit a model, or that TensorFlow Lite computes the same. The definitions are ours, read from the code and its comments.
 
 ## Depthwise convolution for int16
 

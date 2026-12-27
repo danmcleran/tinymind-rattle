@@ -1,0 +1,211 @@
+-- The sequence layers, for int8/sequence.rt.
+from Prim.Native.Nat use suc, zero, ◌*◌
+from RattleGenerated.Prelude use ⊤, refl, ◌⊎◌, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negative, negsuc, pos, positive_part, ltb_ℤ, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.core.specs.Sequences.Slice.Nested use rows
+from Rattle.core.specs.Traits.Clone use AreClones
+from Rattle.tinymind.crate.proofs.Bounds use All, Small, small_none, small_sum
+from Rattle.tinymind.crate.proofs.Exponential use product_within
+from Rattle.tinymind.specs use At, Every, IsRange, svdf_sum, clipped, clipped_to, curve_input, dot, rescaled, sigmoid_16, tanh_16
+from Rattle.tinymind.types use int16x8-sigmoid_table-SIGMOID_INT16
+from native.Bool use eqb
+from native.List use drop, replicate, take, get_elem?, length, set
+from std.Option use some
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What goes into a gate's curve, from its own rows of weights and settings.
+abbrev pub curve_sum : (x_zero h_zero : ℤ) (input hidden : List ℤ) (im is rm rs : ℤ) (weights back : List ℤ) (bias : ℤ) → ℤ
+curve_sum x_zero h_zero input hidden im is rm rs weights back bias =
+    saturated 16 (saturated 16 (rescaled im is (saturated 32 (bias +ℤ dot x_zero input weights))) +ℤ saturated 16 (rescaled rm rs (dot h_zero hidden back)))
+
+abbrev pub curved : (gate : ℕ) (sum : ℤ) → ℤ
+curved gate sum = cond (eqb gate 2) (tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input sum (pos 3) 0)) (sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input sum (pos 3) 0))
+
+-- A product of two 16-bit numbers fits 32 bits.
+pub product_16 : (a b : ℤ) → negsuc 32767 ≤ℤ a → a ≤ℤ pos 32767 → negsuc 32767 ≤ℤ b → b ≤ℤ pos 32767 → wrapped 32 (a *ℤ b) ≡ a *ℤ b
+product_16 a b a_low a_high b_low b_high =
+    let within = product_within a b 32768 32768 (grind (integers, a_low)) (grind (integers, a_high)) (grind (integers, b_low)) (grind (integers, b_high)) in
+    let product = a *ℤ b in
+    fits product (grind (integers, within.0)) (grind (integers, within.1))
+  where
+    fits : (n : ℤ) → negsuc 1073741823 ≤ℤ n → n ≤ℤ pos 1073741824 → wrapped 32 n ≡ n
+    fits n low high = grind (integers, low, high)
+
+-- A clipped 16-bit number is a 16-bit number.
+pub clip_within : (limit n : ℤ) → negsuc 32767 ≤ℤ n → n ≤ℤ pos 32767 → (negsuc 32767 ≤ℤ clipped_to limit n) × (clipped_to limit n ≤ℤ pos 32767)
+clip_within limit n low high = (grind (integers, low, high) , grind (integers, low, high))
+
+-- One of the outputs that all come out right.
+pub every_at {ℓ} : {B : Type 0} (Is : ℕ → B → Type ℓ) (first : ℕ) (outputs : List B) → Every Is first outputs
+    → (index : ℕ) (made : B) → At outputs index made → Is (first + index) made
+every_at Is first [] are index made at = absurd (grind only (at))
+every_at Is first (output ∷ outputs) (is , are) zero made at = grind (at, is)
+every_at Is first (output ∷ outputs) (is , are) (suc index) made at = subst (λ k. Is k made) omega (every_at Is (suc first) outputs are index made at)
+
+-- The rest of a list, from an equal place.
+pub renumbered : {A : Type 0} (all rest : List A) (at next : ℕ) → next ≡ at → rest ≡ drop at all → rest ≡ drop next all
+renumbered all rest at next same is = is ∙ ap (λ n. drop n all) (sym same)
+
+pub held_16 : (n held : ℤ) → held ≡ saturated 16 n → (negsuc 32767 ≤ℤ held) × (held ≤ℤ pos 32767)
+held_16 n held is = (grind (integers, is) , grind (integers, is))
+
+-- ---- A filter's history
+
+-- A history whose first `count` entries each have the next one's old value.
+abbrev pub slid : {A : Type 0} (count : ℕ) (history : List A) → List A
+slid zero history = history
+slid (suc count) [] = []
+slid (suc count) (x ∷ []) = x ∷ []
+slid (suc count) (x ∷ y ∷ history) = y ∷ slid count (y ∷ history)
+
+pub slid_next : {A : Type 0} (count : ℕ) (history : List A) (next : A) → get_elem? (slid count history) (suc count) ≡ some next
+    → set (slid count history) count next ≡ slid (suc count) history
+slid_next zero [] next is = absurd (grind only (is))
+slid_next zero (x ∷ []) next is = absurd (grind only (is))
+slid_next zero (x ∷ y ∷ history) next is = grind only (is)
+slid_next (suc count) [] next is = absurd (grind only (is))
+slid_next (suc count) (x ∷ []) next is = absurd (grind only (is))
+slid_next (suc count) (x ∷ y ∷ history) next is = ap (λ l. y ∷ l) (slid_next count (y ∷ history) next is)
+
+pub slid_end : {A : Type 0} (count : ℕ) (history : List A) (newest : A) → length history ≡ suc count
+    → set (slid count history) count newest ≡ drop 1 history ++ [ newest ]
+slid_end count [] newest long = absurd (omega long)
+slid_end zero (x ∷ []) newest long = refl
+slid_end zero (x ∷ y ∷ history) newest long = absurd (omega long)
+slid_end (suc count) (x ∷ []) newest long = absurd (omega long)
+slid_end (suc count) (x ∷ y ∷ history) newest long = ap (λ l. y ∷ l) (slid_end count (y ∷ history) newest (omega long))
+
+pub numbers_end : {A : Type 0} (number : A → ℤ) (history : List A) (newest : A) → map number (history ++ [ newest ]) ≡ map number history ++ [ number newest ]
+numbers_end number [] newest = refl
+numbers_end number (x ∷ history) newest = ap (λ l. number x ∷ l) (numbers_end number history newest)
+
+pub numbers_drop : {A B : Type 0} (number : A → B) (count : ℕ) (history : List A) → map number (drop count history) ≡ drop count (map number history)
+numbers_drop number zero history = refl
+numbers_drop number (suc count) [] = refl
+numbers_drop number (suc count) (x ∷ history) = numbers_drop number count history
+
+-- ---- Sums in 64 bits
+
+-- One more product, each step wrapped, is the sum with that product.
+pub product_added : (acc after x origin w less product rest : ℤ) → negsuc 32767 ≤ℤ x → x ≤ℤ pos 32767 → negsuc 32767 ≤ℤ origin → origin ≤ℤ pos 32767 → negsuc 32767 ≤ℤ w → w ≤ℤ pos 32767
+    → less ≡ wrapped 32 (x -ℤ origin) → product ≡ wrapped 32 (w *ℤ less) → after ≡ wrapped 64 (acc +ℤ product)
+    → wrapped 64 (after +ℤ rest) ≡ wrapped 64 (acc +ℤ (w *ℤ (x -ℤ origin) +ℤ rest))
+product_added acc after x origin w less product rest x_low x_high z_low z_high w_low w_high less_is product_is after_is =
+    let less_plain : less ≡ x -ℤ origin = grind only (integers, x_low, x_high, z_low, z_high, less_is) in
+    let within = product_within w (x -ℤ origin) 32768 65535 (grind only (integers, w_low)) (grind only (integers, w_high)) (grind only (integers, x_low, z_high)) (grind only (integers, x_high, z_low)) in
+    let plain = fits (w *ℤ (x -ℤ origin)) (grind only (integers, within.0)) (grind only (integers, within.1)) in
+    let product_plain : product ≡ w *ℤ (x -ℤ origin) = product_is ∙ ap (λ v. wrapped 32 (w *ℤ v)) less_plain ∙ plain in
+    moved acc after (w *ℤ (x -ℤ origin)) rest (after_is ∙ ap (λ v. wrapped 64 (acc +ℤ v)) product_plain)
+  where
+    fits : (n : ℤ) → negsuc 2147450879 ≤ℤ n → n ≤ℤ pos 2147450880 → wrapped 32 n ≡ n
+    fits n low high = grind (integers, low, high)
+    moved : (acc after p rest : ℤ) → after ≡ wrapped 64 (acc +ℤ p) → wrapped 64 (after +ℤ rest) ≡ wrapped 64 (acc +ℤ (p +ℤ rest))
+    moved acc after p rest is = grind (integers, is)
+
+-- A sum that came to the same in 64 bits, with another part added to both.
+pub part_added : (acc start part rest : ℤ) → wrapped 64 acc ≡ wrapped 64 (start +ℤ part) → wrapped 64 (acc +ℤ rest) ≡ wrapped 64 (start +ℤ (part +ℤ rest))
+part_added acc start part rest is = grind (integers, is)
+
+abbrev Within : (least greatest n : ℤ) → Type 0
+Within least greatest n = (least ≤ℤ n) × (n ≤ℤ greatest)
+
+-- What a value of a type of 16 bits or fewer is.
+pub in_16 : (least greatest n : ℤ) → IsRange least greatest → Within least greatest n → (negsuc 32767 ≤ℤ n) × (n ≤ℤ pos 32767)
+in_16 least greatest n (a , b , c , d) (low , high) = (grind only (integers, a, low) , grind only (integers, d, high))
+
+-- Two such numbers' sum fits 32 bits.
+pub added_16 : (least greatest a b sum : ℤ) {x y : ℤ} → IsRange least greatest → a ≡ x → Within least greatest x → b ≡ y → Within least greatest y
+    → sum ≡ wrapped 32 (a +ℤ b) → sum ≡ a +ℤ b
+added_16 least greatest a b sum {x} {y} ends a_is a_in b_is b_in is =
+    let a_16 = in_16 least greatest x ends a_in in
+    let b_16 = in_16 least greatest y ends b_in in
+    grind only (integers, a_is, b_is, a_16.0, a_16.1, b_16.0, b_16.1, is)
+
+-- ---- Where the loops over the filters end
+
+pub sum_ended : (acc rest : ℤ) → rest ≡ pos 0 → wrapped 64 acc ≡ wrapped 64 (acc +ℤ rest)
+sum_ended acc rest is = grind (integers, is)
+
+pub dot_spent : {A : Type 0} (number : A → ℤ) (origin : ℤ) (left right : List A) → (left ≡ []) ⊎ (right ≡ []) → dot origin (map number left) (map number right) ≡ pos 0
+dot_spent number origin [] right over = refl
+dot_spent number origin (x ∷ left) [] over = refl
+dot_spent number origin (x ∷ left) (w ∷ right) over = absurd (grind only (over))
+
+-- ---- An empty history
+
+pub copies_same : {A : Type 0} (originals clones : List A) (R : A → A → Type 0) → ((x y : A) → R x y → y ≡ x) → AreClones R originals clones → clones ≡ originals
+copies_same [] [] R same made = refl
+copies_same [] (y ∷ ys) R same made = absurd made
+copies_same (x ∷ xs) [] R same made = absurd made
+copies_same (x ∷ xs) (y ∷ ys) R same (first , rest) = ap (λ it. it ∷ ys) (same x y first) ∙ ap (λ it. x ∷ it) (copies_same xs ys R same rest)
+
+take_blank : {A : Type 0} (x : A) (count more : ℕ) → take count (replicate (count + more) x) ≡ replicate count x
+unfolding replicate
+take_blank x zero more = refl
+take_blank x (suc count) more = ap (λ n. take (suc count) (replicate n x)) {y = suc (count + more)} omega ∙ ap (λ l. x ∷ l) (take_blank x count more)
+
+drop_blank : {A : Type 0} (x : A) (count more : ℕ) → drop count (replicate (count + more) x) ≡ replicate more x
+unfolding replicate
+drop_blank x zero more = ap (λ n. replicate n x) omega
+drop_blank x (suc count) more = ap (λ n. drop (suc count) (replicate n x)) {y = suc (count + more)} omega ∙ drop_blank x count more
+
+map_blank : {A B : Type 0} (f : A → B) (x : A) (count : ℕ) → map f (replicate count x) ≡ replicate count (f x)
+unfolding replicate
+map_blank f x zero = refl
+map_blank f x (suc count) = ap (λ l. f x ∷ l) (map_blank f x count)
+
+pub blank_rows : {A : Type 0} (number : A → ℤ) (x : A) (width count : ℕ) → map (map number) (rows width count (replicate (count * width) x)) ≡ replicate count (replicate width (number x))
+unfolding replicate
+blank_rows number x width zero = refl
+blank_rows number x width (suc count) =
+    let more : suc count * width ≡ width + count * width = grind in
+    ap (λ n. map (map number) (rows width (suc count) (replicate n x))) more
+        ∙ ap (λ l. map number l ∷ map (map number) (rows width count (drop width (replicate (width + count * width) x)))) (take_blank x width (count * width))
+        ∙ ap (λ l. map number (replicate width x) ∷ map (map number) (rows width count l)) (drop_blank x width (count * width))
+        ∙ ap (λ l. l ∷ map (map number) (rows width count (replicate (count * width) x))) (map_blank number x width)
+        ∙ ap (λ l. replicate width (number x) ∷ l) (blank_rows number x width count)
+
+-- ---- With fewer than 2^32 products, the sum of a unit's filters is exact
+
+abbrev Bits16 : (n : ℤ) → Type 0
+Bits16 n = (negsuc 32767 ≤ℤ n) × (n ≤ℤ pos 32767)
+
+abbrev AllRows : (rows : List (List ℤ)) → Type 0
+AllRows [] = ⊤
+AllRows (row ∷ rows) = All Bits16 row × AllRows rows
+
+abbrev pub products : (rows : List (List ℤ)) → ℕ
+products [] = 0
+products (row ∷ rows) = length row + products rows
+
+dot_small : (origin : ℤ) (xs ws : List ℤ) → Bits16 origin → All Bits16 xs → All Bits16 ws → Small (2147450880 * length xs) (dot origin xs ws)
+dot_small origin [] ws o_in x_in w_in = small_none 0
+dot_small origin (x ∷ xs) [] o_in x_in w_in = small_none (2147450880 * length (x ∷ xs))
+dot_small origin (x ∷ xs) (w ∷ ws) o_in x_in w_in =
+    let x_here = x_in 0 x refl in
+    let w_here = w_in 0 w refl in
+    let within = product_within w (x -ℤ origin) 32768 65535 (grind only (integers, w_here.0)) (grind only (integers, w_here.1))
+            (grind only (integers, x_here.0, o_in.1)) (grind only (integers, x_here.1, o_in.0)) in
+    small_sum 2147450880 (2147450880 * length xs) (2147450880 * length (x ∷ xs)) (w *ℤ (x -ℤ origin)) (dot origin xs ws)
+        (grind only (integers, within.0) , grind only (integers, within.1)) (dot_small origin xs ws o_in (λ i. x_in (suc i)) (λ i. w_in (suc i))) (omega)
+
+svdf_small : (origin : ℤ) (histories weights : List (List ℤ)) → Bits16 origin → AllRows histories → AllRows weights
+    → Small (2147450880 * products histories) (svdf_sum origin histories weights)
+svdf_small origin [] weights o_in h_in w_in = small_none 0
+svdf_small origin (history ∷ histories) [] o_in h_in w_in = small_none (2147450880 * products (history ∷ histories))
+svdf_small origin (history ∷ histories) (row ∷ weights) o_in (h_here , h_in) (w_here , w_in) =
+    small_sum (2147450880 * length history) (2147450880 * products histories) (2147450880 * products (history ∷ histories)) (dot origin history row) (svdf_sum origin histories weights)
+        (dot_small origin history row o_in h_here w_here) (svdf_small origin histories weights o_in h_in w_in) (omega)
+
+pub svdf_exact : (origin bias : ℤ) (histories weights : List (List ℤ)) → Bits16 origin → AllRows histories → AllRows weights → Small 2147483648 bias
+    → products histories < 4294967296 → wrapped 64 (bias +ℤ svdf_sum origin histories weights) ≡ bias +ℤ svdf_sum origin histories weights
+svdf_exact origin bias histories weights o_in h_in w_in bias_in few =
+    let small = svdf_small origin histories weights o_in h_in w_in in
+    fits bias (svdf_sum origin histories weights) (products histories) bias_in small few
+  where
+    fits : (bias sum : ℤ) (count : ℕ) → Small 2147483648 bias → Small (2147450880 * count) sum → count < 4294967296 → wrapped 64 (bias +ℤ sum) ≡ bias +ℤ sum
+    fits bias sum count bias_in sum_in few = grind (integers, bias_in, sum_in, few)

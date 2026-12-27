@@ -1,0 +1,237 @@
+--- a/int8/sequence.rt
++++ b/int8/sequence.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from RattleGenerated.Prelude use ◌<◌, ◌⊎◌ };
++ghost { from RattleIntegers.Integer use negsuc, pos, ℤ, ◌≤ℤ◌ };
++ghost { from native.List use length, replicate };
++ghost { from std.List use map };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
+ //! TensorFlow Lite's int8 sequence layers, ported from tinymind (C++)
+ //! `cpp/qlstmsequence.hpp` and `cpp/qsvdf.hpp`: the integer LSTM a Keras LSTM
+ //! layer converts to (UNIDIRECTIONAL_SEQUENCE_LSTM) and the SVDF of TFLite
+@@ -25,40 +30,79 @@
+     const MAX: i32;
+     /// The value of this type nearest to `v`.
+     #[doc(hidden)]
+-    fn saturate(v: i32) -> Self;
++    fn saturate(v: i32) -> Self
++        ensures { number result ≡ specs.clipped least greatest v };
+     /// The zero point a state of this type has: the layer's for an `i8` state
+     /// (the nearest `i8`), always 0 for an `i16` one, as in TFLite.
+     /// [`QSvdf::reset`] writes it: TFLite Micro's initial state.
+     #[doc(hidden)]
+-    fn zero_point(v: i32) -> Self;
++    fn zero_point(v: i32) -> Self
++        ensures { number result ≡ zero v };
++    /// The value as an `i32`.
++    #[doc(hidden)]
++    fn widen(self) -> i32
++        ensures { result ≡ number self }
++        ensures in_range { (least ≤ℤ number self) × (number self ≤ℤ greatest) };
++    /// The number that a value is, and the zero point that a state has, for contracts.
++    ghost number: { Self → ℤ };
++    ghost least: { ℤ };
++    ghost greatest: { ℤ };
++    ghost zero: { ℤ → ℤ };
++    ghost ends: { specs.IsRange least greatest };
++    ghost copies: { (one other : Self) → Self-Clone.is_clone one other → other ≡ one };
+ }
+ 
+ impl sealed::Sealed for i8 {}
+ impl SvdfState for i8 {
+     const MIN: i32 = i8::MIN as i32;
+     const MAX: i32 = i8::MAX as i32;
++    #[total]
+     fn saturate(v: i32) -> Self {
+         v.clamp(<Self as SvdfState>::MIN, <Self as SvdfState>::MAX) as i8
+     }
++    #[total]
+     fn zero_point(v: i32) -> Self {
+         Self::saturate(v)
+     }
++    #[total]
++    fn widen(self) -> i32 {
++        i32::from(self)
++    }
++    ghost number = { λ it. it };
++    ghost least = { negsuc 127 };
++    ghost greatest = { pos 127 };
++    ghost zero = { λ v. specs.clipped (negsuc 127) (pos 127) v };
++    ghost copies = { λ one other same. same };
+ }
+ 
+ impl sealed::Sealed for i16 {}
+ impl SvdfState for i16 {
+     const MIN: i32 = i16::MIN as i32;
+     const MAX: i32 = i16::MAX as i32;
++    #[total]
+     fn saturate(v: i32) -> Self {
+         v.clamp(<Self as SvdfState>::MIN, <Self as SvdfState>::MAX) as i16
+     }
++    #[total]
+     fn zero_point(_v: i32) -> Self {
+         0
+     }
++    #[total]
++    fn widen(self) -> i32 {
++        i32::from(self)
++    }
++    ghost number = { λ it. it };
++    ghost least = { negsuc 32767 };
++    ghost greatest = { pos 32767 };
++    ghost zero = { λ v. pos 0 };
++    ghost copies = { λ one other same. same };
+ }
+ 
+ /// Saturate to the `i16` range (the C++ `clamp16`).
+-fn clamp16(v: i32) -> i32 {
++#[total]
++fn clamp16(v: i32) -> i32
++    ensures { result ≡ saturated 16 v }
++{
+     v.clamp(-32768, 32767)
+ }
+ 
+@@ -164,7 +208,11 @@
+ impl<const IN: usize, const HID: usize> QLstmSequence<'_, IN, HID> {
+     /// The state TFLite Micro starts a sequence from: the hidden state at its
+     /// zero point (real 0), the cell state 0.
+-    pub fn reset(&self, hidden: &mut [i8; HID], cell: &mut [i16; HID]) {
++    pub fn reset(&self, hidden: &mut [i8; HID], cell: &mut [i16; HID])
++        panics_only_if { ⊥ }
++        ensures hidden { hidden.new ≡ replicate HID self.now.hidden_zero_point }
++        ensures cell { cell.new ≡ replicate HID (pos 0) }
++    {
+         hidden.fill(self.hidden_zero_point);
+         cell.fill(0);
+     }
+@@ -172,7 +220,11 @@
+     /// One time step: advance the caller-owned `hidden` and `cell` state by
+     /// input `x` (for a model that streams; `hidden` is also the step's
+     /// output).
+-    pub fn step(&self, x: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [i16; HID]) {
++    pub fn step(&self, x: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [i16; HID])
++        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++        ensures state { length cell.new ≡ HID → cell.new ≡ specs.sequence_cells self.now x.now hidden.old 0 cell.old }
++        ensures output { length cell.new ≡ HID → specs.IsTanhScale self.now → hidden.new ≡ specs.sequence_hiddens self.now x.now hidden.old 0 cell.new }
++    {
+         // Every index below comes from a zip, so no bounds check is left to
+         // panic (panic-never builds this at opt-level z, where little inlines).
+         let mut gates = [[0i16; HID]; 4];
+@@ -258,7 +310,13 @@
+     /// Run the whole sequence from the state [`reset`](Self::reset) writes
+     /// and write every step's hidden state, `output[t]`, as the TFLite op does
+     /// (a Keras LSTM without `return_sequences` reads the last row).
+-    pub fn forward<const T: usize>(&self, x: &[[i8; IN]; T], output: &mut [[i8; HID]; T]) {
++    pub fn forward<const T: usize>(&self, x: &[[i8; IN]; T], output: &mut [[i8; HID]; T])
++        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
++        ensures {
++            length output.new ≡ T → specs.IsTanhScale self.now
++                → output.new ≡ specs.sequence_run self.now (replicate HID self.now.hidden_zero_point) (replicate HID (pos 0)) x.now
++        }
++    {
+         let mut hidden = [0i8; HID];
+         let mut cell = [0i16; HID];
+         self.reset(&mut hidden, &mut cell);
+@@ -271,7 +329,10 @@
+ 
+ /// `scaled + zero_point`, saturated to `i8`. Clamped before the addition, as a
+ /// rescaled sum can lie at the ends of the `i32` range.
+-pub(crate) fn add_zero_point(scaled: i32, zero_point: i8) -> i8 {
++#[total]
++pub(crate) fn add_zero_point(scaled: i32, zero_point: i8) -> i8
++    ensures { result ≡ specs.clipped (negsuc 127) (pos 127) (scaled +ℤ zero_point) }
++{
+     let zero_point = i32::from(zero_point);
+     (scaled.max(-128 - zero_point).min(127 - zero_point) + zero_point) as i8
+ }
+@@ -386,7 +447,18 @@
+ {
+     /// Write TFLite Micro's initial state: the zero point for an `i8` state,
+     /// 0 for an `i16` one.
+-    pub fn reset(&self, state: &mut [[S; MEMORY]; FILTERS]) {
++    pub fn reset(&self, state: &mut [[S; MEMORY]; FILTERS])
++        panics_only_if {
++            (2 ^ usize_bits ≤ FILTERS * MEMORY)
++                ⊎ ((v : ℤ) × S-SvdfState.zero_point-allows this-call v panic)
++                ⊎ ((it : _) × S-Clone.clone-allows this-call it panic)
++                ⊎ ((it : S) × S-Drop.drop-allows this-call it panic)
++        }
++        ensures {
++            map (map S-SvdfState.number) state.new
++                ≡ replicate FILTERS (replicate MEMORY (S-SvdfState.zero self.now.state_zero_point))
++        }
++    {
+         state
+             .as_flattened_mut()
+             .fill(S::zero_point(self.state_zero_point));
+@@ -399,7 +471,24 @@
+         input: &[i8; IN],
+         state: &mut [[S; MEMORY]; FILTERS],
+         output: &mut [i8; UNITS],
+-    ) {
++    )
++        panics_only_if {
++            (¬ ((0 < IN) × (0 < UNITS) × (0 < RANK) × (0 < MEMORY) × (FILTERS ≡ UNITS * RANK) × (IN ≤ 65793)))
++                ⊎ ((v : ℤ) × S-SvdfState.zero_point-allows this-call v panic)
++                ⊎ ((v : ℤ) × S-SvdfState.saturate-allows this-call v panic)
++                ⊎ ((it : S) × S-SvdfState.widen-allows this-call it panic)
++        }
++        ensures histories {
++            map (map S-SvdfState.number) state.new
++                ≡ specs.svdf_histories self.now S-SvdfState.least S-SvdfState.greatest (S-SvdfState.zero self.now.state_zero_point) input.now
++                    self.now.feature_weights.now (map (map S-SvdfState.number) state.old)
++        }
++        ensures output {
++            output.new
++                ≡ specs.svdf_outputs self.now RANK (S-SvdfState.zero self.now.state_zero_point) self.now.biases.now
++                    (map (map S-SvdfState.number) state.new) (map (map S-SvdfState.number) self.now.time_weights.now)
++        }
++    {
+         {
+             assert!(
+                 IN > 0 && UNITS > 0 && RANK > 0 && MEMORY > 0 && FILTERS == UNITS * RANK,
+@@ -407,7 +496,7 @@
+             )
+         };
+         // In the state's range, so that a product of the time step fits `i32`.
+-        let state_zero_point: i32 = S::zero_point(self.state_zero_point).into();
++        let state_zero_point: i32 = S::zero_point(self.state_zero_point).widen();
+         for (history, weights) in state.iter_mut().zip(self.feature_weights) {
+             // Slide the history one place towards the oldest end (a loop, not
+             // `copy_within`, whose range check survives where it is not inlined).
+@@ -415,19 +504,26 @@
+                 history[m - 1] = history[m];
+             }
+             let acc = dot_with_zero_point(input, weights, self.input_zero_point);
+-            let v =
+-                multiply_by_quantized_multiplier(acc, self.feature_multiplier, self.feature_shift)
+-                    .clamp(S::MIN, S::MAX);
++            // `saturate`, not `clamp(S::MIN, S::MAX)`: a contract can't name a trait's constants.
++            let v = S::saturate(multiply_by_quantized_multiplier(
++                acc,
++                self.feature_multiplier,
++                self.feature_shift,
++            ))
++            .widen();
+             history[MEMORY - 1] = S::saturate(state_zero_point.wrapping_add(v));
+         }
+ 
+         let mut filters = state.iter().zip(self.time_weights);
+         for (out, &bias) in output.iter_mut().zip(self.biases) {
+             let mut acc = i64::from(bias);
+-            for (history, weights) in filters.by_ref().take(RANK) {
+-                for (&s, &w) in history.iter().zip(weights) {
+-                    let value = s.into().wrapping_sub(state_zero_point);
+-                    acc = acc.wrapping_add(i64::from(w.into().wrapping_mul(value)));
++            // Not `filters.by_ref().take(RANK)`: what a `Take` leaves behind isn't known.
++            for _r in 0..RANK {
++                if let Some((history, weights)) = filters.next() {
++                    for (&s, &w) in history.iter().zip(weights) {
++                        let value = s.widen().wrapping_sub(state_zero_point);
++                        acc = acc.wrapping_add(i64::from(w.widen().wrapping_mul(value)));
++                    }
+                 }
+             }
+             let acc = acc.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;

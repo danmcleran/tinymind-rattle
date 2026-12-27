@@ -1,6 +1,6 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
-from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell
+from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -2742,3 +2742,94 @@ gru_hidden cell input hidden before unit =
     clipped cell.output_qmin cell.output_qmax
         (saturated 32 (saturated 32 (rescaled cell.one_minus_z_times_n_multiplier cell.one_minus_z_times_n_shift ((pos 256 -ℤ z) *ℤ n)
             +ℤ rescaled cell.z_times_h_multiplier cell.z_times_h_shift (z *ℤ (before -ℤ cell.hidden_zero_point))) +ℤ cell.hidden_zero_point))
+
+-- ---- The LSTM over a sequence
+
+-- What goes into one gate's curve: the bias and the inputs' products, and the hidden state's products, each rescaled and held in 16 bits, and then their sum.
+abbrev pub sequence_sum : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (gate unit : ℕ) → ℤ
+sequence_sum cell input hidden gate unit =
+    let bias = get_or (get_or cell.biases.now gate []) unit (pos 0) in
+    let weights = get_or (get_or cell.input_weights.now gate []) unit [] in
+    let back = get_or (get_or cell.recurrent_weights.now gate []) unit [] in
+    saturated 16
+        (saturated 16 (rescaled (get_or cell.input_multipliers gate (pos 0)) (get_or cell.input_shifts gate (pos 0)) (saturated 32 (bias +ℤ dot cell.input_zero_point input weights)))
+            +ℤ saturated 16 (rescaled (get_or cell.recurrent_multipliers gate (pos 0)) (get_or cell.recurrent_shifts gate (pos 0)) (dot cell.hidden_zero_point hidden back)))
+
+-- The gates are the input gate 0, the forget gate 1, the cell's input 2, which alone goes through tanh, and the output gate 3.
+abbrev pub sequence_gate : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (gate unit : ℕ) → ℤ
+sequence_gate cell input hidden gate unit =
+    let sum = curve_input (sequence_sum cell input hidden gate unit) (pos 3) 0 in
+    cond (eqb gate 2) (tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 sum) (sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 sum)
+
+-- A limit of 0 or below is none.
+abbrev pub clipped_to : (limit n : ℤ) → ℤ
+clipped_to limit n = cond (ltb_ℤ (pos 0) limit) (clipped (pos 0 -ℤ limit) limit n) n
+
+-- One unit's cell state after a step: f * before + i * g.
+abbrev pub sequence_cell : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (before : ℤ) (unit : ℕ) → ℤ
+sequence_cell cell input hidden before unit =
+    clipped_to cell.cell_clip (saturated 16
+        (saturated 16 (rescaled cell.forget_cell_multiplier cell.forget_cell_shift (sequence_gate cell input hidden 1 unit *ℤ before))
+            +ℤ saturated 16 (rescaled cell.input_cell_multiplier cell.input_cell_shift (sequence_gate cell input hidden 0 unit *ℤ sequence_gate cell input hidden 2 unit))))
+
+-- One unit's hidden state after a step, which is its output too: o * tanh(after), from the new cell state.
+abbrev pub sequence_hidden : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (after : ℤ) (unit : ℕ) → ℤ
+sequence_hidden cell input hidden after unit =
+    let curved = tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input after cell.cell_tanh_multiplier (positive_part cell.cell_tanh_shift)) in
+    clipped (negsuc 127) (pos 127)
+        (saturated 32 (cell.hidden_zero_point +ℤ rescaled cell.output_multiplier cell.output_shift (sequence_gate cell input hidden 3 unit *ℤ curved)))
+
+-- The states of all units, from `first` on.
+abbrev pub sequence_cells : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (first : ℕ) (left : List ℤ) → List ℤ
+sequence_cells cell input hidden first [] = []
+sequence_cells cell input hidden first (before ∷ left) = sequence_cell cell input hidden before first ∷ sequence_cells cell input hidden (suc first) left
+
+abbrev pub sequence_hiddens : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (first : ℕ) (left : List ℤ) → List ℤ
+sequence_hiddens cell input hidden first [] = []
+sequence_hiddens cell input hidden first (after ∷ left) = sequence_hidden cell input hidden after first ∷ sequence_hiddens cell input hidden (suc first) left
+
+-- The hidden state after each step of a sequence, each step from the states that the one before it left.
+abbrev pub sequence_run : (cell : int8-sequence-QLstmSequence) (hidden state : List ℤ) (inputs : List (List ℤ)) → List (List ℤ)
+sequence_run cell hidden state [] = []
+sequence_run cell hidden state (input ∷ inputs) =
+    let state_after = sequence_cells cell input hidden 0 state in
+    let hidden_after = sequence_hiddens cell input hidden 0 state_after in
+    hidden_after ∷ sequence_run cell hidden_after state_after inputs
+
+-- The scale of the cell state for tanh is one that its curve is defined for.
+abbrev pub IsTanhScale : (cell : int8-sequence-QLstmSequence) → Type 0
+IsTanhScale cell = (pos 1 ≤ℤ cell.cell_tanh_multiplier) × (cell.cell_tanh_multiplier ≤ℤ pos 32767) × (pos 0 ≤ℤ cell.cell_tanh_shift) × (cell.cell_tanh_shift ≤ℤ pos 30)
+
+-- ---- The filters over the last frames (SVDF)
+
+-- The ends of a type that holds no more than 16-bit numbers.
+abbrev pub IsRange : (least greatest : ℤ) → Type 0
+IsRange least greatest = (negsuc 32767 ≤ℤ least) × (least ≤ℤ pos 0) × (pos 0 ≤ℤ greatest) × (greatest ≤ℤ pos 32767)
+
+-- What a filter remembers after a frame: the oldest entry goes, and the newest is the frame's product with the filter, rescaled, around the zero point.
+abbrev pub svdf_history : {A : Type 0} (layer : int8-sequence-QSvdf A) (low high zero_point : ℤ) (input weights history : List ℤ) → List ℤ
+svdf_history layer low high zero_point input weights history =
+    drop 1 history ++ [ clipped low high (zero_point +ℤ clipped low high (rescaled layer.feature_multiplier layer.feature_shift (dot layer.input_zero_point input weights))) ]
+
+abbrev pub svdf_histories : {A : Type 0} (layer : int8-sequence-QSvdf A) (low high zero_point : ℤ) (input : List ℤ) (weights histories : List (List ℤ)) → List (List ℤ)
+svdf_histories layer low high zero_point input (row ∷ weights) (history ∷ histories) =
+    svdf_history layer low high zero_point input row history ∷ svdf_histories layer low high zero_point input weights histories
+svdf_histories _ _ _ _ _ _ _ = []
+
+-- The products of some filters' histories, less the zero point, with their weights over time, all added up.
+abbrev pub svdf_sum : (zero_point : ℤ) (histories weights : List (List ℤ)) → ℤ
+svdf_sum zero_point (history ∷ histories) (row ∷ weights) = dot zero_point history row +ℤ svdf_sum zero_point histories weights
+svdf_sum _ _ _ = pos 0
+
+-- One output, from the filters of its unit. The sum is kept in 64 bits, which it can't leave with fewer than 2^32 products.
+abbrev pub svdf_output : {A : Type 0} (layer : int8-sequence-QSvdf A) (zero_point bias : ℤ) (histories weights : List (List ℤ)) → ℤ
+svdf_output layer zero_point bias histories weights =
+    clipped (negsuc 127) (pos 127)
+        (rescaled layer.output_multiplier layer.output_shift (saturated 32 (wrapped 64 (bias +ℤ svdf_sum zero_point histories weights))) +ℤ layer.output_zero_point)
+
+-- Each unit takes the next `rank` filters.
+abbrev pub svdf_outputs : {A : Type 0} (layer : int8-sequence-QSvdf A) (rank : ℕ) (zero_point : ℤ) (biases : List ℤ) (histories weights : List (List ℤ)) → List ℤ
+svdf_outputs layer rank zero_point [] histories weights = []
+svdf_outputs layer rank zero_point (bias ∷ biases) histories weights =
+    svdf_output layer zero_point bias (take rank histories) (take rank weights)
+        ∷ svdf_outputs layer rank zero_point biases (drop rank histories) (drop rank weights)
