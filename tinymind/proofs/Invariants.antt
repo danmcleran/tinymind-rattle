@@ -198,7 +198,10 @@ from Rattle.tinymind.specs use IsInt8, beside, biases_of, causal_rows, causal_st
 from Rattle.tinymind.contracts use int8-attention-QAttention1D-Value
 from Rattle.core.specs.Numbers.Int use saturated
 from Rattle.tinymind.crate.proofs.Attending use AllProjected, FirstFilled, Placed, HeadsLeft, SumsRunning, splice, Topped, term_added, weigh
+from Rattle.tinymind.crate.given use int16x8-acc32-impl-QDense-IN-OUT-forward-given, int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-given, int16x8-acc32-conv2d-given, int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given
 from Rattle.tinymind.crate.given use int8-one_over_one_plus_x-given, int8-exp_on_negative_values-given, int8-impl-QSoftmax-forward-given
+from Rattle.tinymind.crate.proofs.Accumulators use TwoSums
+from Rattle.tinymind.specs use sum_32, conv_sum_32, depth_sum_32
 from Rattle.tinymind.crate.proofs.Exponential use AllLeast, Under, Within, output_of, steps, term
 from Rattle.tinymind.specs use by_quarters, exp_factors
 from Rattle.tinymind.crate.given use int8-attention-lut_softmax-given
@@ -1731,6 +1734,81 @@ int16x8-conv2d g =
       Lift {0, 𝓁} ((here.count + length here.source ≡ g.KW)
           × (wrapped 64 (now.acc +ℤ (Row now.args (now.oh * now.args.stride.0 + now.kh) (now.ow * now.args.stride.1 + here.count) here.source
               +ℤ Window now.args (now.oh * now.args.stride.0 + later.count) (now.ow * now.args.stride.1) later.source)) ≡ Total now.args now.oh now.ow now.f));
+}
+
+abbrev pub int16x8-acc32-impl-QDense-IN-OUT-forward {𝓁} : (g : _) → int16x8-acc32-impl-QDense-IN-OUT-forward-given {𝓁, _} g
+int16x8-acc32-impl-QDense-IN-OUT-forward g = record {
+  loop-o = λ now.
+      let here = now.o-iterator.source in
+      let first = now.o-iterator-initial.source in
+      (length here.right ≡ length here.left.rest.old) × (now.o-iterator.count + length here.left.rest.new ≡ length first.left.rest.new)
+      × (now.o-iterator.count + length here.right ≡ g.OUT)
+      × (Each (λ (output : ℕ) (row : List ℤ) (made : ℤ). made ≡ requantized now.self.now.requantizer.multiplier now.self.now.requantizer.shift now.self.now.requantizer.zero_point now.self.now.requantizer.qmin now.self.now.requantizer.qmax (sum_32 now.self.now.input_zero_point now.input.now now.self.now.biases output row)) now.o-iterator.count here.right here.left.rest.new
+          → Each (λ (output : ℕ) (row : List ℤ) (made : ℤ). made ≡ requantized now.self.now.requantizer.multiplier now.self.now.requantizer.shift now.self.now.requantizer.zero_point now.self.now.requantizer.qmin now.self.now.requantizer.qmax (sum_32 now.self.now.input_zero_point now.input.now now.self.now.biases output row)) 0 first.right first.left.rest.new);
+}
+
+abbrev pub int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward {𝓁} : (g : _) → int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-given {𝓁, _} g
+int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward g = record {
+  loop-o = λ now.
+      let here = now.o-iterator.source.left in
+      let first = now.o-iterator-initial.source.left in
+      (length here.right ≡ length here.left.rest.old) × (now.o-iterator.count + length here.left.rest.new ≡ length first.left.rest.new)
+      × (now.o-iterator.count + length here.right ≡ g.OUT)
+      × (length now.o-iterator.source.right ≡ length here.right) × (now.o-iterator.source.right ≡ drop now.o-iterator.count now.self.now.requantizers.now)
+      × (Each (λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At now.self.now.requantizers.now output rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (sum_32 now.self.now.input_zero_point now.input.now now.self.now.biases output row)) now.o-iterator.count here.right here.left.rest.new
+          → Each (λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At now.self.now.requantizers.now output rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (sum_32 now.self.now.input_zero_point now.input.now now.self.now.biases output row)) 0 first.right first.left.rest.new);
+}
+
+abbrev pub int16x8-acc32-conv2d {𝓁} : (generics : _) → int16x8-acc32-conv2d-given {𝓁, _} generics
+int16x8-acc32-conv2d g =
+    let Window = λ (args : _) (row column : ℕ). window_sum args.zp g.C args.input.now args.pad.0 args.pad.1 row column in
+    let Whole = λ (args : _) (oh ow f : ℕ). Window args (oh * args.stride.0) (ow * args.stride.1) (get_or args.weights.now f []) in
+    let Cell = λ (args : _) (oh ow f : ℕ) (made : ℤ). g.impl-Fn-Fn.post args.requantize (f , conv_sum_32 args.zp g.C args.input.now args.pad.0 args.pad.1 args.biases f (oh * args.stride.0) (ow * args.stride.1) (get_or args.weights.now f [])) made in
+    let Pixel = λ (args : _) (oh ow : ℕ). Every (Cell args oh ow) 0 in
+    let Row = λ (args : _) (row column : ℕ). row_products args.zp g.C args.input.now args.pad.0 args.pad.1 row column in
+    record {
+  loop-oh = λ now. Filling (λ oh. Every (Pixel now.args oh) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now. Filling (Pixel now.args now.oh) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-f = λ now.
+      let here = now.f-iterator in
+      (here.source.right ≡ drop here.count now.args.weights.now)
+          × SlotsLeft (Cell now.args now.oh now.ow) 0 g.F here.source.left.rest here.count now.f-iterator-initial.source.left.rest.new;
+  loop-kh = λ now.
+      let here = now.kh-iterator in
+      Lift {0, 𝓁} ((here.count + length here.source ≡ g.KH) × TwoSums (g.KH * g.KW * g.C) now.short now.long (Window now.args (now.oh * now.args.stride.0 + here.count) (now.ow * now.args.stride.1) here.source) (Whole now.args now.oh now.ow now.f));
+  loop-kw = λ now.
+      let here = now.kw-iterator in
+      let later = now.kh-iterator in
+      Lift {0, 𝓁} ((here.count + length here.source ≡ g.KW) × TwoSums (g.KH * g.KW * g.C) now.short now.long
+          (Row now.args (now.oh * now.args.stride.0 + now.kh) (now.ow * now.args.stride.1 + here.count) here.source
+              +ℤ Window now.args (now.oh * now.args.stride.0 + later.count) (now.ow * now.args.stride.1) later.source) (Whole now.args now.oh now.ow now.f));
+}
+
+abbrev pub int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward {𝓁} : (g : _) → int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-given {𝓁, _} g
+int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward g =
+    let Row = λ (args : _). depth_row args.self.now.input_zero_point args.input.now g.PT g.PL in
+    let Sum = λ (args : _). depth_sum args.self.now.input_zero_point args.input.now g.PT g.PL in
+    let Filter = λ (args : _) (c : ℕ). get_or args.self.now.weights.now c [] in
+    let Whole = λ (args : _) (oh ow c : ℕ). Sum args c (oh * g.SH) (ow * g.SW) (Filter args c) in
+    let Cell = λ (args : _) (oh ow c : ℕ) (made : ℤ). (rq : _) → At args.self.now.requantizers.now c rq
+            → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
+                (depth_sum_32 args.self.now.input_zero_point args.input.now g.PT g.PL c args.self.now.biases (oh * g.SH) (ow * g.SW) (Filter args c)) in
+    record {
+  loop-oh = λ now. Filling (λ oh. Every {0} (λ ow. Every {0} (Cell now.args oh ow) 0) 0) g.OH now.oh-iterator now.oh-iterator-initial.source.rest.new;
+  loop-ow = λ now. Filling (λ ow. Every {0} (Cell now.args now.oh ow) 0) g.OW now.ow-iterator now.ow-iterator-initial.source.rest.new;
+  loop-c = λ now.
+      let here = now.c-iterator in
+      (here.source.left.right ≡ drop here.count now.args.self.now.weights.now) × (here.source.right ≡ drop here.count now.args.self.now.requantizers.now)
+          × SlotsLeft {0} (Cell now.args now.oh now.ow) 0 g.C here.source.left.left.rest here.count now.c-iterator-initial.source.left.left.rest.new;
+  loop-kh = λ now.
+      let here = now.kh-iterator in
+      (here.count + length here.source ≡ g.KH) × TwoSums (g.KH * g.KW) now.short now.long (Sum now.args now.c (now.oh * g.SH + here.count) (now.ow * g.SW) here.source) (Whole now.args now.oh now.ow now.c);
+  loop-kw = λ now.
+      let here = now.kw-iterator in
+      let later = now.kh-iterator in
+      (here.count + length here.source ≡ g.KW) × TwoSums (g.KH * g.KW) now.short now.long
+          (Row now.args now.c (now.oh * g.SH + now.kh) (now.ow * g.SW + here.count) here.source
+              +ℤ Sum now.args now.c (now.oh * g.SH + later.count) (now.ow * g.SW) later.source) (Whole now.args now.oh now.ow now.c);
 }
 
 abbrev pub int8-conv_general-impl-QConv2DGeneral-GC-KH-KW-F-SH-SW-PT-PB-PL-PR-DH-DW-G-forward {𝓁} : (g : _) → int8-conv_general-impl-QConv2DGeneral-GC-KH-KW-F-SH-SW-PT-PB-PL-PR-DH-DW-G-forward-given {𝓁, _} g

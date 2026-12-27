@@ -1,6 +1,6 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
-from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer
+from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
@@ -1000,6 +1000,29 @@ SharedRq layer f it = it ≡ layer.requantizer
 
 abbrev pub OwnRq : int16x8-QConv2DPerChannel → (f : ℕ) → int16x8-Requantizer → Type 0
 OwnRq layer f it = At layer.requantizers.now f it
+
+-- ---- 16x8 layers that add in 32 bits
+
+-- A bias and the sum of the products, held at the ends of 32 bits. It takes more than 2^40 products, which no real layer has, for `wrapped 64` to change the sum.
+abbrev pub held_sum : (bias sum : ℤ) → ℤ
+held_sum bias sum = saturated 32 (bias +ℤ wrapped 64 sum)
+
+abbrev pub sum_32 : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → ℤ
+sum_32 zero_point inputs biases output weights = held_sum (bias_at biases output) (dot zero_point inputs weights)
+
+abbrev pub conv_sum_32 : (zero_point : ℤ) (channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ))) → ℤ
+conv_sum_32 zero_point channels rows top left biases f row column filter =
+    held_sum (bias_at biases f) (window_sum zero_point channels rows top left row column filter)
+
+abbrev pub depth_sum_32 : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ))) (row column : ℕ) (filter : List (List ℤ)) → ℤ
+depth_sum_32 zero_point rows top left channel biases row column filter =
+    held_sum (bias_at biases channel) (depth_sum zero_point rows top left channel row column filter)
+
+abbrev pub SharedRq32 : int16x8-acc32-QConv2D → (f : ℕ) → int16x8-Requantizer32 → Type 0
+SharedRq32 layer f it = it ≡ layer.requantizer
+
+abbrev pub OwnRq32 : int16x8-acc32-QConv2DPerChannel → (f : ℕ) → int16x8-Requantizer32 → Type 0
+OwnRq32 layer f it = At layer.requantizers.now f it
 
 -- ---- Convolutions whose weights are packed
 

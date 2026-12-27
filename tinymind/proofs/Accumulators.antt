@@ -1,0 +1,117 @@
+-- The 16x8 layers that add in 32 bits, for int16x8/acc32.rt. A window of at most 255 products is
+-- added up in 32 bits, and a larger one in 64.
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negative, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i8, i16, i32, i64
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.tinymind.crate.proofs.Bounds use All, All2, All3, Small, depth_most, dot_most, terms_16, window_most
+from Rattle.tinymind.crate.proofs.Gather use Deep, Wide
+from native.Nat use mul_comm
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.tinymind.crate.proofs.Depthwise use read
+from Rattle.tinymind.crate.proofs.WideDepth use tapped_padding, tapped_pixel
+from Rattle.tinymind.specs use Tapped, bias_at, conv_sum_32, depth_sum, depth_sum_32, dot, held_sum, padded_input, sum_32, window_sum
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What is added so far, in the accumulator that the window's size picks, and what is `left` to add.
+abbrev pub TwoSums : (products : ℕ) (short long left whole : ℤ) → Type 0
+TwoSums products short long left whole =
+    (products ≤ 255 → wrapped 32 (short +ℤ left) ≡ wrapped 32 whole) × (255 < products → wrapped 64 (long +ℤ left) ≡ wrapped 64 whole)
+
+pub adding_starts : (products : ℕ) (left whole : ℤ) → left ≡ whole → TwoSums products (pos 0) (pos 0) left whole
+adding_starts products left whole is = (λ _. front 32 left ∙ ap (wrapped 32) is , λ _. front 64 left ∙ ap (wrapped 64) is)
+  where
+    front : (bits : ℕ) (x : ℤ) → wrapped bits (pos 0 +ℤ x) ≡ wrapped bits x
+    front bits x = ap (wrapped bits) {x = pos 0 +ℤ x} {y = x} (grind integers)
+
+-- What is left, written another way.
+pub adding_same : (products : ℕ) (short long left other whole : ℤ) → left ≡ other → TwoSums products short long left whole → TwoSums products short long other whole
+adding_same products short long left other whole is (few , many) =
+    (λ small. ap (λ l. wrapped 32 (short +ℤ l)) (sym is) ∙ few small , λ large. ap (λ l. wrapped 64 (long +ℤ l)) (sym is) ∙ many large)
+
+-- One step, in either accumulator.
+pub adding_next : (products : ℕ) (short long short_after long_after left other whole : ℤ)
+    → (products ≤ 255 → wrapped 32 (short_after +ℤ other) ≡ wrapped 32 (short +ℤ left))
+    → (255 < products → wrapped 64 (long_after +ℤ other) ≡ wrapped 64 (long +ℤ left))
+    → TwoSums products short long left whole → TwoSums products short_after long_after other whole
+adding_next products short long short_after long_after left other whole one two (few , many) = (λ small. one small ∙ few small , λ large. two large ∙ many large)
+
+-- At the end, with the bias: at most 255 products can't reach the end of 32 bits.
+pub few_held : (products : ℕ) (bias short long left whole acc : ℤ) → TwoSums products short long left whole → left ≡ pos 0 → products ≤ 255 → Fits i32 short → Small (8388480 * products) whole
+    → acc ≡ saturated 32 (bias +ℤ short) → acc ≡ held_sum bias whole
+few_held products bias short long left whole acc (few , _) none_ small fit (low , high) is =
+    is ∙ ap (λ s. saturated 32 (bias +ℤ s)) (kept short fit ∙ ap (λ l. wrapped 32 (short +ℤ l)) (sym none_) ∙ few small ∙ exact)
+  where
+    kept : (x : ℤ) → Fits i32 x → x ≡ wrapped 32 (x +ℤ pos 0)
+    kept x fit = grind (integers, fit)
+    below : negative 2139062400 ≤ℤ whole
+    below = grind only (integers, low, small)
+    above : whole ≤ℤ pos 2139062400
+    above = grind only (integers, high, small)
+    exact : wrapped 32 whole ≡ wrapped 64 whole
+    exact = grind only (integers, below, above)
+
+pub many_held : (products : ℕ) (bias short long left whole acc : ℤ) → TwoSums products short long left whole → left ≡ pos 0 → 255 < products → Fits i64 long
+    → acc ≡ saturated 32 (bias +ℤ long) → acc ≡ held_sum bias whole
+many_held products bias short long left whole acc (_ , many) none_ large fit is =
+    is ∙ ap (λ s. saturated 32 (bias +ℤ s)) (kept long fit ∙ ap (λ l. wrapped 64 (long +ℤ l)) (sym none_) ∙ many large)
+  where
+    kept : (x : ℤ) → Fits i64 x → x ≡ wrapped 64 (x +ℤ pos 0)
+    kept x fit = grind (integers, fit)
+
+-- Up to 2^40 products are added exactly.
+pub held_exactly : (products : ℕ) (bias sum : ℤ) → products ≤ 1099511627776 → Small (8388480 * products) sum → held_sum bias sum ≡ saturated 32 (bias +ℤ sum)
+held_exactly products bias sum few (low , high) = ap (λ s. saturated 32 (bias +ℤ s)) (grind only (integers, few, low, high))
+
+pub dense_exact : (zero_point : ℤ) (inputs : List ℤ) (biases : Option (RefValue (List ℤ))) (output : ℕ) (weights : List ℤ) → Fits i16 zero_point → All (Fits i16) inputs → All (Fits i8) weights
+    → length weights ≤ 1099511627776 → sum_32 zero_point inputs biases output weights ≡ saturated 32 (bias_at biases output +ℤ dot zero_point inputs weights)
+dense_exact zero_point inputs biases output weights zero_fits inputs_fit weights_fit few =
+    held_exactly (length weights) (bias_at biases output) _ few
+        (subst (λ n. Small n (dot zero_point inputs weights)) (mul_comm (length weights) 8388480)
+            (dot_most (Fits i16) 8388480 zero_point inputs weights (terms_16 zero_point zero_fits) inputs_fit weights_fit))
+
+pub window_exact : (zero_point : ℤ) (width channels : ℕ) (rows : List (List (List ℤ))) (top left : ℕ) (biases : Option (RefValue (List ℤ))) (f row column : ℕ) (filter : List (List (List ℤ)))
+    → Fits i16 zero_point → All3 (Fits i16) rows → All3 (Fits i8) filter → Deep width channels filter → length filter * width * channels ≤ 1099511627776
+    → conv_sum_32 zero_point channels rows top left biases f row column filter ≡ saturated 32 (bias_at biases f +ℤ window_sum zero_point channels rows top left row column filter)
+window_exact zero_point width channels rows top left biases f row column filter zero_fits rows_fit filter_fits deep few =
+    held_exactly (length filter * width * channels) (bias_at biases f) _ few
+        (subst (λ n. Small n (window_sum zero_point channels rows top left row column filter)) {x = length filter * (width * (channels * 8388480))} {y = 8388480 * (length filter * width * channels)} grind
+            (window_most (Fits i16) 8388480 zero_point width channels rows top left row column filter (terms_16 zero_point zero_fits) zero_fits rows_fit filter_fits deep))
+
+pub depthwise_exact : (zero_point : ℤ) (width : ℕ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ))) (row column : ℕ) (filter : List (List ℤ))
+    → Fits i16 zero_point → All3 (Fits i16) rows → All2 (Fits i8) filter → Wide width filter → length filter * width ≤ 1099511627776
+    → depth_sum_32 zero_point rows top left channel biases row column filter ≡ saturated 32 (bias_at biases channel +ℤ depth_sum zero_point rows top left channel row column filter)
+depthwise_exact zero_point width rows top left channel biases row column filter zero_fits rows_fit filter_fits wide few =
+    held_exactly (length filter * width) (bias_at biases channel) _ few
+        (subst (λ n. Small n (depth_sum zero_point rows top left channel row column filter)) {x = length filter * (width * 8388480)} {y = 8388480 * (length filter * width)} grind
+            (depth_most (Fits i16) 8388480 zero_point width rows top left channel row column filter (terms_16 zero_point zero_fits) zero_fits rows_fit filter_fits wide))
+
+-- ---- One channel of a tap
+
+-- What `tap(..).and_then(|p| p.get(c))` gives: the input there, or nothing where only padding is.
+pub cell_there {ℓ} : (zero_point : ℤ) (map_ : List (List (List ℤ))) (row column top left channel : ℕ) (tapped : Option (RefValue (List ℤ))) (got : Option (RefValue ℤ)) (x : RefValue ℤ)
+    (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → ((it : RefValue (List ℤ)) → Mapped it → Gets (channel < length it.now) (λ y. HasAt it.now channel y.now) got) → (Default → got ≡ none)
+    → Tapped map_ row column top left tapped → elim tapped [ some it ↦ Mapped it | none ↦ Default ] → got ≡ some x
+    → x.now ≡ padded_input zero_point map_ top left row column channel
+cell_there zero_point map_ row column top left channel (some it) got x Mapped Default taken gone is mapped here =
+    ap (λ g. elim g [ some y ↦ y.now | none ↦ zero_point ]) (sym here) ∙ sym (read it.now channel zero_point got (taken it mapped))
+        ∙ sym (tapped_pixel zero_point map_ row column top left channel (some it) it is refl)
+cell_there zero_point map_ row column top left channel none got x Mapped Default taken gone is mapped here = absurd (grind only (gone mapped, here))
+
+pub cell_missing {ℓ} : (zero_point : ℤ) (map_ : List (List (List ℤ))) (row column top left channel : ℕ) (tapped : Option (RefValue (List ℤ))) (got : Option (RefValue ℤ))
+    (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → ((it : RefValue (List ℤ)) → Mapped it → Gets (channel < length it.now) (λ y. HasAt it.now channel y.now) got)
+    → Tapped map_ row column top left tapped → elim tapped [ some it ↦ Mapped it | none ↦ Default ] → got ≡ none
+    → padded_input zero_point map_ top left row column channel ≡ zero_point
+cell_missing zero_point map_ row column top left channel (some it) got Mapped Default taken is mapped here =
+    tapped_pixel zero_point map_ row column top left channel (some it) it is refl ∙ read it.now channel zero_point got (taken it mapped)
+        ∙ ap (λ g. elim g [ some y ↦ y.now | none ↦ zero_point ]) here
+cell_missing zero_point map_ row column top left channel none got Mapped Default taken is mapped here =
+    tapped_padding zero_point map_ row column top left channel none is refl

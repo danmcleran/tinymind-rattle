@@ -203,6 +203,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **The int16 depthwise convolution is proved.** For every size, stride and
   padding that it accepts, on both of its paths. Where it sums in 32 bits, the
   sum is exact.
+- **The int16 layers with 32-bit biases are proved.** The five layers of
+  `int16x8::acc32`, dense and convolutional, for every size that they accept.
+  Each output is the bias plus the exact products, held within 32 bits once, at
+  the end, and rescaled.
 - **The int8 softmax is proved.** For every row of 1 to 511 inputs, `QSoftmax`
   gives exactly what a short definition of TensorFlow Lite's integer softmax
   gives, with each rounding and limit. The sum never overflows.

@@ -28,6 +28,7 @@ pub mod LargePooling
 pub mod Flatten
 pub mod Gather
 pub mod General
+pub mod Accumulators
 pub mod Exponential
 pub mod Depthwise
 pub mod Pointwise
@@ -286,6 +287,10 @@ from Rattle.tinymind.crate.needs use int8-impl-QSoftmax-forward-loop-x-init-goal
 from Rattle.tinymind.crate.needs use int8-impl-QSoftmax-forward-closure-1-Fn-call-returns-goal
 from Rattle.tinymind.crate.needs use int8-one_over_one_plus_x-loop-x-preserved-goal, int8-one_over_one_plus_x-returns-goal, int8-exp_on_negative_values-add-result-allowed-goal, int8-exp_on_negative_values-loop-k-preserved-goal, int8-exp_on_negative_values-returns-goal, int8-exp_on_negative_values-returns-clause-positive-goal
 from Rattle.tinymind.crate.needs use int8-mul_by_pot_saturating-sub-2-allowed-goal, int8-mul_by_pot_saturating-neg-allowed-goal, int8-mul_by_pot_saturating-mul-allowed-goal, int8-mul_by_pot_saturating-returns-goal
+from Rattle.tinymind.crate.needs use int16x8-acc32-bias_of-returns-goal, int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-loop-o-preserved-goal, int16x8-acc32-conv2d-loop-kh-init-goal, int16x8-acc32-conv2d-loop-kw-init-goal, int16x8-acc32-conv2d-loop-kw-preserved-goal, int16x8-acc32-conv2d-loop-f-preserved-goal, int16x8-acc32-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal, int16x8-acc32-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal, int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kh-init-goal, int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-init-goal, int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal, int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved-goal
+from Rattle.tinymind.crate.proofs.Accumulators use adding_next, adding_same, adding_starts, cell_missing, cell_there, few_held, many_held
+from Rattle.tinymind.crate.proofs.Bounds use depth_most, window_most, terms_16
+from Rattle.tinymind.specs use held_sum, sum_32, conv_sum_32, depth_sum_32
 from Rattle.tinymind.crate.proofs.Exponential use AllLeast, Under, Within, all_least, clamped_shift, counted, factor_up, filled_whole, least_above, not_counted, output_of, outputs_are, share_made, shares_small, skipped, sum_turned, term, term_within, top_folded, under_top, zeros_many, half_is, limit_fits, near_made, near_most, product_up, quarter_turn, quarters_of, scaled_fits, scaled_low, scaled_up, small_power, stepped, steps, turn_less, two_parts, x_within
 from RattleIntegers.Integer use negative
 from Rattle.tinymind.specs use by_quarters, exp_below, exp_factors, exp_near, high_product, least_difference, power_below
@@ -9447,6 +9452,356 @@ int16x8-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g kno
         ] in
     layer_redone it_.biases it_.requantizers.now (λ f rq. At it_.requantizers.now f rq) (λ oh ow f. window_sum it_.input_zero_point g.C known.args.input!.now g.PT g.PL (oh * g.SH) (ow * g.SW) (get_or it_.weights.now f [])) g.F known.borrow-conv2d.new known.args.output!.new
         (λ f own _ is. own_there it_.requantizers.now f own is) known.ranges-returned-output!.output!-items-items-length redone before
+
+-- ---- The 16x8 layers that add in 32 bits
+
+pub int16x8-acc32-bias_of-returns {𝓁} : int16x8-acc32-bias_of-returns-goal {𝓁}
+int16x8-acc32-bias_of-returns g known =
+    known.unwrap_or.ensures.chooses ∙ grind (known.copied.ensures.value)
+        ∙ bias_found known.args.biases known.args.i known.and_then.result _ _
+            (λ b made. rw made.lower.self-returns made.lower.get.ensures) (λ it. it.0) known.and_then.ensures.value
+
+pub int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-loop-o-preserved {𝓁} : int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-loop-o-preserved-goal {𝓁}
+int16x8-acc32-impl-QDensePerChannel-IN-OUT-forward-loop-o-preserved g known =
+    let (long , kept , placed , even , left , so_far) = known.loop-o.invariant in
+    let rq = known.in-Some.field-0.1.1.now in
+    let one_rq : known.loop-o.o-iterator.source.right ≡ rq ∷ known.borrow-next.new.source.right = grind in
+    let there = at_drop known.args.self.now.requantizers.now known.loop-o.o-iterator.count rq _ (sym left ∙ one_rq) in
+    let before = known.loop-o.o-iterator.source.left in
+    let after = known.borrow-next.new.source.left in
+    let count = known.loop-o.o-iterator.count in
+    let y = known.in-Some.field-0.1.0.0 in
+    let row = known.in-Some.field-0.1.0.1.now in
+    let output = known.in-Some.field-0.0 in
+    let counted : count ≡ output = grind in
+    let sum = sum_32 known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row in
+    let summed_ : known.dot_held.result ≡ sum =
+            known.dot_held.ensures.value ∙ ap (λ b. held_sum b (dot known.from-zp.result known.args.input.now row)) known.bias_of.ensures.value
+                ∙ ap (λ z. held_sum (bias_at known.args.self.now.biases output) (dot z known.args.input.now row)) known.from-zp.ensures.value in
+    let made : y.new ≡ requantized known.in-Some.field-0.1.1.now.multiplier known.in-Some.field-0.1.1.now.shift known.in-Some.field-0.1.1.now.zero_point known.in-Some.field-0.1.1.now.qmin known.in-Some.field-0.1.1.now.qmax sum =
+            known.end-y ∙ known.apply-y.ensures.value ∙ ap (requantized known.in-Some.field-0.1.1.now.multiplier known.in-Some.field-0.1.1.now.shift known.in-Some.field-0.1.1.now.zero_point known.in-Some.field-0.1.1.now.qmin known.in-Some.field-0.1.1.now.qmax) summed_ in
+    let is : (λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At known.args.self.now.requantizers.now output rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (sum_32 known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row)) output row y.new = λ other at. made ∙ ap (λ it. requantized it.multiplier it.shift it.zero_point it.qmin it.qmax sum) (same_item (sym there ∙ ap (get_elem? known.args.self.now.requantizers.now) counted ∙ at)) in
+    (grind , grind , grind , grind , next_dropped known.args.self.now.requantizers.now known.loop-o.o-iterator.count known.borrow-next.new.count rq _ (sym left ∙ one_rq) grind , λ rest. so_far (first_and_rest (λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At known.args.self.now.requantizers.now output rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (sum_32 known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row)) count known.borrow-next.new.count row y.new before.right after.right before.left.rest.new after.left.rest.new
+        grind grind grind (subst (λ it. (λ (output : ℕ) (row : List ℤ) (made : ℤ). (rq : _) → At known.args.self.now.requantizers.now output rq → made ≡ requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (sum_32 known.args.self.now.input_zero_point known.args.input.now known.args.self.now.biases output row)) it row y.new) (grind) is) rest))
+
+pub int16x8-acc32-conv2d-loop-kh-init {𝓁} : int16x8-acc32-conv2d-loop-kh-init-goal {𝓁}
+int16x8-acc32-conv2d-loop-kh-init g known = record { lower =
+    let it = known.args in
+    let zp = it.zp in
+    let top = known.in-Some.field-0.0 * it.stride.0 in
+    let left = known.in-Some-next.field-0.0 * it.stride.1 in
+    let Row = row_products zp g.C it.input.now it.pad.0 it.pad.1 in
+    let Window = window_sum zp g.C it.input.now it.pad.0 it.pad.1 in
+    let W = λ (f : ℕ). get_or it.weights.now f [] in
+    let f = known.in-Some-next-2.field-0.0 in
+    let filter = known.in-Some-next-2.field-0.1.1.now in
+    let before = known.loop-f.f-iterator in
+    let after = known.borrow-next-3.new in
+    let (filters , _) = known.loop-f.invariant in
+    let (_ , filter_is , _ , _) = first_left it.weights.now before.source.right after.source.right before.count filter filters grind in
+    let at_is : f ≡ before.count = grind in
+    let source_is : known.enumerate-4.result.source ≡ W f = ap (λ e. e.source) known.enumerate-4.ensures.value ∙ known.iter.ensures.value ∙ sym (filter_is []) ∙ ap W (sym at_is) in
+    let count_is : known.enumerate-4.result.count ≡ 0 = ap (λ e. e.count) known.enumerate-4.ensures.value in
+    (grind , adding_starts (g.KH * g.KW * g.C) (Window (top + known.enumerate-4.result.count) left known.enumerate-4.result.source) (Window top left (W f))
+        (ap (λ n. Window (top + n) left known.enumerate-4.result.source) count_is ∙ ap (λ n. Window n left known.enumerate-4.result.source) {x = top + 0} {y = top} omega ∙ ap (Window top left) source_is)) }
+
+pub int16x8-acc32-conv2d-loop-kw-init {𝓁} : int16x8-acc32-conv2d-loop-kw-init-goal {𝓁}
+int16x8-acc32-conv2d-loop-kw-init g known = record { lower =
+    let it = known.args in
+    let zp = it.zp in
+    let top = known.in-Some.field-0.0 * it.stride.0 in
+    let left = known.in-Some-next.field-0.0 * it.stride.1 in
+    let Row = row_products zp g.C it.input.now it.pad.0 it.pad.1 in
+    let Window = window_sum zp g.C it.input.now it.pad.0 it.pad.1 in
+    let W = λ (f : ℕ). get_or it.weights.now f [] in
+    let reach = known.loop-kh.invariant.lower.0 in
+    let f = known.in-Some-next-2.field-0.0 in
+    let kh = known.in-Some-next-3.field-0.0 in
+    let taps = known.in-Some-next-3.field-0.1.now in
+    let before = known.loop-kh.kh-iterator in
+    let after = known.borrow-next-4.new in
+    let now = known.enumerate-5.result in
+    let at_is : kh ≡ before.count = grind in
+    let source_is : now.source ≡ taps = ap (λ e. e.source) known.enumerate-5.ensures.value ∙ known.iter-2.ensures.value in
+    let count_is : now.count ≡ 0 = ap (λ e. e.count) known.enumerate-5.ensures.value in
+    let rest = Window (top + after.count) left after.source in
+    (grind , adding_same (g.KH * g.KW * g.C) known.loop-kh.short known.loop-kh.long (Window (top + before.count) left before.source) (Row (top + kh) (left + now.count) now.source +ℤ rest) (Window top left (W f))
+        (sym (ap (λ n. Row (top + kh) (left + n) now.source +ℤ rest) count_is ∙ ap (λ n. Row (top + kh) n now.source +ℤ rest) {x = left + 0} {y = left} omega
+            ∙ ap (λ t. Row (top + kh) left t +ℤ rest) source_is ∙ ap (λ n. Row (top + n) left taps +ℤ rest) at_is
+            ∙ one_line zp g.C it.input.now it.pad.0 it.pad.1 top left before.count after.count before.source after.source taps grind grind))
+        known.loop-kh.invariant.lower.1) }
+
+pub int16x8-acc32-conv2d-loop-kw-preserved {𝓁} : int16x8-acc32-conv2d-loop-kw-preserved-goal {𝓁}
+int16x8-acc32-conv2d-loop-kw-preserved g known = record { lower =
+    let it = known.args in
+    let zp = it.zp in
+    let top = known.in-Some.field-0.0 * it.stride.0 in
+    let left = known.in-Some-next.field-0.0 * it.stride.1 in
+    let Row = row_products zp g.C it.input.now it.pad.0 it.pad.1 in
+    let Window = window_sum zp g.C it.input.now it.pad.0 it.pad.1 in
+    let W = λ (f : ℕ). get_or it.weights.now f [] in
+    let reach = known.loop-kw.invariant.lower.0 in
+    let blank = replicate g.C zp in
+    let f = known.in-Some-next-2.field-0.0 in
+    let row = top + known.in-Some-next-3.field-0.0 in
+    let kw = known.in-Some-next-4.field-0.0 in
+    let w = known.in-Some-next-4.field-0.1.now in
+    let later = known.borrow-next-4.new in
+    let before = known.loop-kw.kw-iterator in
+    let after = known.borrow-next-5.new in
+    let at_is : kw ≡ before.count = grind in
+    let short = known.loop-kw.short in
+    let long = known.loop-kw.long in
+    let short_now = known.after-match-tap.short in
+    let long_now = known.after-match-tap.long in
+    let Pixel = λ (n : ℕ). padded_pixel blank it.input.now it.pad.0 it.pad.1 row (left + n) in
+    let product = dot zp (Pixel before.count) w in
+    let more = Row row (left + after.count) after.source in
+    let rest = Window (top + later.count) left later.source in
+    let all = Row row (left + before.count) before.source in
+    let one_on : product +ℤ more ≡ all = next_tap zp g.C it.input.now it.pad.0 it.pad.1 row left before.count after.count before.source after.source w grind grind in
+    let step : (g.KH * g.KW * g.C ≤ 255 → wrapped 32 (short_now +ℤ (more +ℤ rest)) ≡ wrapped 32 (short +ℤ ((product +ℤ more) +ℤ rest)))
+            × (255 < g.KH * g.KW * g.C → wrapped 64 (long_now +ℤ (more +ℤ rest)) ≡ wrapped 64 (long +ℤ ((product +ℤ more) +ℤ rest))) = elim known.after-match-tap.branch [
+          | inl way ↦
+                let x = way.in-Some-tap.field-0 in
+                let same = known.ranges-w.w-length ∙ sym way.ranges-x.x-length in
+                let x_is : x.now ≡ Pixel before.count =
+                        tap_there blank it.input.now row (left + kw) it.pad.0 it.pad.1 known.tap.result x known.tap.ensures.value way.in-Some-tap.is ∙ ap Pixel at_is in
+                elim way.if-mul-le255.branch [
+                  | inl s ↦ (λ _. products_added_32 short short_now s.dot32.result product more rest (way.short-is ∙ s.short-is ∙ s.wrapping_add-short.ensures.value)
+                            (s.dot32.ensures.wraps same ∙ ap (λ z. wrapped 32 (dot z x.now w)) known.from-zp.ensures.value ∙ ap (λ p. wrapped 32 (dot zp p w)) x_is)
+                        , λ large. absurd (omega (s.if-mul-le255.is, large)))
+                  | inr l ↦ (λ few. absurd (omega (l.if-mul-le255.is, few))
+                        , λ _. products_added long long_now l.dot.result product more rest (way.long-is ∙ l.long-is ∙ l.wrapping_add-long.ensures.value)
+                            (l.dot.ensures.value same ∙ ap (λ z. wrapped 64 (dot z x.now w)) known.from-zp.ensures.value ∙ ap (λ p. wrapped 64 (dot zp p w)) x_is))
+                ]
+          | inr way ↦
+                let none_ : product ≡ pos 0 =
+                        ap (λ p. dot zp p w) (sym (tap_missing blank it.input.now row (left + kw) it.pad.0 it.pad.1 known.tap.result known.tap.ensures.value way.in-None.is ∙ ap Pixel at_is))
+                            ∙ blank_nothing zp g.C w in
+                (λ _. products_skipped_32 short short_now product more rest way.short-is none_ , λ _. products_skipped long long_now product more rest way.long-is none_)
+        ] in
+    (grind , adding_next (g.KH * g.KW * g.C) short long short_now long_now (all +ℤ rest) (more +ℤ rest) (Window top left (W f))
+        (λ few. step.0 few ∙ ap (λ r. wrapped 32 (short +ℤ (r +ℤ rest))) one_on) (λ large. step.1 large ∙ ap (λ r. wrapped 64 (long +ℤ (r +ℤ rest))) one_on)
+        known.loop-kw.invariant.lower.1) }
+
+pub int16x8-acc32-conv2d-loop-f-preserved {𝓁} : int16x8-acc32-conv2d-loop-f-preserved-goal {𝓁}
+int16x8-acc32-conv2d-loop-f-preserved g known =
+    let it = known.args in
+    let zp = it.zp in
+    let top = known.in-Some.field-0.0 * it.stride.0 in
+    let left = known.in-Some-next.field-0.0 * it.stride.1 in
+    let Row = row_products zp g.C it.input.now it.pad.0 it.pad.1 in
+    let Window = window_sum zp g.C it.input.now it.pad.0 it.pad.1 in
+    let W = λ (f : ℕ). get_or it.weights.now f [] in
+    let before = known.loop-f.f-iterator in
+    let after = known.borrow-next-3.new in
+    let item = known.in-Some-next-2.field-0 in
+    let f = before.count in
+    let products = g.KH * g.KW * g.C in
+    let (filters , slots) = known.loop-f.invariant in
+    let (filter_at , filter_is , filters_left , _) = first_left it.weights.now before.source.right after.source.right f item.1.1.now filters grind in
+    let at_is : item.0 ≡ f = grind in
+    let next : after.count ≡ f + 1 = grind in
+    let here = known.loop-kh.kh-iterator in
+    let left_over = Window (top + here.count) left here.source in
+    let whole = Window top left (W item.0) in
+    let short = known.loop-kh.short in
+    let long = known.loop-kh.long in
+    let so_far = known.loop-kh.invariant.lower.1 in
+    let ended : here.source ≡ [] = grind only (known.next-4.ensures.value, known.in-None-next-2.is) in
+    let none_ : left_over ≡ pos 0 = ap (Window (top + here.count) left) ended in
+    let filter_same : item.1.1.now ≡ W item.0 = sym (filter_is []) ∙ ap W (sym at_is) in
+    let within : Small (8388480 * products) whole =
+            subst (λ s. Small (8388480 * products) (Window top left s)) filter_same
+                (subst (λ n. Small n (Window top left item.1.1.now)) (ap (λ n. n * (g.KW * (g.C * 8388480))) known.ranges-filter.filter-length ∙ grind)
+                    (window_most (Fits i16) 8388480 zp g.KW g.C it.input.now it.pad.0 it.pad.1 top left item.1.1.now (terms_16 zp known.ranges.zp) known.ranges.zp
+                        known.ranges.input-items-items-items known.ranges-filter.filter-items-items-items
+                        (all_deep g.KW g.C item.1.1.now known.ranges-filter.filter-items-length known.ranges-filter.filter-items-items-length))) in
+    let Total = λ (f : ℕ). conv_sum_32 zp g.C it.input.now it.pad.0 it.pad.1 it.biases f top left (W f) in
+    let bias = known.bias_of-bias.result in
+    let sum : known.if-mul-le255-2.acc ≡ Total item.0 = elim known.if-mul-le255-2.branch [
+          | inl s ↦ few_held products bias short long left_over whole known.if-mul-le255-2.acc so_far none_ s.if-mul-le255-2.is known.ranges-loop-kh.short within (s.acc-is ∙ s.saturating_add-acc.ensures.value)
+          | inr l ↦ many_held products bias short long left_over whole known.if-mul-le255-2.acc so_far none_ l.if-mul-le255-2.is known.ranges-loop-kh.long (l.acc-is ∙ l.held-acc.ensures.value)
+        ] ∙ ap (λ b. held_sum b whole) known.bias_of-bias.ensures.value in
+    let Post = g.impl-Fn-Fn.post it.requantize in
+    let made : Post (f , Total f) item.1.0.new =
+            subst (λ n. Post (n , Total n) item.1.0.new) at_is
+                (subst (Post (item.0 , Total item.0)) (sym known.end-y)
+                    (subst (λ s. Post (item.0 , s) known.requantize-y.result) sum known.requantize-y.ensures.value)) in
+    (filters_left ∙ ap (λ n. drop n it.weights.now) (sym next)
+        , slot_filled _ g.F before.source.left.rest after.source.left.rest f after.count _ item.1.0.old item.1.0.new slots grind grind next (λ _. made))
+
+pub int16x8-acc32-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns {𝓁} : int16x8-acc32-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal {𝓁}
+int16x8-acc32-impl-QConv2D-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known =
+    let it_ = known.args.self!.now in
+    every _ _ (λ oh row. every _ _ (λ ow pixel. every _ _ (λ f made gave rq is.
+        let Sum = conv_sum_32 it_.input_zero_point g.C known.args.input!.now g.PT g.PL it_.biases f (oh * g.SH) (ow * g.SW) (get_or it_.weights.now f []) in
+        gave.lower.self-returns ∙ gave.lower.map_or.ensures.0.lower.self-returns ∙ gave.lower.map_or.ensures.0.lower.apply.ensures
+            ∙ ap (λ rq. requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax Sum) (sym is)) 0 pixel) 0 row) 0 known.args.output!.new known.conv2d.ensures.value
+
+pub int16x8-acc32-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns {𝓁} : int16x8-acc32-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns-goal {𝓁}
+int16x8-acc32-impl-QConv2DPerChannel-C-KH-KW-F-SH-SW-PT-PB-PL-PR-forward-returns g known =
+    let it_ = known.args.self!.now in
+    every _ _ (λ oh row. every _ _ (λ ow pixel. every _ _ (λ f made gave rq is.
+        let Sum = conv_sum_32 it_.input_zero_point g.C known.args.input!.now g.PT g.PL it_.biases f (oh * g.SH) (ow * g.SW) (get_or it_.weights.now f []) in
+        gave.lower.self-returns ∙ asked_for it_.requantizers.now f rq gave.lower.get.result _ _ _ gave.lower.get.ensures is
+            (λ v same mapped. mapped.0.lower.self-returns ∙ mapped.0.lower.apply.ensures ∙ ap (λ rq. requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax Sum) same)
+            gave.lower.map_or.ensures) 0 pixel) 0 row) 0 known.args.output!.new known.conv2d.ensures.value
+
+pub int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kh-init {𝓁} : int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kh-init-goal {𝓁}
+int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kh-init g known =
+    let it = known.args.self.now in
+    let zp = it.input_zero_point in
+    let map_ = known.args.input.now in
+    let top = known.in-Some.field-0.0 * g.SH in
+    let left = known.in-Some-next.field-0.0 * g.SW in
+    let Row = depth_row zp map_ g.PT g.PL in
+    let Sum = depth_sum zp map_ g.PT g.PL in
+    let W = λ (c : ℕ). get_or it.weights.now c [] in
+    let c = known.in-Some-next-2.field-0.0 in
+    let filter = known.in-Some-next-2.field-0.1.0.1.now in
+    let before = known.loop-c.c-iterator in
+    let after = known.borrow-next-3.new in
+    let (filters , _ , _) = known.loop-c.invariant in
+    let (_ , filter_is , _ , _) = first_left it.weights.now before.source.left.right after.source.left.right before.count filter filters grind in
+    let at_is : c ≡ before.count = grind in
+    let now = known.enumerate-4.result in
+    let source_is : now.source ≡ W c = ap (λ e. e.source) known.enumerate-4.ensures.value ∙ known.iter.ensures.value ∙ sym (filter_is []) ∙ ap W (sym at_is) in
+    let count_is : now.count ≡ 0 = ap (λ e. e.count) known.enumerate-4.ensures.value in
+    (grind , adding_starts (g.KH * g.KW) (Sum c (top + now.count) left now.source) (Sum c top left (W c))
+        (ap (λ n. Sum c (top + n) left now.source) count_is ∙ ap (λ n. Sum c n left now.source) {x = top + 0} {y = top} omega ∙ ap (Sum c top left) source_is))
+
+pub int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-init {𝓁} : int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-init-goal {𝓁}
+int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-init g known =
+    let it = known.args.self.now in
+    let zp = it.input_zero_point in
+    let map_ = known.args.input.now in
+    let top = known.in-Some.field-0.0 * g.SH in
+    let left = known.in-Some-next.field-0.0 * g.SW in
+    let Row = depth_row zp map_ g.PT g.PL in
+    let Sum = depth_sum zp map_ g.PT g.PL in
+    let W = λ (c : ℕ). get_or it.weights.now c [] in
+    let reach = known.loop-kh.invariant.0 in
+    let c = known.in-Some-next-2.field-0.0 in
+    let kh = known.in-Some-next-3.field-0.0 in
+    let taps = known.in-Some-next-3.field-0.1.now in
+    let before = known.loop-kh.kh-iterator in
+    let after = known.borrow-next-4.new in
+    let now = known.enumerate-5.result in
+    let at_is : kh ≡ before.count = grind in
+    let source_is : now.source ≡ taps = ap (λ e. e.source) known.enumerate-5.ensures.value ∙ known.iter-2.ensures.value in
+    let count_is : now.count ≡ 0 = ap (λ e. e.count) known.enumerate-5.ensures.value in
+    let rest = Sum c (top + after.count) left after.source in
+    (grind , adding_same (g.KH * g.KW) known.loop-kh.short known.loop-kh.long (Sum c (top + before.count) left before.source) (Row c (top + kh) (left + now.count) now.source +ℤ rest) (Sum c top left (W c))
+        (sym (ap (λ n. Row c (top + kh) (left + n) now.source +ℤ rest) count_is ∙ ap (λ n. Row c (top + kh) n now.source +ℤ rest) {x = left + 0} {y = left} omega
+            ∙ ap (λ t. Row c (top + kh) left t +ℤ rest) source_is ∙ ap (λ n. Row c (top + n) left taps +ℤ rest) at_is
+            ∙ filter_next zp map_ g.PT g.PL c top left before.count after.count before.source after.source taps grind grind))
+        known.loop-kh.invariant.1)
+
+pub int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved {𝓁} : int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved-goal {𝓁}
+int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-kw-preserved g known =
+    let it = known.args.self.now in
+    let zp = it.input_zero_point in
+    let map_ = known.args.input.now in
+    let top = known.in-Some.field-0.0 * g.SH in
+    let left = known.in-Some-next.field-0.0 * g.SW in
+    let Row = depth_row zp map_ g.PT g.PL in
+    let Sum = depth_sum zp map_ g.PT g.PL in
+    let W = λ (c : ℕ). get_or it.weights.now c [] in
+    let reach = known.loop-kw.invariant.0 in
+    let c = known.in-Some-next-2.field-0.0 in
+    let row = top + known.in-Some-next-3.field-0.0 in
+    let kw = known.in-Some-next-4.field-0.0 in
+    let w = known.in-Some-next-4.field-0.1.now in
+    let later = known.borrow-next-4.new in
+    let before = known.loop-kw.kw-iterator in
+    let after = known.borrow-next-5.new in
+    let at_is : kw ≡ before.count = grind in
+    let short = known.loop-kw.short in
+    let long = known.loop-kw.long in
+    let short_now = known.after-match-and_then.short in
+    let long_now = known.after-match-and_then.long in
+    let Input = λ (n : ℕ). padded_input zp map_ g.PT g.PL row (left + n) c in
+    let x = Input before.count in
+    let more = Row c row (left + after.count) after.source in
+    let rest = Sum c (top + later.count) left later.source in
+    let all = Row c row (left + before.count) before.source in
+    let one_on : w *ℤ (x -ℤ zp) +ℤ more ≡ all = row_next zp map_ g.PT g.PL c row left before.count after.count before.source after.source w grind grind in
+    let step : (g.KH * g.KW ≤ 255 → wrapped 32 (short_now +ℤ (more +ℤ rest)) ≡ wrapped 32 (short +ℤ ((w *ℤ (x -ℤ zp) +ℤ more) +ℤ rest)))
+            × (255 < g.KH * g.KW → wrapped 64 (long_now +ℤ (more +ℤ rest)) ≡ wrapped 64 (long +ℤ ((w *ℤ (x -ℤ zp) +ℤ more) +ℤ rest))) = elim known.after-match-and_then.branch [
+          | inl way ↦
+                let y = way.in-Some-and_then.field-0 in
+                let y_is : y.now ≡ x =
+                        cell_there zp map_ row (left + kw) g.PT g.PL c known.tap.result known.and_then.result y _ _
+                            (λ b made. rw made.lower.self-returns made.lower.get.ensures) (λ gone. gone.0) known.tap.ensures.value known.and_then.ensures.value way.in-Some-and_then.is ∙ ap Input at_is in
+                let product : way.product.result ≡ w *ℤ (x -ℤ zp) = way.product.is
+                        ∙ ap (λ d. d *ℤ way.from-in-Some.result) (ap (λ a. a -ℤ known.from-zp.result) (way.from.ensures.value ∙ y_is) ∙ ap (λ z. x -ℤ z) known.from-zp.ensures.value)
+                        ∙ ap (λ m. (x -ℤ zp) *ℤ m) way.from-in-Some.ensures.value ∙ factors_swapped (x -ℤ zp) w in
+                elim way.if-mul-le255.branch [
+                  | inl s ↦ (λ _. tap_added 32 short short_now way.product.result w x zp more rest (way.short-is ∙ s.short-is ∙ s.wrapping_add-short.ensures.value) product once_32
+                        , λ large. absurd (omega (s.if-mul-le255.is, large)))
+                  | inr l ↦ (λ few. absurd (omega (l.if-mul-le255.is, few))
+                        , λ _. tap_added 64 long long_now way.product.result w x zp more rest
+                            (way.long-is ∙ l.long-is ∙ l.wrapping_add-long.ensures.value ∙ ap (λ v. wrapped 64 (long +ℤ v)) l.from-else-mul-le255.ensures.value) product once_64)
+                ]
+          | inr way ↦
+                let x_is : x ≡ zp = sym (ap Input at_is)
+                        ∙ cell_missing zp map_ row (left + kw) g.PT g.PL c known.tap.result known.and_then.result _ _
+                            (λ b made. rw made.lower.self-returns made.lower.get.ensures) known.tap.ensures.value known.and_then.ensures.value way.in-None.is in
+                (λ _. tap_skipped 32 short short_now w x zp more rest way.short-is x_is , λ _. tap_skipped 64 long long_now w x zp more rest way.long-is x_is)
+        ] in
+    (grind , adding_next (g.KH * g.KW) short long short_now long_now (all +ℤ rest) (more +ℤ rest) (Sum c top left (W c))
+        (λ few. step.0 few ∙ ap (λ r. wrapped 32 (short +ℤ (r +ℤ rest))) one_on) (λ large. step.1 large ∙ ap (λ r. wrapped 64 (long +ℤ (r +ℤ rest))) one_on)
+        known.loop-kw.invariant.1)
+
+pub int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved {𝓁} : int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved-goal {𝓁}
+int16x8-acc32-impl-QDepthwiseConv2D-C-KH-KW-SH-SW-PT-PB-PL-PR-forward-loop-c-preserved g known =
+    let it = known.args.self.now in
+    let zp = it.input_zero_point in
+    let map_ = known.args.input.now in
+    let top = known.in-Some.field-0.0 * g.SH in
+    let left = known.in-Some-next.field-0.0 * g.SW in
+    let Row = depth_row zp map_ g.PT g.PL in
+    let Sum = depth_sum zp map_ g.PT g.PL in
+    let W = λ (c : ℕ). get_or it.weights.now c [] in
+    let before = known.loop-c.c-iterator in
+    let after = known.borrow-next-3.new in
+    let item = known.in-Some-next-2.field-0 in
+    let c = before.count in
+    let products = g.KH * g.KW in
+    let (filters , rqs , slots) = known.loop-c.invariant in
+    let (filter_at , filter_is , filters_left , _) = first_left it.weights.now before.source.left.right after.source.left.right c item.1.0.1.now filters grind in
+    let (rq_at , _ , rqs_left , _) = first_left it.requantizers.now before.source.right after.source.right c item.1.1.now rqs grind in
+    let at_is : item.0 ≡ c = grind in
+    let next : after.count ≡ c + 1 = grind in
+    let here = known.loop-kh.kh-iterator in
+    let left_over = Sum item.0 (top + here.count) left here.source in
+    let whole = Sum item.0 top left (W item.0) in
+    let short = known.loop-kh.short in
+    let long = known.loop-kh.long in
+    let so_far = known.loop-kh.invariant.1 in
+    let ended : here.source ≡ [] = grind only (known.next-4.ensures.value, known.in-None-next-2.is) in
+    let none_ : left_over ≡ pos 0 = ap (Sum item.0 (top + here.count) left) ended in
+    let filter_same : item.1.0.1.now ≡ W item.0 = sym (filter_is []) ∙ ap W (sym at_is) in
+    let within : Small (8388480 * products) whole =
+            subst (λ s. Small (8388480 * products) (Sum item.0 top left s)) filter_same
+                (subst (λ n. Small n (Sum item.0 top left item.1.0.1.now)) (ap (λ n. n * (g.KW * 8388480)) known.ranges-filter.filter-length ∙ grind)
+                    (depth_most (Fits i16) 8388480 zp g.KW map_ g.PT g.PL item.0 top left item.1.0.1.now (terms_16 zp known.ranges.self-input_zero_point) known.ranges.self-input_zero_point
+                        known.ranges.input-items-items-items known.ranges-filter.filter-items-items (all_wide g.KW item.1.0.1.now known.ranges-filter.filter-items-length))) in
+    let Total = λ (c : ℕ). depth_sum_32 zp map_ g.PT g.PL c it.biases top left (W c) in
+    let bias = known.bias_of-bias.result in
+    let value = known.if-mul-le255-2.value in
+    let sum : value ≡ Total c = elim known.if-mul-le255-2.branch [
+          | inl s ↦ few_held products bias short long left_over whole value so_far none_ s.if-mul-le255-2.is known.ranges-loop-kh.short within (s.value-is ∙ s.saturating_add.ensures.value)
+          | inr l ↦ many_held products bias short long left_over whole value so_far none_ l.if-mul-le255-2.is known.ranges-loop-kh.long (l.value-is ∙ l.held.ensures.value)
+        ] ∙ ap (λ b. held_sum b whole) known.bias_of-bias.ensures.value ∙ ap Total at_is in
+    let made = λ (inside : c < g.C) (rq : _) (there : At it.requantizers.now c rq).
+            let rq_is : item.1.1.now ≡ rq = same_item (sym rq_at ∙ there) in
+            known.end-y ∙ known.apply-y.ensures.value ∙ ap (λ rq. requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax value) rq_is
+                ∙ ap (requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax) sum in
+    (filters_left ∙ ap (λ n. drop n it.weights.now) (sym next) , rqs_left ∙ ap (λ n. drop n it.requantizers.now) (sym next)
+        , slot_filled {0} _ g.C before.source.left.left.rest after.source.left.left.rest c after.count _ item.1.0.0.old item.1.0.0.new slots grind grind next made)
 
 pub int8-conv_general-impl-QConv2DGeneral-GC-KH-KW-F-SH-SW-PT-PB-PL-PR-DH-DW-G-forward-loop-kw-preserved {𝓁} : int8-conv_general-impl-QConv2DGeneral-GC-KH-KW-F-SH-SW-PT-PB-PL-PR-DH-DW-G-forward-loop-kw-preserved-goal {𝓁}
 int8-conv_general-impl-QConv2DGeneral-GC-KH-KW-F-SH-SW-PT-PB-PL-PR-DH-DW-G-forward-loop-kw-preserved g known = record { lower =
