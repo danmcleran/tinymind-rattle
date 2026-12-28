@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.6.1`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.6.2`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,7 +84,7 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in under two minutes
   once Rattle's own library is checked (about three more the first time).
@@ -207,9 +207,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
   `int16x8::acc32`, dense and convolutional, for every size that they accept.
   Each output is the bias plus the exact products, held within 32 bits once, at
   the end, and rescaled.
-- **The int8 softmax is proved.** For every row of 1 to 511 inputs, `QSoftmax`
-  gives exactly what a short definition of TensorFlow Lite's integer softmax
-  gives, with each rounding and limit. The sum never overflows.
+- **The int8 softmax is proved.** For every row of 1 to 511 inputs and any
+  settings, `QSoftmax` gives exactly what a short definition of TensorFlow
+  Lite's integer softmax gives, with each rounding and limit. The sum never overflows.
 - **The int8 LSTM and GRU cells are proved.** `QLstmCell` and `QGruCell`, for
   any number of inputs and units, give every unit exactly what a short
   definition of the step gives. All gates read the state from before the step,
@@ -224,12 +224,12 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **The integer conversions between int8 and the Q formats are proved**, in both
   directions and for every Q format of the crate. Results that are too large stop
   at the end of the range.
-- **The int16 softmax is proved.** For every row that the code accepts, each
-  share is exactly what the two tables define, and a larger input never gets a
-  smaller share.
-- **The int16 sigmoid and tanh are proved.** For every input and allowed setting,
-  both give the exact value that the table defines. A larger input never gives a
-  smaller output.
+- **The int16 softmax is proved.** For every row that the code accepts and any
+  settings, each share is exactly what the two tables define, and a larger input
+  never gets a smaller share.
+- **The int16 sigmoid and tanh are proved.** For every input, multiplier
+  and shift, both give the exact value that the table defines. Unless the
+  multiplier is negative, a larger input never gives a smaller output.
 - **The int16 pools are proved.** Maximum, average and global average over 16-bit
   values, for any size, with and without padding. The proof turned up a bug in
   tinymind-rs, fixed in 0.4.9: past 65,535 pixels, the average's sum overflowed

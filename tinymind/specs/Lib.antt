@@ -914,6 +914,10 @@ most_over least (suc count) term = larger (most_over least count term) (term cou
 abbrev pub curve_input : (x multiplier : ℤ) (shift : ℕ) → ℤ
 curve_input x multiplier shift = floor_div (x *ℤ multiplier +ℤ pos (cond (ltb 0 shift) (2 ^ (shift - 1)) 0)) (2 ^ shift)
 
+-- The shift that counts: from 0 to 31, or the nearer end.
+abbrev pub curve_shift : (shift : ℤ) → ℕ
+curve_shift shift = min 31 (positive_part shift)
+
 -- A curve through a table's entries, `2^places` steps apart, times `2^places`: `at` lies between two of them.
 abbrev pub on_curve : (table : List ℕ) (places at : ℕ) → ℕ
 on_curve table places at =
@@ -2653,9 +2657,9 @@ one_over half =
 abbrev pub power_below : (multiplier : ℤ) (shift : ℕ) (difference : ℤ) → ℤ
 power_below multiplier shift difference = exp_below (negative_part (high_product (difference *ℤ pos (2 ^ shift)) multiplier))
 
--- The least difference that counts: `diff_min`, or the least that the shift keeps in 32 bits.
+-- The least difference that counts: `diff_min`, but not below what the shift keeps in 32 bits, and not above 0.
 abbrev pub least_difference : (shift : ℕ) (diff_min : ℤ) → ℤ
-least_difference shift diff_min = larger diff_min (negative (2147483647 / 2 ^ shift))
+least_difference shift diff_min = clipped (negative (2147483647 / 2 ^ shift)) (pos 0) diff_min
 
 -- The powers in Q12.19, added up. An input too far below the greatest one doesn't count.
 abbrev pub sum_of_powers : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) → ℤ
@@ -2779,7 +2783,7 @@ sequence_cell cell input hidden before unit =
 -- One unit's hidden state after a step, which is its output too: o * tanh(after), from the new cell state.
 abbrev pub sequence_hidden : (cell : int8-sequence-QLstmSequence) (input hidden : List ℤ) (after : ℤ) (unit : ℕ) → ℤ
 sequence_hidden cell input hidden after unit =
-    let curved = tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input after cell.cell_tanh_multiplier (positive_part cell.cell_tanh_shift)) in
+    let curved = tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 (curve_input after cell.cell_tanh_multiplier (curve_shift cell.cell_tanh_shift)) in
     clipped (negsuc 127) (pos 127)
         (saturated 32 (cell.hidden_zero_point +ℤ rescaled cell.output_multiplier cell.output_shift (sequence_gate cell input hidden 3 unit *ℤ curved)))
 
@@ -2799,10 +2803,6 @@ sequence_run cell hidden state (input ∷ inputs) =
     let state_after = sequence_cells cell input hidden 0 state in
     let hidden_after = sequence_hiddens cell input hidden 0 state_after in
     hidden_after ∷ sequence_run cell hidden_after state_after inputs
-
--- The scale of the cell state for tanh is one that its curve is defined for.
-abbrev pub IsTanhScale : (cell : int8-sequence-QLstmSequence) → Type 0
-IsTanhScale cell = (pos 1 ≤ℤ cell.cell_tanh_multiplier) × (cell.cell_tanh_multiplier ≤ℤ pos 32767) × (pos 0 ≤ℤ cell.cell_tanh_shift) × (cell.cell_tanh_shift ≤ℤ pos 30)
 
 -- ---- The filters over the last frames (SVDF)
 
@@ -2972,9 +2972,9 @@ raw_saturating_up it = it.field-0.field-0
 abbrev pub raw_from_affine : (bits : ℕ) (by : int8-bridge-AffineToQValueIntParams) (value : ℤ) → ℤ
 raw_from_affine bits by value = saturated bits (rescaled by.multiplier by.shift (saturated 32 (value -ℤ by.zero_point)))
 
--- The int8 value for a raw word: rescaled, plus the zero point, clipped, and then cut to 8 bits.
+-- The int8 value for a raw word: rescaled, plus the zero point, clipped, and then held to the int8 range.
 abbrev pub affine_from_raw : (by : int8-bridge-QValueToAffineIntParams) (raw : ℤ) → ℤ
-affine_from_raw by raw = wrapped 8 (clipped by.qmin by.qmax (saturated 32 (rescaled by.multiplier by.shift raw +ℤ by.zero_point)))
+affine_from_raw by raw = clipped (negsuc 127) (pos 127) (clipped by.qmin by.qmax (saturated 32 (rescaled by.multiplier by.shift raw +ℤ by.zero_point)))
 
 -- Each entry of `made` is the conversion of the entry of `source` at its place, as far as both `source` and `old` go.
 abbrev pub Converted : {A B : Type 0} (number : B → ℤ) (convert : A → ℤ) (source : List A) (old made : List B) → Type 0

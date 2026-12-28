@@ -25,7 +25,7 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on x86-64 Linux:
 
 | | |
 |---|---|
@@ -58,13 +58,13 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on x86-64 Linux:
 | **The int16 convolutions are proved** | `int16x8::QConv2D` and `QConv2DPerChannel`, for every size, stride and padding that they accept. The path that runs two pixels and two filters at a time gives the same results as the plain one. |
 | **The int16 depthwise layer is proved** | For every size, stride and padding that it accepts, on both of its paths. Where it sums in 32 bits, the sum is exact. |
 | **The int16 layers with 32-bit biases are proved** | The five layers of `int16x8::acc32`, dense and convolutional, for every size that they accept. Each output is the bias plus the exact products, held within 32 bits once, at the end, and rescaled. |
-| **The int8 softmax is proved** | For every row of 1 to 511 inputs, `QSoftmax` gives exactly what a short definition of TensorFlow Lite's integer softmax gives, with each rounding and limit. The sum never overflows, and nothing panics. |
+| **The int8 softmax is proved** | For every row of 1 to 511 inputs and any settings, `QSoftmax` gives exactly what a short definition of TensorFlow Lite's integer softmax gives, with each rounding and limit. The sum never overflows, and nothing panics. |
 | **The int8 LSTM and GRU cells are proved** | `QLstmCell` and `QGruCell`, for any number of inputs and units, give every unit exactly what a short definition of the step gives. All gates read the state from before the step, and with up to 65,793 inputs and units nothing overflows. |
 | **Two int8 layers over a sequence are proved** | `QLstmSequence`, for any number of steps, gives exactly what a short definition of one step gives when repeated, each step from the states that the last one left. `QSvdf` moves every filter's history by one entry per frame, and each output comes from its own filters. |
 | **State-space layers are proved** | Both int8 state-space layers, the plain one and the one with an input gate, give exactly what a short definition of one step gives when repeated. Each channel depends only on itself, and a stream can be cut anywhere without changing its outputs. They never panic. |
 | **Conversions between int8 and Q formats are proved** | With integers only, in both directions, for one value or a buffer, and for every Q format of the crate. Results that are too large stop at the end of the range. The conversions through floating point are not covered. |
-| **The int16 softmax is proved** | For every row that the code accepts, each share is exactly what the two tables define. The sum never wraps, and a larger input never gets a smaller share. |
-| **The int16 sigmoid and tanh are proved** | For every input and allowed setting, both give the exact value that the table defines. A larger input never gives a smaller output, and the curves are symmetric. |
+| **The int16 softmax is proved** | For every row that the code accepts and any settings, each share is exactly what the two tables define. The sum never wraps, and a larger input never gets a smaller share. |
+| **The int16 sigmoid and tanh are proved** | For every input, multiplier and shift, both give the exact value that the table defines. The curves are symmetric, and unless the multiplier is negative, a larger input never gives a smaller output. |
 | **The int16 pools are proved** | Maximum, average and global average over 16-bit values, for any size, with and without padding. The proof turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#averages-of-any-size), fixed in 0.4.9: past 65,535 pixels, the average's sum overflowed silently. |
 | **The int16 addition is proved** | `int16x8::QAdd` has four loops, three of them shortcuts for some settings. All give what TFLite defines, for tensors of any size, in place or not. The interpolated table `apply_lut` is proved too, and stays between two entries that are in order. |
 | **General and transposed convolution are proved** | `QConv2DGeneral`, with any dilation and groups, gives the bias plus each window's products, rescaled, and is the plain convolution without them. `QConvTranspose2D` gives the products of every tap and pixel that meet at an output, which is how TensorFlow Lite defines it. |

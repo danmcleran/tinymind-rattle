@@ -824,15 +824,25 @@ Four breaks were refused: six bits of the input in place of seven, the entry aft
 
 | Function | What it is proved to do |
 |---|---|
-| `sigmoid_int16_input` | Give the input times `multiplier / 2^shift`, to nearest with ties up |
+| `sigmoid_int16_input` | Give the input times `multiplier / 2^shift`, to nearest with ties up, held to 32 bits |
 | `sigmoid_int16` | Give the point on the line between the two entries, to nearest, and past the table 32767. Below 0, give 32768 less what the opposite input gives |
 | `tanh_int16` | Give the same line for tanh, and below 0 the exact opposite |
 
-This is for every input, and for the settings that the documentation allows: a multiplier from 1 to 32767 and a shift from 0 to 30. In that range nothing wraps.
+This is for every input, every multiplier and every shift, where a shift below 0 counts as 0 and one above 31 as 31. Neither function ever panics:
+
+```rust
+pub fn sigmoid_int16(x: i16, multiplier: i32, shift: i32) -> i16
+    panics_only_if { ⊥ }
+    ensures { result ≡ specs.sigmoid_16 types.int16x8-sigmoid_table-SIGMOID_INT16 (specs.curve_input x multiplier (specs.curve_shift shift)) }
+```
+
+`curve_input` is the exact number, of any size. The code holds it to 32 bits, but the curves have reached their last value long before, so that never shows. For a multiplier from 0 to 32767, the code takes a shorter way in 32 bits. The proof shows that nothing wraps there.
+
+Up to tinymind-rs 0.6.1, larger multipliers counted as 32767, which gave [wrong results](#the-move-to-tinymind-rs-062).
 
 Three things about the results are theorems of their own, in `proofs/Curves.antt`:
 
-- **A larger input never gives a smaller output**, for either function and any of those settings. The last entries are the tight spot, where the straight line stops and the fixed limit takes over. If the entry before the last were 65535 too, the sigmoid would reach 32768 there, which an `i16` wraps to -32768. It is 65534, which is just low enough.
+- **A larger input never gives a smaller output**, for either function, any shift and any multiplier that isn't negative. The last entries are the tight spot, where the straight line stops and the fixed limit takes over. If the entry before the last were 65535 too, the sigmoid would reach 32768 there, which an `i16` wraps to -32768. It is 65534, which is just low enough.
 - **The curves are symmetric.** The sigmoids of an input and of its opposite add up to 1, and tanh is odd. That holds for the rescaled input.
 - Five of the six examples in the functions' documentation come out as written.
 
@@ -848,7 +858,7 @@ Nine breaks were refused: a shift that stops at 29, eight bits of the input in p
 2. **One over the sum of the powers.** This is read from a second table, by the sum's leading bits.
 3. **The product of the two**, to nearest with ties up, and kept between 0 and 32767.
 
-The proof is for every row of 1 to 65535 inputs, every shift, and every multiplier that isn't negative. In that range the sum of the powers never wraps. The code's own check of the row's length is what makes that so.
+The proof is for every row of 1 to 65535 inputs, every multiplier and every shift. A negative multiplier counts as 0, which gives every input the same share. The sum of the powers never wraps. The code's own check of the row's length is what makes that so.
 
 Two more facts are theorems in `proofs/Powers.antt`:
 
@@ -877,15 +887,15 @@ Every rounding and every limit of the code is in the definition, so the outputs 
 pub fn forward<const N: usize>(&self, input: &[i8; N]) -> [i8; N]
     total_if { (0 < N) × (N < 512) }
     panics_only_if { ¬ ((0 < N) × (N < 512)) }
-    ensures { pos 0 ≤ℤ self.now.input_multiplier → result ≡ specs.softmax_8 self.now.input_multiplier self.now.input_left_shift self.now.diff_min input.now }
+    ensures { result ≡ specs.softmax_8 (specs.larger (pos 0) self.now.input_multiplier) self.now.input_left_shift self.now.diff_min input.now }
 ```
 
-The proof covers every row of 1 to 511 inputs, which is what the code accepts, and any `input_left_shift` and `diff_min`. The outputs are proved for every multiplier that isn't negative. For a negative one, which would turn the scores around, the contract only says that there is no panic.
+The proof covers every row of 1 to 511 inputs, which is what the code accepts, and any settings. A negative multiplier counts as 0, and so does a `diff_min` above 0, which leaves only the inputs that are equal to the greatest one. An `input_left_shift` outside 0 to 30 counts as the nearer end.
 
 The code's comments make some claims that the proof needed, and so confirms:
 
 - **No sum overflows.** Each power adds at most 2^19, so 511 of them stay below 2^28.
-- **The greatest input adds exactly 2^19**, so the sum is 0 only if `diff_min` is above 0. Then every output is -128.
+- **The greatest input adds exactly 2^19**, whatever the settings are, so the sum is never 0.
 - **The series stays in range** whatever the input is. The code has a test that goes through every rest. Here it follows from bounds on each term.
 - **The last shift is at least 3**, so taking off 128 can't overflow.
 
@@ -893,7 +903,7 @@ The code's comments make some claims that the proof needed, and so confirms:
 
 Not proved: how close `exp_near` and `one_over` are to the true values, that the shares add up to 1, or that a larger input never gets a smaller share.
 
-Forty-two breaks were refused, and so were ten false contracts. Among the breaks are a constant that is off by one in its last digit, two factors that change places, a factor for a bit that is 0, two or four steps of Newton's method, a greatest input that starts at 0, a distance equal to `diff_min` that is left out, and outputs that stop at 126. The false contracts include the outputs for a negative multiplier, and no panic for a row of 512 inputs or none.
+Forty-two breaks were refused, and so were ten false contracts. Among the breaks are a constant that is off by one in its last digit, two factors that change places, a factor for a bit that is 0, two or four steps of Newton's method, a greatest input that starts at 0, a distance equal to `diff_min` that is left out, and outputs that stop at 126. The false contracts include no panic for a row of 512 inputs or none.
 
 ## The int8 LSTM and GRU cells
 
@@ -968,7 +978,7 @@ What the contracts say:
 - **A limit of 0 or below is no limit**, and even a negative one can't cause a panic.
 - **Nothing overflows or panics** with up to 65,793 inputs and as many units.
 
-What the hidden state is, is promised for a tanh scale that the curve is defined for: a multiplier from 1 to 32,767 and a shift from 0 to 30. The cell state needs no such condition.
+Both promises are for any settings, since the int16 tanh now takes any scale. Up to 0.6.1, what the hidden state is was promised only for a tanh multiplier from 1 to 32,767 and a shift from 0 to 30.
 
 **The filters.** `QSvdf` keeps a history for each filter. On each frame it does two things:
 
@@ -1031,13 +1041,13 @@ A model can run some layers in int8 and others in a Q format such as Q8.8. `int8
 
 ```
 raw_from_affine = saturated bits (rescaled multiplier shift (saturated 32 (value - zero_point)))
-affine_from_raw = wrapped 8 (clipped qmin qmax (saturated 32 (rescaled multiplier shift raw + zero_point)))
+affine_from_raw = clipped -128 127 (clipped qmin qmax (saturated 32 (rescaled multiplier shift raw + zero_point)))
 ```
 
 `rescaled` is [the int8 rescaling](#the-int8-rescaling). What the contracts say:
 
 - **From int8 to a Q format**, `affine_to_qvalue_int` gives the raw word `raw_from_affine`. A result that is too large for the format stops at the end of its range.
-- **From a Q format to int8**, `qvalue_to_affine_int` gives `affine_from_raw`. If both limits are int8 numbers, as they should be, the cut to 8 bits changes nothing, and the result is the same `requantized` value that [an int8 layer](#the-int8-dense-layer) gives for a sum.
+- **From a Q format to int8**, `qvalue_to_affine_int` gives `affine_from_raw`. Whatever the limits are, the result stops at the ends of int8. If both limits are int8 numbers, as they should be, that changes nothing, and the result is the same `requantized` value that [an int8 layer](#the-int8-dense-layer) gives for a sum.
 - **The buffer forms** convert each value at its place, as far as the shorter of the two buffers goes. They write nothing else in what they cover.
 
 Each of the eight formats is proved to give its true range, to read its raw word exactly, and not to panic if its number of fractional bits is allowed.
@@ -1302,7 +1312,7 @@ Step by step, that says:
 
 The two functions for the log have contracts of their own. `log2_q30` never panics, and `natural_log_from_log2_q30` doesn't for up to 14 fractional bits and a log up to 2⁴⁰ in size.
 
-An MFCC is the rounded sum of the products of a row and the log energies. For up to 65,535 bands neither the sum nor the result wraps. The contract says so, and at 65,536 bands it would be false.
+An MFCC is the rounded sum of the products of a row and the log energies. With at most 65,535 bands neither the sum nor the result wraps, and since 0.6.2 more don't compile. So the contract promises the exact number for every size that does. At 65,536 bands it would be false.
 
 Forty-one breaks were refused, and so were eleven false contracts. Among the breaks are a table index that is a bit short, a table out of order, a constant for ln 2 that is one too low, a sample swapped with the one before it, a frame scaled by one bit too much, sine and cosine swapped, a scale that is off by one when it is added back, a band that loses its last bin or starts at the wrong weight, and an MFCC rounded by a quarter. The false contracts include an MFCC that is exact for 65,536 bands, a window step that never overflows for any coefficient, and weights that start over for every band.
 
@@ -1923,6 +1933,29 @@ tinymind-rs 0.6.1 makes two int8 layers faster on Cortex-M4 and Cortex-M7 proces
 - **[Convolutions](#convolution)** with several input channels add their products in blocks of eight, and in the padding too.
 
 Kani proofs in tinymind-rs check the first of these too. The code for processors without 32-bit atomics keeps the older forms. This crate is built for x86-64, where they run only for unusual settings and short rows, but the same proofs also pass with the two constants set the other way.
+
+## The move to tinymind-rs 0.6.2
+
+The contracts here for 0.6.1 held only under some conditions, and comparing those with tinymind (C++) turned up faults in both libraries. tinymind-rs 0.6.2 fixes them. Every contract that changed here got stronger:
+
+| Function | For 0.6.1 | For 0.6.2 |
+|---|---|---|
+| [`sigmoid_int16`, `tanh_int16`](#sigmoid-and-tanh-for-int16) | Exact for a multiplier from 1 to 32,767 and a shift from 0 to 30 | Exact for any multiplier. A shift outside 0 to 31 counts as the nearer end |
+| [`QLstmSequence`](#int8-layers-over-a-sequence) | The same condition for the hidden state | Exact for any settings |
+| [`int8::QSoftmax`](#softmax-for-int8), [`int16x8::QSoftmax`](#softmax-for-int16) | Outputs only for a multiplier that isn't negative | Outputs for any settings |
+| [`qvalue_to_affine_int`](#between-int8-and-the-q-formats) | A result past the int8 range is cut to 8 bits | It stops at the end of the range |
+| [`QMfcc`](#the-log-mel-spectrogram) | Exact for up to 65,535 bands | Exact for every size that compiles |
+
+Two of those were wrong results in tinymind-rs that the proofs of 0.6.1 had not reported:
+
+- **A sigmoid or tanh with an input scale above about 2.67** needs a multiplier above 32,767, and the code took it for 32,767. The contract promised a result only up to there, so it was true, and said nothing about the rest.
+- **A result above 127, with a `qmax` above 127,** came out negative, such as -56 for 200. The contract described that cut as it was, so it was true as well.
+
+A proof shows that the code does what its contract says. Whether the contract asks for enough is for people to judge, and here the conditions were the place to look.
+
+For the changed code, 34 breaks were refused, and so were 12 false contracts. Among the breaks are the old limit on the multiplier, the short way taken for multipliers that are too large for it, a shift that stops at 30, a negative multiplier or a positive `diff_min` that counts after all, and a result that stops at 126. The false contracts include the old ones: the sigmoid with the limit of 0.6.1, and the cut to 8 bits. Two more tries were refused but don't count here: one because a fact that the proof names had gone, the other because its outputs may be the same.
+
+The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`), which have no contracts here.
 
 ## What is trusted
 
