@@ -311,14 +311,14 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
 - **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
   each bin exactly what the textbook's recursive FFT gives, with each rounding
   and saturation. `QRFft1D` does the same for real samples, by packing them in
-  pairs and splitting the result.
+  pairs and splitting the result. Both always end, without a panic.
 - **The log-mel spectrogram is proved**, from a frame of samples to the log energy
   of each band and the MFCCs, for every frame length. It gives exactly what a
-  short definition gives, and no band's energy overflows. The spectrogram never
-  panics, whatever the samples are.
+  short definition gives, and no band's energy overflows. Both steps always end,
+  without a panic, whatever the samples are.
 - **Band energies are proved**, for vibration and other sensor signals: the log
   energy of each frequency band, the strongest bin and the mean bin are exactly
-  what a short definition gives, and computing them never panics.
+  what a short definition gives, and computing them always ends, without a panic.
 - **The statistics of a window are proved**: the mean, rms, spread, peaks and zero
   crossings of a signal are exact up to one rounding, its skewness and kurtosis
   are within a few parts in 2³⁰ of exact before theirs, and nothing overflows.

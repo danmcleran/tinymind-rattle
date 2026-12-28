@@ -1242,8 +1242,11 @@ pub fn forward(&self, real: &mut [i16; N], imag: &mut [i16; N])
 - **A shortcut that changes nothing.** On processors without 32-bit atomics, such as the Cortex-M0+, a butterfly skips the four saturations if both products fit in 16 bits. The contract holds with and without it, so it never changes a result.
 - **`inverse`** is proved to give the conjugate of the unscaled transform of the conjugate, where the negative of -32,768 is 32,767. Up to tinymind-rs 0.4.12 it was -32,768 itself.
 - **`magnitude_squared`** is proved to give the sum of the two squares, up to 2³¹ - 1.
+- **It always ends, and never panics.** Both are proved of `forward`, `inverse` and `magnitude_squared`, for any samples and tables, on 32-bit and 64-bit machines, if N is a power of two from 2 to 2³¹ and `HALF` is half of it. Those are the sizes for which the transforms compile. No sum of a butterfly leaves 32 bits, no index leaves its array, and no counter leaves a `usize`.
 
-The proof holds for every power of two up to 2³¹ and for any twiddle tables. The limit is the code's own: its list of stages ends there, as a comment says, since a longer array doesn't fit in 32 bits of address space. On a 64-bit machine a longer one would come out unfinished, if anyone had the memory. The proof is in [`Fourier.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fourier.antt).
+Two loops in there could run forever if they were wrong: the one that steps through a stage's blocks, and the one that carries when it counts in reversed bits. The proof gives each of them a number that falls with every turn. A version of the second loop that waits for a 1 where it should wait for a 0 is refused: it would shift its bit out and then turn forever.
+
+The proof holds for every power of two up to 2³¹ and for any twiddle tables. The limit is the code's own: its list of stages ends there, and a longer transform doesn't compile under rustc. The proof is in [`Fourier.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fourier.antt).
 
 The definition was also written out in Python. It gave the numbers in tinymind-rs's documented example, and for random samples, with N from 2 to 128, it stayed within 5 of the exact transform divided by N. That is a test, not a proof.
 
@@ -1279,7 +1282,7 @@ pub fn forward<const BINS: usize>(&self, input: &[i16; N], real: &mut [i16; BINS
 - **The same stages.** The other stages are `QFft1D`'s, called from the second one on. Their contract is now about any transform that is built up by those butterflies, so both FFTs use it.
 - **The split works in place**, from both ends to the middle. The proof shows that each turn reads the two bins before it writes them, that no later turn reads them, and that the middle bin, which is its own mirror, is written once.
 - **Two samples** are a case of their own: no stage runs, and the halving is done at the end.
-- **It never panics** for a length, a half and a number of bins that fit each other, on 32-bit and 64-bit machines. No sum of a butterfly or of the split leaves 32 bits, no index leaves its array, and no counter leaves a `usize`. The same is proved of each stage. It says nothing about whether the loops end.
+- **It never panics** for a length, a half and a number of bins that fit each other, on 32-bit and 64-bit machines. No sum of a butterfly or of the split leaves 32 bits, no index leaves its array, and no counter leaves a `usize`. It always ends, too, by the argument [above](#the-fft).
 
 The proof holds for any twiddle tables, for every power of two from 2 to 2³², and with and without the Cortex-M0+ shortcut. In the checked copy, the packed numbers go through two local arrays on their way into the stages and back, because Rattle's contract for `split_first_chunk_mut` doesn't say that writes to the part reach the whole ([what Rattle needed]({{ site.baseurl }}/what-rattle-needed)).
 
@@ -1287,7 +1290,7 @@ The definition was also written out in Python, next to a port of the code. The t
 
 Thirty-five breaks were refused, and so were eight false contracts. Among the breaks are a pair loaded from the wrong place, a quarter that is a half, a stage too many or too few, a middle bin left out, a mirror that gets the other's twiddle factor, and an edge that wraps.
 
-Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates. `QFft1D`'s own `forward` has no contract about panics.
+Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates.
 
 ## The log-mel spectrogram
 
@@ -1311,9 +1314,10 @@ Step by step, that says:
 - **The energy of a band** is the exact sum of each bin's squared size times its weight. The code adds with `wrapping_add`, and the proof shows that no band comes near 64 bits. A band that reaches past the last bin or the last weight counts only what is there.
 - **The log.** An energy's log is taken in base 2 from a table, the frame's scale is added back, and the sum is turned into a natural log and kept from `log_floor` to 32,767. A silent frame, or a band without energy, gives `log_floor`.
 
-`forward` is also proved never to panic for any samples, tables and band edges, if the sizes are ones that compile under rustc:
+`forward` is also proved to end, and never to panic, for any samples, tables and band edges, if the sizes are ones that compile under rustc:
 
 ```rust
+total_if { specs.IsFrameSize 65535 N HALF BINS BANDS LOG_FRAC_BITS }
 panics_only_if { ¬ specs.IsFrameSize 65535 N HALF BINS BANDS LOG_FRAC_BITS }
 ```
 
@@ -1321,7 +1325,7 @@ That is a power of two of at least 4 samples, half of it, one bin more than that
 
 The two functions for the log have contracts of their own. `log2_q30` never panics, and `natural_log_from_log2_q30` doesn't for up to 14 fractional bits and a log up to 2⁴⁰ in size. The log of a band stays far below that: with the scale added back it is at most 2³⁹ in size.
 
-An MFCC is the rounded sum of the products of a row and the log energies. With at most 65,535 bands neither the sum nor the result wraps, and since 0.6.2 more don't compile. So the contract promises the exact number for every size that does. At 65,536 bands it would be false.
+An MFCC is the rounded sum of the products of a row and the log energies. With at most 65,535 bands neither the sum nor the result wraps, and since 0.6.2 more don't compile. So the contract promises the exact number for every size that does, and that `forward` ends without a panic for each of them: at most 65,535 bands, and at least one coefficient but no more than there are bands. At 65,536 bands it would be false.
 
 Forty-one breaks were refused, and so were eleven false contracts. Among the breaks are a table index that is a bit short, a table out of order, a constant for ln 2 that is one too low, a sample swapped with the one before it, a frame scaled by one bit too much, sine and cosine swapped, a scale that is off by one when it is added back, a band that loses its last bin or starts at the wrong weight, and an MFCC rounded by a quarter. The false contracts include an MFCC that is exact for 65,536 bands, a window step that never overflows for any coefficient, and weights that start over for every band.
 
@@ -1350,7 +1354,7 @@ spectrum_summary bands frac bits frame =
 
 Forty breaks were refused, and so were 11 false contracts. Among the breaks are a band that is one bin short, a tie that goes to the higher bin, a scale that is one bit off, the offset of the log-mel code in place of this one, a mean that is cut to 8 bits and not rounded, and a running total that is added before its bin. The false contracts include a centroid rounded down, a silent frame with levels of 0, and moments of bins past 65,535.
 
-`forward` never panics for the sizes that compile under rustc, whatever the samples, tables and bands are. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and the proof shows that the check never fails: at most 8,193 bins of at most 2³¹ each stay below 2⁴⁵.
+`forward` always ends, and never panics, for the sizes that compile under rustc, whatever the samples, tables and bands are. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and the proof shows that the check never fails: at most 8,193 bins of at most 2³¹ each stay below 2⁴⁵.
 
 Not proved: as above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. The other half of the file is [below](#statistics-of-a-window).
 

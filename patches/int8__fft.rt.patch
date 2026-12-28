@@ -36,30 +36,33 @@
      ((v >> 15) + 1) as u32 <= 1
  }
  
-@@ -37,7 +47,10 @@
+@@ -37,7 +47,11 @@
  /// shift is arithmetic, so the result floors. With both operands from `i16`
  /// the product is at most `2^30` and cannot overflow.
  #[inline(always)]
 -pub(crate) fn q15_mul(a: i32, b: i32) -> i32 {
 +pub(crate) fn q15_mul(a: i32, b: i32) -> i32
 +    ensures { result ≡ specs.q15 a b }
++    total_if { ⊤ }
 +    panics_only_if { ¬ (specs.Is16 a × specs.Is16 b) }
 +{
      (a * b) >> 15
  }
  
-@@ -115,7 +128,9 @@
+@@ -115,7 +129,11 @@
  
  impl<const N: usize, const HALF: usize> QFft1D<'_, N, HALF> {
      /// `log2(N)`, after checking `N` and `HALF` (the C++ `static_assert`s).
 -    const fn stages() -> u32 {
 +    const fn stages() -> u32
 +        ensures { (2 ≤ N) × (HALF ≡ N / 2) }
++        total_if { specs.IsFftSize N HALF }
++        panics_only_if { ¬ specs.IsFftSize N HALF }
 +    {
          {
          assert!(N >= 2, "FFT length must be at least 2");
          assert!(N.is_power_of_two(), "FFT length must be a power of two");
-@@ -125,7 +140,12 @@
+@@ -125,7 +143,14 @@
      }
  
      /// Forward transform in place, scaled by `1/N`.
@@ -69,11 +72,13 @@
 +            (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
 +                → specs.complex_at real.new imag.new k ≡ specs.fft true self.now.twiddle_cos.now self.now.twiddle_sin.now bits (specs.complex_at real.old imag.old) k
 +        }
++        total_if { specs.IsFftSize N HALF }
++        panics_only_if { ¬ specs.IsFftSize N HALF }
 +    {
          self.transform::<true, SKIP_SATURATION>(real, imag);
      }
  
-@@ -133,7 +153,13 @@
+@@ -133,7 +158,15 @@
      /// [`forward`](Self::forward). Computed as the conjugate of the forward
      /// transform of the conjugate; `-32768`, which the saturating sums can give,
      /// is negated to `32767`.
@@ -84,22 +89,26 @@
 +                → specs.complex_at real.new imag.new k
 +                    ≡ specs.conjugate (specs.fft false self.now.twiddle_cos.now self.now.twiddle_sin.now bits (λ n. specs.conjugate (specs.complex_at real.old imag.old n)) k)
 +        }
++        total_if { specs.IsFftSize N HALF }
++        panics_only_if { ¬ specs.IsFftSize N HALF }
 +    {
          for x in imag.iter_mut() {
              *x = x.saturating_neg();
          }
-@@ -149,7 +175,9 @@
+@@ -149,7 +182,11 @@
      /// a [`Requantizer`](super::Requantizer) can rescale it to an int8 grid.
      /// The only sum that does not fit, `(-32768)^2 + (-32768)^2 = 2^31`,
      /// saturates to `i32::MAX`.
 -    pub fn magnitude_squared(&self, real: &[i16; N], imag: &[i16; N], mag_sq: &mut [i32; N]) {
 +    pub fn magnitude_squared(&self, real: &[i16; N], imag: &[i16; N], mag_sq: &mut [i32; N])
 +        ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
++        total_if { specs.IsFftSize N HALF }
++        panics_only_if { ¬ specs.IsFftSize N HALF }
 +    {
          let _ = Self::stages();
          magnitude_squared(real, imag, mag_sq);
      }
-@@ -167,7 +195,12 @@
+@@ -167,7 +204,14 @@
          &self,
          real: &mut [i16; N],
          imag: &mut [i16; N],
@@ -109,11 +118,13 @@
 +            (bits : ℕ) → N ≡ 2 ^ bits → bits ≤ 31 → (k : ℕ) → k < N
 +                → specs.complex_at real.new imag.new k ≡ specs.fft SCALE self.now.twiddle_cos.now self.now.twiddle_sin.now bits (specs.complex_at real.old imag.old) k
 +        }
++        total_if { specs.IsFftSize N HALF }
++        panics_only_if { ¬ specs.IsFftSize N HALF }
 +    {
          // The checks on N and HALF (a post-monomorphization error if they fail).
          let _ = Self::stages();
          bit_reverse_permute(real, imag);
-@@ -201,7 +234,15 @@
+@@ -201,7 +245,16 @@
      sin: &[i16; T],
      real: &mut [i16; L],
      imag: &mut [i16; L],
@@ -125,12 +136,13 @@
 +            → (sample : ℕ → ℤ × ℤ) → specs.FftLevel transform bits first sample real.old imag.old
 +            → specs.FftLevel transform bits bits sample real.new imag.new
 +    }
++    total_if { specs.HasStages L T }
 +    panics_only_if { ¬ specs.HasStages L T }
 +{
      macro_rules! stages {
          ($($h:literal)*) => {
              {
-@@ -238,7 +279,13 @@
+@@ -238,7 +291,14 @@
      sin: &[i16; T],
      real: &mut [i16; L],
      imag: &mut [i16; L],
@@ -140,24 +152,26 @@
 +        (bits level table : ℕ) → L ≡ 2 ^ bits → H ≡ 2 ^ level → T ≡ 2 ^ table → level < bits → level ≤ table
 +            → specs.StageDone SCALE cos.now sin.now H L real.old imag.old real.new imag.new
 +    }
++    total_if { ⊤ }
 +    panics_only_if { ¬ specs.IsStage L T H }
 +{
      let mask = L - 1;
      let tw_mask = T - 1;
      let stride = T / H;
-@@ -264,7 +311,10 @@
+@@ -264,7 +324,11 @@
      bot: usize,
      w_cos: i32,
      w_sin: i32,
 -) {
 +)
 +    ensures { specs.ButterflyDone SCALE (w_cos , w_sin) top bot real.old imag.old real.new imag.new }
++    total_if { ⊤ }
 +    panics_only_if { ¬ (top < N × bot < N × specs.Is16 w_cos × specs.Is16 w_sin) }
 +{
      let bot_real = i32::from(real[bot]);
      let bot_imag = i32::from(imag[bot]);
      let t_real = q15_mul(w_cos, bot_real) - q15_mul(w_sin, bot_imag);
-@@ -301,7 +351,13 @@
+@@ -301,7 +365,15 @@
  /// reads the reversed index from an `N`-entry table; here `j` steps through
  /// the reversed sequence by adding 1 at its top bit and carrying downwards, so
  /// the permutation is the same without a table in flash or RAM.
@@ -168,34 +182,39 @@
 +            → (get_or real.new k (pos 0) ≡ get_or real.old (specs.reversed bits k) (pos 0))
 +            × (get_or imag.new k (pos 0) ≡ get_or imag.old (specs.reversed bits k) (pos 0))
 +    }
++    total_if { ⊤ }
++    panics_only_if { N ≡ 0 }
 +{
      let mask = N - 1;
      let mut j = 0;
      for i in 0..N {
-@@ -324,7 +380,9 @@
+@@ -324,7 +396,11 @@
  
  /// `real^2 + imag^2` per entry in `i64`, saturated to `i32::MAX` (C++
  /// `magnitudeSquared`, the same in `QFFT1D` and `QRFFT1D`).
 -fn magnitude_squared<const L: usize>(real: &[i16; L], imag: &[i16; L], mag_sq: &mut [i32; L]) {
++#[total]
++#[never_panics]
 +fn magnitude_squared<const L: usize>(real: &[i16; L], imag: &[i16; L], mag_sq: &mut [i32; L])
 +    ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
 +{
      for ((o, &r), &m) in mag_sq.iter_mut().zip(real).zip(imag) {
          let (r, m) = (i64::from(r), i64::from(m));
          let sq = r * r + m * m;
-@@ -432,7 +490,10 @@
+@@ -432,7 +508,11 @@
  
      /// Checks `N` and `HALF` (the C++ `static_assert`s) and that `BINS` is
      /// `HALF + 1`; a post-monomorphization error if they fail.
 -    const fn check<const BINS: usize>() {
 +    const fn check<const BINS: usize>()
 +        ensures { (2 ≤ N) × (HALF ≡ N / 2) × (BINS ≡ HALF + 1) }
++        total_if { specs.IsRealSize N HALF BINS }
 +        panics_only_if { ¬ specs.IsRealSize N HALF BINS }
 +    {
          assert!(N >= 2, "FFT length must be at least 2");
          assert!(N.is_power_of_two(), "FFT length must be a power of two");
          assert!(HALF == N / 2, "HALF must be N / 2");
-@@ -449,7 +510,13 @@
+@@ -449,7 +529,14 @@
          input: &[i16; N],
          real: &mut [i16; BINS],
          imag: &mut [i16; BINS],
@@ -205,23 +224,26 @@
 +            (bits : ℕ) → N ≡ 2 ^ (bits + 1) → bits ≤ 31 → (k : ℕ) → k < BINS
 +                → specs.complex_at real.new imag.new k ≡ specs.real_fft self.now.twiddle_cos.now self.now.twiddle_sin.now bits input.now k
 +        }
++        total_if { specs.IsRealSize N HALF BINS }
 +        panics_only_if { ¬ specs.IsRealSize N HALF BINS }
 +    {
          self.forward_impl::<BINS, SKIP_SATURATION>(input, real, imag);
      }
  
-@@ -460,7 +527,9 @@
+@@ -460,7 +547,11 @@
          real: &[i16; BINS],
          imag: &[i16; BINS],
          mag_sq: &mut [i32; BINS],
 -    ) {
 +    )
 +        ensures { mag_sq.new ≡ specs.paired specs.power real.now imag.now }
++        total_if { specs.IsRealSize N HALF BINS }
++        panics_only_if { ¬ specs.IsRealSize N HALF BINS }
 +    {
          { Self::check::<BINS>() };
          magnitude_squared(real, imag, mag_sq);
      }
-@@ -473,14 +542,20 @@
+@@ -473,14 +564,21 @@
          input: &[i16; N],
          real: &mut [i16; BINS],
          imag: &mut [i16; BINS],
@@ -231,6 +253,7 @@
 +            (bits : ℕ) → N ≡ 2 ^ (bits + 1) → bits ≤ 31 → (k : ℕ) → k < BINS
 +                → specs.complex_at real.new imag.new k ≡ specs.real_fft self.now.twiddle_cos.now self.now.twiddle_sin.now bits input.now k
 +        }
++        total_if { specs.IsRealSize N HALF BINS }
 +        panics_only_if { ¬ specs.IsRealSize N HALF BINS }
 +    {
          { Self::check::<BINS>() };
@@ -245,7 +268,7 @@
              return;
          };
          let (Some(nyquist_r), Some(nyquist_i)) = (tail_r.first_mut(), tail_i.first_mut()) else {
-@@ -520,7 +595,12 @@
+@@ -520,7 +618,12 @@
              }
              // The remaining stages of the inner transform, QFft1D's scaled
              // butterflies; stage twiddle W_{2h}^p = W_N^{p * (N / 2) / h}.
@@ -259,13 +282,14 @@
          } else {
              // N = 2: one complex value, no inner stage.
              zr[0] = input[0];
-@@ -560,7 +640,10 @@
+@@ -560,7 +663,11 @@
      b_imag: i32,
      w_cos: i16,
      w_sin: i16,
 -) -> (i16, i16) {
 +) -> (i16, i16)
 +    ensures { result ≡ specs.split (w_cos , w_sin) (a_real , a_imag) (b_real , b_imag) }
++    total_if { ⊤ }
 +    panics_only_if { ¬ (specs.Is16 a_real × specs.Is16 a_imag × specs.Is16 b_real × specs.Is16 b_imag) }
 +{
      let (w_cos, w_sin) = (i32::from(w_cos), i32::from(w_sin));
