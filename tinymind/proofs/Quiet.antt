@@ -1,0 +1,178 @@
+-- Why the real FFT, the log-mel layer and the band energies never panic.
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+from RattleStatements.ThisTarget use usize_bits_cases
+from Prim.Native.Nat use log2, suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use Fits as FitsBits
+from Rattle.tinymind.specs use HasStages, Is16, IsLogarithm, IsRealSize, IsStage, log2_30, power_sum, powers_of, q15
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.tinymind.crate.proofs.Bands use powers_few
+from Rattle.tinymind.crate.proofs.Mel use Within16, moved_up, zeros_of_power
+from Rattle.tinymind.types use int8-mel-LOG2_TABLE
+from Rattle.tinymind.crate.proofs.Curves use log2_climbs
+from RattleGenerated.Prelude use eqb, ◌%◌
+from RattleIntegers.Integer use ◌<ℤ◌
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i64
+from native.List use drop, get_elem?, get_or, length, length-drop, take
+from native.Nat use mul-le-mul
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from Rattle.tinymind.crate.proofs.Fourier use double, power_order, power_order'
+from native.Nat use pow-le-pow_right
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- One butterfly and one bin
+
+-- A number that is small enough to add up a few of them in 32 bits.
+abbrev pub Few : ℤ → Type 0
+Few x = (negsuc 99999 ≤ℤ x) × (x ≤ℤ pos 100000)
+
+pub few_16 : (x : ℤ) → Is16 x → Few x
+few_16 x within = grind only (integers, within)
+
+pub few_q15 : (a b : ℤ) → Is16 a → Is16 b → Few (q15 a b)
+few_q15 a b a_in b_in = held (a *ℤ b) (product a b a_in b_in)
+  where
+    product : (a b : ℤ) → Is16 a → Is16 b → (negsuc 1073741823 ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos 1073741824)
+    product a b a_in b_in = grind only (integers, a_in, b_in)
+    held : (n : ℤ) → (negsuc 1073741823 ≤ℤ n) × (n ≤ℤ pos 1073741824) → Few (floor_div n 32768)
+    held n within = grind only (integers, within)
+
+pub half_16 : (x y : ℤ) → Is16 x → Is16 y → Is16 (floor_div (x +ℤ y) (2 ^ 1)) × Is16 (floor_div (x -ℤ y) (2 ^ 1))
+half_16 x y x_in y_in = grind only (integers, x_in, y_in)
+
+pub few_sum : (x y : ℤ) → Few x → Few y → FitsBits 32 (x +ℤ y)
+few_sum x y x_few y_few = grind only (integers, x_few, y_few)
+
+pub few_gap : (x y : ℤ) → Few x → Few y → FitsBits 32 (x -ℤ y)
+few_gap x y x_few y_few = grind only (integers, x_few, y_few)
+
+-- The sum or the difference of a value and a product of two, which is itself a sum.
+pub three_fit : (x t p q : ℤ) → Is16 x → (t ≡ p +ℤ q) ⊎ (t ≡ p -ℤ q) → Few p → Few q → FitsBits 32 (x +ℤ t) × FitsBits 32 (x -ℤ t)
+three_fit x t p q x_in is p_few q_few = grind only (integers, x_in, is, p_few, q_few)
+
+-- ---- The sizes
+
+-- What a `usize` holds, on 32 bits too.
+pub roomy : ⦃this_target : ThisTarget⦄ → (n : ℕ) → n < 2 ^ 32 → n < 2 ^ usize_bits
+roomy n few = elim usize_bits_cases [ inl is ↦ subst (λ b. n < 2 ^ b) (sym is) few | inr is ↦ subst (λ b. n < 2 ^ b) (sym is) (omega few) ]
+
+two_30 : (bits : ℕ) → bits ≤ 30 → 2 ^ bits ≤ 1073741824
+two_30 bits few = pow-le-pow_right {n = 2} omega few
+
+two_31 : (bits : ℕ) → bits ≤ 31 → 2 ^ bits ≤ 2147483648
+two_31 bits few = pow-le-pow_right {n = 2} omega few
+
+-- A stage's step, which is its two halves, is at most the whole.
+pub step_room : (l t h : ℕ) → IsStage l t h → (2 * h ≤ l) × (l ≤ 2147483648)
+step_room l t h (bits , level , table , l_is , h_is , t_is , below , under , few) =
+    let two : 2 ^ (level + 1) ≤ 2 ^ bits = pow-le-pow_right {n = 2} omega (omega below) in
+    let doubled = double level in
+    (grind only (l_is, h_is, two, doubled) , grind only (l_is, two_31 bits few))
+
+-- Every stage of the list that is shorter than the transform is one that it has.
+pub has_stage : (l t h level : ℕ) → h ≡ 2 ^ level → h < l → HasStages l t → IsStage l t h
+has_stage l t h level h_is less (bits , table , l_is , t_is , near , few) =
+    let below : level < bits = power_order level bits (grind only (h_is, l_is, less)) in
+    (bits , level , table , l_is , h_is , t_is , below , omega (below, near) , few)
+
+pub few_stages : (l t : ℕ) → HasStages l t → l / 2 < 2147483648
+few_stages l t (bits , table , l_is , t_is , near , few) =
+    let most : l ≤ 2147483648 = grind only (l_is, two_31 bits few) in omega most
+
+-- A real FFT of at least four samples, with a quarter of them in each half of the inner one.
+pub quarter_room : (n half bins quarter : ℕ) → IsRealSize n half bins → 2 ≤ half → quarter ≡ half / 2
+    → (bits : ℕ) × (n ≡ 2 ^ (bits + 2)) × (quarter ≡ 2 ^ bits) × (quarter ≤ 1073741824)
+quarter_room n half bins quarter (zero , n_is , half_is , bins_are , few) some_ is = absurd (grind only (half_is, some_))
+quarter_room n half bins quarter (suc bits , n_is , half_is , bins_are , few) some_ is =
+    let twice : 2 ^ (bits + 1) ≡ 2 * 2 ^ bits = double bits in
+    let half_twice : half ≡ 2 * 2 ^ bits = half_is ∙ ap (λ k. 2 ^ k) next ∙ twice in
+    let quarter_is : quarter ≡ 2 ^ bits = is ∙ omega half_twice in
+    (bits , n_is ∙ ap (λ k. 2 ^ k) next' , quarter_is , subst (λ q. q ≤ 1073741824) (sym quarter_is) (two_30 bits (omega few)))
+  where
+    next : suc bits ≡ bits + 1
+    next = omega
+    next' : suc bits + 1 ≡ bits + 2
+    next' = omega
+
+-- ---- The scale of a frame
+
+-- What `trailing_zeros` counts in a frame's length.
+pub zeros_real : (n half bins width count : ℕ) (size : IsRealSize n half bins) → TrailingZeros width n count → (count ≡ size.0 + 1) × (count ≤ 32)
+zeros_real n half bins width count (bits , n_is , half_is , bins_are , few) counted =
+    let is : count ≡ bits + 1 = zeros_of_power (bits + 1) width count (subst (λ k. TrailingZeros width k count) n_is counted) in
+    (is , omega (is, few))
+
+-- How far a frame is moved to fill 16 bits.
+abbrev pub ShiftFew : ℤ → Type 0
+ShiftFew shift = (negsuc 13 ≤ℤ shift) × (shift ≤ℤ pos 49)
+
+pub shift_few : (largest : ℕ) (shift : ℤ) → 0 < largest → largest < 2 ^ 64 → shift ≡ pos (log2 largest) -ℤ pos 14 → ShiftFew shift
+shift_few largest shift some_ few is =
+    let most = (moved_up largest some_ few).0 in grind only (integers, is, most)
+
+-- The sum that the code takes for the scale, as it goes.
+pub scale_fits : (less_ count : ℕ) (shift : ℤ) → count ≤ 32 → less_ ≤ 106 → ShiftFew shift
+    → (negsuc 299 ≤ℤ pos 2 *ℤ pos count -ℤ pos less_ +ℤ pos 2 *ℤ shift) × (pos 2 *ℤ pos count -ℤ pos less_ +ℤ pos 2 *ℤ shift ≤ℤ pos 300)
+scale_fits less_ count shift few low within = grind only (integers, few, low, within)
+
+abbrev pub SmallScale : ℤ → Type 0
+SmallScale offset = (negsuc 322122547199 ≤ℤ offset) × (offset ≤ℤ pos 322122547200)
+
+pub scale_small : (from_ offset : ℤ) → (negsuc 299 ≤ℤ from_) × (from_ ≤ℤ pos 300) → offset ≡ wrap i64 (from_ *ℤ pos (2 ^ 30)) → SmallScale offset
+scale_small from_ offset within is = grind only (integers, within, is)
+
+-- The base-2 logarithm of a 64-bit number is below 64.
+pub log_few : (x : ℕ) → x < 2 ^ 64 → (pos 0 ≤ℤ log2_30 x) × (log2_30 x ≤ℤ pos 68719476736)
+log_few zero few = grind
+log_few (suc x) few =
+    let place : ℕ = suc x * 2 ^ (63 - log2 (suc x)) / 2 ^ 58 % 32 in
+    let rest : ℕ = suc x * 2 ^ (63 - log2 (suc x)) / 2 ^ 26 % 2 ^ 32 in
+    let most = (moved_up (suc x) omega few).0 in
+    let near : place < 32 = omega in
+    let small = log2_climbs (place + 1) 32 (omega near) omega in
+    let order = log2_climbs place (place + 1) omega (omega near) in
+    let made = joined (log2 (suc x)) (get_or int8-mel-LOG2_TABLE place 0) (get_or int8-mel-LOG2_TABLE (place + 1) 0) rest most order small omega in
+    grind only (integers, made)
+  where
+    joined : (l low high rest : ℕ) → l ≤ 63 → low ≤ high → high ≤ 2 ^ 30 → rest < 2 ^ 32 → l * 2 ^ 30 + (low + (high - low) * rest / 2 ^ 32) ≤ 68719476736
+    joined l low high rest most order small part =
+        let whole : (high - low) * rest ≤ (high - low) * 2 ^ 32 = mul-le-mul omega (omega part) in
+        omega (whole, most, order, small)
+
+-- With the scale back out it is a logarithm that `natural_log_from_log2_q30` takes.
+pub log_in : (energy : ℕ) (offset : ℤ) → energy < 2 ^ 64 → SmallScale offset → IsLogarithm (log2_30 energy +ℤ offset)
+log_in energy offset few within = added (log2_30 energy) offset (log_few energy few) within
+  where
+    added : (l o : ℤ) → (pos 0 ≤ℤ l) × (l ≤ℤ pos 68719476736) → SmallScale o → IsLogarithm (l +ℤ o)
+    added l o l_in o_in = grind only (integers, l_in, o_in)
+
+pub log_fits : (l : ℤ) → IsLogarithm l → FitsBits 64 l
+log_fits l within = grind only (integers, within)
+
+-- ---- The sums of the powers
+
+abbrev pub Items16 : List ℤ → Type 0
+Items16 xs = (i : ℕ) (r : ℤ) → get_elem? xs i ≡ some r → Within16 r
+
+pub items_dropped : (k : ℕ) (xs : List ℤ) → Items16 xs → Items16 (drop k xs)
+items_dropped zero xs all_ = all_
+items_dropped (suc k) [] all_ = all_
+items_dropped (suc k) (x ∷ xs) all_ = items_dropped k xs (λ i r at. all_ (suc i) r at)
+
+taken_less : (n : ℕ) (powers : List ℕ) → power_sum (take n powers) ≤ power_sum powers
+taken_less zero powers = omega
+taken_less (suc n) [] = omega
+taken_less (suc n) (p ∷ powers) = omega (taken_less n powers)
+
+-- All the bins from bin `k` on add up to at most 2^31 for each bin there is.
+pub rest_few : (real imag : List ℤ) (k : ℕ) → Items16 real → Items16 imag → power_sum (powers_of (drop k real) (drop k imag)) ≤ length real * 2147483648
+rest_few real imag k rs is =
+    omega (powers_few (drop k real) (drop k imag) (items_dropped k real rs) (items_dropped k imag is), length-drop k real)
+
+pub part_few : (real imag : List ℤ) (k n : ℕ) → Items16 real → Items16 imag → power_sum (take n (powers_of (drop k real) (drop k imag))) ≤ length real * 2147483648
+part_few real imag k n rs is = omega (taken_less n (powers_of (drop k real) (drop k imag)), rest_few real imag k rs is)

@@ -115,7 +115,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
   | `mul_round_toward_zero`, `mul_round_nearest` | Rounded toward zero, or to nearest with ties away from zero, then wrapped, or clamped on `Saturating` |
   | `sqrt` | The root, rounded down, which always fits; 0 for 0 and below |
   | `Saturating::mul_int` | Clamped |
-  | `Saturating::div_int` | Rounded toward zero, then clamped; by zero, the bound for the dividend's sign |
+  | `div_int` | Rounded toward zero, then wrapped, or clamped on `Saturating`; by zero, the bound for the dividend's sign |
 
   For example:
 
@@ -314,10 +314,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
   pairs and splitting the result.
 - **The log-mel spectrogram is proved**, from a frame of samples to the log energy
   of each band and the MFCCs, for every frame length. It gives exactly what a
-  short definition gives, and no band's energy overflows.
+  short definition gives, and no band's energy overflows. The spectrogram never
+  panics, whatever the samples are.
 - **Band energies are proved**, for vibration and other sensor signals: the log
   energy of each frequency band, the strongest bin and the mean bin are exactly
-  what a short definition gives.
+  what a short definition gives, and computing them never panics.
 - **The statistics of a window are proved**: the mean, rms, spread, peaks and zero
   crossings of a signal are exact up to one rounding, its skewness and kurtosis
   are within a few parts in 2³⁰ of exact before theirs, and nothing overflows.

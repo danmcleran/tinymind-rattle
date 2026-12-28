@@ -42,7 +42,7 @@ These operations on tinymind's fixed-point Q values are proved to compute the ri
 | `a / b` on `Saturating` | The same, clamped instead of wrapped |
 | `sqrt` | The exact root, rounded down; 0 for 0 and below. It always fits the format |
 | `Saturating::mul_int(n)` | The exact product, clamped |
-| `Saturating::div_int(n)` | The exact quotient, rounded toward zero, clamped. Dividing by zero gives the largest value for a positive dividend, the smallest for a negative one, and 0 for 0 |
+| `div_int(n)` | The exact quotient, rounded toward zero, then wrapped, or clamped on `Saturating`. Dividing by zero gives the largest value for a positive dividend, the smallest for a negative one, and 0 for 0 |
 
 Those on `Saturating` hold for either type inside it. All hold in `i32` and `i16`, and for any number of fractional bits: Rattle proves a generic function once, for every `FRAC`, so Q16.16 and Q8.8 are two cases of many.
 
@@ -399,7 +399,7 @@ A classifier can also say how sure it is, so that a device can abstain. `int8/un
 | Function | What it is proved to do |
 |---|---|
 | `max_prob_uncertainty` | Give the largest possible value less the greatest probability, and the index of the first greatest one |
-| `margin_uncertainty` | Give the largest possible score less the gap between the two greatest logits, and the index of the first greatest one |
+| `margin_uncertainty` | Give the largest possible score less the gap between the two greatest logits, and the index of the first greatest one. A single logit, or none, gives a score and an index of 0 |
 | `QScoreHistogram::add` | Add one to the score's bin, where the last bin takes every larger score. The total stays the sum of the bins, also when a bin is full and the score is dropped |
 | `QScoreHistogram::conformal_threshold` | Give the first bin at which the running count reaches the number of scores that is needed |
 
@@ -1203,7 +1203,7 @@ reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
 
 Entry `k` of the result is entry `reversed bits k` of the input, in the real and the imaginary part. The proof shows that the carry gives the next reversed number, that reversing twice gives the number back, and so that each pair is exchanged once. The rest of the FFT is in [the next section](#the-fft).
 
-**The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, the table stays as it was. That reading out of range gives 0 is not in the contract, since nothing here says what a generic `V::zero()` is. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, promises nothing.
+**The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, reading a table of Q values gives 0, and writing leaves any table as it was. For a table of floats the contract doesn't say what is read there. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, promises nothing.
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
@@ -1279,6 +1279,7 @@ pub fn forward<const BINS: usize>(&self, input: &[i16; N], real: &mut [i16; BINS
 - **The same stages.** The other stages are `QFft1D`'s, called from the second one on. Their contract is now about any transform that is built up by those butterflies, so both FFTs use it.
 - **The split works in place**, from both ends to the middle. The proof shows that each turn reads the two bins before it writes them, that no later turn reads them, and that the middle bin, which is its own mirror, is written once.
 - **Two samples** are a case of their own: no stage runs, and the halving is done at the end.
+- **It never panics** for a length, a half and a number of bins that fit each other, on 32-bit and 64-bit machines. No sum of a butterfly or of the split leaves 32 bits, no index leaves its array, and no counter leaves a `usize`. The same is proved of each stage. It says nothing about whether the loops end.
 
 The proof holds for any twiddle tables, for every power of two from 2 to 2³², and with and without the Cortex-M0+ shortcut. In the checked copy, the packed numbers go through two local arrays on their way into the stages and back, because Rattle's contract for `split_first_chunk_mut` doesn't say that writes to the part reach the whole ([what Rattle needed]({{ site.baseurl }}/what-rattle-needed)).
 
@@ -1286,7 +1287,7 @@ The definition was also written out in Python, next to a port of the code. The t
 
 Thirty-five breaks were refused, and so were eight false contracts. Among the breaks are a pair loaded from the wrong place, a quarter that is a half, a stage too many or too few, a middle bin left out, a mirror that gets the other's twiddle factor, and an edge that wraps.
 
-Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates.
+Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates. `QFft1D`'s own `forward` has no contract about panics.
 
 ## The log-mel spectrogram
 
@@ -1310,13 +1311,21 @@ Step by step, that says:
 - **The energy of a band** is the exact sum of each bin's squared size times its weight. The code adds with `wrapping_add`, and the proof shows that no band comes near 64 bits. A band that reaches past the last bin or the last weight counts only what is there.
 - **The log.** An energy's log is taken in base 2 from a table, the frame's scale is added back, and the sum is turned into a natural log and kept from `log_floor` to 32,767. A silent frame, or a band without energy, gives `log_floor`.
 
-The two functions for the log have contracts of their own. `log2_q30` never panics, and `natural_log_from_log2_q30` doesn't for up to 14 fractional bits and a log up to 2⁴⁰ in size.
+`forward` is also proved never to panic for any samples, tables and band edges, if the sizes are ones that compile under rustc:
+
+```rust
+panics_only_if { ¬ specs.IsFrameSize 65535 N HALF BINS BANDS LOG_FRAC_BITS }
+```
+
+That is a power of two of at least 4 samples, half of it, one bin more than that and at most 65,535, at least one band, and at most 14 fractional bits. The code checks the same sizes itself.
+
+The two functions for the log have contracts of their own. `log2_q30` never panics, and `natural_log_from_log2_q30` doesn't for up to 14 fractional bits and a log up to 2⁴⁰ in size. The log of a band stays far below that: with the scale added back it is at most 2³⁹ in size.
 
 An MFCC is the rounded sum of the products of a row and the log energies. With at most 65,535 bands neither the sum nor the result wraps, and since 0.6.2 more don't compile. So the contract promises the exact number for every size that does. At 65,536 bands it would be false.
 
 Forty-one breaks were refused, and so were eleven false contracts. Among the breaks are a table index that is a bit short, a table out of order, a constant for ln 2 that is one too low, a sample swapped with the one before it, a frame scaled by one bit too much, sine and cosine swapped, a scale that is off by one when it is added back, a band that loses its last bin or starts at the wrong weight, and an MFCC rounded by a quarter. The false contracts include an MFCC that is exact for 65,536 bands, a window step that never overflows for any coefficient, and weights that start over for every band.
 
-Not proved: how close the table's logarithm is to the true one, since that is about real numbers. The definition reads the table from the code, so a wrong entry would be wrong in both, as long as the entries still rise. The definition is ours, read from the code and its comments, and not a proof that the features equal torchaudio's. Nor is it proved that `forward` never panics. The contracts also ask that the output array keeps its length, which its type makes true for every caller but which Rattle doesn't tell the proof. `QBandEnergies`, which uses the same log, is in [the next section](#band-energies).
+Not proved: how close the table's logarithm is to the true one, since that is about real numbers. The definition reads the table from the code, so a wrong entry would be wrong in both, as long as the entries still rise. The definition is ours, read from the code and its comments, and not a proof that the features equal torchaudio's. The contracts also ask that the output array keeps its length, which its type makes true for every caller but which Rattle doesn't tell the proof. `QBandEnergies`, which uses the same log, is in [the next section](#band-energies).
 
 ## Band energies
 
@@ -1341,7 +1350,9 @@ spectrum_summary bands frac bits frame =
 
 Forty breaks were refused, and so were 11 false contracts. Among the breaks are a band that is one bin short, a tie that goes to the higher bin, a scale that is one bit off, the offset of the log-mel code in place of this one, a mean that is cut to 8 bits and not rounded, and a running total that is added before its bin. The false contracts include a centroid rounded down, a silent frame with levels of 0, and moments of bins past 65,535.
 
-Not proved: that `forward` never panics. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and no contract says that the check never fails. As above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. The other half of the file is [below](#statistics-of-a-window).
+`forward` never panics for the sizes that compile under rustc, whatever the samples, tables and bands are. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and the proof shows that the check never fails: at most 8,193 bins of at most 2³¹ each stay below 2⁴⁵.
+
+Not proved: as above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. The other half of the file is [below](#statistics-of-a-window).
 
 ## Statistics of a window
 
