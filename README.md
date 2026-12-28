@@ -330,6 +330,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
   k-means and both Gaussian scores and the autoencoder's error are exactly what
   short definitions give. The trainer moves only the nearest center, by the exact
   rounded step, and its sums never overflow.
+- **Test-time adaptation is proved.** `QTtaAdapter` tracks a convolution's
+  channels and moves their biases and scales, on integers alone. Its statistics,
+  which it takes straight from the input, and the parameters that it makes are
+  exactly what short definitions give. The definitions include two wrong results
+  that the proofs turned up. The [ledger](upstream/README.md) has them.
 - **Finding objects on a grid is proved.** From the scores of a FOMO network,
   `QFomoDecoder` finds exactly the groups of touching cells of one class, and
   reports the class, best score, size and center of the strongest ones. Its

@@ -1,0 +1,843 @@
+-- Test-time adaptation, for int8/tta.rt.
+from Prim.Native.Nat use log2, max, min, suc, zero
+from RattleGenerated.Prelude use ⊤, eqb, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use drop, get_elem?, get_or, length, length-append, length-drop, replicate, set
+from native.Nat use le_refl, add-mul, mul-le-mul, div-add-mod', div-div-eq-div-mul, mod-eq_of_lt, mod-lt, mul-add-div_right, div-lt_iff_lt-mul, eq-or-lt_of_le, le-div_iff_mul-le, mul_assoc, mul_comm, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Int use magnitude, saturated, wrapped
+from RattleOwnership.References use MutValue, RefValue
+from RattleTyping.Scalars use InRange, int_sort
+from RattleLanguage.Syntax use i32
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.types use int8-Requantizer
+from Rattle.tinymind.specs use IsImage, PixelRows, Pixels, dot, padded_input, padded_pixel
+from Rattle.tinymind.specs use mean_16, samples, squares, first_sum, variance_8
+from Rattle.tinymind.specs use AdaptScale, BothAt, averaged, bias_at, blended, calibrated, shifted_down, tracked, adapted_bias, adapted_channel, larger, narrowed, scaled_multiplier, settled_product, symmetric
+
+-- ---- The scale
+
+pub lt-or_ge : (n m : ℕ) → (n < m) ⊎ (m ≤ n)
+lt-or_ge n zero = inr omega
+lt-or_ge zero (suc m) = inl omega
+lt-or_ge (suc n) (suc m) = elim (lt-or_ge n m) [ inl less ↦ inl (omega less) | inr more ↦ inr (omega more) ]
+
+-- Both variances after some halvings, each of which was needed.
+abbrev pub HalvedBoth : (target running wanted current : ℕ) → Type 0
+HalvedBoth target running wanted current =
+    (halvings : ℕ) × (wanted ≡ target / 2 ^ halvings) × (current ≡ running / 2 ^ halvings) × ((fewer : ℕ) → fewer < halvings → 2 ^ 30 ≤ target / 2 ^ fewer)
+
+pub halved_more : (target running wanted current : ℕ) → HalvedBoth target running wanted current → 2 ^ 30 ≤ wanted → HalvedBoth target running (wanted / 2) (current / 2)
+halved_more target running wanted current (h , w_is , c_is , all) large =
+    (suc h , ap (λ n. n / 2) w_is ∙ again target h , ap (λ n. n / 2) c_is ∙ again running h , λ fewer inside. elim (eq-or-lt_of_le inside) [
+        | inl last ↦ subst (λ i. 2 ^ 30 ≤ target / 2 ^ i) (sym (one_less last)) (subst (λ n. 2 ^ 30 ≤ n) w_is large)
+        | inr within ↦ all fewer (omega within) ])
+  where
+    again : (n h : ℕ) → n / 2 ^ h / 2 ≡ n / 2 ^ suc h
+    again n h = div-div-eq-div-mul n (2 ^ h) 2 ∙ ap (λ m. n / m) (sym (pow-suc 2 h))
+    one_less : {a b : ℕ} → suc a ≡ suc b → a ≡ b
+    one_less same = omega same
+
+pub below_log : (x : ℕ) → x < 2 ^ (log2 x + 1)
+below_log x = subst (λ n. x < 2 ^ n) (omega) (lt-log2_self x)
+
+-- What lies between two powers of two next to each other has the lower one's logarithm.
+pub log_is : (x place : ℕ) → 2 ^ place ≤ x → x < 2 ^ (place + 1) → log2 x ≡ place
+log_is x place low high =
+    let some_ : 0 < x = omega (two-pow-pos place, low) in
+    let at_least : 2 ^ log2 x ≤ x = log2_self-le x (omega some_) in
+    let less : x < 2 ^ (log2 x + 1) = below_log x in
+    elim (lt-or_ge (log2 x) place) [
+        | inl under ↦ let far : 2 ^ (log2 x + 1) ≤ 2 ^ place = pow-le-pow_right {n = 2} (omega) (omega under) in absurd (omega (far, low, less))
+        | inr over ↦ elim (eq-or-lt_of_le over) [
+            | inl same ↦ sym same
+            | inr more ↦ let far : 2 ^ (place + 1) ≤ 2 ^ log2 x = pow-le-pow_right {n = 2} (omega) (omega more) in absurd (omega (far, at_least, high)) ] ]
+
+-- The number of halvings, once the target is below 2^30.
+pub halvings_are : (target h : ℕ) → 0 < target → target / 2 ^ h < 2 ^ 30 → ((fewer : ℕ) → fewer < h → 2 ^ 30 ≤ target / 2 ^ fewer) → h ≡ log2 target - 29
+halvings_are target zero some_ small all =
+    let less : target < 2 ^ 30 = subst (λ n. n < 2 ^ 30) (omega) small in
+    let bound : 2 ^ log2 target ≤ target = log2_self-le target (omega some_) in
+    elim (lt-or_ge (log2 target) 30) [
+        | inl under ↦ omega under
+        | inr over ↦ let far : 2 ^ 30 ≤ 2 ^ log2 target = pow-le-pow_right {n = 2} (omega) over in absurd (omega (far, bound, less)) ]
+halvings_are target (suc h) some_ small all =
+    let low : 2 ^ (30 + h) ≤ target = subst (λ n. n ≤ target) (sym (pow-add 2 30 h)) ((le-div_iff_mul-le (two-pow-pos h)).0 (all h (omega))) in
+    let high : target < 2 ^ (30 + suc h) = subst (λ n. target < n) (sym (pow-add 2 30 (suc h))) ((div-lt_iff_lt-mul (two-pow-pos (suc h))).0 small) in
+    omega (log_is target (30 + h) low (subst (λ n. target < 2 ^ n) (omega) high))
+
+-- ---- The multiplier
+
+-- A product that is being brought to 47 bits, and its shift, still stand for the same scale.
+abbrev pub Settling : (first : ℕ) (first_shift : ℤ) (product : ℕ) (shift : ℤ) → Type 0
+Settling first first_shift product shift =
+    (0 < product) × (first < 2 ^ 50 → (product < 2 ^ 50) × (scaled_multiplier product shift ≡ scaled_multiplier first first_shift))
+
+-- One step down, held at the lowest i32, and one step up, held at the highest.
+abbrev pub OneLess : (shift after : ℤ) → Type 0
+OneLess shift after = (after ≡ shift -ℤ pos 1) ⊎ ((shift ≤ℤ negsuc 1000) × (after ≤ℤ negsuc 1000))
+
+abbrev pub OneMore : (shift after : ℤ) → Type 0
+OneMore shift after = (after ≡ shift +ℤ pos 1) ⊎ ((pos 1000 ≤ℤ shift) × (pos 1000 ≤ℤ after))
+
+narrowed_same : (settled : ℕ) (a b : ℤ) → a ≡ b → narrowed settled a ≡ narrowed settled b
+narrowed_same settled a b same = ap (narrowed settled) same
+
+narrowed_low : (settled : ℕ) (a b : ℤ) → a ≤ℤ negsuc 100 → b ≤ℤ negsuc 100 → narrowed settled a ≡ narrowed settled b
+narrowed_low settled a b a_low b_low = grind (integers, a_low, b_low)
+
+narrowed_high : (settled : ℕ) (a b : ℤ) → pos 100 ≤ℤ a → pos 100 ≤ℤ b → narrowed settled a ≡ narrowed settled b
+narrowed_high settled a b a_high b_high = grind (integers, a_high, b_high)
+
+narrowed_full : (shift : ℤ) → narrowed (2 ^ 46) (shift -ℤ pos 1) ≡ narrowed (2 ^ 47) shift
+narrowed_full shift = grind integers
+
+settled_low : (product : ℕ) → log2 product < 47 → settled_product product ≡ product * 2 ^ (46 - log2 product)
+settled_low product low = grind low
+
+settled_high : (product more : ℕ) → log2 product ≡ 46 + suc more → settled_product product ≡ (product + (2 ^ suc more - 1)) / 2 ^ suc more
+settled_high product more is =
+    let high : settled_product product ≡ (product + (2 ^ (log2 product - 46) - 1)) / 2 ^ (log2 product - 46) = grind is in
+    high ∙ ap (λ n. (product + (2 ^ n - 1)) / 2 ^ n) (omega is)
+
+pub doubled_same : (product : ℕ) (shift after : ℤ) → 0 < product → product < 2 ^ 46 → OneMore shift after → scaled_multiplier (product * 2) after ≡ scaled_multiplier product shift
+doubled_same product shift after some_ small one =
+    let l = log2 product in
+    let low : 2 ^ l ≤ product = log2_self-le product (omega some_) in
+    let high : product < 2 ^ (l + 1) = below_log product in
+    let up : 2 ^ (l + 1) ≡ 2 ^ l * 2 = ap (λ n. 2 ^ n) (omega) ∙ pow-suc 2 l in
+    let upper : 2 ^ (l + 1 + 1) ≡ 2 ^ (l + 1) * 2 = ap (λ n. 2 ^ n) (omega) ∙ pow-suc 2 (l + 1) in
+    let next : log2 (product * 2) ≡ l + 1 = log_is (product * 2) (l + 1) (omega (up, low)) (omega (upper, high)) in
+    let few : l < 46 = elim (lt-or_ge l 46) [ inl is ↦ is | inr over ↦ let far : 2 ^ 46 ≤ 2 ^ l = pow-le-pow_right {n = 2} (omega) over in omega (far, low, small) ] in
+    let same : settled_product (product * 2) ≡ settled_product product =
+            settled_low (product * 2) (omega (next, few)) ∙ ap (λ n. product * 2 * 2 ^ (46 - n)) next ∙ mul_assoc product 2 (2 ^ (46 - (l + 1)))
+                ∙ ap (λ n. product * n) (twice (46 - (l + 1)) ∙ ap (λ n. 2 ^ n) (omega few)) ∙ sym (settled_low product (omega few)) in
+    let stepped : narrowed (settled_product product) (after +ℤ pos 46 -ℤ pos (l + 1)) ≡ narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos l) = elim one [
+            | inl is ↦ narrowed_same (settled_product product) _ _ (grind (integers, is))
+            | inr (a_high , b_high) ↦ narrowed_high (settled_product product) _ _ (grind (integers, few, b_high)) (grind (integers, few, a_high)) ] in
+    ap (λ q. narrowed q (after +ℤ pos 46 -ℤ pos (log2 (product * 2)))) same ∙ ap (λ n. narrowed (settled_product product) (after +ℤ pos 46 -ℤ pos n)) next ∙ stepped
+  where
+    twice : (n : ℕ) → 2 * 2 ^ n ≡ 2 ^ suc n
+    twice n = mul_comm 2 (2 ^ n) ∙ sym (pow-suc 2 n)
+
+-- Halving with the lost bit rounded up: the same scale, also where that carries into a new highest bit.
+halved_at : (more product half : ℕ) (shift after : ℤ) → more < 3 → 2 ^ (47 + more) ≤ product → product < 2 ^ (47 + more + 1) → half ≡ product / 2 + product % 2 → OneLess shift after
+    → scaled_multiplier half after ≡ scaled_multiplier product shift
+halved_at more product half shift after few low high half_is one =
+    let l_is : log2 product ≡ 47 + more = log_is product (47 + more) low high in
+    let whole_is : settled_product product ≡ (product + (2 ^ suc more - 1)) / 2 ^ suc more = settled_high product more (omega l_is) in
+    let up : 2 ^ (47 + more) ≡ 2 ^ (46 + more) * 2 = ap (λ n. 2 ^ n) (omega) ∙ pow-suc 2 (46 + more) in
+    let upper : 2 ^ (47 + more + 1) ≡ 2 ^ (47 + more) * 2 = ap (λ n. 2 ^ n) (omega) ∙ pow-suc 2 (47 + more) in
+    let least : 2 ^ (46 + more) ≤ half = omega (half_is, up, low) in
+    let most : half ≤ 2 ^ (47 + more) = omega (half_is, upper, high) in
+    elim (eq-or-lt_of_le most) [
+        | inl full ↦
+            let h_is : log2 half ≡ 47 + more = log_is half (47 + more) (omega full) (omega (full, upper, two-pow-pos (47 + more))) in
+            let top : product + 1 ≡ 2 ^ (47 + more) * 2 ⊎ product ≡ 2 ^ (47 + more) * 2 = omega (half_is, full, upper, high) in
+            let q : settled_product product ≡ 2 ^ 47 = whole_is ∙ cases more few product (omega (top, upper, high)) in
+            let q' : settled_product half ≡ 2 ^ 46 = settled_high half more (omega h_is) ∙ ap (λ n. (n + (2 ^ suc more - 1)) / 2 ^ suc more) full ∙ halves more few in
+            let stepped : narrowed (2 ^ 46) (after +ℤ pos 46 -ℤ pos (47 + more)) ≡ narrowed (2 ^ 46) (shift +ℤ pos 46 -ℤ pos (47 + more) -ℤ pos 1) = elim one [
+                    | inl is ↦ narrowed_same (2 ^ 46) (after +ℤ pos 46 -ℤ pos (47 + more)) (shift +ℤ pos 46 -ℤ pos (47 + more) -ℤ pos 1) (grind (integers, is))
+                    | inr (a_low , b_low) ↦ narrowed_low (2 ^ 46) (after +ℤ pos 46 -ℤ pos (47 + more)) (shift +ℤ pos 46 -ℤ pos (47 + more) -ℤ pos 1) (grind (integers, b_low)) (grind (integers, a_low)) ] in
+            ap (λ n. narrowed n (after +ℤ pos 46 -ℤ pos (log2 half))) q' ∙ ap (λ n. narrowed (2 ^ 46) (after +ℤ pos 46 -ℤ pos n)) h_is
+                ∙ stepped
+                ∙ narrowed_full (shift +ℤ pos 46 -ℤ pos (47 + more)) ∙ sym (ap (λ n. narrowed n (shift +ℤ pos 46 -ℤ pos (47 + more))) q) ∙ sym (ap (λ n. narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos n)) l_is)
+        | inr under ↦
+            let h_is : log2 half ≡ 46 + more = log_is half (46 + more) least (subst (λ n. half < 2 ^ n) (omega) under) in
+            let q : settled_product half ≡ settled_product product = smaller more few product half h_is half_is ∙ sym whole_is in
+            let stepped : narrowed (settled_product product) (after +ℤ pos 46 -ℤ pos (46 + more)) ≡ narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos (47 + more)) = elim one [
+                    | inl is ↦ narrowed_same (settled_product product) _ _ (grind (integers, is))
+                    | inr (a_low , b_low) ↦ narrowed_low (settled_product product) _ _ (grind (integers, b_low)) (grind (integers, a_low)) ] in
+            ap (λ n. narrowed n (after +ℤ pos 46 -ℤ pos (log2 half))) q ∙ ap (λ n. narrowed (settled_product product) (after +ℤ pos 46 -ℤ pos n)) h_is
+                ∙ stepped
+                ∙ sym (ap (λ n. narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos n)) l_is) ]
+  where
+    cases : (more : ℕ) → more < 3 → (product : ℕ) → product + 1 ≡ 2 ^ (47 + more + 1) → (product + (2 ^ suc more - 1)) / 2 ^ suc more ≡ 2 ^ 47
+    cases zero few product is = omega is
+    cases (suc zero) few product is = omega is
+    cases (suc (suc zero)) few product is = omega is
+    cases (suc (suc (suc more))) few product is = omega few
+    halves : (more : ℕ) → more < 3 → (2 ^ (47 + more) + (2 ^ suc more - 1)) / 2 ^ suc more ≡ 2 ^ 46
+    halves zero few = refl
+    halves (suc zero) few = refl
+    halves (suc (suc zero)) few = refl
+    halves (suc (suc (suc more))) few = omega few
+    smaller : (more : ℕ) → more < 3 → (product half : ℕ) → log2 half ≡ 46 + more → half ≡ product / 2 + product % 2 → settled_product half ≡ (product + (2 ^ suc more - 1)) / 2 ^ suc more
+    smaller zero few product half h_is is = settled_low half (omega h_is) ∙ ap (λ n. half * 2 ^ (46 - n)) h_is ∙ omega is
+    smaller (suc zero) few product half h_is is = settled_high half 0 h_is ∙ omega is
+    smaller (suc (suc zero)) few product half h_is is = settled_high half 1 h_is ∙ omega is
+    smaller (suc (suc (suc more))) few product half h_is is = omega few
+
+pub halved_same : (product half : ℕ) (shift after : ℤ) → 2 ^ 47 ≤ product → product < 2 ^ 50 → half ≡ product / 2 + product % 2 → OneLess shift after → scaled_multiplier half after ≡ scaled_multiplier product shift
+halved_same product half shift after low high half_is one = elim (lt-or_ge product (2 ^ 48)) [
+    | inl under ↦ halved_at 0 product half shift after (omega) low under half_is one
+    | inr over ↦ elim (lt-or_ge product (2 ^ 49)) [
+        | inl under ↦ halved_at 1 product half shift after (omega) over under half_is one
+        | inr most ↦ halved_at 2 product half shift after (omega) most high half_is one ] ]
+
+-- With 47 bits, what is left is the rounding.
+pub settled_now : (product : ℕ) (shift : ℤ) → 2 ^ 46 ≤ product → product < 2 ^ 47 → scaled_multiplier product shift ≡ narrowed product shift
+settled_now product shift low high =
+    let l_is : log2 product ≡ 46 = log_is product 46 low high in
+    let same : settled_product product ≡ product = settled_low product (omega l_is) ∙ ap (λ n. product * 2 ^ (46 - n)) l_is ∙ omega in
+    ap (λ n. narrowed n (shift +ℤ pos 46 -ℤ pos (log2 product))) same ∙ ap (λ n. narrowed product (shift +ℤ pos 46 -ℤ pos n)) l_is ∙ ap (narrowed product) (grind integers)
+
+-- ---- The scale, put together
+
+pub scale_most : (target running : ℤ) (wanted current : ℕ) → pos 0 <ℤ target → HalvedBoth (positive_part target) (positive_part running) wanted current → wanted < 2 ^ 30 → current ≤ wanted / 64 → AdaptScale target running 524288
+scale_most target running wanted current some_ (h , w_is , c_is , all) small low =
+    let t_some : 0 < positive_part target = grind (integers, some_) in
+    let h_is : h ≡ log2 (positive_part target) - 29 = halvings_are (positive_part target) h t_some (subst (λ n. n < 2 ^ 30) w_is small) all in
+    let w : wanted ≡ positive_part target / 2 ^ (log2 (positive_part target) - 29) = w_is ∙ ap (λ n. positive_part target / 2 ^ n) h_is in
+    let c : current ≡ positive_part running / 2 ^ (log2 (positive_part target) - 29) = c_is ∙ ap (λ n. positive_part running / 2 ^ n) h_is in
+    (λ none_. absurd (grind (integers, some_, none_)) , λ _ _. refl , λ _ above. absurd (omega (ap (λ n. n / 64) w, c, above, low)))
+
+pub scale_rooted : (target running : ℤ) (wanted current root a : ℕ) → pos 0 <ℤ target → HalvedBoth (positive_part target) (positive_part running) wanted current → wanted < 2 ^ 30 → wanted / 64 < current
+    → root * root ≤ (wanted * 2 ^ 32 + current / 2) / current → (wanted * 2 ^ 32 + current / 2) / current < (root + 1) * (root + 1) → a ≡ min (max root 4096) 524288 → AdaptScale target running a
+scale_rooted target running wanted current root a some_ (h , w_is , c_is , all) small high low_root high_root a_is =
+    let t_some : 0 < positive_part target = grind (integers, some_) in
+    let h_is : h ≡ log2 (positive_part target) - 29 = halvings_are (positive_part target) h t_some (subst (λ n. n < 2 ^ 30) w_is small) all in
+    let w : wanted ≡ positive_part target / 2 ^ (log2 (positive_part target) - 29) = w_is ∙ ap (λ n. positive_part target / 2 ^ n) h_is in
+    let c : current ≡ positive_part running / 2 ^ (log2 (positive_part target) - 29) = c_is ∙ ap (λ n. positive_part running / 2 ^ n) h_is in
+    let Goal : ℕ → ℕ → Type 0 = λ n d. (n / 64 < d → (r : ℕ) × (r * r ≤ (n * 2 ^ 32 + d / 2) / d) × ((n * 2 ^ 32 + d / 2) / d < (r + 1) * (r + 1)) × (a ≡ min (max r 4096) 524288)) in
+    (λ none_. absurd (grind (integers, some_, none_))
+      , λ _ low. absurd (omega (ap (λ n. n / 64) w, c, low, high))
+      , λ _. subst (λ n. Goal n (positive_part running / 2 ^ (log2 (positive_part target) - 29))) w (subst (Goal wanted) c (λ _. (root , low_root , high_root , a_is))))
+
+-- ---- The bias
+
+-- target / a in 16 fractional bits, from the quotient and the remainder apart.
+pub mean_over : (tm a q first r second third fourth total : ℕ) → 0 < a → a ≤ 2 ^ 47 → q ≡ tm / a → first ≡ q * 65536 % 2 ^ 64 → r ≡ tm % a → second ≡ r * 65536 % 2 ^ 64
+    → third ≡ (second + a / 2) % 2 ^ 64 → fourth ≡ third / a → total ≡ (first + fourth) % 2 ^ 64 → total ≡ (tm * 65536 + a / 2) / a % 2 ^ 64
+mean_over tm a q first r second third fourth total some_ few q_is first_is r_is second_is third_is fourth_is total_is =
+    let split : q * a + r ≡ tm = ap (λ n. n * a + r) q_is ∙ ap (λ n. tm / a * a + n) r_is ∙ div-add-mod' tm a in
+    let less : r < a = subst (λ n. n < a) (sym r_is) (mod-lt tm some_) in
+    let third_exact : third ≡ r * 65536 + a / 2 = omega (third_is, second_is, less, few) in
+    let whole : tm * 65536 + a / 2 ≡ q * 65536 * a + (r * 65536 + a / 2) = grind split in
+    let quotient_is : (tm * 65536 + a / 2) / a ≡ q * 65536 + fourth =
+            ap (λ n. n / a) whole ∙ mul-add-div_right some_ (q * 65536) (r * 65536 + a / 2) ∙ ap (λ n. q * 65536 + n) (sym (fourth_is ∙ ap (λ n. n / a) third_exact)) in
+    omega (quotient_is, total_is, first_is)
+
+negative_whole : (k : ℕ) → 0 < k → negative k ≡ negsuc (k - 1)
+negative_whole zero some_ = absurd (omega some_)
+negative_whole (suc k) some_ = ap negsuc (omega)
+
+wrapped_mod : (n : ℕ) → wrapped 64 (pos (n % 2 ^ 64)) ≡ wrapped 64 (pos n)
+wrapped_mod n = grind integers
+
+wrapped_negative : (n : ℕ) → wrapped 64 (neg_ℤ (wrapped 64 (pos (n % 2 ^ 64)))) ≡ wrapped 64 (negative n)
+wrapped_negative n = grind integers
+
+pub signed_mean : (target value : ℤ) (a total : ℕ) → total ≡ (magnitude target * 65536 + a / 2) / a % 2 ^ 64
+    → ((target <ℤ pos 0) × (value ≡ wrapped 64 (neg_ℤ (wrapped 64 (pos total))))) ⊎ ((pos 0 ≤ℤ target) × (value ≡ wrapped 64 (pos total)))
+    → value ≡ wrapped 64 (symmetric (a / 2) a (target *ℤ pos 65536))
+signed_mean (pos m) value a total total_is (inl (below , value_is)) = absurd (grind (integers, below))
+signed_mean (pos m) value a total total_is (inr (_ , value_is)) = value_is ∙ ap (λ n. wrapped 64 (pos n)) total_is ∙ wrapped_mod ((m * 65536 + a / 2) / a)
+signed_mean (negsuc m) value a total total_is (inr (above , value_is)) = absurd (grind (integers, above))
+signed_mean (negsuc m) value a total total_is (inl (_ , value_is)) =
+    let product_is : negsuc m *ℤ pos 65536 ≡ negsuc (suc m * 65536 - 1) = grind integers in
+    let one_up : suc (suc m * 65536 - 1) ≡ suc m * 65536 = omega in
+    value_is ∙ ap (λ n. wrapped 64 (neg_ℤ (wrapped 64 (pos n)))) total_is ∙ wrapped_negative ((suc m * 65536 + a / 2) / a)
+        ∙ sym (ap (λ n. wrapped 64 (negative ((n + a / 2) / a))) one_up) ∙ sym (ap (λ z. wrapped 64 (symmetric (a / 2) a z)) product_is)
+
+pub bias_made : (bias running value change sum : ℤ) (mean : ℤ) → negsuc 2147483647 ≤ℤ bias → bias ≤ℤ pos 2147483647 → value ≡ wrapped 64 mean → change ≡ symmetric 32768 65536 (wrapped 64 (value -ℤ running))
+    → sum ≡ saturated 64 (bias +ℤ change) → saturated 32 sum ≡ saturated 32 (bias +ℤ symmetric 32768 65536 (wrapped 64 (mean -ℤ running)))
+bias_made bias running value change sum mean low high value_is change_is sum_is =
+    let inside : wrapped 64 (value -ℤ running) ≡ wrapped 64 (mean -ℤ running) = grind (integers, value_is) in
+    let x = wrapped 64 (mean -ℤ running) in
+    let change' : change ≡ symmetric 32768 65536 x = change_is ∙ ap (symmetric 32768 65536) inside in
+    let size : (negsuc (2 ^ 50) ≤ℤ symmetric 32768 65536 x) × (symmetric 32768 65536 x ≤ℤ pos (2 ^ 50)) = shrunk (mean -ℤ running) in
+    grind (integers, change', sum_is, size, low, high)
+  where
+    shrunk : (x : ℤ) → (negsuc (2 ^ 50) ≤ℤ symmetric 32768 65536 (wrapped 64 x)) × (symmetric 32768 65536 (wrapped 64 x) ≤ℤ pos (2 ^ 50))
+    shrunk x = grind integers
+
+-- ---- The multiplier, put together
+
+pub narrowed_made : (product rounded kept : ℕ) (shift moved made_m made_s : ℤ) → 2 ^ 46 ≤ product → product < 2 ^ 47 → rounded ≡ (product + 32768) / 65536
+    → ((rounded ≡ 2147483648) × (kept ≡ rounded / 2) × OneLess shift moved) ⊎ (¬ (rounded ≡ 2147483648) × (kept ≡ rounded) × (moved ≡ shift))
+    → ((pos 31 <ℤ moved) × (made_m ≡ pos 0) × (made_s ≡ pos 0)) ⊎ ((moved ≤ℤ pos 31) × (made_m ≡ pos kept) × (made_s ≡ larger (negsuc 30) moved))
+    → (made_m , made_s) ≡ narrowed product shift
+narrowed_made product rounded kept shift moved made_m made_s low high rounded_is way last = grind (integers, rounded_is, way, last)
+
+pub channel_made : (source : int8-Requantizer) (bias : ℤ) (a : ℕ) (target running made_m made_s made_b : ℤ) → 0 < a → pos 0 <ℤ source.multiplier
+    → (made_m , made_s) ≡ scaled_multiplier (positive_part source.multiplier * a) source.shift → made_b ≡ adapted_bias bias a target running
+    → (record source { multiplier = made_m; shift = made_s } , made_b) ≡ adapted_channel source bias a target running
+channel_made source bias a target running made_m made_s made_b some_ above scale_is bias_is =
+    let made : (record source { multiplier = made_m; shift = made_s } , made_b)
+            ≡ (record source { multiplier = (scaled_multiplier (positive_part source.multiplier * a) source.shift).0; shift = (scaled_multiplier (positive_part source.multiplier * a) source.shift).1 } , adapted_bias bias a target running)
+        = ap (λ p. (record source { multiplier = p.0; shift = p.1 } , made_b)) scale_is ∙ ap (λ b. (record source { multiplier = (scaled_multiplier (positive_part source.multiplier * a) source.shift).0; shift = (scaled_multiplier (positive_part source.multiplier * a) source.shift).1 } , b)) bias_is in
+    made ∙ sym (chosen (eqb a 0) (leb_ℤ source.multiplier (pos 0)) (grind some_) (grind (integers, above)))
+  where
+    chosen : {A : Type 0} {x y z : A} (p q : Bool) → p ≡ false → q ≡ false → cond p x (cond q y z) ≡ z
+    chosen true q p_is q_is = absurd (grind p_is)
+    chosen false true p_is q_is = absurd (grind q_is)
+    chosen false false p_is q_is = refl
+
+pub product_most : (m a most_m most_a : ℕ) → m ≤ most_m → a ≤ most_a → m * a ≤ most_m * most_a
+product_most m a most_m most_a m_less a_less = mul-le-mul m_less a_less
+
+-- ---- The statistics of a frame
+
+-- After `n` samples the next pixel is `p`, unless that would leave a usize.
+abbrev pub Sampled : (pixels step n p : ℕ) → Type 0
+Sampled pixels step n p = ((p ≡ n * step) ⊎ ((pixels ≤ p) × (pixels ≤ n * step))) × ((n ≡ 0) ⊎ ((n - 1) * step < pixels))
+
+pub samples_more : (pixels step n p top : ℕ) → pixels ≤ top → p < pixels → Sampled pixels step n p → Sampled pixels step (n + 1) (min (p + step) top)
+samples_more pixels step n p top inside more (inr (over , _) , _) = absurd (omega (over, more))
+samples_more pixels step n p top inside more (inl is , _) =
+    let next : (n + 1) * step ≡ p + step = add-mul n 1 step ∙ ap (λ m. m + 1 * step) (sym is) ∙ omega in
+    (elim (lt-or_ge top (p + step)) [
+        | inl past ↦ inr (omega (past, inside) , omega (next, past, inside))
+        | inr fits ↦ inl (omega (next, fits)) ]
+      , inr (subst (λ m. m < pixels) (is ∙ ap (λ m. m * step) (omega)) more))
+
+pub samples_all : (pixels step n p : ℕ) → 0 < step → 0 < pixels → pixels ≤ p → Sampled pixels step n p → (n ≡ samples pixels step) × (0 < n)
+samples_all pixels step n p some_step some_ past (at , last) =
+    let enough : pixels ≤ n * step = elim at [ inl is ↦ omega (is, past) | inr (_ , over) ↦ over ] in
+    elim last [
+        | inl none_ ↦ absurd (omega (subst (λ m. pixels ≤ m * step) none_ enough, some_))
+        | inr before ↦
+            let some_n : 0 < n = positive n enough in
+            let split : n * step ≡ (n - 1) * step + step = ap (λ m. m * step) (omega some_n) ∙ add-mul (n - 1) 1 step ∙ omega in
+            let up : samples pixels step < n + 1 = (div-lt_iff_lt-mul some_step).1 (subst (λ m. pixels + (step - 1) < m) (sym (add-mul n 1 step)) (omega (enough, some_step))) in
+            let down : n ≤ samples pixels step = (le-div_iff_mul-le some_step).1 (omega (split, before)) in
+            (omega (up, down) , some_n) ]
+  where
+    positive : (n : ℕ) → pixels ≤ n * step → 0 < n
+    positive zero enough = absurd (omega (enough, some_))
+    positive (suc n) enough = omega
+
+wrapped_sum : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
+wrapped_sum a b = grind integers
+
+-- One more sample in the sum, and one more square.
+pub sum_more : (f : ℕ → ℤ) (n : ℕ) (sum d next : ℤ) → sum ≡ wrapped 64 (first_sum f n) → d ≡ f n → next ≡ wrapped 64 (sum +ℤ d) → next ≡ wrapped 64 (first_sum f (n + 1))
+sum_more f n sum d next sum_is d_is next_is =
+    let one : suc n ≡ n + 1 = omega in
+    next_is ∙ ap (λ s. wrapped 64 (s +ℤ d)) sum_is ∙ wrapped_sum (first_sum f n) d ∙ ap (λ z. wrapped 64 (first_sum f n +ℤ z)) d_is ∙ ap (λ m. wrapped 64 (first_sum f m)) one
+
+pub squares_more : (f : ℕ → ℤ) (n total square next m : ℕ) → total ≡ min (squares f n) (2 ^ 64 - 1) → m ≡ magnitude (f n)
+    → ((2 ^ 32 ≤ m) × (square ≡ 2 ^ 64 - 1)) ⊎ ((m < 2 ^ 32) × (square ≡ m * m)) → next ≡ min (total + square) (2 ^ 64 - 1) → next ≡ min (squares f (n + 1)) (2 ^ 64 - 1)
+squares_more f n total square next m total_is m_is square_is next_is =
+    let one : min square (2 ^ 64 - 1) ≡ min (m * m) (2 ^ 64 - 1) = elim square_is [
+            | inl (large , is) ↦ let big : 2 ^ 32 * 2 ^ 32 ≤ m * m = mul-le-mul large large in omega (big, is)
+            | inr (_ , is) ↦ omega is ] in
+    let up : n + 1 ≡ suc n = omega in
+    let whole : squares f (n + 1) ≡ squares f n + m * m = ap (squares f) up ∙ ap (λ k. squares f n + k * k) (sym m_is) in
+    omega (total_is, next_is, one, whole)
+
+pub square_over : (total n q r first second third : ℕ) → 0 < n → n ≤ 2 ^ 47 → q ≡ total / n → r ≡ total % n → first ≡ r * 256 % 2 ^ 64 → second ≡ (first + n / 2) % 2 ^ 64 → third ≡ second / n
+    → q * 256 + third ≡ (total * 256 + n / 2) / n
+square_over total n q r first second third some_ few q_is r_is first_is second_is third_is =
+    let split : q * n + r ≡ total = ap (λ k. k * n + r) q_is ∙ ap (λ k. total / n * n + k) r_is ∙ div-add-mod' total n in
+    let less : r < n = subst (λ k. k < n) (sym r_is) (mod-lt total some_) in
+    let exact : second ≡ r * 256 + n / 2 = omega (second_is, first_is, less, few) in
+    let whole : total * 256 + n / 2 ≡ q * 256 * n + (r * 256 + n / 2) = grind split in
+    sym (ap (λ k. k / n) whole ∙ mul-add-div_right some_ (q * 256) (r * 256 + n / 2) ∙ ap (λ k. q * 256 + k) (sym (third_is ∙ ap (λ k. k / n) exact)))
+
+pub variance_made : (total : ℕ) (sum : ℤ) (n square mean fine squared : ℕ) (value : ℤ) → mean ≡ (magnitude sum * 65536 + n / 2) / n % 2 ^ 64 → fine ≡ (mean + 8) % 2 ^ 64 / 16
+    → ((2 ^ 55 ≤ total / n) × (square ≡ 2 ^ 63)) ⊎ ((total / n < 2 ^ 55) × (square ≡ (total * 256 + n / 2) / n))
+    → ((2 ^ 32 ≤ fine) × (squared ≡ 2 ^ 64 - 1)) ⊎ ((fine < 2 ^ 32) × (squared ≡ (fine * fine + 32768) / 65536))
+    → value ≡ wrapped 64 (pos (square - squared)) → value ≡ variance_8 total sum n
+variance_made total sum n square mean fine squared value mean_is fine_is square_is squared_is value_is =
+    let fine' : fine ≡ ((magnitude sum * 65536 + n / 2) / n % 2 ^ 64 + 8) % 2 ^ 64 / 16 = fine_is ∙ ap (λ k. (k + 8) % 2 ^ 64 / 16) mean_is in
+    let a : square ≡ cond (leb (2 ^ 55) (total / n)) (2 ^ 63) ((total * 256 + n / 2) / n) = chosen_at (2 ^ 55) (total / n) square (2 ^ 63) _ square_is in
+    let b : squared ≡ cond (leb (2 ^ 32) fine) (2 ^ 64 - 1) ((fine * fine + 32768) / 65536) = chosen_at (2 ^ 32) fine squared (2 ^ 64 - 1) _ squared_is in
+    value_is ∙ ap (λ k. wrapped 64 (pos (k - squared))) a
+        ∙ ap (λ k. wrapped 64 (pos (cond (leb (2 ^ 55) (total / n)) (2 ^ 63) ((total * 256 + n / 2) / n) - k))) (b ∙ ap (λ k. cond (leb (2 ^ 32) k) (2 ^ 64 - 1) ((k * k + 32768) / 65536)) fine')
+  where
+    chosen_at : (least x value large small : ℕ) → ((least ≤ x) × (value ≡ large)) ⊎ ((x < least) × (value ≡ small)) → value ≡ cond (leb least x) large small
+    chosen_at least x value large small way = grind way
+
+pub mean_made : (center sum dev first value : ℤ) (n : ℕ) → dev ≡ mean_16 sum n → first ≡ wrapped 64 (center *ℤ pos 65536) → value ≡ wrapped 64 (first +ℤ dev) → value ≡ wrapped 64 (center *ℤ pos 65536 +ℤ mean_16 sum n)
+mean_made center sum dev first value n dev_is first_is value_is =
+    value_is ∙ ap (λ z. wrapped 64 (z +ℤ dev)) first_is ∙ wrapped_sum (center *ℤ pos 65536) dev ∙ ap (λ z. wrapped 64 (center *ℤ pos 65536 +ℤ z)) dev_is
+
+pub positive_right : (a b : ℕ) → 0 < a * b → 0 < b
+positive_right a zero some_ = absurd (omega some_)
+positive_right a (suc b) some_ = omega
+
+pub few_samples : (pixels step n : ℕ) → 0 < step → 0 < pixels → n ≡ samples pixels step → n ≤ pixels
+few_samples pixels step n some_step some_ n_is =
+    let bound : pixels * 1 ≤ pixels * step = mul-le-mul (omega) some_step in
+    let less : samples pixels step < pixels + 1 = (div-lt_iff_lt-mul some_step).1 (subst (λ m. pixels + (step - 1) < m) (sym (add-mul pixels 1 step)) (omega (bound, some_step))) in
+    omega (n_is, less)
+
+pub none_remains : (a b : ℕ) → a ≤ b → a - b ≡ 0
+none_remains a b less = omega less
+
+-- ---- One accumulator, from the input as it lies in memory
+
+abbrev pub Even : {A : Type 0} (size : ℕ) (rows : List (List A)) → Type 0
+Even size [] = ⊤
+Even size (row ∷ rows) = (length row ≡ size) × Even size rows
+
+pixels_even : (depth : ℕ) (row : List (List ℤ)) → Pixels depth row → Even depth row
+pixels_even depth [] all_ = tt
+pixels_even depth (pixel ∷ row) (one , all_) = (one , pixels_even depth row all_)
+
+even_both : {A : Type 0} (size : ℕ) (xs ys : List (List A)) → Even size xs → Even size ys → Even size (xs ++ ys)
+even_both size [] ys one two = two
+even_both size (x ∷ xs) ys (is , one) two = (is , even_both size xs ys one two)
+
+rows_even : (width depth : ℕ) (rows : List (List (List ℤ))) → PixelRows width depth rows → Even width rows
+rows_even width depth [] all_ = tt
+rows_even width depth (row ∷ rows) (one , _ , all_) = (one , rows_even width depth rows all_)
+
+flat_even : (width depth : ℕ) (rows : List (List (List ℤ))) → PixelRows width depth rows → Even depth (flattened rows)
+flat_even width depth [] all_ = tt
+flat_even width depth (row ∷ rows) (_ , each , all_) = even_both depth row (flattened rows) (pixels_even depth row each) (flat_even width depth rows all_)
+
+flat_count : {A : Type 0} (size : ℕ) (rows : List (List A)) → Even size rows → length (flattened rows) ≡ length rows * size
+flat_count size [] all_ = omega
+flat_count size (row ∷ rows) (is , all_) =
+    let more : suc (length rows) * size ≡ size + length rows * size = grind in
+    length-append row (flattened rows) ∙ ap (λ n. n + length (flattened rows)) is ∙ ap (λ n. size + n) (flat_count size rows all_) ∙ sym more
+
+or_first : {A : Type 0} (xs ys : List A) (i : ℕ) (default : A) → i < length xs → get_or (xs ++ ys) i default ≡ get_or xs i default
+or_first [] ys i default inside = absurd (omega inside)
+or_first (x ∷ xs) ys zero default inside = refl
+or_first (x ∷ xs) ys (suc i) default inside = or_first xs ys i default (omega inside)
+
+or_later : {A : Type 0} (xs ys : List A) (i : ℕ) (default : A) → get_or (xs ++ ys) (length xs + i) default ≡ get_or ys i default
+or_later [] ys i default = ap (λ n. get_or ys n default) (omega)
+or_later (x ∷ xs) ys i default =
+    let next : suc (length xs) + i ≡ suc (length xs + i) = omega in
+    ap (λ n. get_or (x ∷ (xs ++ ys)) n default) next ∙ or_later xs ys i default
+
+or_beyond : {A : Type 0} (items : List A) (i : ℕ) (default : A) → length items ≤ i → get_or items i default ≡ default
+or_beyond [] i default past = refl
+or_beyond (x ∷ items) zero default past = absurd (omega past)
+or_beyond (x ∷ items) (suc i) default past = or_beyond items i default (omega past)
+
+or_any : {A : Type 0} (items : List A) (i : ℕ) (one two : A) → i < length items → get_or items i one ≡ get_or items i two
+or_any [] i one two inside = absurd (omega inside)
+or_any (x ∷ items) zero one two inside = refl
+or_any (x ∷ items) (suc i) one two inside = or_any items i one two (omega inside)
+
+row_later : (r size c : ℕ) → suc r * size + c ≡ size + (r * size + c)
+row_later r size c = grind
+
+-- The pixel `c` of the row `r` is the pixel `r * width + c` of all.
+grid_at : {A : Type 0} (width : ℕ) (rows : List (List A)) (r c : ℕ) (default : A) → Even width rows → r < length rows → c < width
+    → get_or (flattened rows) (r * width + c) default ≡ get_or (get_or rows r []) c default
+grid_at width [] r c default all_ inside near = absurd (omega inside)
+grid_at width (row ∷ rows) zero c default (is , all_) inside near =
+    let same : 0 * width + c ≡ c = omega in
+    ap (λ n. get_or (row ++ flattened rows) n default) same ∙ or_first row (flattened rows) c default (omega (near, is))
+grid_at width (row ∷ rows) (suc r) c default (is , all_) inside near =
+    ap (λ n. get_or (row ++ flattened rows) n default) (row_later r width c ∙ ap (λ n. n + (r * width + c)) (sym is)) ∙ or_later row (flattened rows) (r * width + c) default
+        ∙ grid_at width rows r c default all_ (omega inside) near
+
+drop_first : {A : Type 0} (xs ys : List A) (n : ℕ) → drop (length xs + n) (xs ++ ys) ≡ drop n ys
+drop_first [] ys n = ap (λ m. drop m ys) (omega)
+drop_first (x ∷ xs) ys n =
+    let next : suc (length xs) + n ≡ suc (length xs + n) = omega in
+    ap (λ m. drop m (x ∷ (xs ++ ys))) next ∙ drop_first xs ys n
+
+flat_from : {A : Type 0} (size : ℕ) (rows : List (List A)) (k : ℕ) → Even size rows → k < length rows
+    → drop (k * size) (flattened rows) ≡ get_or rows k [] ++ flattened (drop (suc k) rows)
+flat_from size [] k all_ inside = absurd (omega inside)
+flat_from size (row ∷ rows) zero all_ inside =
+    let none_ : 0 * size ≡ 0 = omega in
+    ap (λ m. drop m (row ++ flattened rows)) none_
+flat_from size (row ∷ rows) (suc k) (is , all_) inside =
+    let one : suc k * size + 0 ≡ size + (k * size + 0) = row_later k size 0 in
+    let next : suc k * size ≡ length row + k * size = omega (one, is) in
+    ap (λ m. drop m (row ++ flattened rows)) next ∙ drop_first row (flattened rows) (k * size) ∙ flat_from size rows k all_ (omega inside)
+
+even_at : {A : Type 0} (size : ℕ) (rows : List (List A)) (k : ℕ) → Even size rows → k < length rows → length (get_or rows k []) ≡ size
+even_at size [] k all_ inside = absurd (omega inside)
+even_at size (row ∷ rows) zero (is , all_) inside = is
+even_at size (row ∷ rows) (suc k) (is , all_) inside = even_at size rows k all_ (omega inside)
+
+-- Where `tap_offset` places a tap.
+abbrev pub TapFound : (row column top left h w depth : ℕ) → Option ℕ → Type 0
+TapFound row column top left h w depth found =
+    found ≡ cond (leb top row) (cond (leb left column) (cond (ltb (row - top) h) (cond (ltb (column - left) w)
+        (some (((row - top) * w + (column - left)) * depth)) none) none) none) none
+
+-- What lies there: the padded pixel, or nothing, where that is the blank one.
+abbrev pub TapLies : (blank : List ℤ) (rows : List (List (List ℤ))) (input : List ℤ) (row column top left depth : ℕ) → Option ℕ → Type 0
+TapLies blank rows input row column top left depth none = padded_pixel blank rows top left row column ≡ blank
+TapLies blank rows input row column top left depth (some start) =
+    (length (padded_pixel blank rows top left row column) ≡ depth) × (start + depth ≤ length input)
+        × (rest : List ℤ) × (drop start input ≡ padded_pixel blank rows top left row column ++ rest)
+
+pub image_size : (h w depth : ℕ) (rows : List (List (List ℤ))) (input : List ℤ) → IsImage h w depth rows input → length input ≡ h * w * depth
+image_size h w depth rows input (tall , wide , flat) =
+    ap length (sym flat) ∙ flat_count depth (flattened rows) (flat_even w depth rows wide) ∙ ap (λ n. n * depth) (flat_count w rows (rows_even w depth rows wide) ∙ ap (λ n. n * w) tall)
+
+inner_place : (r c h w : ℕ) → r < h → c < w → r * w + c < h * w
+inner_place r c h w one two =
+    let up : suc r * w ≤ h * w = mul-le-mul one (le_refl w) in
+    let next : suc r * w + 0 ≡ w + (r * w + 0) = row_later r w 0 in
+    omega (up, next, two)
+
+pub tap_lies : (blank : List ℤ) (rows : List (List (List ℤ))) (input : List ℤ) (row column top left h w depth : ℕ) (found : Option ℕ)
+    → IsImage h w depth rows input → TapFound row column top left h w depth found → TapLies blank rows input row column top left depth found
+tap_lies blank rows input row column top left h w depth found (tall , wide , flat) is =
+    elim (lt-or_ge row top) [
+        | inl up ↦ out (is ∙ grind up) (grind up)
+        | inr under ↦ elim (lt-or_ge column left) [
+            | inl aside ↦ out (is ∙ grind aside) (grind aside)
+            | inr beside ↦ elim (lt-or_ge (row - top) h) [
+                | inr low ↦ out (is ∙ grind (under, beside, low)) (inside under beside ∙ ap (λ l. get_or l (column - left) blank) (or_beyond rows (row - top) [] (omega (tall, low))))
+                | inl high ↦ elim (lt-or_ge (column - left) w) [
+                    | inr far ↦ out (is ∙ grind (under, beside, high, far)) (inside under beside ∙ or_beyond (get_or rows (row - top) []) (column - left) blank (omega (row_wide high, far)))
+                    | inl near ↦ there under beside high near ] ] ] ]
+  where
+    out : found ≡ none → padded_pixel blank rows top left row column ≡ blank → TapLies blank rows input row column top left depth found
+    out gone same = subst (TapLies blank rows input row column top left depth) (sym gone) same
+    inside : top ≤ row → left ≤ column → padded_pixel blank rows top left row column ≡ get_or (get_or rows (row - top) []) (column - left) blank
+    inside under beside = grind (under, beside)
+    row_wide : row - top < h → length (get_or rows (row - top) []) ≡ w
+    row_wide high = even_at w rows (row - top) (rows_even w depth rows wide) (omega (tall, high))
+    there : top ≤ row → left ≤ column → row - top < h → column - left < w → TapLies blank rows input row column top left depth found
+    there under beside high near =
+        let r = row - top in
+        let c = column - left in
+        let k = r * w + c in
+        let found_is : found ≡ some (k * depth) = is ∙ grind (under, beside, high, near) in
+        let even = flat_even w depth rows wide in
+        let count : length (flattened rows) ≡ h * w = flat_count w rows (rows_even w depth rows wide) ∙ ap (λ n. n * w) tall in
+        let k_in : k < length (flattened rows) = subst (λ n. k < n) (sym count) (inner_place r c h w high near) in
+        let pixel_is : padded_pixel blank rows top left row column ≡ get_or (flattened rows) k [] =
+                inside under beside ∙ or_any (get_or rows r []) c blank [] (omega (row_wide high, near)) ∙ sym (grid_at w rows r c [] (rows_even w depth rows wide) (omega (tall, high)) near) in
+        let last : suc k * depth ≤ h * w * depth = mul-le-mul (subst (λ n. suc k ≤ n) count k_in) (le_refl depth) in
+        let next : suc k * depth + 0 ≡ depth + (k * depth + 0) = row_later k depth 0 in
+        let size_is : length input ≡ h * w * depth = image_size h w depth rows input (tall , wide , flat) in
+        subst (TapLies blank rows input row column top left depth) (sym found_is)
+            ( ap length pixel_is ∙ even_at depth (flattened rows) k even k_in
+            , omega (last, next, size_is)
+            , flattened (drop (suc k) (flattened rows))
+            , ap (drop (k * depth)) (sym flat) ∙ flat_from depth (flattened rows) k even k_in ∙ ap (λ p. p ++ flattened (drop (suc k) (flattened rows))) (sym pixel_is) )
+
+dot_front : (z : ℤ) (xs rest ws : List ℤ) → length xs ≡ length ws → dot z (xs ++ rest) ws ≡ dot z xs ws
+dot_front z [] [] [] same = refl
+dot_front z [] (r ∷ rest) [] same = refl
+dot_front z [] rest (w ∷ ws) same = absurd (omega same)
+dot_front z (x ∷ xs) rest [] same = absurd (omega same)
+dot_front z (x ∷ xs) rest (w ∷ ws) same = ap (λ t. w *ℤ (x -ℤ z) +ℤ t) (dot_front z xs rest ws (omega same))
+
+pub dot_blank : (z : ℤ) (n : ℕ) (ws : List ℤ) → dot z (replicate n z) ws ≡ pos 0
+unfolding replicate
+dot_blank z zero ws = refl
+dot_blank z (suc n) [] = refl
+dot_blank z (suc n) (w ∷ ws) =
+    let none_ : (t : ℤ) → t ≡ pos 0 → w *ℤ (z -ℤ z) +ℤ t ≡ pos 0 = λ t is. grind (integers, is) in
+    none_ (dot z (replicate n z) ws) (dot_blank z n ws)
+
+dot_nothing : (z : ℤ) (xs ws : List ℤ) → length ws ≡ 0 → dot z xs ws ≡ pos 0
+dot_nothing z [] ws none_ = refl
+dot_nothing z (x ∷ xs) [] none_ = refl
+dot_nothing z (x ∷ xs) (w ∷ ws) none_ = absurd (omega none_)
+
+-- What `tap_offset` promises, given that the input fits memory.
+abbrev pub TapPromise : (row column top left h w depth top_size : ℕ) → Option ℕ → Type 0
+TapPromise row column top left h w depth top_size found = (h * w * depth < top_size) → 0 < depth → TapFound row column top left h w depth found
+
+-- The products of one place, whether the tap is found or not.
+pub tap_products : (z : ℤ) (blank : List ℤ) (rows : List (List (List ℤ))) (input taps : List ℤ) (row column top left h w depth top_size : ℕ) (found : Option ℕ)
+    → ((ws : List ℤ) → dot z blank ws ≡ pos 0) → IsImage h w depth rows input → length input < top_size → length taps ≡ depth → TapPromise row column top left h w depth top_size found
+    → elim found [ some start ↦ (dot z (drop start input) taps ≡ dot z (padded_pixel blank rows top left row column) taps)
+                        × (length input < start → dot z (padded_pixel blank rows top left row column) taps ≡ pos 0)
+                 | none ↦ dot z (padded_pixel blank rows top left row column) taps ≡ pos 0 ]
+tap_products z blank rows input taps row column top left h w zero top_size none quiet image few long promise = dot_nothing z _ taps long
+tap_products z blank rows input taps row column top left h w zero top_size (some start) quiet image few long promise =
+    (dot_nothing z _ taps long ∙ sym (dot_nothing z _ taps long) , λ _. dot_nothing z _ taps long)
+tap_products z blank rows input taps row column top left h w (suc d) top_size none quiet image few long promise =
+    let found_is = promise (subst (λ n. n < top_size) (image_size h w (suc d) rows input image) few) omega in
+    ap (λ p. dot z p taps) (tap_lies blank rows input row column top left h w (suc d) none image found_is) ∙ quiet taps
+tap_products z blank rows input taps row column top left h w (suc d) top_size (some start) quiet image few long promise =
+    let found_is = promise (subst (λ n. n < top_size) (image_size h w (suc d) rows input image) few) omega in
+    let (deep , inside , rest , lies) = tap_lies blank rows input row column top left h w (suc d) (some start) image found_is in
+    (ap (λ p. dot z p taps) lies ∙ dot_front z (padded_pixel blank rows top left row column) rest taps (deep ∙ sym long) , λ over. absurd (omega (inside, over)))
+
+pub got_as_or : {A : Type 0} (items : List A) (i : ℕ) (item default : A) → get_elem? items i ≡ some item → get_or items i default ≡ item
+got_as_or [] i item default at = absurd (grind only at)
+got_as_or (x ∷ items) zero item default at = grind only at
+got_as_or (x ∷ items) (suc i) item default at = got_as_or items i item default at
+
+dropped_or : {A : Type 0} (n : ℕ) (items : List A) (i : ℕ) (default : A) → get_or (drop n items) i default ≡ get_or items (n + i) default
+dropped_or zero items i default = let same : i ≡ 0 + i = omega in ap (λ m. get_or items m default) same
+dropped_or (suc n) [] i default = refl
+dropped_or (suc n) (x ∷ items) i default =
+    let next : suc n + i ≡ suc (n + i) = omega in
+    dropped_or n items i default ∙ ap (λ m. get_or (x ∷ items) m default) (sym next)
+
+-- What reading one channel of a tap gives.
+abbrev pub ReadsTap : (found : Option ℕ) (input : List ℤ) (channel top_size : ℕ) (x : Option (RefValue ℤ)) → Type 0
+ReadsTap none input channel top_size x = x ≡ none
+ReadsTap (some start) input channel top_size none = (top_size ≤ start + channel) ⊎ (length input ≤ start + channel)
+ReadsTap (some start) input channel top_size (some x) = get_elem? input (start + channel) ≡ some x.now
+
+pub tap_reading : (z : ℤ) (rows : List (List (List ℤ))) (input : List ℤ) (row column top left h w depth channel top_size : ℕ) (found : Option ℕ) (x : Option (RefValue ℤ))
+    → channel < depth → IsImage h w depth rows input → length input < top_size → TapPromise row column top left h w depth top_size found → ReadsTap found input channel top_size x
+    → elim x [ some x ↦ padded_input z rows top left row column channel ≡ x.now | none ↦ padded_input z rows top left row column channel ≡ z ]
+tap_reading z rows input row column top left h w depth channel top_size none none inside image few promise reads =
+    let found_is = promise (subst (λ n. n < top_size) (image_size h w depth rows input image) few) (omega inside) in
+    ap (λ p. get_or p channel z) (tap_lies [] rows input row column top left h w depth none image found_is)
+tap_reading z rows input row column top left h w depth channel top_size none (some x) inside image few promise reads = absurd (grind only reads)
+tap_reading z rows input row column top left h w depth channel top_size (some start) none inside image few promise reads =
+    let found_is = promise (subst (λ n. n < top_size) (image_size h w depth rows input image) few) (omega inside) in
+    let (_ , fits , _ , _) = tap_lies [] rows input row column top left h w depth (some start) image found_is in
+    absurd (elim reads [ inl over ↦ omega (over, fits, few, inside) | inr over ↦ omega (over, fits, inside) ])
+tap_reading z rows input row column top left h w depth channel top_size (some start) (some x) inside image few promise reads =
+    let found_is = promise (subst (λ n. n < top_size) (image_size h w depth rows input image) few) (omega inside) in
+    let (deep , fits , rest , lies) = tap_lies [] rows input row column top left h w depth (some start) image found_is in
+    let pixel = padded_pixel [] rows top left row column in
+    sym (or_first pixel rest channel z (omega (deep, inside))) ∙ ap (λ p. get_or p channel z) (sym lies) ∙ dropped_or start input channel z ∙ got_as_or input (start + channel) x.now z reads
+
+pub blank_tap : (z v w : ℤ) → v ≡ z → w *ℤ (v -ℤ z) ≡ pos 0
+blank_tap z v w is = grind (integers, is)
+
+pub pixel_plain : (rows : List (List (List ℤ))) (row column : ℕ) → padded_pixel [] rows 0 0 row column ≡ get_or (get_or rows row []) column []
+pixel_plain rows row column =
+    let one : row - 0 ≡ row = omega in
+    let two : column - 0 ≡ column = omega in
+    let low : 0 ≤ row = omega in
+    let near : 0 ≤ column = omega in
+    let inside : padded_pixel [] rows 0 0 row column ≡ get_or (get_or rows (row - 0) []) (column - 0) [] = grind (low, near) in
+    inside ∙ ap (λ n. get_or (get_or rows n []) (column - 0) []) one ∙ ap (λ n. get_or (get_or rows row []) n []) two
+
+-- What a loop still has to add to `acc`, for the 32 bits of `total`.
+abbrev pub OwesYet : (acc left total : ℤ) → Type 0
+OwesYet acc left total = wrapped 32 (acc +ℤ left) ≡ wrapped 32 total
+
+wrap_first : (a b : ℤ) → wrapped 32 (wrapped 32 a +ℤ b) ≡ wrapped 32 (a +ℤ b)
+wrap_first a b = grind integers
+
+pub owing_paid : (acc next one left total : ℤ) → OwesYet next (pos 0) (acc +ℤ one) → OwesYet acc (one +ℤ left) total → OwesYet next left total
+owing_paid acc next one left total paid owed =
+    let none_ : next +ℤ pos 0 ≡ next = grind integers in
+    let moved : (acc +ℤ one) +ℤ left ≡ acc +ℤ (one +ℤ left) = grind integers in
+    sym (wrap_first next left) ∙ ap (λ a. wrapped 32 (a +ℤ left)) (ap (wrapped 32) (sym none_) ∙ paid) ∙ wrap_first (acc +ℤ one) left ∙ ap (wrapped 32) moved ∙ owed
+
+pub owing_added : (acc next one left total : ℤ) → next ≡ wrapped 32 (acc +ℤ one) → OwesYet acc (one +ℤ left) total → OwesYet next left total
+owing_added acc next one left total is owed =
+    let moved : (acc +ℤ one) +ℤ left ≡ acc +ℤ (one +ℤ left) = grind integers in
+    ap (λ a. wrapped 32 (a +ℤ left)) is ∙ wrap_first (acc +ℤ one) left ∙ ap (wrapped 32) moved ∙ owed
+
+pub owing_none : (acc one left total : ℤ) → one ≡ pos 0 → OwesYet acc (one +ℤ left) total → OwesYet acc left total
+owing_none acc one left total is owed =
+    let same : one +ℤ left ≡ left = grind (integers, is) in
+    ap (λ l. wrapped 32 (acc +ℤ l)) (sym same) ∙ owed
+
+pub owing_over {𝓁} : (acc total : ℤ) → InRange {𝓁} (int_sort i32) acc → OwesYet acc (pos 0) total → acc ≡ wrapped 32 total
+owing_over acc total fits owed =
+    let same : wrapped 32 (acc +ℤ pos 0) ≡ acc = grind (integers, fits) in
+    sym same ∙ owed
+
+pub owing_all : (total : ℤ) → OwesYet (pos 0) total total
+owing_all total = let same : pos 0 +ℤ total ≡ total = grind integers in ap (wrapped 32) same
+
+-- The first of a list of terms, brought to the front.
+pub owing_front : (acc one more after all total : ℤ) → all ≡ one +ℤ more → OwesYet acc (all +ℤ after) total → OwesYet acc (one +ℤ (more +ℤ after)) total
+owing_front acc one more after all total is owed =
+    let moved : one +ℤ (more +ℤ after) ≡ all +ℤ after = grind (integers, is) in
+    ap (λ l. wrapped 32 (acc +ℤ l)) moved ∙ owed
+
+pub dot_ended : (z : ℤ) (xs ws : List ℤ) → (xs ≡ []) ⊎ (ws ≡ []) → dot z xs ws ≡ pos 0
+dot_ended z xs ws (inl none_) = ap (λ l. dot z l ws) none_
+dot_ended z [] ws (inr none_) = refl
+dot_ended z (x ∷ xs) ws (inr none_) = ap (dot z (x ∷ xs)) none_
+
+pub bias_alone {𝓁} : (bias total : ℤ) → InRange {𝓁} (int_sort i32) bias → total ≡ pos 0 → bias ≡ saturated 32 (bias +ℤ wrapped 32 total)
+bias_alone bias total fits none_ = grind (integers, fits, none_)
+
+pub tap_read_through : (found index : Option ℕ) (x : Option (RefValue ℤ)) (input : List ℤ) (channel top_size : ℕ)
+    → elim found [ some start ↦ elim index [ some at ↦ (at ≡ start + channel) | none ↦ top_size ≤ start + channel ] | none ↦ index ≡ none ]
+    → elim index [ some at ↦ elim x [ some x ↦ get_elem? input at ≡ some x.now | none ↦ length input ≤ at ] | none ↦ x ≡ none ]
+    → ReadsTap found input channel top_size x
+tap_read_through none none x input channel top_size one two = two
+tap_read_through none (some at) x input channel top_size one two = absurd (grind only one)
+tap_read_through (some start) none none input channel top_size one two = inl one
+tap_read_through (some start) none (some x) input channel top_size one two = absurd (grind only two)
+tap_read_through (some start) (some at) none input channel top_size one two = inr (subst (λ n. length input ≤ n) one two)
+tap_read_through (some start) (some at) (some x) input channel top_size one two = subst (λ n. get_elem? input n ≡ some x.now) one two
+
+deep_found : {A : Type 0} (depth : ℕ) (ws : List (List A)) (k : ℕ) → k < length ws → ((i : ℕ) (item : List A) → get_elem? ws i ≡ some item → length item ≡ depth) → length (get_or ws k []) ≡ depth
+deep_found depth [] k near each = absurd (omega near)
+deep_found depth (w ∷ ws) zero near each = each 0 w refl
+deep_found depth (w ∷ ws) (suc k) near each = deep_found depth ws k (omega near) (λ i item. each (suc i) item)
+
+pub taps_deep : {A : Type 0} (weights : List (List A)) (count depth channel : ℕ) → length weights ≡ count → ((i : ℕ) (item : List A) → get_elem? weights i ≡ some item → length item ≡ depth)
+    → channel < count → length (get_or weights channel []) ≡ depth
+taps_deep weights count depth channel many each inside = deep_found depth weights channel (omega (many, inside)) each
+
+-- An iterator that counts its items: the count can't wrap while it stays within a usize.
+pub item_counted : (count next rest all_ size top_size : ℕ) → count + all_ ≡ size → all_ ≡ suc rest → size < top_size → next ≡ (count + 1) % top_size → (next ≡ count + 1) × (next + rest ≡ size)
+item_counted count next rest all_ size top_size sum_is all_is few next_is =
+    let small : count + 1 < top_size = omega (sum_is, all_is, few) in
+    let same : next ≡ count + 1 = next_is ∙ mod-eq_of_lt small in
+    (same , omega (same, sum_is, all_is))
+
+-- ---- Two lists rewritten side by side
+
+-- After `n` items, `a` and `b` hold those that are left, before and after the loop.
+abbrev pub SideBySide : (Allowed : Type 0) (f : ℕ → ℤ → ℤ → ℤ × ℤ) (size : ℕ) (olds_a olds_b news_a news_b : List ℤ) (n : ℕ) (a b : MutValue (List ℤ)) → Type 0
+SideBySide Allowed f size olds_a olds_b news_a news_b n a b =
+    (n + length a.old ≡ size) × (a.old ≡ drop n olds_a) × (b.old ≡ drop n olds_b) × (a.new ≡ drop n news_a) × (b.new ≡ drop n news_b)
+        × (Allowed → (c : ℕ) → c < n → (get_or news_a c (pos 0) , get_or news_b c (pos 0)) ≡ f c (get_or olds_a c (pos 0)) (get_or olds_b c (pos 0)))
+
+left_head : (items : List ℤ) (n : ℕ) (x : ℤ) (rest : List ℤ) → drop n items ≡ x ∷ rest → (get_or items n (pos 0) ≡ x) × (rest ≡ drop (suc n) items)
+left_head [] zero x rest is = absurd (grind only is)
+left_head [] (suc n) x rest is = absurd (grind only is)
+left_head (y ∷ items) zero x rest is = grind only is
+left_head (y ∷ items) (suc n) x rest is = left_head items n x rest is
+
+pub halfway_more : (Allowed : Type 0) (f : ℕ → ℤ → ℤ → ℤ × ℤ) (size : ℕ) (olds_a olds_b news_a news_b : List ℤ) (n next : ℕ) (a b a' b' : MutValue (List ℤ)) (x y : MutValue ℤ)
+    → SideBySide Allowed f size olds_a olds_b news_a news_b n a b → next ≡ n + 1
+    → a.old ≡ x.old ∷ a'.old → b.old ≡ y.old ∷ b'.old → a.new ≡ x.new ∷ a'.new → b.new ≡ y.new ∷ b'.new
+    → (Allowed → (x.new , y.new) ≡ f n x.old y.old) → SideBySide Allowed f size olds_a olds_b news_a news_b next a' b'
+halfway_more Allowed f size olds_a olds_b news_a news_b n next a b a' b' x y (sum_is , a_is , b_is , a_new , b_new , done) next_is one two three four made =
+    let (xo , ao) = left_head olds_a n x.old a'.old (sym a_is ∙ one) in
+    let (yo , bo) = left_head olds_b n y.old b'.old (sym b_is ∙ two) in
+    let (xn , an) = left_head news_a n x.new a'.new (sym a_new ∙ three) in
+    let (yn , bn) = left_head news_b n y.new b'.new (sym b_new ∙ four) in
+    let long : length a.old ≡ suc (length a'.old) = ap length one in
+    let next_suc : next ≡ suc n = omega next_is in
+    subst (λ m. SideBySide Allowed f size olds_a olds_b news_a news_b m a' b') (sym next_suc)
+        (omega (sum_is, long) , ao , bo , an , bn , λ fine c inside. elim (lt-or_ge c n) [
+            | inl before ↦ done fine c before
+            | inr after ↦
+                let last : n ≡ c = omega (inside, after) in
+                subst (λ m. (get_or news_a m (pos 0) , get_or news_b m (pos 0)) ≡ f m (get_or olds_a m (pos 0)) (get_or olds_b m (pos 0))) last
+                    (ap (λ v. (v , get_or news_b n (pos 0))) xn ∙ ap (λ v. (x.new , v)) yn ∙ made fine ∙ ap (λ v. f n v y.old) (sym xo) ∙ ap (f n (get_or olds_a n (pos 0))) (sym yo)) ])
+
+pub halfway_over : (Allowed : Type 0) (f : ℕ → ℤ → ℤ → ℤ × ℤ) (size : ℕ) (olds_a olds_b news_a news_b : List ℤ) (n : ℕ) (a b : MutValue (List ℤ))
+    → SideBySide Allowed f size olds_a olds_b news_a news_b n a b → length olds_b ≡ size → (length a.old ≡ 0) ⊎ (length b.old ≡ 0)
+    → Allowed → (c : ℕ) → c < size → (get_or news_a c (pos 0) , get_or news_b c (pos 0)) ≡ f c (get_or olds_a c (pos 0)) (get_or olds_b c (pos 0))
+halfway_over Allowed f size olds_a olds_b news_a news_b n a b (sum_is , a_is , b_is , _ , _ , done) long over fine c inside =
+    let b_long : length b.old ≡ size - n = ap length b_is ∙ length-drop n olds_b ∙ ap (λ m. m - n) long in
+    done fine c (elim over [ inl none_ ↦ omega (sum_is, none_, inside) | inr none_ ↦ omega (b_long, none_, inside) ])
+
+pixels_deep : (depth : ℕ) (row : List (List ℤ)) → ((j : ℕ) (cell : List ℤ) → get_elem? row j ≡ some cell → length cell ≡ depth) → Pixels depth row
+pixels_deep depth [] each = tt
+pixels_deep depth (cell ∷ row) each = (each 0 cell refl , pixels_deep depth row (λ j cell is. each (suc j) cell is))
+
+rows_deep : (width depth : ℕ) (rows : List (List (List ℤ))) → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → length item ≡ width)
+    → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → (j : ℕ) (cell : List ℤ) → get_elem? item j ≡ some cell → length cell ≡ depth) → PixelRows width depth rows
+rows_deep width depth [] each each_in = tt
+rows_deep width depth (row ∷ rows) each each_in =
+    (each 0 row refl , pixels_deep depth row (each_in 0 row refl) , rows_deep width depth rows (λ i item is. each (suc i) item is) (λ i item is. each_in (suc i) item is))
+
+pub image_flat : (height width depth : ℕ) (rows : List (List (List ℤ))) (once : List (List ℤ)) (flat : List ℤ) → length rows ≡ height
+    → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → length item ≡ width)
+    → ((i : ℕ) (item : List (List ℤ)) → get_elem? rows i ≡ some item → (j : ℕ) (cell : List ℤ) → get_elem? item j ≡ some cell → length cell ≡ depth)
+    → once ≡ flattened rows → flat ≡ flattened once → IsImage height width depth rows flat
+image_flat height width depth rows once flat tall each each_in once_is flat_is =
+    (tall , rows_deep width depth rows each each_in , ap flattened (sym once_is) ∙ sym flat_is)
+
+-- ---- Every channel recomputed
+
+abbrev pub Recomputed : (sources : List int8-Requantizer) (biases : Option (RefValue (List ℤ))) (target_means target_vars means vars : List ℤ) (count : ℕ) (requantizers : List int8-Requantizer) (now : List ℤ) → Type 0
+Recomputed sources biases target_means target_vars means vars count requantizers now =
+    (c : ℕ) → c < count → (source : int8-Requantizer) → get_elem? sources c ≡ some source
+        → (a : ℕ) × AdaptScale (get_or target_vars c (pos 0)) (get_or vars c (pos 0)) a
+            × BothAt requantizers now c (adapted_channel source (bias_at biases c) a (get_or target_means c (pos 0)) (get_or means c (pos 0)))
+
+new_at : {A : Type 0} (items : List A) (n : ℕ) (x : A) → n < length items → get_elem? (set items n x) n ≡ some x
+new_at [] n x inside = absurd (omega inside)
+new_at (y ∷ items) zero x inside = refl
+new_at (y ∷ items) (suc n) x inside = new_at items n x (omega inside)
+
+old_at : {A : Type 0} (items : List A) (n c : ℕ) (x : A) → c < n → get_elem? (set items n x) c ≡ get_elem? items c
+old_at items zero c x less = absurd (omega less)
+old_at [] (suc n) c x less = refl
+old_at (y ∷ items) (suc n) zero x less = refl
+old_at (y ∷ items) (suc n) (suc c) x less = old_at items n c x (omega less)
+
+pub recomputed_more : (sources : List int8-Requantizer) (biases : Option (RefValue (List ℤ))) (target_means target_vars means vars : List ℤ) (n next a : ℕ) (requantizers requantizers' : List int8-Requantizer) (now now' : List ℤ) (source rq : int8-Requantizer) (bias : ℤ)
+    → Recomputed sources biases target_means target_vars means vars n requantizers now → next ≡ n + 1 → n < length requantizers → n < length now
+    → requantizers' ≡ set requantizers n rq → now' ≡ set now n bias → get_elem? sources n ≡ some source
+    → AdaptScale (get_or target_vars n (pos 0)) (get_or vars n (pos 0)) a
+    → (rq , bias) ≡ adapted_channel source (bias_at biases n) a (get_or target_means n (pos 0)) (get_or means n (pos 0))
+    → Recomputed sources biases target_means target_vars means vars next requantizers' now'
+recomputed_more sources biases target_means target_vars means vars n next a requantizers requantizers' now now' source rq bias done next_is in_a in_b rqs_are biases_are source_is scale made c inside source' at =
+    elim (lt-or_ge c n) [
+        | inl before ↦
+            let (a' , scale' , both) = done c before source' at in
+            (a' , scale' , (ap (λ l. get_elem? l c) rqs_are ∙ old_at requantizers n c rq before ∙ both.0 , ap (λ l. get_elem? l c) biases_are ∙ old_at now n c bias before ∙ both.1))
+        | inr after ↦
+            let last : n ≡ c = omega (inside, next_is, after) in
+            let same : some source ≡ some source' = sym source_is ∙ ap (get_elem? sources) last ∙ at in
+            let source_same : source ≡ source' = grind only same in
+            let here : (a : ℕ) × AdaptScale (get_or target_vars n (pos 0)) (get_or vars n (pos 0)) a
+                    × BothAt requantizers' now' n (adapted_channel source (bias_at biases n) a (get_or target_means n (pos 0)) (get_or means n (pos 0))) =
+                (a , scale , (ap (λ l. get_elem? l n) rqs_are ∙ new_at requantizers n rq in_a ∙ ap (λ both. some both.0) made , ap (λ l. get_elem? l n) biases_are ∙ new_at now n bias in_b ∙ ap (λ both. some both.1) made)) in
+            subst (λ m. (a : ℕ) × AdaptScale (get_or target_vars m (pos 0)) (get_or vars m (pos 0)) a
+                    × BothAt requantizers' now' m (adapted_channel source' (bias_at biases m) a (get_or target_means m (pos 0)) (get_or means m (pos 0)))) last
+                (subst (λ s. (a : ℕ) × AdaptScale (get_or target_vars n (pos 0)) (get_or vars n (pos 0)) a
+                    × BothAt requantizers' now' n (adapted_channel s (bias_at biases n) a (get_or target_means n (pos 0)) (get_or means n (pos 0)))) source_same here) ]
+
+-- An item read with a default of 0.
+abbrev pub LooksUp : (items : List ℤ) (c : ℕ) → Option (RefValue ℤ) → Type 0
+LooksUp items c none = length items ≤ c
+LooksUp items c (some x) = get_elem? items c ≡ some x.now
+
+pub looked_or : (items : List ℤ) (c : ℕ) (one : Option (RefValue ℤ)) (two : Option ℤ) (value : ℤ)
+    → LooksUp items c one → two ≡ elim one [ some x ↦ some x.now | none ↦ none ] → value ≡ elim two [ some x ↦ x | none ↦ pos 0 ] → value ≡ get_or items c (pos 0)
+looked_or items c none two value past two_is value_is = value_is ∙ ap (λ t. elim t [ some x ↦ x | none ↦ pos 0 ]) two_is ∙ sym (or_beyond items c (pos 0) past)
+looked_or items c (some x) two value at two_is value_is = value_is ∙ ap (λ t. elim t [ some x ↦ x | none ↦ pos 0 ]) two_is ∙ sym (got_as_or items c x.now (pos 0) at)
+
+pub bias_looked : (biases : Option (RefValue (List ℤ))) (c : ℕ) (one : Option (RefValue ℤ)) (two : Option ℤ) (value : ℤ)
+    → elim biases [ some b ↦ LooksUp b.now c one | none ↦ one ≡ none ] → two ≡ elim one [ some x ↦ some x.now | none ↦ none ] → value ≡ elim two [ some x ↦ x | none ↦ pos 0 ] → value ≡ bias_at biases c
+bias_looked none c one two value none_ two_is value_is =
+    value_is ∙ ap (λ t. elim t [ some x ↦ x | none ↦ pos 0 ]) (two_is ∙ ap (λ o. elim o [ some x ↦ some x.now | none ↦ none ]) none_)
+bias_looked (some b) c one two value at two_is value_is = looked_or b.now c one two value at two_is value_is
+
+pub down_is : (k : ℕ) (x r : ℤ) → (0 < k → k < 64 → r ≡ symmetric (2 ^ (k - 1)) (2 ^ k) x) → (k ≡ 0 → r ≡ x) → k < 64 → r ≡ shifted_down x k
+down_is zero x r some_ none_ few = none_ refl
+down_is (suc k) x r some_ none_ few =
+    let one : suc k - 1 ≡ k = omega in
+    some_ omega few ∙ ap (λ m. symmetric (2 ^ m) (2 ^ suc k) x) one
+
+pub chan_calibrated : (stats : ℤ → ℤ × ℤ) (frames : ℕ) (bias mean variance center : ℤ) (seen : ℤ × ℤ) (gap_mean gap_var part_mean part_var new_mean new_var : ℤ)
+    → center ≡ cond (eqb frames 1) bias (shifted_down mean 16) → seen ≡ stats center
+    → gap_mean ≡ wrapped 64 (seen.0 -ℤ mean) → part_mean ≡ symmetric (frames / 2) frames gap_mean → new_mean ≡ wrapped 64 (mean +ℤ part_mean)
+    → gap_var ≡ wrapped 64 (seen.1 -ℤ variance) → part_var ≡ symmetric (frames / 2) frames gap_var → new_var ≡ wrapped 64 (variance +ℤ part_var)
+    → (new_mean , new_var) ≡ calibrated stats frames bias mean variance
+chan_calibrated stats frames bias mean variance center seen gap_mean gap_var part_mean part_var new_mean new_var center_is seen_is a b c d e f =
+    let one : new_mean ≡ averaged seen.0 mean frames = c ∙ ap (λ z. wrapped 64 (mean +ℤ z)) (b ∙ ap (symmetric (frames / 2) frames) a) in
+    let two : new_var ≡ averaged seen.1 variance frames = f ∙ ap (λ z. wrapped 64 (variance +ℤ z)) (e ∙ ap (symmetric (frames / 2) frames) d) in
+    ap (λ z. (z , new_var)) one ∙ ap (λ z. (averaged seen.0 mean frames , z)) two
+        ∙ ap (λ (it : ℤ × ℤ). (averaged it.0 mean frames , averaged it.1 variance frames)) (seen_is ∙ ap stats center_is)
+
+pub chan_tracked : (stats : ℤ → ℤ × ℤ) (momentum : ℕ) (mean variance center : ℤ) (seen : ℤ × ℤ) (gap_mean gap_var part_mean part_var new_mean new_var : ℤ)
+    → center ≡ shifted_down mean 16 → seen ≡ stats center
+    → gap_mean ≡ wrapped 64 (seen.0 -ℤ mean) → part_mean ≡ shifted_down gap_mean momentum → new_mean ≡ wrapped 64 (mean +ℤ part_mean)
+    → gap_var ≡ wrapped 64 (seen.1 -ℤ variance) → part_var ≡ shifted_down gap_var momentum → new_var ≡ wrapped 64 (variance +ℤ part_var)
+    → (new_mean , new_var) ≡ tracked stats momentum mean variance
+chan_tracked stats momentum mean variance center seen gap_mean gap_var part_mean part_var new_mean new_var center_is seen_is a b c d e f =
+    let one : new_mean ≡ blended seen.0 mean momentum = c ∙ ap (λ z. wrapped 64 (mean +ℤ z)) (b ∙ ap (λ g. shifted_down g momentum) a) in
+    let two : new_var ≡ blended seen.1 variance momentum = f ∙ ap (λ z. wrapped 64 (variance +ℤ z)) (e ∙ ap (λ g. shifted_down g momentum) d) in
+    ap (λ z. (z , new_var)) one ∙ ap (λ z. (blended seen.0 mean momentum , z)) two
+        ∙ ap (λ (it : ℤ × ℤ). (blended it.0 mean momentum , blended it.1 variance momentum)) (seen_is ∙ ap stats center_is)
+
+pub scale_there : (count c : ℕ) (target running : List ℤ) (value : ℕ) → length target ≡ count → length running ≡ count → (one two : Option (RefValue ℤ)) → LooksUp target c one → LooksUp running c two
+    → elim one [ some t ↦ elim two [ some r ↦ AdaptScale t.now r.now value | none ↦ value ≡ 0 ] | none ↦ value ≡ 0 ]
+    → cond (ltb c count) (AdaptScale (get_or target c (pos 0)) (get_or running c (pos 0)) value) (value ≡ 0)
+scale_there count c target running value long_t long_r none two at_t at_r made =
+    let past : ltb c count ≡ false = grind (at_t, long_t) in
+    subst (λ b. cond b (AdaptScale (get_or target c (pos 0)) (get_or running c (pos 0)) value) (value ≡ 0)) (sym past) made
+scale_there count c target running value long_t long_r (some t) none at_t at_r made =
+    let past : ltb c count ≡ false = grind (at_r, long_r) in
+    subst (λ b. cond b (AdaptScale (get_or target c (pos 0)) (get_or running c (pos 0)) value) (value ≡ 0)) (sym past) made
+scale_there count c target running value long_t long_r (some t) (some r) at_t at_r made =
+    let near : c < length target = found_inside target c t.now at_t in
+    let inside : ltb c count ≡ true = grind (near, long_t) in
+    subst (λ b. cond b (AdaptScale (get_or target c (pos 0)) (get_or running c (pos 0)) value) (value ≡ 0)) (sym inside)
+        (subst (λ v. AdaptScale v (get_or running c (pos 0)) value) (sym (got_as_or target c t.now (pos 0) at_t)) (subst (λ v. AdaptScale t.now v value) (sym (got_as_or running c r.now (pos 0) at_r)) made))
+  where
+    found_inside : (items : List ℤ) (c : ℕ) (x : ℤ) → get_elem? items c ≡ some x → c < length items
+    found_inside [] c x at = absurd (grind only at)
+    found_inside (y ∷ items) zero x at = omega
+    found_inside (y ∷ items) (suc c) x at = let less : c < length items = found_inside items c x at in omega less

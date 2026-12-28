@@ -7,6 +7,7 @@ from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeur
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
 from Rattle.tinymind.types use int8-microfrontend-LOG_TABLE, int8-microfrontend-QMicroFrontendConfig, int8-microfrontend-QSignalFilterBank, int8-microfrontend-QSignalInt8Output, int8-microfrontend-QSignalNoiseReductionParams
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
 from Prim.Native.Nat use bit_xor, log2, max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, unsigned, wrapped
@@ -3909,3 +3910,130 @@ FrontFrame config fft bins bits frame sums noise sums' noise' logs =
             × (noise' ≡ noises_from config.noise_reduction 0 magnitudes noise magnitudes)
             × (logs ≡ map (log_feature config.log_output_scale config.log_correction_bits)
                 (over (λ c n. pcan_channel config.pcan_gain_table.now config.pcan_snr_shift n c) (cleaned_from config.noise_reduction 0 magnitudes noise magnitudes) noise')))
+
+-- ---- int8/tta.rt
+
+-- The factor a, in Q16, that brings a channel's variance back to its target: the root of their ratio, from 1/16 to 8. Both
+-- are halved first until the target has 30 bits. 0 if the target isn't positive.
+abbrev pub AdaptScale : (target running : ℤ) (a : ℕ) → Type 0
+AdaptScale target running a =
+    let halvings = log2 (positive_part target) - 29 in
+    let wanted = positive_part target / 2 ^ halvings in
+    let current = positive_part running / 2 ^ halvings in
+    (target ≤ℤ pos 0 → a ≡ 0)
+        × (pos 0 <ℤ target → current ≤ wanted / 64 → a ≡ 524288)
+        × (pos 0 <ℤ target → wanted / 64 < current
+            → (root : ℕ) × (root * root ≤ (wanted * 2 ^ 32 + current / 2) / current) × ((wanted * 2 ^ 32 + current / 2) / current < (root + 1) * (root + 1))
+                × (a ≡ min (max root 4096) 524288))
+
+-- A product brought to 47 bits: doubled, or halved with what is lost rounded up.
+abbrev pub settled_product : (product : ℕ) → ℕ
+settled_product product =
+    cond (ltb (log2 product) 47) (product * 2 ^ (46 - log2 product)) ((product + (2 ^ (log2 product - 46) - 1)) / 2 ^ (log2 product - 46))
+
+-- The multiplier and shift for a product of 47 bits, of which the upper 31 are kept, rounded. A shift past 31 makes both 0.
+abbrev pub narrowed : (settled : ℕ) (shift : ℤ) → ℤ × ℤ
+narrowed settled shift =
+    let rounded = (settled + 32768) / 65536 in
+    let over = eqb rounded 2147483648 in
+    let moved = shift -ℤ pos (cond over 1 0) in
+    cond (ltb_ℤ (pos 31) moved) (pos 0 , pos 0) (pos (cond over 1073741824 rounded) , larger (negsuc 30) moved)
+
+-- The multiplier and shift of the scale whose multiplier has `product` in place of 47 bits.
+abbrev pub scaled_multiplier : (product : ℕ) (shift : ℤ) → ℤ × ℤ
+scaled_multiplier product shift = narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos (log2 product))
+
+-- The bias plus target / a - running, where both means have 16 fractional bits.
+abbrev pub adapted_bias : (bias : ℤ) (a : ℕ) (target running : ℤ) → ℤ
+adapted_bias bias a target running =
+    saturated 32 (bias +ℤ symmetric 32768 65536 (wrapped 64 (symmetric (a / 2) a (target *ℤ pos 65536) -ℤ running)))
+
+abbrev pub adapted_channel : (source : int8-Requantizer) (bias : ℤ) (a : ℕ) (target running : ℤ) → int8-Requantizer × ℤ
+adapted_channel source bias a target running =
+    cond (eqb a 0) (source , bias) (cond (leb_ℤ source.multiplier (pos 0)) (source , bias)
+        (let scale = scaled_multiplier (positive_part source.multiplier * a) source.shift in
+        (record source { multiplier = scale.0; shift = scale.1 } , adapted_bias bias a target running)))
+
+abbrev pub Pixels : (depth : ℕ) (row : List (List ℤ)) → Type 0
+Pixels depth [] = ⊤
+Pixels depth (pixel ∷ row) = (length pixel ≡ depth) × Pixels depth row
+
+abbrev pub PixelRows : (width depth : ℕ) (rows : List (List (List ℤ))) → Type 0
+PixelRows width depth [] = ⊤
+PixelRows width depth (row ∷ rows) = (length row ≡ width) × Pixels depth row × PixelRows width depth rows
+
+-- `input` holds an image of `height` rows of `width` pixels of `depth` channels, one after the other.
+abbrev pub IsImage : (height width depth : ℕ) (rows : List (List (List ℤ))) (input : List ℤ) → Type 0
+IsImage height width depth rows input = (length rows ≡ height) × PixelRows width depth rows × (flattened (flattened rows) ≡ input)
+
+-- How many of `pixels` are sampled, from the first one on, every `step`-th.
+abbrev pub samples : (pixels step : ℕ) → ℕ
+samples pixels step = (pixels + (step - 1)) / step
+
+-- How far the accumulator of the sample `n` lies from the center.
+abbrev pub deviation : (accumulator : ℕ → ℕ → ℕ → ℤ → ℤ) (width step channel : ℕ) (bias center : ℤ) (n : ℕ) → ℤ
+deviation accumulator width step channel bias center n =
+    wrapped 64 (accumulator (n * step / width) (n * step % width) channel bias -ℤ center)
+
+abbrev pub first_sum : (f : ℕ → ℤ) (count : ℕ) → ℤ
+first_sum f zero = pos 0
+first_sum f (suc count) = first_sum f count +ℤ f count
+
+abbrev pub squares : (f : ℕ → ℤ) (count : ℕ) → ℕ
+squares f zero = 0
+squares f (suc count) = squares f count + magnitude (f count) * magnitude (f count)
+
+-- The mean of a sum of integers, in 16 fractional bits, to nearest with halves away from 0.
+abbrev pub mean_16 : (sum : ℤ) (count : ℕ) → ℤ
+mean_16 sum count = wrapped 64 (symmetric (count / 2) count (sum *ℤ pos 65536))
+
+-- The mean of the squares less the square of the mean, in 8 fractional bits, as the code finds it: the first is at most 2^63,
+-- and the second counts as the greatest number once the mean is 2^20 or more.
+abbrev pub variance_8 : (total : ℕ) (sum : ℤ) (count : ℕ) → ℤ
+variance_8 total sum count =
+    let square = cond (leb (2 ^ 55) (total / count)) (2 ^ 63) ((total * 256 + count / 2) / count) in
+    let mean = ((magnitude sum * 65536 + count / 2) / count % 2 ^ 64 + 8) % 2 ^ 64 / 16 in
+    let squared = cond (leb (2 ^ 32) mean) (2 ^ 64 - 1) ((mean * mean + 32768) / 65536) in
+    wrapped 64 (pos (square - squared))
+
+-- The mean, in 16 fractional bits, and the variance, in 8, of what lies `f` away from the center.
+abbrev pub frame_statistics : (f : ℕ → ℤ) (count : ℕ) (center : ℤ) → ℤ × ℤ
+frame_statistics f count center =
+    let sum = wrapped 64 (first_sum f count) in
+    (wrapped 64 (center *ℤ pos 65536 +ℤ mean_16 sum count) , variance_8 (min (squares f count) (2 ^ 64 - 1)) sum count)
+
+-- `x / 2^shift`, to nearest with halves away from 0.
+abbrev pub shifted_down : (x : ℤ) (shift : ℕ) → ℤ
+shifted_down x zero = x
+shifted_down x (suc shift) = symmetric (2 ^ shift) (2 ^ suc shift) x
+
+-- The statistics of the channel `channel` over one frame, around a center.
+abbrev pub layer_statistics : (accumulator : ℕ → ℕ → ℕ → ℤ → ℤ) (height width step channel : ℕ) (bias center : ℤ) → ℤ × ℤ
+layer_statistics accumulator height width step channel bias center =
+    frame_statistics (deviation accumulator width step channel bias center) (samples (height * width) step) center
+
+-- An average of `frames` values, from that of all but the last and the last.
+abbrev pub averaged : (seen before : ℤ) (frames : ℕ) → ℤ
+averaged seen before frames = wrapped 64 (before +ℤ symmetric (frames / 2) frames (wrapped 64 (seen -ℤ before)))
+
+abbrev pub calibrated : (statistics : ℤ → ℤ × ℤ) (frames : ℕ) (bias mean variance : ℤ) → ℤ × ℤ
+calibrated statistics frames bias mean variance =
+    let seen = statistics (cond (eqb frames 1) bias (shifted_down mean 16)) in
+    (averaged seen.0 mean frames , averaged seen.1 variance frames)
+
+-- A running value, moved towards a new one by `2^-momentum` of the way.
+abbrev pub blended : (seen before : ℤ) (momentum : ℕ) → ℤ
+blended seen before momentum = wrapped 64 (before +ℤ shifted_down (wrapped 64 (seen -ℤ before)) momentum)
+
+abbrev pub tracked : (statistics : ℤ → ℤ × ℤ) (momentum : ℕ) (mean variance : ℤ) → ℤ × ℤ
+tracked statistics momentum mean variance =
+    let seen = statistics (shifted_down mean 16) in
+    (blended seen.0 mean momentum , blended seen.1 variance momentum)
+
+-- The biases, or zeros where a layer has none.
+abbrev pub start_biases : (count : ℕ) (biases : Option (RefValue (List ℤ))) → List ℤ
+start_biases count (some biases) = biases.now
+start_biases count none = replicate count (pos 0)
+
+abbrev pub BothAt : {A B : Type 0} (firsts : List A) (seconds : List B) (index : ℕ) (both : A × B) → Type 0
+BothAt firsts seconds index both = (get_elem? firsts index ≡ some both.0) × (get_elem? seconds index ≡ some both.1)
