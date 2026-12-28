@@ -77,7 +77,267 @@
      let a = num.wrapping_mul(2).wrapping_add(i64::from(den));
      let Some(b) = NonZeroU64::new(u64::from(den) * 2) else {
          return 0;
-@@ -640,7 +662,10 @@
+@@ -182,7 +204,11 @@
+ 
+ impl Scaled31 {
+     /// `x` truncated to its top 31 bits.
+-    fn new(x: u64) -> Self {
++    #[total]
++    #[never_panics]
++    fn new(x: u64) -> Self
++        ensures { (result.m , result.e) ≡ specs.top_31 x }
++    {
+         let shift = 33u32.saturating_sub(x.leading_zeros());
+         Scaled31 {
+             m: (x >> shift) as u32,
+@@ -191,7 +217,11 @@
+     }
+ 
+     /// `x` truncated to its top 31 bits.
+-    fn from_u128(x: u128) -> Self {
++    #[total]
++    #[never_panics]
++    fn from_u128(x: u128) -> Self
++        ensures { (result.m , result.e) ≡ specs.top_31 x }
++    {
+         let (high, low) = ((x >> 64) as u64, x as u64);
+         if high == 0 {
+             return Self::new(low);
+@@ -206,7 +236,11 @@
+     }
+ 
+     #[inline(never)]
+-    fn times(self, other: Self) -> Self {
++    fn times(self, other: Self) -> Self
++        ensures { (result.m , result.e) ≡ specs.scaled_product (self.m , self.e) (other.m , other.e) }
++        total_if { specs.PowerWithin 1000 self.e × specs.PowerWithin 1000 other.e }
++        panics_only_if { ¬ (specs.PowerWithin 1000 self.e × specs.PowerWithin 1000 other.e) }
++    {
+         let product = Self::new(u64::from(self.m) * u64::from(other.m));
+         Scaled31 {
+             m: product.m,
+@@ -216,7 +250,11 @@
+ 
+     /// `floor(self / den * 2^frac)`, for `den` nonzero (0 gives 0).
+     #[inline(never)]
+-    fn ratio(self, den: Self, frac: u32) -> u64 {
++    fn ratio(self, den: Self, frac: u32) -> u64
++        ensures { frac ≤ 64 → result ≡ specs.scaled_ratio frac (self.m , self.e) (den.m , den.e) }
++        total_if { specs.PowerWithin 10000 self.e × specs.PowerWithin 10000 den.e × frac ≤ 64 }
++        panics_only_if { ¬ (specs.PowerWithin 10000 self.e × specs.PowerWithin 10000 den.e × frac ≤ 64) }
++    {
+         let k = self.e - den.e + frac as i32;
+         if k >= 0 {
+             div_frac(u64::from(self.m), u64::from(den.m), k as u32)
+@@ -241,7 +279,16 @@
+ /// they do not, those three stay 0. Shared by every `QTimeStats`: it runs
+ /// once per window.
+ #[inline(never)]
+-fn time_stats_levels(count: u32, frac: u32, pass: &Levels) -> (QTimeStatsResult, bool) {
++fn time_stats_levels(count: u32, frac: u32, pass: &Levels) -> (QTimeStatsResult, bool)
++    ensures features {
++        (window : List ℤ) → specs.AreLevels window count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest → frac ≤ 14
++            → specs.LevelFeatures window frac result.0
++    }
++    ensures rest { (result.0.skewness ≡ pos 0) × (result.0.kurtosis ≡ pos 0) × (result.0.zero_crossings ≡ 0) }
++    ensures differ { cond result.1 (pass.now.highest ≢ pass.now.lowest) (pass.now.highest ≡ pass.now.lowest) }
++    total_if { (window : List ℤ) × specs.AreLevels window count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest × frac ≤ 14 }
++    panics_only_if { ¬ ((window : List ℤ) × specs.AreLevels window count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest × frac ≤ 14) }
++{
+     // N (x - mean) = N x - sum is exact and at most 2^30 in magnitude;
+     // max_deviation is its largest magnitude. N^2 times the variance is
+     // N sum_squares - sum^2, exactly.
+@@ -261,7 +308,10 @@
+             as i32,
+         peak: round_div_signed(i64::from(max_deviation) << frac, count) as i32,
+         peak_to_peak: (i32::from(pass.highest) - i32::from(pass.lowest)) << frac,
+-        ..QTimeStatsResult::default()
++        crest: 0,
++        skewness: 0,
++        kurtosis: 0,
++        zero_crossings: 0,
+     };
+     let differ = pass.highest != pass.lowest;
+     if differ {
+@@ -282,7 +332,11 @@
+ }
+ 
+ /// The product of two 64-bit values, in 128 bits.
+-fn wide(a: i64, b: i64) -> i128 {
++#[total]
++#[never_panics]
++fn wide(a: i64, b: i64) -> i128
++    ensures { result ≡ a *ℤ b }
++{
+     i128::from(a) * i128::from(b)
+ }
+ 
+@@ -299,7 +353,14 @@
+ /// With `|x| <= 2^15` and `N <= 2^14` the terms of `t3` and their partial sums
+ /// stay below 2^63, and those of `t4` below 2^78.
+ #[inline(never)]
+-fn time_stats_centre(count: u32, pass: &Levels, sum_cubes: i64, sum_fourths: u128) -> CentredSums {
++fn time_stats_centre(count: u32, pass: &Levels, sum_cubes: i64, sum_fourths: u128) -> CentredSums
++    ensures {
++        (window : List ℤ) → specs.AreLevels window count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest → sum_cubes ≡ specs.sum_by specs.cubed window → pos sum_fourths ≡ specs.sum_by specs.fourth window
++            → specs.CentredWithin count result.t1 result.t2 result.t3 result.t4 × specs.AreCentred (pos count) pass.now.sum (pos pass.now.sum_squares) sum_cubes (pos sum_fourths) result.t1 (pos result.t2) result.t3 result.t4
++    }
++    total_if { specs.SumsOf count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest sum_cubes sum_fourths }
++    panics_only_if { ¬ specs.SumsOf count pass.now.sum pass.now.sum_squares pass.now.lowest pass.now.highest sum_cubes sum_fourths }
++{
+     let n = i64::from(count);
+     let s1 = i64::from(pass.sum);
+     let s2 = pass.sum_squares as i64;
+@@ -331,7 +392,16 @@
+ /// so that `kurtosis + 3 = a4 / a2^2` and `skewness^2 = a3^2 / a2^3`. With
+ /// `|c| < 2^16` and `N <= 2^14` every term is below 2^121.
+ #[inline(never)]
+-fn time_stats_shape(count: u32, frac: u32, sums: &CentredSums) -> (i32, i32) {
++fn time_stats_shape(count: u32, frac: u32, sums: &CentredSums) -> (i32, i32)
++    ensures {
++        (window : List ℤ) → length window ≡ count → 0 < count → count ≤ 16384 → pos 0 <ℤ specs.second_moment window → frac ≤ 14
++            → specs.AreCentred (pos count) (specs.sum_of window) (specs.sum_by specs.squared window) (specs.sum_by specs.cubed window) (specs.sum_by specs.fourth window)
++                sums.now.t1 (pos sums.now.t2) sums.now.t3 sums.now.t4
++            → specs.CentredWithin count sums.now.t1 sums.now.t2 sums.now.t3 sums.now.t4 → specs.NearSkewness window frac result.0 × specs.NearKurtosis window frac result.1
++    }
++    total_if { specs.HasShape count frac sums.now.t1 sums.now.t2 sums.now.t3 sums.now.t4 }
++    panics_only_if { ¬ specs.HasShape count frac sums.now.t1 sums.now.t2 sums.now.t3 sums.now.t4 }
++{
+     let n = i64::from(count);
+     let t1 = i64::from(sums.t1);
+     let t2 = sums.t2 as i64;
+@@ -358,7 +428,11 @@
+ 
+ /// How often `x - mean` changes sign: `N x - sum >= 0` exactly when
+ /// `x >= ceil(sum / N)`.
+-fn zero_crossings<const N: usize>(x: &[i16; N], sum: i32) -> u32 {
++fn zero_crossings<const N: usize>(x: &[i16; N], sum: i32) -> u32
++    ensures { 0 < N → N ≤ 16384 → result ≡ specs.sign_changes (specs.at_least_mean N sum) x.now }
++    total_if { 0 < N × N ≤ 16384 × sum ≡ specs.sum_of x.now }
++    panics_only_if { ¬ (0 < N × N ≤ 16384 × sum ≡ specs.sum_of x.now) }
++{
+     let n = N as i32;
+     // `/` truncates toward zero, which is the ceiling for a negative sum.
+     let threshold = if sum >= 0 {
+@@ -378,7 +452,11 @@
+ 
+ /// `x^2` as `(x^2 >> 15, x^2 & 0x7FFF)`: at most 2^15 and 2^15 - 1.
+ #[inline(always)]
+-fn split_square(x: i16) -> (u32, u32) {
++#[total]
++#[never_panics]
++fn split_square(x: i16) -> (u32, u32)
++    ensures { result ≡ (specs.size x * specs.size x / 32768 , specs.size x * specs.size x % 32768) }
++{
+     let v = i32::from(x);
+     let q = (v * v) as u32;
+     (q >> 15, q & 0x7FFF)
+@@ -387,14 +465,22 @@
+ /// The sum of `x^3`. Narrow: with `x^2 = h 2^15 + l` as [`split_square`]
+ /// gives it, `x^3 = (x h) 2^15 + x l`, where `|x h|` and `|x l|` are at most
+ /// 2^30, so two of either fit an `i32`.
+-pub(crate) fn sum_cubes<const N: usize, const NARROW: bool>(x: &[i16; N]) -> i64 {
++#[total]
++#[never_panics]
++pub(crate) fn sum_cubes<const N: usize, const NARROW: bool>(x: &[i16; N]) -> i64
++    requires { N ≤ 16384 }
++    ensures { result ≡ specs.sum_by specs.cubed x.now }
++{
+     if !NARROW {
+-        return x.iter().fold(0i64, |sum, &v| {
++        return x.iter().fold(0i64, |sum, v| -> i64 requires { Fits 64 (sum +ℤ specs.cubed v.now) } panics_only_if { ⊥ } ensures { result ≡ sum +ℤ specs.cubed v.now } {
++            let &v = v;
+             let v = i32::from(v);
+             sum + i64::from(v) * i64::from(v * v)
+         });
+     }
+-    let term = |x: i16| {
++    let term = |x: i16| ensures {
++        result ≡ (x *ℤ pos (specs.size x * specs.size x / 32768) , x *ℤ pos (specs.size x * specs.size x % 32768))
++    } {
+         let (h, l) = split_square(x);
+         (i32::from(x) * h as i32, i32::from(x) * l as i32)
+     };
+@@ -419,8 +505,20 @@
+ /// [`split_square`] gives it. A term is at most 2^30, so two fit a `u32`. A
+ /// loop per sum keeps one 64-bit sum in registers on ARMv6-M.
+ #[inline(always)]
+-fn sum_split<const N: usize>(x: &[i16; N], term: impl Fn(u32, u32) -> u32) -> u64 {
+-    let of = |x: i16| {
++fn sum_split<const N: usize>(x: &[i16; N], term: impl Fn(u32, u32) -> u32) -> u64
++    requires { (h l made : ℕ) → h ≤ 32768 → l ≤ 32767 → impl-Fn-Fn.post term (h , l) made → made ≤ 2 ^ 30 }
++    ensures {
++        (law : ℕ → ℕ → ℕ) → ((h l made : ℕ) → impl-Fn-Fn.post term (h , l) made → made ≡ law h l)
++            → result ≡ specs.split_sum law x.now
++    }
++    total_if { N ≤ 16384 × bounds-end }
++    panics_only_if { ¬ (N ≤ 16384) ⊎ ((h : ℕ) × (l : ℕ) × (h ≤ 32768) × (l ≤ 32767) × impl-Fn-Fn.call-allows this-call (record { now = term; }) (h , l) panic) ⊎ impl-Fn-Drop.drop-allows this-call term panic }
++{
++    let of = |x: i16| -> u32 panics_only_if {
++        impl-Fn-Fn.call-allows this-call term (specs.size x * specs.size x / 32768 , specs.size x * specs.size x % 32768) panic
++    } ensures {
++        impl-Fn-Fn.post term.now (specs.size x * specs.size x / 32768 , specs.size x * specs.size x % 32768) result
++    } {
+         let (h, l) = split_square(x);
+         term(h, l)
+     };
+@@ -440,7 +538,12 @@
+ /// The sum of `x^4`, at most 2^74. Wide: `x^4 <= 2^60`, so eight fit a `u64`
+ /// before each block is added to the 128-bit total. Narrow:
+ /// `h^2 2^30 + h l 2^16 + l^2`, each sum from [`sum_split`].
+-pub(crate) fn sum_fourths<const N: usize, const NARROW: bool>(x: &[i16; N]) -> u128 {
++#[total]
++#[never_panics]
++pub(crate) fn sum_fourths<const N: usize, const NARROW: bool>(x: &[i16; N]) -> u128
++    requires { N ≤ 16384 }
++    ensures { pos result ≡ specs.sum_by specs.fourth x.now }
++{
+     if !NARROW {
+         let mut total = 0u128;
+         for block in x.chunks(8) {
+@@ -454,9 +557,9 @@
+         }
+         return total;
+     }
+-    let hh = sum_split(x, |h, _| h * h);
+-    let hl = sum_split(x, |h, l| h * l);
+-    let ll = sum_split(x, |_, l| l * l);
++    let hh = sum_split(x, |h, _l| -> u32 panics_only_if { ¬ (h ≤ 32768) } ensures { result ≡ h * h } { h * h });
++    let hl = sum_split(x, |h, l| -> u32 panics_only_if { ¬ (h ≤ 32768 × l ≤ 32767) } ensures { result ≡ h * l } { h * l });
++    let ll = sum_split(x, |_h, l| -> u32 panics_only_if { ¬ (l ≤ 32767) } ensures { result ≡ l * l } { l * l });
+     (u128::from(hh) << 30) + (u128::from(hl) << 16) + u128::from(ll)
+ }
+ 
+@@ -502,7 +605,11 @@
+ 
+ impl<const N: usize, const FRAC_BITS: u32> QTimeStats<N, FRAC_BITS> {
+     /// The statistics of `window`.
+-    pub fn forward(window: &[i16; N]) -> QTimeStatsResult {
++    pub fn forward(window: &[i16; N]) -> QTimeStatsResult
++        ensures { specs.Statistics window.now FRAC_BITS result }
++        total_if { 2 ≤ N × N ≤ 16384 × FRAC_BITS ≤ 14 }
++        panics_only_if { ¬ (2 ≤ N × N ≤ 16384 × FRAC_BITS ≤ 14) }
++    {
+         {
+             assert!(N >= 2 && N <= 16384, "window length must be 2 to 16384");
+             assert!(FRAC_BITS <= 14, "FRAC_BITS must be in 0..=14");
+@@ -513,7 +620,14 @@
+     /// [`forward`](Self::forward) with the power sums in either form (see
+     /// [`NARROW_PRODUCTS`]), so the host tests can compare them.
+     #[inline(always)]
+-    pub(crate) fn forward_impl<const NARROW: bool>(window: &[i16; N]) -> QTimeStatsResult {
++    #[total]
++    #[never_panics]
++    pub(crate) fn forward_impl<const NARROW: bool>(window: &[i16; N]) -> QTimeStatsResult
++        requires some_ { 0 < N }
++        requires few { N ≤ 16384 }
++        requires small { FRAC_BITS ≤ 14 }
++        ensures { specs.Statistics window.now FRAC_BITS result }
++    {
+         // |sum| <= 2^14 * 2^15, so it stays in 32 bits.
+         let mut pass = Levels {
+             sum: 0,
+@@ -640,7 +754,10 @@
  
  /// `re^2 + im^2`, at most 2^31.
  #[inline(always)]
@@ -89,7 +349,7 @@
      let (re, im) = (i32::from(re), i32::from(im));
      (re * re) as u32 + (im * im) as u32
  }
-@@ -663,8 +688,20 @@
+@@ -663,8 +780,20 @@
  /// takes 35,603 cycles this way on a Cortex-M4F (37,527 with the products),
  /// 18,589 (19,164) on a Cortex-M7 and 79,417 (92,439) on a Cortex-M0+.
  #[inline(always)]
@@ -112,7 +372,7 @@
      let (mut total, mut moment) = (0u64, 0u64);
      let (mut peak_power, mut peak_bin) = (0u32, first_bin);
      for (i, power) in powers.enumerate().rev() {
-@@ -687,7 +724,9 @@
+@@ -687,7 +816,9 @@
      QBandEnergies<'_, N, HALF, BANDS, LOG_FRAC_BITS>
  {
      /// Checks the C++ `static_assert`s and `HALF`, `BINS`.
@@ -123,7 +383,7 @@
          assert!(
              N >= 4 && N <= 16384 && N.is_power_of_two(),
              "frame length must be a power of two, 4 to 16384"
-@@ -701,7 +740,11 @@
+@@ -701,7 +832,11 @@
      /// `ln(energy)` in Q(`LOG_FRAC_BITS`) with `offset_q30` added to its
      /// base-2 log, within `log_floor..=32767`; `log_floor` for no energy.
      #[inline(never)]
@@ -136,7 +396,7 @@
          let floor = i32::from(self.log_floor);
          if energy == 0 {
              return self.log_floor;
-@@ -720,7 +763,13 @@
+@@ -720,7 +855,13 @@
          frame: &[i16; N],
          log_energy: &mut [i16; BANDS],
          workspace: &mut QMelWorkspace<N, BINS>,
@@ -151,7 +411,7 @@
          { Self::check::<BINS>() };
  
          // Pass 1: the largest |x w|, which sets the block scale. The product
-@@ -761,11 +810,20 @@
+@@ -761,11 +902,20 @@
          // |X|^2 2^(60 - 2 shift) / N^2 and
          // log2 |X|^2 = log2(P) - 60 + 2 shift + 2 log2(N).
          let offset_q30 = i64::from(2 * N.trailing_zeros() as i32 - 60 + 2 * shift) << 30;
@@ -174,7 +434,7 @@
          };
  
          for ((out, &start), &length) in log_energy
-@@ -813,7 +871,11 @@
+@@ -813,7 +963,11 @@
  /// ```
  pub const fn bands_from_edges<const EDGES: usize, const BANDS: usize>(
      edges: &[u16; EDGES],
@@ -187,3 +447,15 @@
      { assert!(EDGES == BANDS + 1, "one more edge than bands") };
      let mut start = [0; BANDS];
      let mut length = [0; BANDS];
+@@ -920,7 +1074,10 @@
+         assert_eq!(div_frac(1, 0, 8), 0);
+     }
+ 
+-    fn both_forms<const N: usize>(state: &mut u32) {
++    fn both_forms<const N: usize>(state: &mut u32)
++        requires some_ { 0 < N }
++        requires few { N ≤ 16384 }
++    {
+         for kind in 0..20 {
+             let x = window::<N>(kind, state);
+             let cubes: i64 = x.iter().map(|&v| i64::from(v).pow(3)).sum();

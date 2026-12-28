@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use int8-features-QBandEnergies, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
+from Rattle.tinymind.types use int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
@@ -3134,3 +3134,160 @@ abbrev pub band_widths : (edges : List ℕ) → List ℕ
 band_widths [] = []
 band_widths (edge ∷ []) = []
 band_widths (edge ∷ next ∷ edges) = (next - edge) ∷ band_widths (next ∷ edges)
+
+-- ---- Statistics of a window
+
+abbrev pub squared : (x : ℤ) → ℤ
+squared x = x *ℤ x
+
+abbrev pub cubed : (x : ℤ) → ℤ
+cubed x = x *ℤ x *ℤ x
+
+abbrev pub fourth : (x : ℤ) → ℤ
+fourth x = squared (squared x)
+
+abbrev pub sum_by : (f : ℤ → ℤ) (items : List ℤ) → ℤ
+sum_by f items = sum_of (map f items)
+
+-- The sum of `law high low` over the items, for each item's square cut into `high * 2^15 + low`.
+abbrev pub split_sum : (law : ℕ → ℕ → ℕ) (items : List ℤ) → ℕ
+split_sum law [] = 0
+split_sum law (x ∷ items) = law (size x * size x / 32768) (size x * size x % 32768) + split_sum law items
+
+-- Whether a sample is at least the mean, for `count` samples with this sum.
+abbrev pub at_least_mean : (count : ℕ) (sum : ℤ) (x : ℤ) → Bool
+at_least_mean count sum x = leb_ℤ sum (pos count *ℤ x)
+
+-- How often two neighbours are on different sides.
+abbrev pub sign_changes : (side : ℤ → Bool) (items : List ℤ) → ℕ
+sign_changes side [] = 0
+sign_changes side (x ∷ []) = 0
+sign_changes side (x ∷ y ∷ items) = cond (side x) (cond (side y) 0 1) (cond (side y) 1 0) + sign_changes side (y ∷ items)
+
+-- A number cut to its 31 highest bits, as a mantissa and the power of 2 that it is times.
+abbrev pub top_31 : (x : ℕ) → ℕ × ℤ
+top_31 x = (x / 2 ^ (suc (log2 x) - 31) , pos (suc (log2 x) - 31))
+
+abbrev pub scaled_product : (one other : ℕ × ℤ) → ℕ × ℤ
+scaled_product one other = ((top_31 (one.0 * other.0)).0 , (top_31 (one.0 * other.0)).1 +ℤ one.1 +ℤ other.1)
+
+-- `m * 2^places / d`, rounded down.
+abbrev pub quotient_at : (places : ℤ) (m d : ℕ) → ℕ
+quotient_at (pos k) m d = m * 2 ^ k / d % 2 ^ 64
+quotient_at (negsuc k) m d = m / d / 2 ^ suc k
+
+-- The ratio of two such numbers with `frac` fractional bits, rounded down.
+abbrev pub scaled_ratio : (frac : ℕ) (one other : ℕ × ℤ) → ℕ
+scaled_ratio frac one other = quotient_at (one.1 -ℤ other.1 +ℤ pos frac) one.0 other.0
+
+-- `num / den`, rounded to the nearest, halves up.
+abbrev pub to_nearest : (num : ℤ) (den : ℕ) → ℤ
+to_nearest num den = floor_div (num *ℤ pos 2 +ℤ pos den) (den * 2)
+
+-- `value` is the square root of `num / den`, rounded to the nearest, halves up.
+abbrev pub RootOfRatio : (num den : ℕ) (value : ℤ) → Type 0
+RootOfRatio num den value =
+    (root : ℕ) × (value ≡ pos root) × (0 < root → (2 * root - 1) * (2 * root - 1) * den ≤ 4 * num) × (4 * num < (2 * root + 1) * (2 * root + 1) * den)
+
+-- The least value of a window. An empty one has the most that an int16 can hold.
+abbrev pub least_of : (row : List ℤ) → ℤ
+least_of [] = pos 32767
+least_of (x ∷ row) = cond (leb_ℤ x (least_of row)) x (least_of row)
+
+-- How far a sample is from the window's mean, times the window's length, so that it is exact.
+abbrev pub off_mean : (window : List ℤ) (x : ℤ) → ℤ
+off_mean window x = pos (length window) *ℤ x -ℤ sum_of window
+
+-- The second to fourth central moment, times the count to that power, from the count and the sums of the first powers up.
+abbrev pub moment_2 : (n s1 s2 : ℤ) → ℤ
+moment_2 n s1 s2 = n *ℤ s2 -ℤ s1 *ℤ s1
+
+abbrev pub moment_3 : (n s1 s2 s3 : ℤ) → ℤ
+moment_3 n s1 s2 s3 = n *ℤ n *ℤ s3 -ℤ pos 3 *ℤ n *ℤ s1 *ℤ s2 +ℤ pos 2 *ℤ (s1 *ℤ s1) *ℤ s1
+
+abbrev pub moment_4 : (n s1 s2 s3 s4 : ℤ) → ℤ
+moment_4 n s1 s2 s3 s4 = s4 *ℤ (n *ℤ n *ℤ n) -ℤ pos 4 *ℤ n *ℤ n *ℤ s1 *ℤ s3 +ℤ pos 6 *ℤ n *ℤ (s1 *ℤ s1) *ℤ s2 -ℤ pos 3 *ℤ (s1 *ℤ s1) *ℤ (s1 *ℤ s1)
+
+abbrev pub second_moment : (window : List ℤ) → ℤ
+second_moment window = moment_2 (pos (length window)) (sum_of window) (sum_by squared window)
+
+abbrev pub third_moment : (window : List ℤ) → ℤ
+third_moment window = moment_3 (pos (length window)) (sum_of window) (sum_by squared window) (sum_by cubed window)
+
+abbrev pub fourth_moment : (window : List ℤ) → ℤ
+fourth_moment window = moment_4 (pos (length window)) (sum_of window) (sum_by squared window) (sum_by cubed window) (sum_by fourth window)
+
+-- What the first pass over a window finds.
+abbrev pub AreLevels : (window : List ℤ) (count : ℕ) (sum : ℤ) (sum_squares : ℕ) (lowest highest : ℤ) → Type 0
+AreLevels window count sum sum_squares lowest highest =
+    (length window ≡ count) × (0 < count) × (count ≤ 16384) × ((i : ℕ) (x : ℤ) → get_elem? window i ≡ some x → (negsuc 32767 ≤ℤ x) × (x ≤ℤ pos 32767))
+        × (sum ≡ sum_of window) × (pos sum_squares ≡ sum_by squared window) × (lowest ≡ least_of window) × (highest ≡ greatest_of window)
+
+-- The features that need no third or fourth moment. Each is exact up to its rounding.
+abbrev pub LevelFeatures : (window : List ℤ) (frac : ℕ) (out : int8-features-QTimeStatsResult) → Type 0
+LevelFeatures window frac out =
+    let n = length window in
+    let one = 2 ^ frac in
+    let largest = greatest_size (map (off_mean window) window) in
+    let second = positive_part (second_moment window) in
+    (out.mean ≡ to_nearest (sum_of window *ℤ pos one) n)
+        × RootOfRatio (positive_part (sum_by squared window) * (one * one)) n out.rms
+        × RootOfRatio (second * (one * one)) (n * n) out.stddev
+        × (out.peak ≡ to_nearest (pos (largest * one)) n)
+        × (out.peak_to_peak ≡ (greatest_of window -ℤ least_of window) *ℤ pos one)
+        × (second ≡ 0 → out.crest ≡ pos 0) × (0 < second → RootOfRatio (largest * largest * (one * one)) second out.crest)
+
+-- The sums of the first to fourth powers of `x - p`, for some `p`, from those of `x`.
+abbrev pub AreCentred : (n s1 s2 s3 s4 t1 t2 t3 t4 : ℤ) → Type 0
+AreCentred n s1 s2 s3 s4 t1 t2 t3 t4 =
+    (p : ℤ) × (t1 ≡ s1 -ℤ n *ℤ p) × (t2 ≡ s2 -ℤ pos 2 *ℤ p *ℤ s1 +ℤ n *ℤ (p *ℤ p))
+        × (t3 ≡ s3 -ℤ pos 3 *ℤ p *ℤ s2 +ℤ pos 3 *ℤ (p *ℤ p) *ℤ s1 -ℤ n *ℤ (p *ℤ p) *ℤ p)
+        × (t4 ≡ s4 +ℤ negsuc 3 *ℤ p *ℤ s3 +ℤ pos 6 *ℤ (p *ℤ p) *ℤ s2 +ℤ negsuc 3 *ℤ (p *ℤ p) *ℤ p *ℤ s1 +ℤ n *ℤ (p *ℤ p *ℤ (p *ℤ p)))
+
+-- The kurtosis and the skewness, from the exact moments. The code cuts each moment and each product to its 31 highest bits, so
+-- the exact ratio is taken to the nearest but for a few parts in 2^30: 3 that can make it larger, and 1 that can make it smaller,
+-- for the kurtosis, and 5 and 3 for the square of the skewness.
+abbrev pub NearKurtosis : (window : List ℤ) (frac : ℕ) (value : ℤ) → Type 0
+NearKurtosis window frac value =
+    let one = 2 ^ frac in
+    let second = positive_part (second_moment window) in
+    let highest = positive_part (fourth_moment window) in
+    (scaled : ℕ) × (value ≡ pos scaled -ℤ pos (3 * one))
+        × (0 < scaled → (2 * scaled - 1) * (second * second) * (2 ^ 30 - 1) ^ 3 ≤ 2 * one * highest * 2 ^ 90)
+        × (2 * one * highest * (2 ^ 30 - 1) < (2 * scaled + 1) * (second * second) * 2 ^ 30)
+
+abbrev pub NearSkewness : (window : List ℤ) (frac : ℕ) (value : ℤ) → Type 0
+NearSkewness window frac value =
+    let one = 2 ^ frac in
+    let second = positive_part (second_moment window) in
+    let third = size (third_moment window) in
+    (root : ℕ) × (value ≡ cond (ltb_ℤ (third_moment window) (pos 0)) (negative root) (pos root))
+        × (0 < root → (2 * root - 1) * (2 * root - 1) * (second * second * second) * (2 ^ 30 - 1) ^ 5 ≤ 4 * (third * third * (one * one)) * 2 ^ 150)
+        × (4 * (third * third * (one * one)) * (2 ^ 30 - 1) ^ 3 < (2 * root + 1) * (2 * root + 1) * (second * second * second) * 2 ^ 90)
+
+-- All the features of a window. Where every sample is the same, no shape and no crossing is there to find.
+abbrev pub Statistics : (window : List ℤ) (frac : ℕ) (out : int8-features-QTimeStatsResult) → Type 0
+Statistics window frac out =
+    LevelFeatures window frac out
+        × (second_moment window ≡ pos 0 → (out.skewness ≡ pos 0) × (out.kurtosis ≡ pos 0) × (out.zero_crossings ≡ 0))
+        × (pos 0 <ℤ second_moment window → NearSkewness window frac out.skewness × NearKurtosis window frac out.kurtosis
+            × (out.zero_crossings ≡ sign_changes (at_least_mean (length window) (sum_of window)) window))
+
+-- A power of 2 from 0 to `most`.
+abbrev pub PowerWithin : (most : ℕ) (power : ℤ) → Type 0
+PowerWithin most power = (pos 0 ≤ℤ power) × (power ≤ℤ pos most)
+
+-- How large the centred sums can be.
+abbrev pub CentredWithin : (count : ℕ) (t1 : ℤ) (t2 : ℕ) (t3 t4 : ℤ) → Type 0
+CentredWithin count t1 t2 t3 t4 = (size t1 ≤ count) × (t2 ≤ 2 ^ 46) × (size t3 ≤ 2 ^ 62) × (size t4 ≤ 2 ^ 78)
+
+-- The sums and levels that belong to one window, as the last two steps take them.
+abbrev pub SumsOf : (count : ℕ) (sum : ℤ) (squares : ℕ) (lowest highest cubes : ℤ) (fourths : ℕ) → Type 0
+SumsOf count sum squares lowest highest cubes fourths =
+    (window : List ℤ) × AreLevels window count sum squares lowest highest × (cubes ≡ sum_by cubed window) × (pos fourths ≡ sum_by fourth window)
+
+abbrev pub HasShape : (count frac : ℕ) (t1 : ℤ) (t2 : ℕ) (t3 t4 : ℤ) → Type 0
+HasShape count frac t1 t2 t3 t4 =
+    (window : List ℤ) × (length window ≡ count) × (0 < count) × (count ≤ 16384) × (pos 0 <ℤ second_moment window) × (frac ≤ 14)
+        × AreCentred (pos count) (sum_of window) (sum_by squared window) (sum_by cubed window) (sum_by fourth window) t1 (pos t2) t3 t4
+        × CentredWithin count t1 t2 t3 t4

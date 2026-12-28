@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -1331,7 +1331,46 @@ spectrum_summary bands frac bits frame =
 
 Forty breaks were refused, and so were 11 false contracts. Among the breaks are a band that is one bin short, a tie that goes to the higher bin, a scale that is one bit off, the offset of the log-mel code in place of this one, a mean that is cut to 8 bits and not rounded, and a running total that is added before its bin. The false contracts include a centroid rounded down, a silent frame with levels of 0, and moments of bins past 65,535.
 
-Not proved: that `forward` never panics. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and no contract says that the check never fails. As above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. `QTimeStats`, the other half of the file, has no contract yet, only the roots and quotients that it uses.
+Not proved: that `forward` never panics. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and no contract says that the check never fails. As above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. The other half of the file is [below](#statistics-of-a-window).
+
+## Statistics of a window
+
+`QTimeStats` in `int8/features.rs` takes a window of 2 to 16,384 samples, such as a stretch of vibration, and describes it in nine numbers: mean, rms, standard deviation, peak, peak to peak, crest factor, skewness, kurtosis, and how often the signal crosses its mean. For each window length, and for 0 to 14 fractional bits, `forward` is proved to:
+
+- **give the right numbers**, as below,
+- **always return**, and never overflow or panic, for any samples at all.
+
+| Output | Proved result |
+|---|---|
+| `mean`, `peak` | The exact quotient, to nearest with ties up. The peak is the largest distance from the mean |
+| `rms`, `stddev`, `crest` | The exact root of the exact ratio, to nearest with ties up. The crest factor is the peak over the standard deviation |
+| `peak_to_peak` | Exact |
+| `zero_crossings` | The exact number of neighbors of which one is at least the mean and the other is below it |
+| `kurtosis` | The excess kurtosis, to nearest. Before that rounding, the ratio is too large by at most about 3 parts in 2³⁰, or too small by at most 1 |
+| `skewness` | The skewness, to nearest, with its sign. Before that rounding, its square is too large by at most about 5 parts in 2³⁰, or too small by at most about 3 |
+
+If all samples are the same, there is no spread to divide by, and the standard deviation, crest factor, skewness, kurtosis and number of crossings are 0.
+
+The small errors of the last two are there by design. The terms of their moments take up to 121 bits, so the code keeps the 31 highest bits of each moment and of each product. The proof follows every cut and bounds what they can add up to. This is what it says of the kurtosis, with `scaled` as the value before 3 is taken away:
+
+```
+NearKurtosis window frac value =
+    let one = 2 ^ frac in
+    let second = positive_part (second_moment window) in
+    let highest = positive_part (fourth_moment window) in
+    (scaled : ℕ) × (value ≡ pos scaled -ℤ pos (3 * one))
+        × (0 < scaled → (2 * scaled - 1) * (second * second) * (2 ^ 30 - 1) ^ 3 ≤ 2 * one * highest * 2 ^ 90)
+        × (2 * one * highest * (2 ^ 30 - 1) < (2 * scaled + 1) * (second * second) * 2 ^ 30)
+```
+
+- **The moments are the textbook's.** For N samples x with the sum S, the code's second moment times N is proved to be the sum of (N x − S)² over the window, and likewise for the third and fourth powers. So they are the central moments, without a rounded mean in them. That the code takes an integer near the mean away first, to keep the numbers small, changes nothing.
+- **The ratios have limits.** The fourth moment is at most N times the square of the second, and the square of the third at most N times its cube. That is why both results fit.
+- **Two ways to add up.** Processors without a long multiplication, such as the Cortex-M0+, get the sums of the third and fourth powers from 32-bit products of 15-bit halves. Both ways are proved to give the exact sums, and neither overflows. For the cubes it is close: at the worst, two products add up to exactly −2³¹, the lowest 32-bit value.
+- **Nothing overflows.** Each of the sums and products on the way, in 32, 64 and 128 bits, is proved to fit, for the largest window of the loudest samples.
+
+Sixty breaks were refused, and so were 12 false contracts. Among the breaks are a moment with the wrong count in it, a 1 in place of the mean, a skewness with the wrong sign, a crossing counted only on the way up, a last sample that is lost if the window's length is odd, and blocks of 17 fourth powers in 64 bits, which overflow. The false contracts include an empty window, 16 fractional bits, and centred sums that are smaller than they can be.
+
+Not proved: that these are the numbers that scipy gives, which is a matter of its code. The definitions here are the usual ones, m₃ / m₂^1.5 for the skewness and m₄ / m₂² − 3 for the kurtosis, with mₖ the mean of (x − mean)ᵏ. The contract states them without fractions or roots, as whole numbers.
 
 ## Attention
 

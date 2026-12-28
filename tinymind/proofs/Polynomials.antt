@@ -1,0 +1,183 @@
+-- Identities of polynomials over the integers. A term is written out as data, and two terms are equal if their normal forms,
+-- which AnTT computes, are the same: `same_polynomial atoms a b refl`.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use eqb, leb, ltb, refl, ℕ, ◌≡◌
+from RattleIntegers.Integer use eqb_ℤ, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_assoc, *ℤ_comm, *ℤ-one, *ℤ-zero, *ℤ-+ℤ, *ℤ-neg_ℤ, +ℤ-*ℤ
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub data Term : Type 0 where
+  var : ℕ → Term
+  num : ℤ → Term
+  add : Term → Term → Term
+  sub : Term → Term → Term
+  mul : Term → Term → Term
+
+abbrev pub value_of : (atoms : List ℤ) → Term → ℤ
+value_of atoms (var i) = get_or atoms i (pos 0)
+value_of atoms (num c) = c
+value_of atoms (add a b) = value_of atoms a +ℤ value_of atoms b
+value_of atoms (sub a b) = value_of atoms a -ℤ value_of atoms b
+value_of atoms (mul a b) = value_of atoms a *ℤ value_of atoms b
+
+-- A product of atoms, by their places in order, and a sum of such products with coefficients.
+abbrev pub product_of : (atoms : List ℤ) → List ℕ → ℤ
+product_of atoms [] = pos 1
+product_of atoms (i ∷ m) = get_or atoms i (pos 0) *ℤ product_of atoms m
+
+abbrev pub sum_from : (atoms : List ℤ) → List (ℤ × List ℕ) → ℤ
+sum_from atoms [] = pos 0
+sum_from atoms (one ∷ p) = one.0 *ℤ product_of atoms one.1 +ℤ sum_from atoms p
+
+abbrev pub alike : List ℕ → List ℕ → Bool
+alike [] [] = true
+alike [] (j ∷ n) = false
+alike (i ∷ m) [] = false
+alike (i ∷ m) (j ∷ n) = cond (eqb i j) (alike m n) false
+
+abbrev pub earlier : List ℕ → List ℕ → Bool
+earlier [] n = true
+earlier (i ∷ m) [] = false
+earlier (i ∷ m) (j ∷ n) = cond (eqb i j) (earlier m n) (ltb i j)
+
+abbrev pub placed : (i : ℕ) → List ℕ → List ℕ
+placed i [] = i ∷ []
+placed i (j ∷ n) = cond (leb i j) (i ∷ j ∷ n) (j ∷ placed i n)
+
+abbrev pub merged : List ℕ → List ℕ → List ℕ
+merged [] n = n
+merged (i ∷ m) n = placed i (merged m n)
+
+abbrev pub kept : (c : ℤ) (m : List ℕ) → List (ℤ × List ℕ) → List (ℤ × List ℕ)
+kept c m p = cond (eqb_ℤ c (pos 0)) p ((c , m) ∷ p)
+
+abbrev pub inserted : (c : ℤ) (m : List ℕ) → List (ℤ × List ℕ) → List (ℤ × List ℕ)
+inserted c m [] = kept c m []
+inserted c m (one ∷ p) = cond (alike m one.1) (kept (c +ℤ one.0) m p) (cond (earlier m one.1) (kept c m (one ∷ p)) (one ∷ inserted c m p))
+
+abbrev pub joined : (p q : List (ℤ × List ℕ)) → List (ℤ × List ℕ)
+joined [] q = q
+joined (one ∷ p) q = inserted one.0 one.1 (joined p q)
+
+abbrev pub scaled_by : (c : ℤ) (m : List ℕ) → List (ℤ × List ℕ) → List (ℤ × List ℕ)
+scaled_by c m [] = []
+scaled_by c m (one ∷ p) = inserted (c *ℤ one.0) (merged m one.1) (scaled_by c m p)
+
+abbrev pub multiplied : (p q : List (ℤ × List ℕ)) → List (ℤ × List ℕ)
+multiplied [] q = []
+multiplied (one ∷ p) q = joined (scaled_by one.0 one.1 q) (multiplied p q)
+
+abbrev pub normal : Term → List (ℤ × List ℕ)
+normal (var i) = (pos 1 , i ∷ []) ∷ []
+normal (num c) = kept c [] []
+normal (add a b) = joined (normal a) (normal b)
+normal (sub a b) = joined (normal a) (scaled_by (negsuc 0) [] (normal b))
+normal (mul a b) = multiplied (normal a) (normal b)
+
+-- ---- The normal form has the same value
+
+alike_is : (atoms : List ℤ) (m n : List ℕ) → alike m n ≡ true → product_of atoms m ≡ product_of atoms n
+alike_is atoms [] [] is = refl
+alike_is atoms [] (j ∷ n) is = absurd (grind only (is))
+alike_is atoms (i ∷ m) [] is = absurd (grind only (is))
+alike_is atoms (i ∷ m) (j ∷ n) is = go (alike_is atoms m n) (eqb i j) refl is
+  where
+    go : (alike m n ≡ true → product_of atoms m ≡ product_of atoms n) → (b : Bool) → eqb i j ≡ b → cond b (alike m n) false ≡ true → product_of atoms (i ∷ m) ≡ product_of atoms (j ∷ n)
+    go later true place rest = let same : i ≡ j = grind only (place) in ap (λ k. get_or atoms k (pos 0) *ℤ product_of atoms m) same ∙ ap (λ v. get_or atoms j (pos 0) *ℤ v) (later rest)
+    go later false place rest = absurd (grind only (rest))
+
+swapped : (a b c : ℤ) → a *ℤ (b *ℤ c) ≡ b *ℤ (a *ℤ c)
+swapped a b c = sym (*ℤ_assoc a b c) ∙ ap (λ v. v *ℤ c) (*ℤ_comm a b) ∙ *ℤ_assoc b a c
+
+placed_is : (atoms : List ℤ) (i : ℕ) (n : List ℕ) → product_of atoms (placed i n) ≡ get_or atoms i (pos 0) *ℤ product_of atoms n
+placed_is atoms i [] = refl
+placed_is atoms i (j ∷ n) = go (placed_is atoms i n) (leb i j)
+  where
+    go : product_of atoms (placed i n) ≡ get_or atoms i (pos 0) *ℤ product_of atoms n → (b : Bool) → product_of atoms (cond b (i ∷ j ∷ n) (j ∷ placed i n)) ≡ get_or atoms i (pos 0) *ℤ (get_or atoms j (pos 0) *ℤ product_of atoms n)
+    go later true = refl
+    go later false = ap (λ v. get_or atoms j (pos 0) *ℤ v) later ∙ swapped (get_or atoms j (pos 0)) (get_or atoms i (pos 0)) (product_of atoms n)
+
+one-*ℤ : (a : ℤ) → pos 1 *ℤ a ≡ a
+one-*ℤ a = *ℤ_comm (pos 1) a ∙ *ℤ-one a
+
+zero-*ℤ : (a : ℤ) → pos 0 *ℤ a ≡ pos 0
+zero-*ℤ a = *ℤ_comm (pos 0) a ∙ *ℤ-zero a
+
+merged_is : (atoms : List ℤ) (m n : List ℕ) → product_of atoms (merged m n) ≡ product_of atoms m *ℤ product_of atoms n
+merged_is atoms [] n = sym (one-*ℤ (product_of atoms n))
+merged_is atoms (i ∷ m) n = placed_is atoms i (merged m n) ∙ ap (λ v. get_or atoms i (pos 0) *ℤ v) (merged_is atoms m n)
+        ∙ sym (*ℤ_assoc (get_or atoms i (pos 0)) (product_of atoms m) (product_of atoms n))
+
+kept_is : (atoms : List ℤ) (c : ℤ) (m : List ℕ) (p : List (ℤ × List ℕ)) → sum_from atoms (kept c m p) ≡ c *ℤ product_of atoms m +ℤ sum_from atoms p
+kept_is atoms c m p = go (eqb_ℤ c (pos 0)) refl
+  where
+    none_ : (v s : ℤ) → v ≡ pos 0 → s ≡ v +ℤ s
+    none_ v s is = grind only (integers, is)
+    go : (b : Bool) → eqb_ℤ c (pos 0) ≡ b → sum_from atoms (cond b p ((c , m) ∷ p)) ≡ c *ℤ product_of atoms m +ℤ sum_from atoms p
+    go true is = let nothing : c ≡ pos 0 = grind only (integers, is) in none_ (c *ℤ product_of atoms m) (sum_from atoms p) (ap (λ v. v *ℤ product_of atoms m) nothing ∙ zero-*ℤ (product_of atoms m))
+    go false is = refl
+
+inserted_is : (atoms : List ℤ) (c : ℤ) (m : List ℕ) (p : List (ℤ × List ℕ)) → sum_from atoms (inserted c m p) ≡ c *ℤ product_of atoms m +ℤ sum_from atoms p
+inserted_is atoms c m [] = kept_is atoms c m []
+inserted_is atoms c m (one ∷ p) = go (inserted_is atoms c m p) (alike m one.1) refl (earlier m one.1)
+  where
+    past : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ b +ℤ (a +ℤ c)
+    past a b c = grind only (integers)
+    apart_ : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    apart_ a b c = grind only (integers)
+    go : sum_from atoms (inserted c m p) ≡ c *ℤ product_of atoms m +ℤ sum_from atoms p → (b : Bool) → alike m one.1 ≡ b → (e : Bool)
+        → sum_from atoms (cond b (kept (c +ℤ one.0) m p) (cond e (kept c m (one ∷ p)) (one ∷ inserted c m p))) ≡ c *ℤ (product_of atoms m) +ℤ (one.0 *ℤ (product_of atoms one.1) +ℤ (sum_from atoms p))
+    go later true same e = kept_is atoms (c +ℤ one.0) m p ∙ ap (λ x. x +ℤ (sum_from atoms p)) (+ℤ-*ℤ c one.0 (product_of atoms m)) ∙ apart_ (c *ℤ (product_of atoms m)) (one.0 *ℤ (product_of atoms m)) (sum_from atoms p)
+            ∙ ap (λ x. c *ℤ (product_of atoms m) +ℤ (one.0 *ℤ x +ℤ (sum_from atoms p))) (alike_is atoms m one.1 same)
+    go later false same true = kept_is atoms c m (one ∷ p)
+    go later false same false = ap (λ x. one.0 *ℤ (product_of atoms one.1) +ℤ x) later ∙ past (one.0 *ℤ (product_of atoms one.1)) (c *ℤ (product_of atoms m)) (sum_from atoms p)
+
+joined_is : (atoms : List ℤ) (p q : List (ℤ × List ℕ)) → sum_from atoms (joined p q) ≡ sum_from atoms p +ℤ sum_from atoms q
+joined_is atoms [] q = none_ (sum_from atoms q)
+  where
+    none_ : (s : ℤ) → s ≡ pos 0 +ℤ s
+    none_ s = grind only (integers)
+joined_is atoms (one ∷ p) q = inserted_is atoms one.0 one.1 (joined p q) ∙ ap (λ x. one.0 *ℤ product_of atoms one.1 +ℤ x) (joined_is atoms p q)
+        ∙ apart_ (one.0 *ℤ product_of atoms one.1) (sum_from atoms p) (sum_from atoms q)
+  where
+    apart_ : (a b c : ℤ) → a +ℤ (b +ℤ c) ≡ (a +ℤ b) +ℤ c
+    apart_ a b c = grind only (integers)
+
+scaled_is : (atoms : List ℤ) (c : ℤ) (m : List ℕ) (p : List (ℤ × List ℕ)) → sum_from atoms (scaled_by c m p) ≡ c *ℤ product_of atoms m *ℤ sum_from atoms p
+scaled_is atoms c m [] = sym (*ℤ-zero (c *ℤ product_of atoms m))
+scaled_is atoms c m (one ∷ p) = inserted_is atoms (c *ℤ one.0) (merged m one.1) (scaled_by c m p)
+        ∙ ap (λ x. c *ℤ one.0 *ℤ x +ℤ sum_from atoms (scaled_by c m p)) (merged_is atoms m one.1) ∙ ap (λ x. c *ℤ one.0 *ℤ ((product_of atoms m) *ℤ (product_of atoms one.1)) +ℤ x) (scaled_is atoms c m p)
+        ∙ ap (λ x. x +ℤ c *ℤ (product_of atoms m) *ℤ (sum_from atoms p)) (four c one.0 (product_of atoms m) (product_of atoms one.1)) ∙ sym (*ℤ-+ℤ (c *ℤ (product_of atoms m)) (one.0 *ℤ (product_of atoms one.1)) (sum_from atoms p))
+  where
+    four : (a b c d : ℤ) → a *ℤ b *ℤ (c *ℤ d) ≡ a *ℤ c *ℤ (b *ℤ d)
+    four a b c d = *ℤ_assoc a b (c *ℤ d) ∙ ap (λ x. a *ℤ x) (swapped b c d) ∙ sym (*ℤ_assoc a c (b *ℤ d))
+
+multiplied_is : (atoms : List ℤ) (p q : List (ℤ × List ℕ)) → sum_from atoms (multiplied p q) ≡ sum_from atoms p *ℤ sum_from atoms q
+multiplied_is atoms [] q = sym (zero-*ℤ (sum_from atoms q))
+multiplied_is atoms (one ∷ p) q = joined_is atoms (scaled_by one.0 one.1 q) (multiplied p q)
+        ∙ ap (λ x. x +ℤ sum_from atoms (multiplied p q)) (scaled_is atoms one.0 one.1 q) ∙ ap (λ x. one.0 *ℤ product_of atoms one.1 *ℤ sum_from atoms q +ℤ x) (multiplied_is atoms p q)
+        ∙ sym (+ℤ-*ℤ (one.0 *ℤ product_of atoms one.1) (sum_from atoms p) (sum_from atoms q))
+
+plain : (c : ℤ) → c *ℤ pos 1 +ℤ pos 0 ≡ c
+plain c = ap (λ x. x +ℤ pos 0) (*ℤ-one c) ∙ none_ c
+  where
+    none_ : (s : ℤ) → s +ℤ pos 0 ≡ s
+    none_ s = grind only (integers)
+
+pub normal_is : (atoms : List ℤ) (t : Term) → sum_from atoms (normal t) ≡ value_of atoms t
+normal_is atoms (var i) = ap (λ x. x +ℤ pos 0) (one-*ℤ (get_or atoms i (pos 0) *ℤ pos 1)) ∙ plain (get_or atoms i (pos 0))
+normal_is atoms (num c) = kept_is atoms c [] [] ∙ plain c
+normal_is atoms (add a b) = joined_is atoms (normal a) (normal b) ∙ ap (λ x. x +ℤ sum_from atoms (normal b)) (normal_is atoms a) ∙ ap (λ x. value_of atoms a +ℤ x) (normal_is atoms b)
+normal_is atoms (sub a b) = joined_is atoms (normal a) (scaled_by (negsuc 0) [] (normal b)) ∙ ap (λ x. x +ℤ sum_from atoms (scaled_by (negsuc 0) [] (normal b))) (normal_is atoms a)
+        ∙ ap (λ x. value_of atoms a +ℤ x) (scaled_is atoms (negsuc 0) [] (normal b) ∙ ap (λ x. negsuc 0 *ℤ pos 1 *ℤ x) (normal_is atoms b)) ∙ away (value_of atoms a) (value_of atoms b)
+  where
+    away : (a b : ℤ) → a +ℤ negsuc 0 *ℤ pos 1 *ℤ b ≡ a -ℤ b
+    away a b = grind only (integers)
+normal_is atoms (mul a b) = multiplied_is atoms (normal a) (normal b) ∙ ap (λ x. x *ℤ sum_from atoms (normal b)) (normal_is atoms a) ∙ ap (λ x. value_of atoms a *ℤ x) (normal_is atoms b)
+
+pub same_polynomial : (atoms : List ℤ) (a b : Term) → normal a ≡ normal b → value_of atoms a ≡ value_of atoms b
+same_polynomial atoms a b is = sym (normal_is atoms a) ∙ ap (sum_from atoms) is ∙ normal_is atoms b

@@ -318,6 +318,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **Band energies are proved**, for vibration and other sensor signals: the log
   energy of each frequency band, the strongest bin and the mean bin are exactly
   what a short definition gives.
+- **The statistics of a window are proved**: the mean, rms, spread, peaks and zero
+  crossings of a signal are exact up to one rounding, its skewness and kurtosis
+  are within a few parts in 2³⁰ of exact before theirs, and nothing overflows.
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
