@@ -6,8 +6,8 @@ Three repos, each changed only by its own Claude Code session:
 
 | Repo | Session | Role |
 |---|---|---|
-| `../tinymind` | `tinymind-cpp` | The C++ original. Its behavior is the reference. |
-| `../tinymind-rs` | `tinymind-rs` | The Rust port, checked bit for bit against the C++. |
+| `../tinymind` | `tinymind-linear-hare` | The C++ original. Its behavior is the reference. |
+| `../tinymind-rs` | `tinymind-rs-rippling-volcano` | The Rust port, checked bit for bit against the C++. |
 | this one | `rattle` | Proves a rewritten copy of tinymind-rs. |
 
 Changes flow down that list. Findings flow back up.
@@ -45,7 +45,7 @@ Never weaken a contract to get past a bug.
 5. Update the version and results in `README.md` and `docs/`, and the ledger, in the
    same commit. `tinymind/UPSTREAM` isn't committed, so these are the only record of
    which version the proofs cover.
-6. Tell `tinymind-rs` if its docs now say something untrue about the proofs.
+6. Tell the tinymind-rs session if its docs now say something untrue about the proofs.
 
 **Messages between sessions:**
 
