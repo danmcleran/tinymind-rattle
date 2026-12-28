@@ -27,7 +27,7 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 | `sync.sh` | Copies tinymind-rs's `src/` into `tinymind/src/` and its `tests/` into `itests/src/` (both ignored by git), then applies `rewrite.py` and `patches/` |
 | `rewrite.py` | The mechanical changes Rattle needs, applied to every file (see [Results](#results)) |
 | `patches/` | Hand edits and contracts, one patch per file, named `int8__conv.rs.patch` for `src/int8/conv.rs` |
-| `upstream/` | A ledger of what the proofs turned up in tinymind-rs, with a patch that proposes each fix |
+| `upstream/` | A ledger of what the proofs turned up in tinymind-rs, with patches for the settled ones |
 | `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `specs/` and `proofs/` hold what the contracts say and need. |
 | `itests/` | tinymind-rs's integration tests, but for those that read an example's files, each a crate with its test |
 | `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |

@@ -1,6 +1,15 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. Each entry has a patch that proposed a fix. **None is open.** The first four were settled in 0.4.9 and the fifth in 0.4.12.
+What the proofs turned up in tinymind-rs itself. **Two are open**, both in 0.6.2. The five settled ones each have a patch that proposed a fix. Four were settled in 0.4.9 and one in 0.4.12.
+
+## Open
+
+**Both are bugs**, found by going through the contracts for conditions that the crate doesn't enforce. The proofs didn't refuse the code: one contract describes the wrong result as it is, and the other has a condition that rules it out. Neither has a patch here.
+
+| File | What | Status |
+|---|---|---|
+| `src/int16x8.rs` | **A wrong result.** `int16x8::QAdd` wraps the sum of its two rescaled inputs, where `int8::QAdd` holds it within 32 bits. With a left shift of 16 and both input multipliers `i32::MAX`, 32767 + 32767 gives -1, not 16384. Only settings written by hand can do this: by calculation, those from `calibration::build_add` can't. The contract says `wrapped 32`. | tinymind (C++) gives 16384: it holds the sum since 29.0, with [#435](https://github.com/danmcleran/tinymind/pull/435). A fix for tinymind-rs is written, but not merged. The contract can then say `saturated 32` |
+| `src/training.rs` | **A wrong choice.** `ScheduledSampling::select_input` multiplies the steps that are left by 1000 in a `usize`, which wraps for a schedule of more than `usize::MAX / 1000` steps. On 32 bits that is 4,294,967. Just past it, step 0 always gives the prediction, where it should always give the true value. That was run on 64 bits, where no real schedule is so long. The contract asks for `total_decay_steps * 1000 < 2 ^ usize_bits`. | tinymind (C++) has the same bug, so the fix starts there: [#449](https://github.com/danmcleran/tinymind/issues/449) |
 
 ## Settled
 
