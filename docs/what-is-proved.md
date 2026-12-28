@@ -795,7 +795,7 @@ Twelve breaks were refused: a lower pixel past the last one, another offset for 
 The code has four loops for this. One follows the definition. The other three use `FastAddInput`, which rounds once: one for when the second input needs only a shift, one for the first input, and one for when neither does. All four are proved to write what the definition says, for every element, tensors of any size and every setting:
 
 ```rust
-made ≡ specs.combined (λ x y. saturated 32 (x +ℤ y))
+made ≡ specs.combined (λ x y. wrapped 32 (x +ℤ y))
     (specs.add_input input_a_zero_point left_shift input_a_multiplier input_a_shift)
     (specs.add_input input_b_zero_point left_shift input_b_multiplier input_b_shift)
     multiplier shift zero_point qmin qmax x y
