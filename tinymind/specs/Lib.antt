@@ -1,13 +1,14 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
-from Prim.Native.Nat use bit_xor, log2, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
+from Prim.Native.Nat use bit_xor, log2, max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Int use greatest, least, quotient, saturated, wrapped
+from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, wrapped
 from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
@@ -2980,3 +2981,80 @@ abbrev pub Converted : {A B : Type 0} (number : B → ℤ) (convert : A → ℤ)
 Converted number convert (x ∷ source) (_ ∷ old) (y ∷ made) = (number y ≡ convert x) × Converted number convert source old made
 Converted number convert (_ ∷ _) (_ ∷ _) [] = ⊥
 Converted number convert _ _ _ = ⊤
+
+-- ---- Log-mel spectrogram and MFCC
+
+-- log2 of `x` with 30 fractional bits, and 0 for 0. The whole part is the place of the highest set
+-- bit. The next 5 bits choose an entry of the table, and the 32 bits after them say how far to go
+-- from it to the next one.
+abbrev pub log2_30 : (x : ℕ) → ℤ
+log2_30 x =
+    let scaled : ℕ = x * 2 ^ (63 - log2 x) in
+    let place : ℕ = scaled / 2 ^ 58 % 32 in
+    let low : ℕ = get_or int8-mel-LOG2_TABLE place 0 in
+    let high : ℕ = get_or int8-mel-LOG2_TABLE (place + 1) 0 in
+    cond (eqb x 0) (pos 0) (pos (log2 x * 2 ^ 30 + (low + (high - low) * (scaled / 2 ^ 26 % 2 ^ 32) / 2 ^ 32)))
+
+-- More than any logarithm here comes to, before the scale is taken back out or after.
+abbrev pub IsLogarithm : (log : ℤ) → Type 0
+IsLogarithm log = (negsuc 1099511627775 ≤ℤ log) × (log ≤ℤ pos 1099511627776)
+
+-- A base-2 logarithm with 30 fractional bits as a natural one with `frac`: 16 fractional bits of it
+-- times ln 2 in Q1.31, to nearest with ties up.
+abbrev pub natural_log : (frac : ℕ) (log : ℤ) → ℤ
+natural_log frac log = floor_div (floor_div log (2 ^ 14) *ℤ pos 1488522236 +ℤ pos (2 ^ (46 - frac))) (2 ^ (47 - frac))
+
+-- A sample less `a` times the one before it, times its window value. Nothing is rounded.
+abbrev pub windowed : (a x before w : ℤ) → ℤ
+windowed a x before w = (x *ℤ pos 32768 -ℤ a *ℤ before) *ℤ w
+
+abbrev pub windowed_all : (a before : ℤ) (frame window : List ℤ) → List ℤ
+windowed_all a before (x ∷ frame) (w ∷ window) = windowed a x before w ∷ windowed_all a x frame window
+windowed_all a before _ _ = []
+
+abbrev pub greatest_size : (items : List ℤ) → ℕ
+greatest_size [] = 0
+greatest_size (z ∷ items) = max (magnitude z) (greatest_size items)
+
+-- How far a frame is shifted right, so that its largest value has 15 bits.
+abbrev pub block_shift : (largest : ℕ) → ℤ
+block_shift largest = pos (log2 largest) -ℤ pos 14
+
+abbrev pub shifted_by : (shift z : ℤ) → ℤ
+shifted_by shift z = cond (leb_ℤ (pos 0) shift) (floor_div z (2 ^ positive_part shift)) (z *ℤ pos (2 ^ negative_part shift))
+
+-- The squared magnitude of a bin, exactly.
+abbrev pub bin_power : ℤ × ℤ → ℕ
+bin_power z = positive_part (z.0 *ℤ z.0 +ℤ z.1 *ℤ z.1)
+
+-- The energy of `length` bins from bin `k` on, each times its weight. Bins from `count` on add nothing.
+abbrev pub band_energy : (bins : ℕ → ℤ × ℤ) (count k : ℕ) (weights : List ℕ) (length_ : ℕ) → ℕ
+band_energy bins count k _ zero = 0
+band_energy bins count k [] (suc length_) = 0
+band_energy bins count k (w ∷ weights) (suc length_) =
+    cond (ltb k count) (w * bin_power (bins k)) 0 + band_energy bins count (suc k) weights length_
+
+-- The natural log of an energy whose scale is `2^offset`, from `least_` to 32767, and `least_` for none.
+abbrev pub energy_level : (frac : ℕ) (offset least_ : ℤ) (energy : ℕ) → ℤ
+energy_level frac offset least_ energy =
+    cond (eqb energy 0) least_ (clipped least_ (pos 32767) (natural_log frac (log2_30 energy +ℤ offset *ℤ pos (2 ^ 30))))
+
+-- One value for each band. Its weights come after those of the bands before it.
+abbrev pub band_levels : (level : ℕ → ℤ) (bins : ℕ → ℤ × ℤ) (count : ℕ) (weights starts lengths : List ℕ) → List ℤ
+band_levels level bins count weights (start ∷ starts) (length_ ∷ lengths) =
+    level (band_energy bins count start weights length_) ∷ band_levels level bins count (drop length_ weights) starts lengths
+band_levels level bins count weights _ _ = []
+
+-- The log-mel energies of a frame of `2^(bits + 1)` samples.
+abbrev pub log_mel : (mel : int8-mel-QLogMelSpectrogram) (frac bits : ℕ) (frame : List ℤ) (before : ℤ) → List ℤ
+log_mel mel frac bits frame before =
+    let z = windowed_all mel.preemphasis before frame mel.window.now in
+    let shift = block_shift (greatest_size z) in
+    let bins = real_fft mel.twiddle_cos.now mel.twiddle_sin.now bits (map (shifted_by shift) z) in
+    let offset : ℤ = pos (2 * (bits + 1)) -ℤ pos 106 +ℤ pos 2 *ℤ shift in
+    cond (eqb (greatest_size z) 0) (map (λ _. mel.log_floor) mel.band_start.now)
+        (band_levels (energy_level frac offset mel.log_floor) bins (2 ^ bits + 1) mel.weights.now mel.band_start.now mel.band_length.now)
+
+-- The sum of the products of two lists.
+abbrev pub product_sum : (row values : List ℤ) → ℤ
+product_sum row values = sum_of (paired ◌*ℤ◌ row values)

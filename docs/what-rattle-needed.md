@@ -143,6 +143,8 @@ The patch of `int8/cross_attention.rs` changes no code. It gives the one closure
 
 A contract can't name a trait's constants, so in `qformat.rs` the hidden constants `MIN_RAW` and `MAX_RAW` of the trait `QFormatRaw` are functions, `min_raw()` and `max_raw()`, that return the same numbers. `int8/bridge.rs` calls them where it named the constants, and is not changed otherwise. The macro that implements the trait takes four more parameters, which only its contracts read.
 
+The patch of `int8/mel.rs` changes no code. It gives the one closure there, `windowed`, a contract and a result type.
+
 The patch of `optimizer.rs` gives the private trait of the optimizers four ghost members, one for each of its methods. It settles the build choices for floats like that of `activation.rs`. The macro in `activation.rs` that writes `Tanh` and `Sigmoid` takes two more parameters, which only their contracts read.
 
 The patch of `network.rs` moves one method. Rattle refuses a generic method of a trait if its bound is a trait with ghost members, and `train`, in the private trait of the stacks, is generic over the optimizer. So it has a trait of its own here, `TrainsWith`, with the optimizer as a parameter of the trait. Code that names its layers trains them as before. Generic code that trains any stack, which tinymind-rs allows, can't be written against this copy, since that trait is private. Only the test `float_mlp` does so, and it is left out anyway. The macro that wrote a whole `impl` for each depth now writes only the functions in it, since the contract of each depth is spelled out next to them. The closure in `back_signal` has a contract too.

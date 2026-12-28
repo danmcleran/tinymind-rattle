@@ -1,0 +1,85 @@
+--- a/int8/mel.rt
++++ b/int8/mel.rt
+@@ -1,4 +1,8 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from RattleIntegers.Integer use floor_div, negsuc, pos, ◌≤ℤ◌, ◌+ℤ◌ };
++ghost { from native.List use length };
++ghost { from std.List use map };
+ //! Fixed-point log-mel spectrogram and MFCC front end for audio, vibration
+ //! and IMU frames, ported from tinymind (C++) `cpp/qmel.hpp`. Integer
+ //! arithmetic only, on [`QRFft1D`].
+@@ -49,7 +53,10 @@
+ /// `log2(x)` in Q.30 for `x > 0` (0 gives 0): the integer part from the
+ /// highest set bit, the fraction from [`LOG2_TABLE`] interpolated on the 32
+ /// bits below the 5 that select the entry.
+-pub(crate) fn log2_q30(x: u64) -> i64 {
++#[total]
++pub(crate) fn log2_q30(x: u64) -> i64
++    ensures { result ≡ specs.log2_30 x }
++{
+     if x == 0 {
+         return 0;
+     }
+@@ -65,7 +72,11 @@
+ 
+ /// `ln(2^(log2_q30 / 2^30))` in Q(`FRAC`), rounded to nearest; `FRAC` in
+ /// `0..=14`.
+-pub(crate) fn natural_log_from_log2_q30<const FRAC: u32>(log2_q30: i64) -> i32 {
++pub(crate) fn natural_log_from_log2_q30<const FRAC: u32>(log2_q30: i64) -> i32
++    total_if { FRAC ≤ 14 × specs.IsLogarithm log2_q30 }
++    panics_only_if { ¬ (FRAC ≤ 14 × specs.IsLogarithm log2_q30) }
++    ensures { FRAC ≤ 14 → result ≡ specs.natural_log FRAC log2_q30 }
++{
+     let log2_q16 = log2_q30 >> 14;
+     let shift = 16 + 31 - FRAC;
+     ((log2_q16 * LN2_Q31 + (1i64 << (shift - 1))) >> shift) as i32
+@@ -176,7 +187,9 @@
+     QLogMelSpectrogram<'_, N, HALF, BANDS, LOG_FRAC_BITS>
+ {
+     /// Checks the C++ `static_assert`s and `HALF`, `BINS`.
+-    const fn check<const BINS: usize>() {
++    const fn check<const BINS: usize>()
++        ensures { (HALF ≡ N / 2) × (BINS ≡ HALF + 1) × (BINS ≤ 65535) × (LOG_FRAC_BITS ≤ 14) }
++    {
+         assert!(N >= 4, "frame length must be at least 4");
+         assert!(N.is_power_of_two(), "frame length must be a power of two");
+         assert!(HALF == N / 2, "HALF must be N / 2");
+@@ -195,14 +208,23 @@
+         previous_sample: i16,
+         log_mel: &mut [i16; BANDS],
+         workspace: &mut QMelWorkspace<N, BINS>,
+-    ) {
++    )
++        ensures {
++            (bits : ℕ) → N ≡ 2 ^ (bits + 1) → length log_mel.new ≡ BANDS
++                → log_mel.new ≡ specs.log_mel self.now LOG_FRAC_BITS bits frame.now previous_sample
++        }
++    {
+         { Self::check::<BINS>() };
+         let a = i32::from(self.preemphasis);
+         // y in Q15, x * 2^15 - a * x_prev, lies in [-2^31, 2^31 - 2^15]:
+         // exact in i32 (formed with wrapping ops, which only matter at
+         // -2^31 itself). z = y * w in 64 bits (|z| < 2^46), one 32x32 -> 64
+         // multiply.
+-        let windowed = |x: i16, prev: i16, w: i16| {
++        let windowed = |x: i16, prev: i16, w: i16| -> i64
++            requires { (negsuc 32767 ≤ℤ a.now) × (a.now ≤ℤ pos 32767) }
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.windowed a.now x prev w }
++        {
+             let y = (i32::from(x) << 15).wrapping_sub(a * i32::from(prev));
+             i64::from(y) * i64::from(w)
+         };
+@@ -298,7 +320,10 @@
+ 
+ impl<const BANDS: usize, const COEFFS: usize> QMfcc<'_, BANDS, COEFFS> {
+     /// The `COEFFS` MFCCs of `log_mel` into `mfcc`, rounded to nearest.
+-    pub fn forward(&self, log_mel: &[i16; BANDS], mfcc: &mut [i32; COEFFS]) {
++    pub fn forward(&self, log_mel: &[i16; BANDS], mfcc: &mut [i32; COEFFS])
++        ensures value { length mfcc.new ≡ COEFFS → mfcc.new ≡ map (λ row. wrapped 32 (floor_div (wrapped 64 (specs.product_sum row log_mel.now +ℤ pos 16384)) 32768)) self.now.dct.now }
++        ensures exact { length mfcc.new ≡ COEFFS → BANDS ≤ 65535 → mfcc.new ≡ map (λ row. floor_div (specs.product_sum row log_mel.now +ℤ pos 16384) 32768) self.now.dct.now }
++    {
+         { assert!(COEFFS > 0 && COEFFS <= BANDS, "1 to BANDS coefficients") };
+         for (out, row) in mfcc.iter_mut().zip(self.dct) {
+             let mut acc = 0i64;

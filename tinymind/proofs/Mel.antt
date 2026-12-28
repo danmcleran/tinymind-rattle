@@ -1,0 +1,542 @@
+-- The log-mel spectrogram, for int8/mel.rs: logarithms, block scaling, and the energy of a band.
+from Rattle.tinymind.crate.proofs.Exponential use product_within
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from std.Option use Option, none, some
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Prim.Native.Nat use bit_and, log2, max, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, modulo, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i16, i32, i64, u64
+from RattleTyping.Scalars use InRange, converted, int_sort, truncating
+from Rattle.core.specs.Numbers.Int use magnitude, wrapped
+from Rattle.tinymind.crate.proofs.Actions use taken_all
+from Rattle.tinymind.crate.proofs.Curves use log2_climbs
+from Rattle.tinymind.crate.proofs.Rescaling use parts
+from Rattle.tinymind.specs use IsLogarithm, band_energy, band_levels, bin_power, block_shift, clipped, complex_at, greatest_size, log2_30, log_mel, natural_log, product_sum, real_fft, shifted_by, windowed, windowed_all
+from Rattle.tinymind.types use int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.List use drop, get_elem?, get_or, length, replicate, take
+from native.Nat use mul-div_cancel_left, mod-eq_of_lt, mod-lt, mul-le-mul, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- log2
+
+-- A number moved up so that its highest bit is bit 63.
+pub moved_up : (x : ℕ) → 0 < x → x < 2 ^ 64 → (log2 x ≤ 63) × (x * 2 ^ (63 - log2 x) < 2 ^ 64)
+moved_up x some_ few =
+    let most : log2 x ≤ 63 = not_more (log2 x) few (log2_self-le x some_) in
+    let whole : 2 ^ suc (log2 x) * 2 ^ (63 - log2 x) ≡ 2 ^ 64 = sym (pow-add 2 (suc (log2 x)) (63 - log2 x)) ∙ ap (λ n. 2 ^ n) {y = 64} (omega most) in
+    (most , below (2 ^ suc (log2 x)) (2 ^ (63 - log2 x)) (lt-log2_self x) (two-pow-pos (63 - log2 x)) whole)
+  where
+    not_more : (l : ℕ) → x < 2 ^ 64 → 2 ^ l ≤ x → l ≤ 63
+    not_more l few low = elim ways [
+          inl it ↦ it
+        | inr more ↦ let it = two-pow-le-two-pow 64 l more in absurd (omega (it, few, low)) ]
+      where
+        ways : (l ≤ 63) ⊎ (64 ≤ l)
+        ways = omega
+    below : (q r : ℕ) → x < q → 0 < r → q * r ≡ 2 ^ 64 → x * r < 2 ^ 64
+    below q r above some_ whole =
+        let high : suc x * r ≤ q * r = mul-le-mul (omega above) omega in
+        omega (high, whole, some_)
+
+-- The value between two entries of the table stays between them, so nothing wraps.
+pub between : (low high rest : ℕ) → low ≤ high → high ≤ 2 ^ 30 → rest < 2 ^ 32
+    → (low + (high - low) * rest / 2 ^ 32 % 2 ^ 32) % 2 ^ 32 ≡ low + (high - low) * rest / 2 ^ 32
+between low high rest order small few = it ((high - low) * rest / 2 ^ 32) (part (high - low) rest few)
+  where
+    part : (d rest : ℕ) → rest < 2 ^ 32 → d * rest / 2 ^ 32 ≤ d
+    part d rest few =
+        let whole : d * rest ≤ d * 2 ^ 32 = mul-le-mul omega (omega few) in
+        omega whole
+    it : (q : ℕ) → q ≤ high - low → (low + q % 2 ^ 32) % 2 ^ 32 ≡ low + q
+    it q most = omega (most, order, small)
+
+-- What the code's steps come to for a number above 0.
+pub log2_made : (x msb scaled place rest low high step fraction : ℕ) → 0 < x → x < 2 ^ 64 → msb ≡ log2 x
+    → scaled ≡ x * 2 ^ (63 - msb) % 2 ^ 64 → place ≡ scaled / 2 ^ 58 % 32 → rest ≡ scaled / 2 ^ 26 % 2 ^ 32
+    → low ≡ get_or int8-mel-LOG2_TABLE place 0 → high ≡ get_or int8-mel-LOG2_TABLE (place + 1) 0
+    → (low ≤ high → step ≡ high - low) → fraction ≡ (low + step * rest / 2 ^ 32 % 2 ^ 32) % 2 ^ 32
+    → wrap i64 (pos msb *ℤ pos (2 ^ 30)) +ℤ pos fraction ≡ log2_30 x
+log2_made x msb scaled place rest low high step fraction some_ few msb_is scaled_is place_is rest_is low_is high_is step_is fraction_is =
+    let (most , inside) = moved_up x some_ few in
+    let scaled_ : scaled ≡ x * 2 ^ (63 - log2 x) = scaled_is ∙ ap (λ m. x * 2 ^ (63 - m) % 2 ^ 64) msb_is ∙ mod-eq_of_lt inside in
+    let place_ : place ≡ x * 2 ^ (63 - log2 x) / 2 ^ 58 % 32 = place_is ∙ ap (λ s. s / 2 ^ 58 % 32) scaled_ in
+    let rest_ : rest ≡ x * 2 ^ (63 - log2 x) / 2 ^ 26 % 2 ^ 32 = rest_is ∙ ap (λ s. s / 2 ^ 26 % 2 ^ 32) scaled_ in
+    let near : place < 32 = omega place_is in
+    let order : low ≤ high = subst (λ l. l ≤ high) (sym low_is) (subst (λ h. get_or int8-mel-LOG2_TABLE place 0 ≤ h) (sym high_is) (log2_climbs place (place + 1) omega (omega near))) in
+    let small : high ≤ 2 ^ 30 = subst (λ h. h ≤ 2 ^ 30) (sym high_is) (log2_climbs (place + 1) 32 (omega near) omega) in
+    let fraction_ : fraction ≡ low + (high - low) * rest / 2 ^ 32 =
+            fraction_is ∙ ap (λ s. (low + s * rest / 2 ^ 32 % 2 ^ 32) % 2 ^ 32) (step_is order) ∙ between low high rest order small (omega rest_is) in
+    let whole : low + (high - low) * rest / 2 ^ 32 ≡ fraction_of (x * 2 ^ (63 - log2 x)) =
+            ap (λ l. l + (high - l) * rest / 2 ^ 32) (low_is ∙ ap (λ p. get_or int8-mel-LOG2_TABLE p 0) place_)
+            ∙ ap (λ h. low_of (x * 2 ^ (63 - log2 x)) + (h - low_of (x * 2 ^ (63 - log2 x))) * rest / 2 ^ 32) (high_is ∙ ap (λ p. get_or int8-mel-LOG2_TABLE (p + 1) 0) place_)
+            ∙ ap (λ r. low_of (x * 2 ^ (63 - log2 x)) + (high_of (x * 2 ^ (63 - log2 x)) - low_of (x * 2 ^ (63 - log2 x))) * r / 2 ^ 32) rest_ in
+    ap (λ m. wrap i64 (pos m *ℤ pos (2 ^ 30)) +ℤ pos fraction) msb_is ∙ ap (λ f. wrap i64 (pos (log2 x) *ℤ pos (2 ^ 30)) +ℤ pos f) (fraction_ ∙ whole)
+        ∙ joined (log2 x) (fraction_of (x * 2 ^ (63 - log2 x))) most ∙ sym (above_none x (pos (log2 x * 2 ^ 30 + fraction_of (x * 2 ^ (63 - log2 x)))) some_)
+  where
+    low_of : ℕ → ℕ
+    low_of s = get_or int8-mel-LOG2_TABLE (s / 2 ^ 58 % 32) 0
+    high_of : ℕ → ℕ
+    high_of s = get_or int8-mel-LOG2_TABLE (s / 2 ^ 58 % 32 + 1) 0
+    fraction_of : ℕ → ℕ
+    fraction_of s = low_of s + (high_of s - low_of s) * (s / 2 ^ 26 % 2 ^ 32) / 2 ^ 32
+    joined : (l f : ℕ) → l ≤ 63 → wrap i64 (pos l *ℤ pos (2 ^ 30)) +ℤ pos f ≡ pos (l * 2 ^ 30 + f)
+    joined l f few = grind only (integers, few)
+    above_none : (x : ℕ) (v : ℤ) → 0 < x → cond (eqb x 0) (pos 0) v ≡ v
+    above_none zero v some_ = absurd (omega some_)
+    above_none (suc x) v some_ = grind
+
+-- What `get` finds in a list at an index inside it, copied out.
+pub entry_read : (items : List ℕ) (index default out : ℕ) (got : Option (RefValue ℕ)) (copy : Option ℕ) → index < length items
+    → Gets (index < length items) (λ it. HasAt items index it.now) got → copy ≡ elim got [ some it ↦ some it.now | none ↦ none ]
+    → out ≡ elim copy [ some it ↦ it | none ↦ default ] → out ≡ get_or items index 0
+entry_read items index default out (some it) copy inside gets copy_is out_is = grind only (copy_is, out_is) ∙ sym ((found items index it.now gets.1).1 0)
+entry_read items index default out none copy inside gets copy_is out_is = absurd (gets inside)
+
+-- ---- The natural logarithm
+
+-- A logarithm in range leaves room in 64 bits for the product and the half.
+pub product_room : (log log16 : ℤ) (half : ℕ) → IsLogarithm log → log16 ≡ floor_div log (2 ^ 14) → half ≤ 2 ^ 46
+    → (negative 4611686018427387904 ≤ℤ log16 *ℤ pos 1488522236 +ℤ pos half) × (log16 *ℤ pos 1488522236 +ℤ pos half ≤ℤ pos 4611686018427387904)
+product_room log log16 half (low , high) is few =
+    let split = parts log 16384 omega in
+    let bounds : (negative 67108864 ≤ℤ log16) × (log16 ≤ℤ pos 67108864) = grind only (integers, split, is, low, high) in
+    grind only (integers, bounds, few)
+
+-- The steps of the code for it. The quotient is by at least 2^33, so it fits 32 bits.
+pub natural_made {𝓁} : (frac shift : ℕ) (log log16 : ℤ) → frac ≤ 14 → shift ≡ 47 - frac → log16 ≡ floor_div log (2 ^ 14)
+    → InRange {𝓁} (int_sort i64) (log16 *ℤ pos 1488522236 +ℤ wrap i64 (pos 1 *ℤ pos (2 ^ (shift - 1))))
+    → (converted {𝓁} truncating (int_sort i64) (int_sort i32) (floor_div (log16 *ℤ pos 1488522236 +ℤ wrap i64 (pos 1 *ℤ pos (2 ^ (shift - 1)))) (2 ^ shift))).result ≡ natural_log frac log
+natural_made frac shift log log16 few shift_is log16_is inside =
+    let less : shift - 1 ≡ 46 - frac = omega (shift_is, few) in
+    let half : wrap i64 (pos 1 *ℤ pos (2 ^ (shift - 1))) ≡ pos (2 ^ (46 - frac)) =
+            ap (λ n. wrap i64 (pos 1 *ℤ pos (2 ^ n))) less ∙ kept (2 ^ (46 - frac)) (two-pow-le-two-pow (46 - frac) 46 omega) in
+    let big : 2 ^ 33 ≤ 2 ^ shift = two-pow-le-two-pow 33 shift (omega (shift_is, few)) in
+    small (log16 *ℤ pos 1488522236 +ℤ wrap i64 (pos 1 *ℤ pos (2 ^ (shift - 1)))) (2 ^ shift) big inside
+        ∙ ap (λ h. floor_div (log16 *ℤ pos 1488522236 +ℤ h) (2 ^ shift)) half
+        ∙ ap (λ n. floor_div (log16 *ℤ pos 1488522236 +ℤ pos (2 ^ (46 - frac))) (2 ^ n)) shift_is
+        ∙ ap (λ l. floor_div (l *ℤ pos 1488522236 +ℤ pos (2 ^ (46 - frac))) (2 ^ (47 - frac))) log16_is
+  where
+    kept : (n : ℕ) → n ≤ 2 ^ 46 → wrap i64 (pos 1 *ℤ pos n) ≡ pos n
+    kept n few = grind only (integers, few)
+    quotient_small : (v q : ℤ) (r n : ℕ) → 2 ^ 33 ≤ n → v ≡ q *ℤ pos n +ℤ pos r → negative 9223372036854775808 ≤ℤ v → v ≤ℤ pos 9223372036854775807 → r < n
+        → (negative 1073741824 ≤ℤ q) × (q ≤ℤ pos 1073741824)
+    quotient_small v (pos q) r n big is low high less =
+        let whole : q * n + r ≤ 9223372036854775807 = grind only (integers, is, high) in
+        let part : q * 2 ^ 33 ≤ q * n = mul-le-mul omega big in
+        let few : q ≤ 1073741824 = omega (whole, part) in
+        (omega , grind only (integers, few))
+    quotient_small v (negsuc q) r n big is low high less =
+        let whole : suc q * n ≤ 9223372036854775808 + r = grind only (integers, is, low) in
+        let part : q * 2 ^ 33 ≤ q * n = mul-le-mul omega big in
+        let split_ : suc q * n ≡ q * n + n = grind in
+        let few : q < 1073741824 + 1 = omega (whole, part, split_, less) in
+        (grind only (integers, few, whole, part, split_, less) , omega)
+    small : (v : ℤ) (n : ℕ) → 2 ^ 33 ≤ n → InRange {𝓁} (int_sort i64) v → (converted {𝓁} truncating (int_sort i64) (int_sort i32) (floor_div v n)).result ≡ floor_div v n
+    small v n big inside =
+        let split = parts v n (omega big) in
+        let (low , high) = quotient_small v (floor_div v n) (modulo v n) n big split (grind only (integers, inside)) (grind only (integers, inside)) (modulo-lt n (omega big) v) in
+        grind only (integers, low, high)
+
+-- ---- Buffers that are filled from the front
+
+-- `new` starts with `made`.
+abbrev pub Starts : (made new : List ℤ) → Type 0
+Starts made new = take (length made) new ≡ made
+
+pub starts_on : (made new made_after new_after : List ℤ) (y : ℤ) → made ≡ y ∷ made_after → new ≡ y ∷ new_after → Starts made_after new_after → Starts made new
+starts_on made new made_after new_after y made_is new_is rest =
+    ap (λ m. take (length m) new) made_is ∙ ap (take (suc (length made_after))) new_is ∙ ap (y ∷◌) rest ∙ sym made_is
+
+pub starts_whole : (made new : List ℤ) → Starts made new → length new ≡ length made → new ≡ made
+starts_whole made new starts long = sym (taken_all new (length made) (omega long)) ∙ starts
+
+-- ---- The block scale
+
+abbrev pub scaled_frame : (shift a before : ℤ) (frame window : List ℤ) → List ℤ
+scaled_frame shift a before frame window = map (shifted_by shift) (windowed_all a before frame window)
+
+-- The greatest size of what is still to come and what has been seen.
+abbrev pub GreatestSoFar : (a before : ℤ) (frame window : List ℤ) (seen all_ : ℕ) → Type 0
+GreatestSoFar a before frame window seen all_ = max seen (greatest_size (windowed_all a before frame window)) ≡ all_
+
+-- ---- Energies
+
+-- The energy of the bins that come first in two lists, `count` of them at most.
+abbrev pub band_sum_of : (weights : List ℕ) (real imag : List ℤ) (count : ℕ) → ℕ
+band_sum_of (w ∷ weights) (r ∷ real) (i ∷ imag) (suc count) = w * bin_power (r , i) + band_sum_of weights real imag count
+band_sum_of _ _ _ _ = 0
+
+abbrev pub level_of : (frac : ℕ) (offset least_ : ℤ) (energy : ℕ) → ℤ
+level_of frac offset least_ energy = cond (eqb energy 0) least_ (clipped least_ (pos 32767) (natural_log frac (log2_30 energy +ℤ offset)))
+
+abbrev pub levels_of : (frac : ℕ) (offset least_ : ℤ) (real imag : List ℤ) (weights starts lengths : List ℕ) → List ℤ
+levels_of frac offset least_ real imag = band_levels (level_of frac offset least_) (complex_at real imag) (length real)
+
+-- ---- MFCC
+
+abbrev pub coefficient : (values row : List ℤ) → ℤ
+coefficient values row = wrapped 32 (floor_div (wrapped 64 (product_sum row values +ℤ pos 16384)) 32768)
+
+-- ---- One sample of the scaled frame
+
+-- A quotient by n of what is below 2^15 n has 16 bits.
+quotient_16 : (z q : ℤ) (r n : ℕ) → z ≡ q *ℤ pos n +ℤ pos r → r < n → magnitude z < 32768 * n → (negsuc 32767 ≤ℤ q) × (q ≤ℤ pos 32767)
+quotient_16 z (pos q) r n is less small = elim ways [
+      | inl few ↦ (omega , grind only (integers, few))
+      | inr many ↦
+        let part : 32768 * n ≤ q * n = mul-le-mul many omega in
+        let whole : q * n + r < 32768 * n = grind only (integers, is, small) in
+        absurd (omega (part, whole)) ]
+  where
+    ways : (q ≤ 32767) ⊎ (32768 ≤ q)
+    ways = omega
+quotient_16 z (negsuc q) r n is less small = elim ways [
+      | inl few ↦ (grind only (integers, few) , omega)
+      | inr many ↦
+        let part : 32768 * n ≤ q * n = mul-le-mul many omega in
+        let split_ : suc q * n ≡ q * n + n = grind in
+        let whole : suc q * n < 32768 * n + r = grind only (integers, is, small, less, part, split_) in
+        absurd (omega (part, whole, split_, less)) ]
+  where
+    ways : (q ≤ 32767) ⊎ (32768 ≤ q)
+    ways = omega
+
+right_is : (z : ℤ) (s : ℕ) → shifted_by (pos s) z ≡ floor_div z (2 ^ s)
+right_is z s = ap (λ b. cond b (floor_div z (2 ^ s)) (z *ℤ pos (2 ^ 0))) up
+  where
+    up : leb_ℤ (pos 0) (pos s) ≡ true
+    up = grind only (integers)
+
+left_is : (z : ℤ) (s : ℕ) → shifted_by (negsuc s) z ≡ z *ℤ pos (2 ^ suc s)
+left_is z s = ap (λ b. cond b (floor_div z (2 ^ 0)) (z *ℤ pos (2 ^ suc s))) down
+  where
+    down : leb_ℤ (pos 0) (negsuc s) ≡ false
+    down = grind only (integers)
+
+abbrev pub Within16 : ℤ → Type 0
+Within16 v = (negsuc 32767 ≤ℤ v) × (v ≤ℤ pos 32767)
+
+pub shifted_fits : (z shift : ℤ) (largest : ℕ) → magnitude z ≤ largest → 0 < largest → shift ≡ pos (log2 largest) -ℤ pos 14
+    → (negsuc 32767 ≤ℤ shifted_by shift z) × (shifted_by shift z ≤ℤ pos 32767)
+shifted_fits z (pos s) largest within some_ is =
+    let up : suc (log2 largest) ≡ 15 + s = grind only (integers, is) in
+    let below : magnitude z < 32768 * 2 ^ s = subst (λ n. magnitude z < n) (ap (λ n. 2 ^ n) up ∙ pow-add 2 15 s) (omega (within, lt-log2_self largest)) in
+    let split = parts z (2 ^ s) (two-pow-pos s) in
+    subst Within16 (sym (right_is z s)) (quotient_16 z (floor_div z (2 ^ s)) (modulo z (2 ^ s)) (2 ^ s) split (modulo-lt (2 ^ s) (two-pow-pos s) z) below)
+shifted_fits z (negsuc s) largest within some_ is =
+    let up : suc (log2 largest) + suc s ≡ 15 = grind only (integers, is) in
+    let whole : 2 ^ suc (log2 largest) * 2 ^ suc s ≡ 32768 = sym (pow-add 2 (suc (log2 largest)) (suc s)) ∙ ap (λ n. 2 ^ n) up in
+    let high : suc (magnitude z) * 2 ^ suc s ≤ 2 ^ suc (log2 largest) * 2 ^ suc s = mul-le-mul (omega (within, lt-log2_self largest)) omega in
+    subst Within16 (sym (left_is z s)) (times (2 ^ suc s) z (two-pow-pos (suc s)) (omega (high, whole)))
+  where
+    times : (p : ℕ) (z : ℤ) → 0 < p → suc (magnitude z) * p ≤ 32768 → (negsuc 32767 ≤ℤ z *ℤ pos p) × (z *ℤ pos p ≤ℤ pos 32767)
+    times p (pos m) some_ high = grind only (integers, high, some_)
+    times p (negsuc m) some_ high = grind only (integers, high, some_)
+
+-- The two ways the code shifts a sample.
+pub shifted_right {𝓁} : (z shift : ℤ) → pos 0 ≤ℤ shift → InRange {𝓁} (int_sort i32) shift → (negsuc 32767 ≤ℤ shifted_by shift z) × (shifted_by shift z ≤ℤ pos 32767)
+    → (converted {𝓁} truncating (int_sort i64) (int_sort i16) (floor_div z (2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) shift).result))).result ≡ shifted_by shift z
+shifted_right z (pos s) up inside fits =
+    let same : (converted {𝓁} truncating (int_sort i32) (int_sort u64) (pos s)).result ≡ s = grind only (integers, inside) in
+    ap (λ n. (converted {𝓁} truncating (int_sort i64) (int_sort i16) (floor_div z (2 ^ n))).result) same ∙ kept (floor_div z (2 ^ s)) (subst Within16 (right_is z s) fits) ∙ sym (right_is z s)
+  where
+    kept : (v : ℤ) → (negsuc 32767 ≤ℤ v) × (v ≤ℤ pos 32767) → (converted {𝓁} truncating (int_sort i64) (int_sort i16) v).result ≡ v
+    kept v fits = grind only (integers, fits)
+shifted_right z (negsuc s) up inside fits = absurd (grind only (integers, up))
+
+pub shifted_left {𝓁} : (z shift : ℤ) → shift <ℤ pos 0 → InRange {𝓁} (int_sort i32) shift → (negsuc 32767 ≤ℤ shifted_by shift z) × (shifted_by shift z ≤ℤ pos 32767)
+    → (converted {𝓁} truncating (int_sort i64) (int_sort i16) (wrap i64 (z *ℤ pos (2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) (neg_ℤ shift)).result)))).result ≡ shifted_by shift z
+shifted_left z (pos s) down inside fits = absurd (grind only (integers, down))
+shifted_left z (negsuc s) down inside fits =
+    let same : (converted {𝓁} truncating (int_sort i32) (int_sort u64) (neg_ℤ (negsuc s))).result ≡ suc s = grind only (integers, inside) in
+    ap (λ n. (converted {𝓁} truncating (int_sort i64) (int_sort i16) (wrap i64 (z *ℤ pos (2 ^ n)))).result) same ∙ kept (z *ℤ pos (2 ^ suc s)) (subst Within16 (left_is z s) fits) ∙ sym (left_is z s)
+  where
+    kept : (v : ℤ) → (negsuc 32767 ≤ℤ v) × (v ≤ℤ pos 32767) → (converted {𝓁} truncating (int_sort i64) (int_sort i16) (wrap i64 v)).result ≡ v
+    kept v fits = grind only (integers, fits)
+
+-- ---- The bins of a band
+
+-- What `get` finds from a place on, or nothing if that is past the end.
+pub tail_read : {A : Type 0} (items : List A) (start : ℕ) (got : Option (RefValue (List A))) (out : RefValue (List A))
+    → Gets (start ≤ length items) (λ part. part.now ≡ drop start items) got → out ≡ elim got [ some it ↦ it | none ↦ record { now = [] } ] → out.now ≡ drop start items
+tail_read items start (some it) out gets is = ap (λ o. o.now) is ∙ gets.1
+tail_read items start none out gets is = ap (λ o. o.now) is ∙ sym (none_left items start (omega gets))
+  where
+    none_left : {A : Type 0} (items : List A) (start : ℕ) → length items ≤ start → drop start items ≡ []
+    none_left [] zero past = refl
+    none_left [] (suc start) past = refl
+    none_left (x ∷ items) zero past = absurd (omega past)
+    none_left (x ∷ items) (suc start) past = none_left items start (omega past)
+
+pub one_dropped : (items : List ℤ) (k : ℕ) → k < length items → drop k items ≡ get_or items k (pos 0) ∷ drop (suc k) items
+one_dropped [] k inside = absurd (omega inside)
+one_dropped (x ∷ items) zero inside = refl
+one_dropped (x ∷ items) (suc k) inside = one_dropped items k (omega inside)
+
+all_dropped : (items : List ℤ) (k : ℕ) → length items ≤ k → drop k items ≡ []
+all_dropped [] zero past = refl
+all_dropped [] (suc k) past = refl
+all_dropped (x ∷ items) zero past = absurd (omega past)
+all_dropped (x ∷ items) (suc k) past = all_dropped items k (omega past)
+
+pub nothing_listed : (weights : List ℕ) (imag : List ℤ) (count : ℕ) → band_sum_of weights [] imag count ≡ 0
+nothing_listed [] imag count = refl
+nothing_listed (w ∷ weights) imag count = refl
+
+-- Going through the lists from bin k on gives the band's energy.
+pub energy_listed : (real imag : List ℤ) → length real ≡ length imag → (weights : List ℕ) (k count : ℕ)
+    → band_sum_of weights (drop k real) (drop k imag) count ≡ band_energy (complex_at real imag) (length real) k weights count
+energy_listed real imag long [] k zero = refl
+energy_listed real imag long [] k (suc count) = refl
+energy_listed real imag long (w ∷ weights) k zero = no_more (drop k real) (drop k imag)
+  where
+    no_more : (rs is : List ℤ) → band_sum_of (w ∷ weights) rs is 0 ≡ 0
+    no_more [] is = refl
+    no_more (r ∷ rs) [] = refl
+    no_more (r ∷ rs) (i ∷ is) = refl
+energy_listed real imag long (w ∷ weights) k (suc count) = elim ways [
+      | inl inside ↦
+        ap (λ l. band_sum_of (w ∷ weights) l (drop k imag) (suc count)) (one_dropped real k inside)
+        ∙ ap (λ l. band_sum_of (w ∷ weights) (get_or real k (pos 0) ∷ drop (suc k) real) l (suc count)) (one_dropped imag k (omega (inside, long)))
+        ∙ ap (λ n. w * bin_power (complex_at real imag k) + n) (energy_listed real imag long weights (suc k) count)
+        ∙ ap (λ b. cond b (w * bin_power (complex_at real imag k)) 0 + band_energy (complex_at real imag) (length real) (suc k) weights count) (sym (is_below k (length real) inside))
+      | inr past ↦
+        ap (λ l. band_sum_of (w ∷ weights) l (drop k imag) (suc count)) (all_dropped real k past)
+        ∙ sym (ap (λ l. band_sum_of weights l (drop (suc k) imag) count) (all_dropped real (suc k) (omega past)) ∙ nothing_listed weights (drop (suc k) imag) count)
+        ∙ energy_listed real imag long weights (suc k) count
+        ∙ sym (nothing_first (band_energy (complex_at real imag) (length real) (suc k) weights count) (w * bin_power (complex_at real imag k)))
+        ∙ ap (λ b. cond b (w * bin_power (complex_at real imag k)) 0 + band_energy (complex_at real imag) (length real) (suc k) weights count) (sym (not_below k (length real) past)) ]
+  where
+    ways : (k < length real) ⊎ (length real ≤ k)
+    ways = omega
+    is_below : (a b : ℕ) → a < b → ltb a b ≡ true
+    is_below a b less = grind
+    nothing_first : (n skipped_ : ℕ) → cond false skipped_ 0 + n ≡ n
+    nothing_first n skipped_ = grind
+    not_below : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+    not_below a b more = grind
+
+-- No band's energy comes near 64 bits.
+pub energy_few : (weights : List ℕ) (real imag : List ℤ) (count : ℕ) → ((i w : ℕ) → get_elem? weights i ≡ some w → w ≤ 65535)
+    → ((i : ℕ) (r : ℤ) → get_elem? real i ≡ some r → (negsuc 32767 ≤ℤ r) × (r ≤ℤ pos 32767)) → ((i : ℕ) (r : ℤ) → get_elem? imag i ≡ some r → (negsuc 32767 ≤ℤ r) × (r ≤ℤ pos 32767))
+    → band_sum_of weights real imag count ≤ length real * 140735340871680
+energy_few [] real imag count ws rs is = omega
+energy_few (w ∷ weights) [] imag count ws rs is = omega
+energy_few (w ∷ weights) (r ∷ real) [] count ws rs is = omega
+energy_few (w ∷ weights) (r ∷ real) (i ∷ imag) zero ws rs is = omega
+energy_few (w ∷ weights) (r ∷ real) (i ∷ imag) (suc count) ws rs is =
+    let one : w * bin_power (r , i) ≤ 65535 * 2147483648 = mul-le-mul (ws 0 w refl) (power_most r i (rs 0 r refl) (is 0 i refl)) in
+    let rest = energy_few weights real imag count (λ n x at. ws (suc n) x at) (λ n x at. rs (suc n) x at) (λ n x at. is (suc n) x at) in
+    omega (one, rest)
+  where
+    squared : (n : ℕ) → n ≤ 32768 → n * n ≤ 32768 * 32768
+    squared n few = mul-le-mul few few
+    square_most : (r : ℤ) → (negsuc 32767 ≤ℤ r) × (r ≤ℤ pos 32767) → (pos 0 ≤ℤ r *ℤ r) × (r *ℤ r ≤ℤ pos 1073741824)
+    square_most (pos n) (low , high) = let few : n * n ≤ 32768 * 32768 = squared n (grind only (integers, high)) in grind only (integers, few)
+    square_most (negsuc n) (low , high) = let few : suc n * suc n ≤ 32768 * 32768 = squared (suc n) (grind only (integers, low)) in grind only (integers, few)
+    power_most : (r i : ℤ) → (negsuc 32767 ≤ℤ r) × (r ≤ℤ pos 32767) → (negsuc 32767 ≤ℤ i) × (i ≤ℤ pos 32767) → bin_power (r , i) ≤ 2147483648
+    power_most r i r_in i_in = sums (r *ℤ r) (i *ℤ i) (square_most r r_in) (square_most i i_in)
+      where
+        sums : (a b : ℤ) → (pos 0 ≤ℤ a) × (a ≤ℤ pos 1073741824) → (pos 0 ≤ℤ b) × (b ≤ℤ pos 1073741824) → positive_part (a +ℤ b) ≤ 2147483648
+        sums a b a_in b_in = grind only (integers, a_in, b_in)
+
+-- ---- All of the bands
+
+pub same_bins : (level : ℕ → ℤ) (one other : ℕ → ℤ × ℤ) (count : ℕ) → ((k : ℕ) → k < count → one k ≡ other k) → (weights starts lengths : List ℕ)
+    → band_levels level one count weights starts lengths ≡ band_levels level other count weights starts lengths
+same_bins level one other count same weights [] lengths = refl
+same_bins level one other count same weights (start ∷ starts) [] = refl
+same_bins level one other count same weights (start ∷ starts) (l ∷ lengths) =
+    ap (λ e. level e ∷ band_levels level one count (drop l weights) starts lengths) (same_energy weights start l)
+        ∙ ap (level (band_energy other count start weights l) ∷◌) (same_bins level one other count same (drop l weights) starts lengths)
+  where
+    same_term : (w k : ℕ) (inside : Bool) → ltb k count ≡ inside → cond inside (w * bin_power (one k)) 0 ≡ cond inside (w * bin_power (other k)) 0
+    same_term w k true is = ap (λ z. w * bin_power z) (same k (grind only (is)))
+    same_term w k false is = refl
+    same_energy : (weights : List ℕ) (k l : ℕ) → band_energy one count k weights l ≡ band_energy other count k weights l
+    same_energy [] k zero = refl
+    same_energy [] k (suc l) = refl
+    same_energy (w ∷ weights) k zero = refl
+    same_energy (w ∷ weights) k (suc l) = ap (λ t. t + band_energy one count (suc k) weights l) (same_term w k (ltb k count) refl)
+        ∙ ap (λ t. cond (ltb k count) (w * bin_power (other k)) 0 + t) (same_energy weights (suc k) l)
+
+pub levels_long : (level : ℕ → ℤ) (bins : ℕ → ℤ × ℤ) (count : ℕ) (weights starts lengths : List ℕ) → length starts ≡ length lengths → length (band_levels level bins count weights starts lengths) ≡ length starts
+levels_long level bins count weights [] lengths long = refl
+levels_long level bins count weights (start ∷ starts) [] long = absurd (omega long)
+levels_long level bins count weights (start ∷ starts) (l ∷ lengths) long = ap suc (levels_long level bins count (drop l weights) starts lengths (omega long))
+
+pub windowed_long : (a before : ℤ) (frame window : List ℤ) → length frame ≡ length window → length (windowed_all a before frame window) ≡ length frame
+windowed_long a before [] window long = refl
+windowed_long a before (x ∷ frame) [] long = absurd (omega long)
+windowed_long a before (x ∷ frame) (w ∷ window) long = ap suc (windowed_long a x frame window (omega long))
+
+-- The trailing zeros of a power of two.
+pub zeros_of_power : (bits width zeros : ℕ) → TrailingZeros width (2 ^ bits) zeros → zeros ≡ bits
+zeros_of_power bits width zeros counted = elim ways [
+      | inl same ↦ same
+      | inr (inl few) ↦ absurd (odd (bits - zeros) (omega few) (sym (ap (λ n. n % 2) (quotient few)) ∙ (counted.below_one (two-pow-pos bits)).1))
+      | inr (inr many) ↦ absurd (none_left (sym (mod-eq_of_lt (two-pow-lt-two-pow bits zeros many)) ∙ counted.zeros)) ]
+  where
+    ways : (zeros ≡ bits) ⊎ (zeros < bits) ⊎ (bits < zeros)
+    ways = omega
+    quotient : zeros < bits → 2 ^ bits / 2 ^ zeros ≡ 2 ^ (bits - zeros)
+    quotient few = ap (λ n. n / 2 ^ zeros) (ap (λ n. 2 ^ n) {y = zeros + (bits - zeros)} (omega few) ∙ pow-add 2 zeros (bits - zeros)) ∙ mul-div_cancel_left (2 ^ (bits - zeros)) (two-pow-pos zeros)
+    odd : (n : ℕ) → 0 < n → 2 ^ n % 2 ≡ 1 → ⊥
+    odd zero some_ is = omega some_
+    odd (suc n) some_ is = omega is
+    none_left : 2 ^ bits ≡ 0 → ⊥
+    none_left is = omega (is, two-pow-pos bits)
+
+-- One band's value as the code makes it.
+pub level_made : (frac energy : ℕ) (offset least_ log natural value : ℤ) → (negsuc 32767 ≤ℤ least_) × (least_ ≤ℤ pos 32767)
+    → (((energy ≡ 0 → ⊥) × (log ≡ log2_30 energy) × (natural ≡ natural_log frac (log +ℤ offset)) × (value ≡ clipped least_ (pos 32767) natural)) ⊎ ((energy ≡ 0) × (value ≡ least_)))
+    → (value ≡ level_of frac offset least_ energy) × Within16 value
+level_made frac zero offset least_ log natural value inside (inl (some_ , _ , _ , _)) = absurd (some_ refl)
+level_made frac (suc energy) offset least_ log natural value inside (inl (some_ , log_is , natural_is , value_is)) =
+    (value_is ∙ ap (clipped least_ (pos 32767)) (natural_is ∙ ap (λ l. natural_log frac (l +ℤ offset)) log_is) ∙ sym (some_energy (clipped least_ (pos 32767) (natural_log frac (log2_30 (suc energy) +ℤ offset))))
+    , subst Within16 (sym value_is) (in_16 natural))
+  where
+    some_energy : (v : ℤ) → cond (eqb (suc energy) 0) least_ v ≡ v
+    some_energy v = grind
+    in_16 : (n : ℤ) → Within16 (clipped least_ (pos 32767) n)
+    in_16 n = grind only (integers, inside)
+level_made frac zero offset least_ log natural value inside (inr (none_ , value_is)) = (value_is , subst Within16 (sym value_is) inside)
+level_made frac (suc energy) offset least_ log natural value inside (inr (none_ , value_is)) = absurd (omega none_)
+
+-- The scale that is taken back out, as the code adds it up.
+pub offset_made : (bits : ℕ) (zeros shift from_ offset : ℤ) → zeros ≡ pos (bits + 1) → bits ≤ 31 → (negsuc 2147483647 ≤ℤ from_) × (from_ ≤ℤ pos 2147483647)
+    → from_ ≡ pos 2 *ℤ zeros -ℤ pos 106 +ℤ pos 2 *ℤ shift → offset ≡ wrap i64 (from_ *ℤ pos (2 ^ 30))
+    → offset ≡ (pos (2 * (bits + 1)) -ℤ pos 106 +ℤ pos 2 *ℤ shift) *ℤ pos (2 ^ 30)
+offset_made bits zeros shift from_ offset zeros_is few inside from_is offset_is =
+    let same : from_ ≡ pos (2 * (bits + 1)) -ℤ pos 106 +ℤ pos 2 *ℤ shift = grind only (integers, from_is, zeros_is) in
+    offset_is ∙ kept from_ inside ∙ ap (λ f. f *ℤ pos (2 ^ 30)) same
+  where
+    kept : (v : ℤ) → (negsuc 2147483647 ≤ℤ v) × (v ≤ℤ pos 2147483647) → wrap i64 (v *ℤ pos (2 ^ 30)) ≡ v *ℤ pos (2 ^ 30)
+    kept v inside = grind only (integers, inside)
+
+-- ---- A sum of products that is short enough
+
+pub sum_within : (row values : List ℤ) → ((i : ℕ) (r : ℤ) → get_elem? row i ≡ some r → Within16 r) → ((i : ℕ) (r : ℤ) → get_elem? values i ≡ some r → Within16 r)
+    → (negative (length row * 1073741824) ≤ℤ product_sum row values) × (product_sum row values ≤ℤ pos (length row * 1073741824))
+sum_within [] values rs vs = grind only (integers)
+sum_within (r ∷ row) [] rs vs = grind only (integers)
+sum_within (r ∷ row) (v ∷ values) rs vs =
+    let rest = sum_within row values (λ i x at. rs (suc i) x at) (λ i x at. vs (suc i) x at) in
+    added (r *ℤ v) (product_sum row values) (length row) (product_16 r v (rs 0 r refl) (vs 0 v refl)) rest
+  where
+    added : (p s : ℤ) (n : ℕ) → (negative 1073741824 ≤ℤ p) × (p ≤ℤ pos 1073741824) → (negative (n * 1073741824) ≤ℤ s) × (s ≤ℤ pos (n * 1073741824))
+        → (negative (suc n * 1073741824) ≤ℤ p +ℤ s) × (p +ℤ s ≤ℤ pos (suc n * 1073741824))
+    added p s n one rest = grind only (integers, one, rest)
+    product_16 : (a b : ℤ) → Within16 a → Within16 b → (negative 1073741824 ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos 1073741824)
+    product_16 a b a_in b_in = product_within a b 32768 32768 (grind only (integers, a_in)) (grind only (integers, a_in)) (grind only (integers, b_in)) (grind only (integers, b_in))
+
+-- With at most 65,535 products, neither the sum nor the coefficient wraps.
+pub exact_coefficient : (s : ℤ) (n : ℕ) → n ≤ 65535 → (negative (n * 1073741824) ≤ℤ s) × (s ≤ℤ pos (n * 1073741824))
+    → wrapped 32 (floor_div (wrapped 64 (s +ℤ pos 16384)) 32768) ≡ floor_div (s +ℤ pos 16384) 32768
+exact_coefficient s n few within =
+    let same : wrapped 64 (s +ℤ pos 16384) ≡ s +ℤ pos 16384 = grind only (integers, few, within) in
+    ap (λ v. wrapped 32 (floor_div v 32768)) same ∙ small (s +ℤ pos 16384) (parts (s +ℤ pos 16384) 32768 omega) (grind only (integers, few, within)) (grind only (integers, few, within))
+  where
+    small : (v : ℤ) → v ≡ floor_div v 32768 *ℤ pos 32768 +ℤ pos (modulo v 32768) → negative 70367670435840 ≤ℤ v → v ≤ℤ pos 70367670468608 → wrapped 32 (floor_div v 32768) ≡ floor_div v 32768
+    small v split low high = grind only (integers, split, low, high, modulo-lt 32768 omega v)
+
+pub coefficients_exact : (values : List ℤ) (rows : List (List ℤ)) → ((i : ℕ) (r : ℤ) → get_elem? values i ≡ some r → Within16 r)
+    → ((i : ℕ) (row : List ℤ) → get_elem? rows i ≡ some row → (length row ≤ 65535) × ((j : ℕ) (r : ℤ) → get_elem? row j ≡ some r → Within16 r))
+    → map (coefficient values) rows ≡ map (λ row. floor_div (product_sum row values +ℤ pos 16384) 32768) rows
+coefficients_exact values [] vs each = refl
+coefficients_exact values (row ∷ rows) vs each =
+    let (few , items) = each 0 row refl in
+    ap (◌∷ map (coefficient values) rows) (exact_coefficient (product_sum row values) (length row) few (sum_within row values items vs))
+        ∙ ap (floor_div (product_sum row values +ℤ pos 16384) 32768 ∷◌) (coefficients_exact values rows vs (λ i it at. each (suc i) it at))
+
+-- The whole of `forward`, from the scaled frame, its bins, and the levels that the last loop leaves.
+pub log_mel_made : (mel : int8-mel-QLogMelSpectrogram) (frac bits largest : ℕ) (frame real imag made : List ℤ) (before shift offset : ℤ)
+    → largest ≡ greatest_size (windowed_all mel.preemphasis before frame mel.window.now) → (largest ≡ 0 → ⊥) → shift ≡ pos (log2 largest) -ℤ pos 14
+    → offset ≡ (pos (2 * (bits + 1)) -ℤ pos 106 +ℤ pos 2 *ℤ shift) *ℤ pos (2 ^ 30) → length real ≡ 2 ^ bits + 1
+    → ((k : ℕ) → k < 2 ^ bits + 1 → complex_at real imag k ≡ real_fft mel.twiddle_cos.now mel.twiddle_sin.now bits (scaled_frame shift mel.preemphasis before frame mel.window.now) k)
+    → made ≡ levels_of frac offset mel.log_floor real imag mel.weights.now mel.band_start.now mel.band_length.now
+    → made ≡ log_mel mel frac bits frame before
+log_mel_made mel frac bits largest frame real imag made before shift offset largest_is some_ shift_is offset_is long bins made_is =
+    let z = windowed_all mel.preemphasis before frame mel.window.now in
+    let shift_ : shift ≡ block_shift (greatest_size z) = shift_is ∙ ap block_shift largest_is in
+    let scale : ℤ → ℤ = λ s. pos (2 * (bits + 1)) -ℤ pos 106 +ℤ pos 2 *ℤ s in
+    let bins_of : ℤ → ℕ → ℤ × ℤ = λ s. real_fft mel.twiddle_cos.now mel.twiddle_sin.now bits (map (shifted_by s) z) in
+    let all_ : (ℕ → ℤ) → (ℕ → ℤ × ℤ) → ℕ → List ℤ = λ level b n. band_levels level b n mel.weights.now mel.band_start.now mel.band_length.now in
+    made_is ∙ ap (λ o. all_ (level_of frac o mel.log_floor) (complex_at real imag) (length real)) offset_is
+        ∙ ap (all_ (level_of frac (scale shift *ℤ pos (2 ^ 30)) mel.log_floor) (complex_at real imag)) long
+        ∙ same_bins (level_of frac (scale shift *ℤ pos (2 ^ 30)) mel.log_floor) (complex_at real imag) (bins_of shift) (2 ^ bits + 1) bins mel.weights.now mel.band_start.now mel.band_length.now
+        ∙ ap (λ s. all_ (level_of frac (scale s *ℤ pos (2 ^ 30)) mel.log_floor) (bins_of s) (2 ^ bits + 1)) shift_
+        ∙ sym (not_silent (greatest_size z) (map (λ _. mel.log_floor) mel.band_start.now) _ (λ none_. some_ (largest_is ∙ none_)))
+  where
+    not_silent : (n : ℕ) (silent loud : List ℤ) → (n ≡ 0 → ⊥) → cond (eqb n 0) silent loud ≡ loud
+    not_silent zero silent loud some_ = absurd (some_ refl)
+    not_silent (suc n) silent loud some_ = grind
+
+pub silent_made : (mel : int8-mel-QLogMelSpectrogram) (frac bits : ℕ) (frame made : List ℤ) (before : ℤ)
+    → greatest_size (windowed_all mel.preemphasis before frame mel.window.now) ≡ 0 → made ≡ map (λ _. mel.log_floor) mel.band_start.now → made ≡ log_mel mel frac bits frame before
+silent_made mel frac bits frame made before none_ made_is = made_is ∙ sym (silent (greatest_size (windowed_all mel.preemphasis before frame mel.window.now)) _ _ none_)
+  where
+    silent : (n : ℕ) (one other : List ℤ) → n ≡ 0 → cond (eqb n 0) one other ≡ one
+    silent zero one other is = refl
+    silent (suc n) one other is = absurd (omega is)
+
+pub floors : (value : ℤ) (starts : List ℕ) → replicate (length starts) value ≡ map (λ _. value) starts
+unfolding replicate
+floors value [] = refl
+floors value (start ∷ starts) = ap (value ∷◌) (floors value starts)
+
+-- Half of a power of two, and how few bins make it small.
+pub halved : (bits half count : ℕ) → half ≡ 2 ^ (bits + 1) / 2 → count ≡ half + 1 → count ≤ 65535 → (count ≡ 2 ^ bits + 1) × (bits ≤ 31)
+halved bits half count half_is count_is few =
+    let twice : 2 ^ (bits + 1) ≡ 2 ^ bits * 2 = pow-add 2 bits 1 in
+    let count_ : count ≡ 2 ^ bits + 1 = omega (count_is, half_is, twice) in
+    (count_ , most (omega (count_, few)))
+  where
+    most : 2 ^ bits ≤ 65535 → bits ≤ 31
+    most small = elim ways [
+          inl it ↦ it
+        | inr more ↦ let it = two-pow-le-two-pow 32 bits more in absurd (omega (it, small)) ]
+      where
+        ways : (bits ≤ 31) ⊎ (32 ≤ bits)
+        ways = omega
+
+-- ---- When a loop ends
+
+pub nothing_greater : (a before : ℤ) (frame window : List ℤ) (seen : ℕ) → (length frame ≡ 0) ⊎ (length window ≡ 0) → max seen (greatest_size (windowed_all a before frame window)) ≡ seen
+nothing_greater a before [] window seen ended = omega
+nothing_greater a before (x ∷ frame) [] seen ended = omega
+nothing_greater a before (x ∷ frame) (w ∷ window) seen ended = absurd (omega ended)
+
+pub ended_frame : (shift a before : ℤ) (frame window new : List ℤ) → (length frame ≡ 0) ⊎ (length window ≡ 0) → Starts (scaled_frame shift a before frame window) new
+ended_frame shift a before [] window new ended = refl
+ended_frame shift a before (x ∷ frame) [] new ended = refl
+ended_frame shift a before (x ∷ frame) (w ∷ window) new ended = absurd (omega ended)
+
+pub ended_levels : (level : ℕ → ℤ) (bins : ℕ → ℤ × ℤ) (count : ℕ) (weights starts lengths : List ℕ) (new : List ℤ) → (length starts ≡ 0) ⊎ (length lengths ≡ 0)
+    → Starts (band_levels level bins count weights starts lengths) new
+ended_levels level bins count weights [] lengths new ended = refl
+ended_levels level bins count weights (start ∷ starts) [] new ended = refl
+ended_levels level bins count weights (start ∷ starts) (l ∷ lengths) new ended = absurd (omega ended)
+
+pub no_rows : (one : List ℤ → ℤ) (rows : List (List ℤ)) (new : List ℤ) → length rows ≡ 0 → Starts (map one rows) new
+no_rows one [] new ended = refl
+no_rows one (row ∷ rows) new ended = absurd (omega ended)
+
+pub none_listed : (weights : List ℕ) (real imag : List ℤ) (count : ℕ) → (count ≡ 0) ⊎ (length weights ≡ 0) ⊎ (length real ≡ 0) ⊎ (length imag ≡ 0) → band_sum_of weights real imag count ≡ 0
+none_listed [] real imag count ended = refl
+none_listed (w ∷ weights) [] imag count ended = refl
+none_listed (w ∷ weights) (r ∷ real) [] count ended = refl
+none_listed (w ∷ weights) (r ∷ real) (i ∷ imag) zero ended = refl
+none_listed (w ∷ weights) (r ∷ real) (i ∷ imag) (suc count) ended = absurd (omega ended)
+
+pub max_both : {a b c : ℕ} → max a b ≤ c → (a ≤ c) × (b ≤ c)
+max_both most = (omega most , omega most)
