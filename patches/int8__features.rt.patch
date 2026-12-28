@@ -1,13 +1,14 @@
 --- a/int8/features.rt
 +++ b/int8/features.rt
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  #![dialect(Rust)]
-+ghost { from RattleIntegers.Integer use floor_div };
++ghost { from RattleIntegers.Integer use floor_div, ◌+ℤ◌ };
 +ghost { from Rattle.core.specs.Numbers.Int use Fits };
++ghost { from native.List use drop, length };
  //! Integer features of vibration, IMU and other sensor windows, the summaries
  //! a classifier or an anomaly model is usually fed instead of raw samples,
  //! ported from tinymind (C++) `cpp/qfeatures.hpp`. Integer arithmetic only.
-@@ -67,11 +69,14 @@
+@@ -67,11 +70,14 @@
  /// told apart by its lack of 32-bit atomics.
  /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
  /// host checks can cover it (see `lib.rs`).
@@ -24,7 +25,7 @@
      let mut result = 0u32;
      let mut bit = 1u32 << 30;
      while bit > x {
-@@ -94,7 +99,10 @@
+@@ -94,7 +100,10 @@
  /// at a time. The root stays below 2^32 and the remainder at most twice the
  /// root, so only the remainder and the trial value need 64 bits.
  #[inline(never)]
@@ -36,7 +37,7 @@
      let high = (x >> 32) as u32;
      let mut low = x as u32;
      if high == 0 {
-@@ -119,7 +127,10 @@
+@@ -119,7 +128,10 @@
  /// below 2^62: with `r = floor(sqrt(v)) = isqrt(floor(v))`, `sqrt(v) >= r + 1/2`
  /// exactly when `4 v >= 4 r^2 + 4 r + 1`, which, the right side being an
  /// integer, holds exactly when `floor(4 v)` does.
@@ -48,19 +49,20 @@
      let r = isqrt64(quarter >> 2);
      let wide = u64::from(r);
      let half_way = wide
-@@ -137,7 +148,10 @@
+@@ -137,7 +149,11 @@
  /// result past 64 bits (never asked for) loses its top bits. A `den` of 0
  /// (never passed) gives 0.
  #[inline(never)]
 -pub(crate) fn div_frac(num: u64, den: u64, frac: u32) -> u64 {
 +#[total]
 +pub(crate) fn div_frac(num: u64, den: u64, frac: u32) -> u64
-+    ensures { 0 < den → den ≤ 2 ^ 63 → result ≡ (num * 2 ^ frac / den) % 2 ^ 64 }
++    ensures value { 0 < den → den ≤ 2 ^ 63 → result ≡ (num * 2 ^ frac / den) % 2 ^ 64 }
++    ensures none { den ≡ 0 → result ≡ 0 }
 +{
      let Some(divisor) = NonZeroU64::new(den) else {
          return 0;
      };
-@@ -157,7 +171,13 @@
+@@ -157,7 +173,13 @@
  /// `round(num / den)` for `den > 0`, halves rounded up (toward positive
  /// infinity): `floor((2 num + den) / (2 den))`. A `den` of 0 (never passed)
  /// gives 0.
@@ -75,3 +77,113 @@
      let a = num.wrapping_mul(2).wrapping_add(i64::from(den));
      let Some(b) = NonZeroU64::new(u64::from(den) * 2) else {
          return 0;
+@@ -640,7 +662,10 @@
+ 
+ /// `re^2 + im^2`, at most 2^31.
+ #[inline(always)]
+-fn bin_power(re: i16, im: i16) -> u32 {
++#[total]
++fn bin_power(re: i16, im: i16) -> u32
++    ensures { result ≡ specs.bin_power (re , im) }
++{
+     let (re, im) = (i32::from(re), i32::from(im));
+     (re * re) as u32 + (im * im) as u32
+ }
+@@ -663,8 +688,20 @@
+ /// takes 35,603 cycles this way on a Cortex-M4F (37,527 with the products),
+ /// 18,589 (19,164) on a Cortex-M7 and 79,417 (92,439) on a Cortex-M0+.
+ #[inline(always)]
+-fn spectral_moments(first_bin: u16, real: &[i16], imag: &[i16]) -> Moments {
+-    let powers = real.iter().zip(imag).map(|(&re, &im)| bin_power(re, im));
++fn spectral_moments(first_bin: u16, real: &[i16], imag: &[i16]) -> Moments
++    ensures {
++        length real.now ≡ length imag.now → first_bin + length real.now ≤ 65536
++            → (result.total ≡ specs.power_sum (specs.powers_of real.now imag.now))
++                × (result.moment ≡ specs.power_moment first_bin (specs.powers_of real.now imag.now))
++                × (result.peak_bin ≡ first_bin + specs.strongest (specs.powers_of real.now imag.now))
++    }
++{
++    let powers = real.iter().zip(imag).map(|bin|
++        ensures { result ≡ specs.bin_power (bin.0.now , bin.1.now) }
++    {
++        let (&re, &im) = bin;
++        bin_power(re, im)
++    });
+     let (mut total, mut moment) = (0u64, 0u64);
+     let (mut peak_power, mut peak_bin) = (0u32, first_bin);
+     for (i, power) in powers.enumerate().rev() {
+@@ -687,7 +724,9 @@
+     QBandEnergies<'_, N, HALF, BANDS, LOG_FRAC_BITS>
+ {
+     /// Checks the C++ `static_assert`s and `HALF`, `BINS`.
+-    const fn check<const BINS: usize>() {
++    const fn check<const BINS: usize>()
++        ensures { (HALF ≡ N / 2) × (BINS ≡ HALF + 1) × (BINS ≤ 8193) × (LOG_FRAC_BITS ≤ 14) }
++    {
+         assert!(
+             N >= 4 && N <= 16384 && N.is_power_of_two(),
+             "frame length must be a power of two, 4 to 16384"
+@@ -701,7 +740,11 @@
+     /// `ln(energy)` in Q(`LOG_FRAC_BITS`) with `offset_q30` added to its
+     /// base-2 log, within `log_floor..=32767`; `log_floor` for no energy.
+     #[inline(never)]
+-    fn log_energy(&self, energy: u64, offset_q30: i64) -> i16 {
++    fn log_energy(&self, energy: u64, offset_q30: i64) -> i16
++        total_if { LOG_FRAC_BITS ≤ 14 × specs.IsLogarithm (specs.log2_30 energy +ℤ offset_q30) }
++        panics_only_if { ¬ (LOG_FRAC_BITS ≤ 14 × specs.IsLogarithm (specs.log2_30 energy +ℤ offset_q30)) }
++        ensures { LOG_FRAC_BITS ≤ 14 → result ≡ specs.level_from LOG_FRAC_BITS offset_q30 self.now.log_floor energy }
++    {
+         let floor = i32::from(self.log_floor);
+         if energy == 0 {
+             return self.log_floor;
+@@ -720,7 +763,13 @@
+         frame: &[i16; N],
+         log_energy: &mut [i16; BANDS],
+         workspace: &mut QMelWorkspace<N, BINS>,
+-    ) -> QSpectralSummary {
++    ) -> QSpectralSummary
++        ensures levels {
++            (bits : ℕ) → N ≡ 2 ^ (bits + 1) → length log_energy.new ≡ BANDS
++                → log_energy.new ≡ specs.band_logs self.now LOG_FRAC_BITS bits frame.now
++        }
++        ensures summary { (bits : ℕ) → N ≡ 2 ^ (bits + 1) → result ≡ specs.spectrum_summary self.now LOG_FRAC_BITS bits frame.now }
++    {
+         { Self::check::<BINS>() };
+ 
+         // Pass 1: the largest |x w|, which sets the block scale. The product
+@@ -761,11 +810,20 @@
+         // |X|^2 2^(60 - 2 shift) / N^2 and
+         // log2 |X|^2 = log2(P) - 60 + 2 shift + 2 log2(N).
+         let offset_q30 = i64::from(2 * N.trailing_zeros() as i32 - 60 + 2 * shift) << 30;
+-        let from = |start: u16| {
++        let from = |start: u16|
++            ensures {
++                (result.source.left ≡ drop start workspace-real.now) × (result.source.right ≡ drop start workspace-imag.now)
++            }
++        {
+             let start = usize::from(start);
+             let real = workspace.real.get(start..).unwrap_or(&[]);
+             let imag = workspace.imag.get(start..).unwrap_or(&[]);
+-            real.iter().zip(imag).map(|(&re, &im)| bin_power(re, im))
++            real.iter().zip(imag).map(|bin|
++                ensures { result ≡ specs.bin_power (bin.0.now , bin.1.now) }
++            {
++                let (&re, &im) = bin;
++                bin_power(re, im)
++            })
+         };
+ 
+         for ((out, &start), &length) in log_energy
+@@ -813,7 +871,11 @@
+ /// ```
+ pub const fn bands_from_edges<const EDGES: usize, const BANDS: usize>(
+     edges: &[u16; EDGES],
+-) -> ([u16; BANDS], [u16; BANDS]) {
++) -> ([u16; BANDS], [u16; BANDS])
++    total_if { EDGES ≡ BANDS + 1 }
++    panics_only_if { ¬ (EDGES ≡ BANDS + 1) }
++    ensures { result ≡ (specs.band_starts edges.now , specs.band_widths edges.now) }
++{
+     { assert!(EDGES == BANDS + 1, "one more edge than bands") };
+     let mut start = [0; BANDS];
+     let mut length = [0; BANDS];

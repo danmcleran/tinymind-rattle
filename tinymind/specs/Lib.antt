@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
+from Rattle.tinymind.types use int8-features-QBandEnergies, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
@@ -3058,3 +3058,79 @@ log_mel mel frac bits frame before =
 -- The sum of the products of two lists.
 abbrev pub product_sum : (row values : List ℤ) → ℤ
 product_sum row values = sum_of (paired ◌*ℤ◌ row values)
+
+-- ---- Band energies and the summary of a spectrum
+
+-- The power of each bin, from the real and the imaginary parts.
+abbrev pub powers_of : (real imag : List ℤ) → List ℕ
+powers_of real imag = paired (λ re im. bin_power (re , im)) real imag
+
+-- The powers of the `n` bins from bin `k` on, without those from `count` on.
+abbrev pub powers_from : (bins : ℕ → ℤ × ℤ) (count k n : ℕ) → List ℕ
+powers_from bins count k zero = []
+powers_from bins count k (suc n) = cond (ltb k count) (bin_power (bins k) ∷ powers_from bins count (suc k) n) []
+
+abbrev pub power_sum : (powers : List ℕ) → ℕ
+power_sum [] = 0
+power_sum (p ∷ powers) = p + power_sum powers
+
+-- The sum of each power times its bin's number, where the first is bin `k`.
+abbrev pub power_moment : (k : ℕ) (powers : List ℕ) → ℕ
+power_moment k [] = 0
+power_moment k (p ∷ powers) = k * p + power_moment (suc k) powers
+
+abbrev pub greatest_power : (powers : List ℕ) → ℕ
+greatest_power [] = 0
+greatest_power (p ∷ powers) = max p (greatest_power powers)
+
+-- The place of the greatest power, the first such place if there are several, and 0 if there are none.
+abbrev pub strongest : (powers : List ℕ) → ℕ
+strongest [] = 0
+strongest (p ∷ powers) = cond (leb (greatest_power powers) p) 0 (suc (strongest powers))
+
+-- The natural log of an energy whose scale is `2^(offset / 2^30)`, from `least_` to 32767, and `least_` for none.
+abbrev pub level_from : (frac : ℕ) (offset least_ : ℤ) (energy : ℕ) → ℤ
+level_from frac offset least_ energy = cond (eqb energy 0) least_ (clipped least_ (pos 32767) (natural_log frac (log2_30 energy +ℤ offset)))
+
+-- The bins of a frame of `2^(bits + 1)` samples after the window, shifted so that the largest value has 15 bits.
+abbrev pub scaled_bins : (bands : int8-features-QBandEnergies) (bits : ℕ) (frame : List ℤ) → ℕ → ℤ × ℤ
+scaled_bins bands bits frame =
+    let z = paired ◌*ℤ◌ frame bands.window.now in
+    real_fft bands.twiddle_cos.now bands.twiddle_sin.now bits (map (shifted_by (block_shift (greatest_size z))) z)
+
+-- The log of an energy of those bins, with the frame's scale taken back out.
+abbrev pub band_level : (bands : int8-features-QBandEnergies) (frac bits : ℕ) (frame : List ℤ) (energy : ℕ) → ℤ
+band_level bands frac bits frame energy =
+    let shift = block_shift (greatest_size (paired ◌*ℤ◌ frame bands.window.now)) in
+    energy_level frac (pos (2 * (bits + 1)) -ℤ pos 60 +ℤ pos 2 *ℤ shift) bands.log_floor energy
+
+-- The log energy of each band. A band's energy is the sum of the powers of its bins.
+abbrev pub band_logs : (bands : int8-features-QBandEnergies) (frac bits : ℕ) (frame : List ℤ) → List ℤ
+band_logs bands frac bits frame =
+    cond (eqb (greatest_size (paired ◌*ℤ◌ frame bands.window.now)) 0) (map (λ _. bands.log_floor) bands.band_start.now)
+        (paired (λ start length_. band_level bands frac bits frame (power_sum (powers_from (scaled_bins bands bits frame) (2 ^ bits + 1) start length_)))
+            bands.band_start.now bands.band_length.now)
+
+-- The mean bin, each bin weighted by its power, in 1/256 of a bin, to nearest with ties up. It is 0 if there is no power.
+abbrev pub centroid_of : (first : ℕ) (powers : List ℕ) → ℕ
+centroid_of first powers = (power_moment first powers * 512 + power_sum powers) / (power_sum powers * 2)
+
+-- The log energy, the strongest bin and the mean bin of the bins from `first_bin` to `last_bin`.
+abbrev pub spectrum_summary : (bands : int8-features-QBandEnergies) (frac bits : ℕ) (frame : List ℤ) → int8-features-QSpectralSummary
+spectrum_summary bands frac bits frame =
+    let first = bands.first_bin in
+    let powers = powers_from (scaled_bins bands bits frame) (2 ^ bits + 1) first (suc bands.last_bin - first) in
+    cond (eqb (greatest_size (paired ◌*ℤ◌ frame bands.window.now)) 0)
+        (record { broadband = bands.log_floor; peak_bin = first; centroid = 0 })
+        (record { broadband = band_level bands frac bits frame (power_sum powers); peak_bin = first + strongest powers; centroid = centroid_of first powers })
+
+-- Bands that touch: each starts at an edge and ends before the next one. Edges that don't rise leave it empty.
+abbrev pub band_starts : (edges : List ℕ) → List ℕ
+band_starts [] = []
+band_starts (edge ∷ []) = []
+band_starts (edge ∷ next ∷ edges) = edge ∷ band_starts (next ∷ edges)
+
+abbrev pub band_widths : (edges : List ℕ) → List ℕ
+band_widths [] = []
+band_widths (edge ∷ []) = []
+band_widths (edge ∷ next ∷ edges) = (next - edge) ∷ band_widths (next ∷ edges)

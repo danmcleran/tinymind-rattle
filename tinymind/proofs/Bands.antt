@@ -1,0 +1,442 @@
+-- The band energies and the summary of a spectrum, for int8/features.rs.
+from Rattle.core.specs.Sequences.Slice use IsRange
+from Rattle.tinymind.types use int8-features-QSpectralSummary
+from Rattle.core.specs.Sequences.Slice use Gets, between
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+from Rattle.core.specs.Traits.Iterator use Enumerating, EnumeratesBack, Mapping, Maps
+from native.Nat use add-div_right, div-div-eq-div-mul, div-le_of_le-mul, div-zero
+from RattleTyping.Scalars use InRange, converted, int_sort, truncating
+from RattleLanguage.Syntax use i16, i32, u64
+from RattleLanguage.Operators use wrap
+from RattleIntegers.Integer use ◌<ℤ◌
+from Rattle.tinymind.specs use centroid_of
+from Rattle.tinymind.crate.proofs.Mel use Starts, left_is, right_is
+from std.Option use Option, none
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Traits.Iterator use Lifted, Steps, Trims, YieldsLastRef, Zipping, ZipsBack
+from std.List use ◌++◌
+from native.List use length-append
+from std.Option use some
+from native.Nat use mod-add-mod, mod-eq_of_lt, mul-le-mul
+from native.List use get_elem?, set
+from Rattle.tinymind.crate.proofs.Mel use Within16, all_dropped, one_dropped, power_most
+from Prim.Native.Nat use max, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use magnitude
+from Rattle.tinymind.specs use band_starts, band_widths, bin_power, complex_at, greatest_power, greatest_size, level_from, paired, power_moment, power_sum, powers_from, powers_of, shifted_by, strongest
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- What the loops keep
+
+abbrev pub through_window : (frame window : List ℤ) → List ℤ
+through_window frame window = paired ◌*ℤ◌ frame window
+
+abbrev pub scaled : (shift : ℤ) (frame window : List ℤ) → List ℤ
+scaled shift frame window = map (shifted_by shift) (through_window frame window)
+
+-- The logs of bands, from the real and the imaginary parts of the bins.
+abbrev pub logs_of : (frac : ℕ) (offset least_ : ℤ) (real imag : List ℤ) (starts lengths : List ℕ) → List ℤ
+logs_of frac offset least_ real imag starts lengths =
+    paired (λ start l. level_from frac offset least_ (power_sum (powers_from (complex_at real imag) (length real) start l))) starts lengths
+
+-- What `spectral_moments` knows once it has gone down to bin `n` of the range.
+abbrev pub SeenFrom : (first : ℕ) (real imag : List ℤ) (n total moment peak_power peak_bin : ℕ) → Type 0
+SeenFrom first real imag n total moment peak_power peak_bin =
+    let powers = powers_of (drop n real) (drop n imag) in
+    (total ≡ power_sum powers) × (moment ≡ power_moment 1 powers % 2 ^ 64) × (peak_power ≡ greatest_power powers)
+        × (((n ≡ length real) × (peak_bin ≡ first)) ⊎ (peak_bin ≡ first + n + strongest powers))
+
+-- The first `m` edges have been taken apart.
+abbrev pub EdgesDone : (edges starts widths : List ℕ) (m : ℕ) → Type 0
+EdgesDone edges starts widths m = (j : ℕ) → j < m → (get_or starts j 0 ≡ get_or edges j 0) × (get_or widths j 0 ≡ get_or edges (j + 1) 0 - get_or edges j 0)
+
+-- ---- Edges
+
+pub set_read : (items : List ℕ) (m v j : ℕ) → m < length items → get_or (set items m v) j 0 ≡ cond (eqb j m) v (get_or items j 0)
+set_read [] m v j inside = absurd (omega inside)
+set_read (x ∷ items) zero v zero inside = refl
+set_read (x ∷ items) zero v (suc j) inside = grind
+set_read (x ∷ items) (suc m) v zero inside = grind
+set_read (x ∷ items) (suc m) v (suc j) inside = set_read items m v j (omega inside) ∙ ap (λ b. cond b v (get_or items j 0)) (both j m)
+  where
+    both : (a b : ℕ) → eqb a b ≡ eqb (suc a) (suc b)
+    both a b = grind
+
+pub edges_step : (edges starts widths : List ℕ) (m start width : ℕ) → m < length starts → m < length widths → start ≡ get_or edges m 0
+    → width ≡ get_or edges (m + 1) 0 - get_or edges m 0 → EdgesDone edges starts widths m → EdgesDone edges (set starts m start) (set widths m width) (m + 1)
+edges_step edges starts widths m start width in_starts in_widths start_is width_is done j below = elim ways [
+      | inl before ↦
+        (set_read starts m start j in_starts ∙ ap (λ b. cond b start (get_or starts j 0)) (other j m before) ∙ (done j before).0
+        , set_read widths m width j in_widths ∙ ap (λ b. cond b width (get_or widths j 0)) (other j m before) ∙ (done j before).1)
+      | inr same ↦
+        (set_read starts m start j in_starts ∙ ap (λ b. cond b start (get_or starts j 0)) (equal j m same) ∙ start_is ∙ ap (λ n. get_or edges n 0) (sym same)
+        , set_read widths m width j in_widths ∙ ap (λ b. cond b width (get_or widths j 0)) (equal j m same) ∙ width_is ∙ ap (λ n. get_or edges (n + 1) 0 - get_or edges n 0) (sym same)) ]
+  where
+    ways : (j < m) ⊎ (j ≡ m)
+    ways = omega below
+    other : (a b : ℕ) → a < b → eqb a b ≡ false
+    other a b less = grind
+    equal : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+    equal a b same = grind
+
+pub starts_made : (edges starts : List ℕ) (n : ℕ) → length edges ≡ n + 1 → length starts ≡ n → ((j : ℕ) → j < n → get_or starts j 0 ≡ get_or edges j 0) → starts ≡ band_starts edges
+starts_made [] starts n long short each = absurd (omega long)
+starts_made (edge ∷ []) [] n long short each = refl
+starts_made (edge ∷ []) (s ∷ starts) n long short each = absurd (omega (long, short))
+starts_made (edge ∷ next ∷ edges) [] n long short each = absurd (omega (long, short))
+starts_made (edge ∷ next ∷ edges) (s ∷ starts) n long short each =
+    ap (◌∷ starts) (each 0 (omega short)) ∙ ap (edge ∷◌) (starts_made (next ∷ edges) starts (length starts) (omega (long, short)) refl (λ j below. each (suc j) (omega (below, short))))
+
+pub widths_made : (edges widths : List ℕ) (n : ℕ) → length edges ≡ n + 1 → length widths ≡ n
+    → ((j : ℕ) → j < n → get_or widths j 0 ≡ get_or edges (j + 1) 0 - get_or edges j 0) → widths ≡ band_widths edges
+widths_made [] widths n long short each = absurd (omega long)
+widths_made (edge ∷ []) [] n long short each = refl
+widths_made (edge ∷ []) (w ∷ widths) n long short each = absurd (omega (long, short))
+widths_made (edge ∷ next ∷ edges) [] n long short each = absurd (omega (long, short))
+widths_made (edge ∷ next ∷ edges) (w ∷ widths) n long short each =
+    ap (◌∷ widths) (each 0 (omega short)) ∙ ap ((next - edge) ∷◌) (widths_made (next ∷ edges) widths (length widths) (omega (long, short)) refl
+        (λ j below. each (suc j) (omega (below, short)) ∙ ap (λ n. get_or (edge ∷ next ∷ edges) n 0 - get_or (next ∷ edges) j 0) {x = suc j + 1} {y = suc (j + 1)} omega))
+
+-- ---- Sums of powers
+
+-- Counting the bins from `k + n` on in place of `k` adds the sum `n` times.
+pub moment_moved : (k n : ℕ) (powers : List ℕ) → power_moment (k + n) powers ≡ power_moment k powers + power_sum powers * n
+moment_moved k n [] = omega
+moment_moved k n (p ∷ powers) =
+    let rest = moment_moved (suc k) n powers in
+    let one : (k + n) * p ≡ k * p + p * n = grind in
+    let all_ : (p + power_sum powers) * n ≡ p * n + power_sum powers * n = grind in
+    let same : power_moment (suc (k + n)) powers ≡ power_moment (suc k + n) powers = ap (λ m. power_moment m powers) omega in
+    omega (rest, one, all_, same)
+
+pub moment_most : (k : ℕ) (powers : List ℕ) → power_moment k powers ≤ power_sum powers * (k + length powers)
+moment_most k [] = omega
+moment_most k (p ∷ powers) =
+    let rest = moment_most (suc k) powers in
+    let one : k * p ≤ p * (k + suc (length powers)) = subst (λ n. n ≤ p * (k + suc (length powers))) (turned_ p k) (mul-le-mul (itself p) omega) in
+    let all_ : (p + power_sum powers) * (k + suc (length powers)) ≡ p * (k + suc (length powers)) + power_sum powers * (k + suc (length powers)) = grind in
+    let same : power_sum powers * (suc k + length powers) ≡ power_sum powers * (k + suc (length powers)) = ap (λ n. power_sum powers * n) omega in
+    omega (rest, one, all_, same)
+  where
+    turned_ : (a b : ℕ) → a * b ≡ b * a
+    turned_ a b = grind
+    itself : (a : ℕ) → a ≤ a
+    itself a = omega
+
+pub sum_most : (powers : List ℕ) → ((i p : ℕ) → get_elem? powers i ≡ some p → p ≤ 2147483648) → power_sum powers ≤ length powers * 2147483648
+sum_most [] each = omega
+sum_most (p ∷ powers) each = omega (each 0 p refl, sum_most powers (λ i q at. each (suc i) q at))
+
+pub powers_few : (real imag : List ℤ) → ((i : ℕ) (r : ℤ) → get_elem? real i ≡ some r → Within16 r) → ((i : ℕ) (r : ℤ) → get_elem? imag i ≡ some r → Within16 r)
+    → power_sum (powers_of real imag) ≤ length real * 2147483648
+powers_few [] imag rs is = omega
+powers_few (r ∷ real) [] rs is = omega
+powers_few (r ∷ real) (i ∷ imag) rs is =
+    omega (power_most r i (rs 0 r refl) (is 0 i refl), powers_few real imag (λ n x at. rs (suc n) x at) (λ n x at. is (suc n) x at))
+
+pub powers_long : (real imag : List ℤ) → length real ≡ length imag → length (powers_of real imag) ≡ length real
+powers_long [] imag long = refl
+powers_long (r ∷ real) [] long = absurd (omega long)
+powers_long (r ∷ real) (i ∷ imag) long = ap suc (powers_long real imag (omega long))
+
+-- ---- Going down through the bins
+
+pub seen_none : (first : ℕ) (real imag : List ℤ) → SeenFrom first real imag (length real) 0 0 0 first
+seen_none first real imag =
+    let none_ : [] ≡ powers_of (drop (length real) real) (drop (length real) imag) = sym (ap (λ l. powers_of l (drop (length real) imag)) (all_dropped real (length real) omega)) in
+    subst (λ (powers : List ℕ). (0 ≡ power_sum powers) × (0 ≡ power_moment 1 powers % 2 ^ 64) × (0 ≡ greatest_power powers)
+            × (((length real ≡ length real) × (first ≡ first)) ⊎ (first ≡ first + length real + strongest powers))) none_ (refl , refl , refl , inl (refl , refl))
+
+-- One bin more.
+pub seen_more : (first n : ℕ) (real imag : List ℤ) (total moment peak_power peak_bin power total' moment' peak_power' peak_bin' : ℕ)
+    → n < length real → length real ≡ length imag → first + length real ≤ 65536 → SeenFrom first real imag (suc n) total moment peak_power peak_bin
+    → power ≡ bin_power (complex_at real imag n) → total' ≡ total + power → moment' ≡ (moment + total') % 2 ^ 64
+    → (((peak_power ≤ power) × (peak_power' ≡ power) × (peak_bin' ≡ (first + n) % 2 ^ 16)) ⊎ ((power < peak_power) × (peak_power' ≡ peak_power) × (peak_bin' ≡ peak_bin)))
+    → SeenFrom first real imag n total' moment' peak_power' peak_bin'
+seen_more first n real imag total moment peak_power peak_bin power total' moment' peak_power' peak_bin' inside long few (total_is , moment_is , peak_is , place_is) power_is total'_is moment'_is step =
+    let powers = powers_of (drop (suc n) real) (drop (suc n) imag) in
+    let split : power ∷ powers ≡ powers_of (drop n real) (drop n imag) = ap (◌∷ powers) power_is
+            ∙ sym (ap (λ l. powers_of l (drop n imag)) (one_dropped real n inside) ∙ ap (powers_of (get_or real n (pos 0) ∷ drop (suc n) real)) (one_dropped imag n (omega (inside, long)))) in
+    let moved = moment_moved 1 1 powers in
+    subst (λ (l : List ℕ). (total' ≡ power_sum l) × (moment' ≡ power_moment 1 l % 2 ^ 64) × (peak_power' ≡ greatest_power l)
+            × (((n ≡ length real) × (peak_bin' ≡ first)) ⊎ (peak_bin' ≡ first + n + strongest l))) split
+        ( omega (total_is, total'_is)
+        , moment'_is ∙ ap (λ m. (m + total') % 2 ^ 64) moment_is ∙ mod-add-mod (power_moment 1 powers) (2 ^ 64) total' ∙ ap (λ m. m % 2 ^ 64) (omega (moved, total_is, total'_is))
+        , elim step [ | inl (more , peak'_is , _) ↦ omega (peak_is, more, peak'_is) | inr (less , peak'_is , _) ↦ omega (peak_is, less, peak'_is) ]
+        , inr (elim step [
+              | inl (more , _ , bin'_is) ↦ bin'_is ∙ mod-eq_of_lt (omega (inside, few)) ∙ sym (ap (λ s. first + n + s) {y = 0} (first_now power powers (omega (peak_is, more))) ∙ omega)
+              | inr (less , _ , bin'_is) ↦ bin'_is ∙ elim place_is [
+                    | inl (last_ , _) ↦ absurd (nothing_seen last_ less)
+                    | inr at ↦ at ∙ omega ∙ sym (ap (λ s. first + n + s) (later power powers (omega (peak_is, less)))) ] ]) )
+  where
+    first_now : (p : ℕ) (l : List ℕ) → greatest_power l ≤ p → strongest (p ∷ l) ≡ 0
+    first_now p l most = ap (λ b. cond b 0 (suc (strongest l))) {y = true} grind
+    later : (p : ℕ) (l : List ℕ) → p < greatest_power l → strongest (p ∷ l) ≡ suc (strongest l)
+    later p l less = ap (λ b. cond b 0 (suc (strongest l))) {y = false} grind
+    nothing_seen : suc n ≡ length real → power < peak_power → ⊥
+    nothing_seen last_ less = omega (less, peak_is, ap (λ l. greatest_power (powers_of l (drop (suc n) imag))) (all_dropped real (suc n) (omega last_)))
+
+-- From the sums that the loop leaves to those of the summary.
+pub moment_whole : (first total moment product sum_ result : ℕ) (powers : List ℕ) → total ≡ power_sum powers → moment ≡ power_moment 1 powers % 2 ^ 64
+    → first + length powers ≤ 65536 → power_sum powers ≤ length powers * 2147483648
+    → product ≡ total * first % 2 ^ 64 → sum_ ≡ (moment + product) % 2 ^ 64 → (total ≤ sum_ → result ≡ sum_ - total) → result ≡ power_moment first powers
+moment_whole first total moment product sum_ result powers total_is moment_is few small product_is sum_is result_is =
+    let whole : power_moment (1 + first) powers ≡ power_moment 1 powers + power_sum powers * first = moment_moved 1 first powers in
+    let turned_ : power_moment (first + 1) powers ≡ power_moment first powers + power_sum powers * 1 = moment_moved first 1 powers in
+    let same : power_moment (1 + first) powers ≡ power_moment (first + 1) powers = ap (λ n. power_moment n powers) omega in
+    let sum_few : power_sum powers ≤ 140737488355328 = omega (small, few) in
+    let count_few : 1 + first + length powers ≤ 65537 = omega few in
+    let room : power_sum powers * (1 + first + length powers) ≤ 140737488355328 * 65537 = mul-le-mul sum_few count_few in
+    let below = moment_most (1 + first) powers in
+    let kept : moment ≡ power_moment 1 powers = moment_is ∙ mod-eq_of_lt (omega (whole, room, below)) in
+    let product_ : product ≡ power_sum powers * first = product_is ∙ ap (λ t. t * first % 2 ^ 64) total_is ∙ mod-eq_of_lt (omega (whole, room, below)) in
+    let sum_whole : sum_ ≡ power_moment first powers + power_sum powers = sum_is ∙ mod-eq_of_lt (omega (kept, product_, whole, room, below)) ∙ omega (kept, product_, whole, turned_, same) in
+    result_is (omega (sum_whole, total_is)) ∙ omega (sum_whole, total_is)
+
+pub strongest_none : (real imag : List ℤ) → 0 ≡ length real → strongest (powers_of real imag) ≡ 0
+strongest_none [] imag none_ = refl
+strongest_none (r ∷ real) imag none_ = absurd (omega none_)
+
+-- The last of what is left of a list is at the place that its length gives, and the rest is what comes before.
+pub last_taken : (items left after : List ℤ) (x : ℤ) → left ≡ take (length left) items → length left ≤ length items → left ≡ after ++ (x ∷ [])
+    → (length left ≡ suc (length after)) × (after ≡ take (length after) items) × (x ≡ get_or items (length after) (pos 0))
+last_taken items left after x left_is few split =
+    let long : length left ≡ suc (length after) = ap length split ∙ length-append after (x ∷ []) ∙ omega in
+    let whole : after ++ (x ∷ []) ≡ take (suc (length after)) items = sym split ∙ left_is ∙ ap (λ n. take n items) long in
+    let (rest , last_) = parted items after x whole (omega (few, long)) in
+    (long , rest , last_)
+  where
+    parted : (items after : List ℤ) (x : ℤ) → after ++ (x ∷ []) ≡ take (suc (length after)) items → length after < length items
+        → (after ≡ take (length after) items) × (x ≡ get_or items (length after) (pos 0))
+    parted [] after x is inside = absurd (omega inside)
+    parted (y ∷ items) [] x is inside = (refl , grind only (is))
+    parted (y ∷ items) (a ∷ after) x is inside =
+        let heads : a ≡ y = grind only (is) in
+        let tails : after ++ (x ∷ []) ≡ take (suc (length after)) items = grind only (is) in
+        let (rest , last_) = parted items after x tails (omega inside) in
+        (ap (◌∷ after) heads ∙ ap (y ∷◌) rest , last_)
+
+-- ---- Steps of the iterators
+
+-- A pair of lists that are gone through from their ends.
+abbrev pub Backs {ℓ} : Steps {ℓ} (Zipping (List ℤ) (List ℤ)) (RefValue ℤ × RefValue ℤ)
+Backs = ZipsBack (Lifted {ℓ} YieldsLastRef) (Lifted {ℓ} YieldsLastRef) (λ it len. len ≡ length it) (λ it len. len ≡ length it)
+
+not_trimmed {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (before trimmed : S) (n : ℕ) → n ≡ 0 → Trims steps before n trimmed → trimmed ≡ before
+not_trimmed steps before trimmed zero none_ same = same.lower
+not_trimmed steps before trimmed (suc n) none_ same = absurd (omega none_)
+
+pub backs_none {ℓ} : (before after : Zipping (List ℤ) (List ℤ)) → length before.left ≡ length before.right → Backs {ℓ} before none after → length before.left ≡ 0
+backs_none before after long (ll , rl , trimmed , ll_is , rl_is , left_ , right_ , step) =
+    let left_same = not_trimmed (Lifted {ℓ} YieldsLastRef) before.left trimmed.left (ll - rl) (omega (ll_is, rl_is, long)) left_ in
+    let right_same = not_trimmed (Lifted {ℓ} YieldsLastRef) before.right trimmed.right (rl - ll) (omega (ll_is, rl_is, long)) right_ in
+    elim step [
+        | inl (ends , _) ↦ ap length (sym left_same ∙ ends.lower.0)
+        | inr (x , _ , ends) ↦ long ∙ ap length (sym right_same ∙ ends.lower.0) ]
+
+pub backs_some {ℓ} : (before after : Zipping (List ℤ) (List ℤ)) (x : RefValue ℤ × RefValue ℤ) → length before.left ≡ length before.right → Backs {ℓ} before (some x) after
+    → (before.left ≡ after.left ++ (x.0.now ∷ [])) × (before.right ≡ after.right ++ (x.1.now ∷ []))
+backs_some before after x long (ll , rl , trimmed , ll_is , rl_is , left_ , right_ , step) =
+    let left_same = not_trimmed (Lifted {ℓ} YieldsLastRef) before.left trimmed.left (ll - rl) (omega (ll_is, rl_is, long)) left_ in
+    let right_same = not_trimmed (Lifted {ℓ} YieldsLastRef) before.right trimmed.right (rl - ll) (omega (ll_is, rl_is, long)) right_ in
+    (sym left_same ∙ step.0.lower , sym right_same ∙ step.1.lower)
+
+-- What the loop in `spectral_moments` goes through: numbered powers, from the last one down.
+abbrev pub Down {ℓ} : ⦃this_target : ThisTarget⦄ → {F : Type 0} (post : F → RefValue ℤ × RefValue ℤ → ℕ → F → Type ℓ)
+    → Steps {ℓ} (Enumerating (Mapping (Zipping (List ℤ) (List ℤ)) F)) (ℕ × ℕ)
+Down post = EnumeratesBack (Maps Backs post) (λ it len. (left : ℕ) × (right : ℕ) × (left ≡ length it.source.left) × (right ≡ length it.source.right) × (len ≡ min left right))
+
+pub down_none {ℓ} : ⦃this_target : ThisTarget⦄ → {F : Type 0} (post : F → RefValue ℤ × RefValue ℤ → ℕ → F → Type ℓ)
+    (before after : Enumerating (Mapping (Zipping (List ℤ) (List ℤ)) F)) (it : Option (ℕ × ℕ)) → it ≡ none
+    → length before.source.source.left ≡ length before.source.source.right → Down post before it after → length before.source.source.left ≡ 0
+down_none post before after it is long step =
+    let known : Down post before none after = subst (λ r. Down post before r after) is step in
+    backs_none before.source.source after.source.source long known.0.0
+
+pub down_some {ℓ} : ⦃this_target : ThisTarget⦄ → {F : Type 0} (post : F → RefValue ℤ × RefValue ℤ → ℕ → F → Type ℓ)
+    (before after : Enumerating (Mapping (Zipping (List ℤ) (List ℤ)) F)) (it : Option (ℕ × ℕ)) (got : ℕ × ℕ) → it ≡ some got
+    → length before.source.source.left ≡ length before.source.source.right → Down post before it after
+    → (x : RefValue ℤ × RefValue ℤ) × (before.source.source.left ≡ after.source.source.left ++ (x.0.now ∷ [])) × (before.source.source.right ≡ after.source.source.right ++ (x.1.now ∷ []))
+        × post before.source.function x got.1 after.source.function
+        × ((got.0 ≡ before.count + min (length after.source.source.left) (length after.source.source.right))
+            ⊎ (2 ^ usize_bits ≤ before.count + min (length after.source.source.left) (length after.source.source.right)))
+        × (after.count ≡ before.count)
+down_some post before after it got is long step =
+    let known : Down post before (some got) after = subst (λ r. Down post before r after) is step in
+    let ((x , back , made) , (len , (ll , rl , ll_is , rl_is , len_is) , index) , count_same) = known in
+    let (left_split , right_split) = backs_some before.source.source after.source.source x long back in
+    let len_ : len ≡ min (length after.source.source.left) (length after.source.source.right) = omega (ll_is, rl_is, len_is) in
+    (x , left_split , right_split , made , elim index [ | inl sum_is ↦ inl (omega (sum_is, len_)) | inr far ↦ inr (omega (far, len_)) ] , count_same)
+
+-- ---- The powers of a range of bins
+
+pub one_split : (real imag : List ℤ) (k : ℕ) → length real ≡ length imag → k < length real
+    → powers_of (drop k real) (drop k imag) ≡ bin_power (complex_at real imag k) ∷ powers_of (drop (suc k) real) (drop (suc k) imag)
+one_split real imag k long inside = ap (λ l. powers_of l (drop k imag)) (one_dropped real k inside)
+    ∙ ap (powers_of (get_or real k (pos 0) ∷ drop (suc k) real)) (one_dropped imag k (omega (inside, long)))
+
+is_below : (a b : ℕ) → a < b → ltb a b ≡ true
+is_below a b less = grind
+
+not_below : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+not_below a b more = grind
+
+pub taken_powers : (real imag : List ℤ) → length real ≡ length imag → (k n : ℕ) → take n (powers_of (drop k real) (drop k imag)) ≡ powers_from (complex_at real imag) (length real) k n
+taken_powers real imag long k zero = refl
+taken_powers real imag long k (suc n) = elim ways [
+      | inl inside ↦
+        ap (take (suc n)) (one_split real imag k long inside) ∙ ap (bin_power (complex_at real imag k) ∷◌) (taken_powers real imag long (suc k) n)
+        ∙ ap (λ b. cond b (bin_power (complex_at real imag k) ∷ powers_from (complex_at real imag) (length real) (suc k) n) []) (sym (is_below k (length real) inside))
+      | inr past ↦
+        ap (λ l. take (suc n) (powers_of l (drop k imag))) (all_dropped real k past)
+        ∙ ap (λ b. cond b (bin_power (complex_at real imag k) ∷ powers_from (complex_at real imag) (length real) (suc k) n) []) (sym (not_below k (length real) past)) ]
+  where
+    ways : (k < length real) ⊎ (length real ≤ k)
+    ways = omega
+
+pub same_range : (one other : ℕ → ℤ × ℤ) (count : ℕ) → ((k : ℕ) → k < count → one k ≡ other k) → (k n : ℕ) → powers_from one count k n ≡ powers_from other count k n
+same_range one other count same k zero = refl
+same_range one other count same k (suc n) =
+    first_same (ltb k count) refl ∙ ap (λ l. cond (ltb k count) (bin_power (other k) ∷ l) []) (same_range one other count same (suc k) n)
+  where
+    first_same : (inside : Bool) → ltb k count ≡ inside → cond inside (bin_power (one k) ∷ powers_from one count (suc k) n) [] ≡ cond inside (bin_power (other k) ∷ powers_from one count (suc k) n) []
+    first_same true is = ap (λ z. bin_power z ∷ powers_from one count (suc k) n) (same k (grind only (is)))
+    first_same false is = refl
+
+-- Bins past the last one count for nothing, so a range can stop there.
+pub capped : (bins : ℕ → ℤ × ℤ) (count k n m : ℕ) → (m ≡ n) ⊎ ((count ≤ k + m) × (m ≤ n)) → powers_from bins count k m ≡ powers_from bins count k n
+capped bins count k zero zero ways = refl
+capped bins count k zero (suc m) ways = absurd (omega ways)
+capped bins count k (suc n) zero ways = ap (λ b. cond b (bin_power (bins k) ∷ powers_from bins count (suc k) n) []) (sym (not_below k count (omega ways)))
+capped bins count k (suc n) (suc m) ways = ap (λ l. cond (ltb k count) (bin_power (bins k) ∷ l) []) (capped bins count (suc k) n m (omega ways))
+
+pub powers_taken : (real imag : List ℤ) (n : ℕ) → powers_of (take n real) (take n imag) ≡ take n (powers_of real imag)
+powers_taken real imag zero = refl
+powers_taken [] imag (suc n) = refl
+powers_taken (r ∷ real) [] (suc n) = refl
+powers_taken (r ∷ real) (i ∷ imag) (suc n) = ap (bin_power (r , i) ∷◌) (powers_taken real imag n)
+
+-- ---- The scaled frame
+
+pub frame_ended : (frame window : List ℤ) (seen : ℕ) → (length frame ≡ 0) ⊎ (length window ≡ 0) → max seen (greatest_size (through_window frame window)) ≡ seen
+frame_ended [] window seen ended = omega
+frame_ended (x ∷ frame) [] seen ended = omega
+frame_ended (x ∷ frame) (w ∷ window) seen ended = absurd (omega ended)
+
+pub ended_scaled : (shift : ℤ) (frame window new : List ℤ) → (length frame ≡ 0) ⊎ (length window ≡ 0) → Starts (scaled shift frame window) new
+ended_scaled shift [] window new ended = refl
+ended_scaled shift (x ∷ frame) [] new ended = refl
+ended_scaled shift (x ∷ frame) (w ∷ window) new ended = absurd (omega ended)
+
+pub paired_long : {A B C : Type 0} (f : A → B → C) (xs : List A) (ys : List B) → length xs ≡ length ys → length (paired f xs ys) ≡ length xs
+paired_long f [] ys long = refl
+paired_long f (x ∷ xs) [] long = absurd (omega long)
+paired_long f (x ∷ xs) (y ∷ ys) long = ap suc (paired_long f xs ys (omega long))
+
+pub ended_logs : (level : ℕ → ℕ → ℤ) (starts lengths : List ℕ) (new : List ℤ) → (length starts ≡ 0) ⊎ (length lengths ≡ 0) → Starts (paired level starts lengths) new
+ended_logs level [] lengths new ended = refl
+ended_logs level (start ∷ starts) [] new ended = refl
+ended_logs level (start ∷ starts) (l ∷ lengths) new ended = absurd (omega ended)
+
+pub paired_same : (one other : ℕ → ℕ → ℤ) → ((a b : ℕ) → one a b ≡ other a b) → (xs ys : List ℕ) → paired one xs ys ≡ paired other xs ys
+paired_same one other same [] ys = refl
+paired_same one other same (x ∷ xs) [] = refl
+paired_same one other same (x ∷ xs) (y ∷ ys) = ap (◌∷ paired one xs ys) (same x y) ∙ ap (other x y ∷◌) (paired_same one other same xs ys)
+
+-- The two ways the code shifts a sample, in 32 bits.
+pub right_32 {𝓁} : (z shift : ℤ) → pos 0 ≤ℤ shift → InRange {𝓁} (int_sort i32) shift → Within16 (shifted_by shift z)
+    → (converted {𝓁} truncating (int_sort i32) (int_sort i16) (floor_div z (2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) shift).result))).result ≡ shifted_by shift z
+right_32 z (pos s) up inside fits =
+    let same : (converted {𝓁} truncating (int_sort i32) (int_sort u64) (pos s)).result ≡ s = grind only (integers, inside) in
+    ap (λ n. (converted {𝓁} truncating (int_sort i32) (int_sort i16) (floor_div z (2 ^ n))).result) same ∙ kept (floor_div z (2 ^ s)) (subst Within16 (right_is z s) fits) ∙ sym (right_is z s)
+  where
+    kept : (v : ℤ) → Within16 v → (converted {𝓁} truncating (int_sort i32) (int_sort i16) v).result ≡ v
+    kept v fits = grind only (integers, fits)
+right_32 z (negsuc s) up inside fits = absurd (grind only (integers, up))
+
+pub left_32 {𝓁} : (z shift : ℤ) → shift <ℤ pos 0 → InRange {𝓁} (int_sort i32) shift → Within16 (shifted_by shift z)
+    → (converted {𝓁} truncating (int_sort i32) (int_sort i16) (wrap i32 (z *ℤ pos (2 ^ (converted {𝓁} truncating (int_sort i32) (int_sort u64) (neg_ℤ shift)).result)))).result ≡ shifted_by shift z
+left_32 z (pos s) down inside fits = absurd (grind only (integers, down))
+left_32 z (negsuc s) down inside fits =
+    let same : (converted {𝓁} truncating (int_sort i32) (int_sort u64) (neg_ℤ (negsuc s))).result ≡ suc s = grind only (integers, inside) in
+    ap (λ n. (converted {𝓁} truncating (int_sort i32) (int_sort i16) (wrap i32 (z *ℤ pos (2 ^ n)))).result) same ∙ kept (z *ℤ pos (2 ^ suc s)) (subst Within16 (left_is z s) fits) ∙ sym (left_is z s)
+  where
+    kept : (v : ℤ) → Within16 v → (converted {𝓁} truncating (int_sort i32) (int_sort i16) (wrap i32 v)).result ≡ v
+    kept v fits = grind only (integers, fits)
+
+-- ---- The mean bin
+
+pub centroid_made : (first total moment quotient sum_ : ℕ) (powers : List ℕ) → total ≡ power_sum powers → moment ≡ power_moment first powers → first + length powers ≤ 65536
+    → total ≤ 2 ^ 63 → (0 < total → total ≤ 2 ^ 63 → quotient ≡ (moment * 2 ^ 9 / total) % 2 ^ 64) → (total ≡ 0 → quotient ≡ 0) → sum_ ≡ (quotient + 1) % 2 ^ 64
+    → sum_ / 2 ^ 1 % 2 ^ 32 ≡ centroid_of first powers
+centroid_made first total moment quotient sum_ powers total_is moment_is few small some_is none_is sum_is = elim ways [
+      | inl none_ ↦
+        ap (λ s. s / 2 ^ 1 % 2 ^ 32) (sum_is ∙ ap (λ q. (q + 1) % 2 ^ 64) (none_is none_))
+        ∙ sym (ap (λ d. (power_moment first powers * 512 + power_sum powers) / d) {y = 0} (omega (total_is, none_)) ∙ div-zero (power_moment first powers * 512 + power_sum powers))
+      | inr some_ ↦
+        let high : moment ≤ power_sum powers * (first + length powers) = subst (λ m. m ≤ power_sum powers * (first + length powers)) (sym moment_is) (moment_most first powers) in
+        let most : power_sum powers * (first + length powers) ≤ power_sum powers * 65536 = mul-le-mul (itself (power_sum powers)) few in
+        let below : moment * 512 / total ≤ 33554432 = div-le_of_le-mul total (omega (high, most, total_is)) in
+        let quotient_is : quotient ≡ moment * 512 / total = some_is some_ small ∙ mod-eq_of_lt (omega below) in
+        let sum_whole : sum_ ≡ (moment * 512 + total) / total = sum_is ∙ mod-eq_of_lt (omega (quotient_is, below)) ∙ ap (λ q. q + 1) quotient_is ∙ sym (add-div_right (moment * 512) some_) in
+        mod-eq_of_lt (half_few sum_ (omega (sum_is, quotient_is, below, mod-eq_of_lt {n = quotient + 1} {m = 2 ^ 64} (omega (quotient_is, below))))) ∙ ap (λ s. s / 2) sum_whole ∙ div-div-eq-div-mul (moment * 512 + total) total 2
+        ∙ ap (λ t. (moment * 512 + t) / (t * 2)) total_is ∙ ap (λ m. (m * 512 + power_sum powers) / (power_sum powers * 2)) moment_is ]
+  where
+    ways : (total ≡ 0) ⊎ (0 < total)
+    ways = omega
+    itself : (a : ℕ) → a ≤ a
+    itself a = omega
+    half_few : (s : ℕ) → s ≤ 33554433 → s / 2 ^ 1 < 2 ^ 32
+    half_few s few = omega few
+
+-- ---- The whole of `forward`
+
+pub when_silent : {A : Type 0} (n : ℕ) (one other : A) → n ≡ 0 → cond (eqb n 0) one other ≡ one
+when_silent zero one other is = refl
+when_silent (suc n) one other is = absurd (omega is)
+
+pub when_loud : {A : Type 0} (n : ℕ) (one other : A) → (n ≡ 0 → ⊥) → cond (eqb n 0) one other ≡ other
+when_loud zero one other some_ = absurd (some_ refl)
+when_loud (suc n) one other some_ = ap (λ b. cond b one other) {y = false} grind
+
+pub no_power_left : (real imag : List ℤ) (n : ℕ) → (n ≡ 0) ⊎ (length real ≡ 0) ⊎ (length imag ≡ 0) → power_sum (take n (powers_of real imag)) ≡ 0
+no_power_left real imag zero ended = refl
+no_power_left [] imag (suc n) ended = refl
+no_power_left (r ∷ real) [] (suc n) ended = refl
+no_power_left (r ∷ real) (i ∷ imag) (suc n) ended = absurd (omega ended)
+
+taken_between : (items : List ℤ) (start end : ℕ) → drop start (take end items) ≡ take (end - start) (drop start items)
+taken_between items zero end = ap (λ n. take n items) omega
+taken_between items (suc start) zero = nothing (suc start) ∙ ap (λ n. take n (drop (suc start) items)) {x = 0} {y = 0 - suc start} omega
+  where
+    nothing : (n : ℕ) → drop {A = ℤ} n [] ≡ []
+    nothing zero = refl
+    nothing (suc n) = refl
+taken_between [] (suc start) (suc end) = none_taken (suc end - suc start)
+  where
+    none_taken : (n : ℕ) → [] ≡ take {A = ℤ} n []
+    none_taken zero = refl
+    none_taken (suc n) = refl
+taken_between (x ∷ items) (suc start) (suc end) = taken_between items start end ∙ ap (λ n. take n (drop start items)) {x = end - start} {y = suc end - suc start} omega
+
+-- What `get` finds between two places, or nothing if they are the wrong way round.
+pub range_read : (items : List ℤ) (start end : ℕ) (got : Option (RefValue (List ℤ))) (out : RefValue (List ℤ)) → end ≤ length items
+    → Gets (IsRange items start end) (λ part. part.now ≡ between items start end) got → out ≡ elim got [ some it ↦ it | none ↦ record { now = [] } ]
+    → out.now ≡ take (end - start) (drop start items)
+range_read items start end (some it) out inside gets is = ap (λ o. o.now) is ∙ gets.1 ∙ taken_between items start end
+range_read items start end none out inside gets is = ap (λ o. o.now) is ∙ ap (λ n. take n (drop start items)) {x = 0} (backwards start end inside gets)
+  where
+    backwards : (a b : ℕ) → b ≤ length items → (IsRange items a b → ⊥) → 0 ≡ b - a
+    backwards a b inside not = elim ways [ | inl fits ↦ absurd (not (fits , inside)) | inr far ↦ omega far ]
+      where
+        ways : (a ≤ b) ⊎ (b < a)
+        ways = omega
+
+pub summary_made : (one other : ℤ) (p q c d : ℕ) → one ≡ other → p ≡ q → c ≡ d
+    → ◌≡◌ {A = int8-features-QSpectralSummary} (record { broadband = one; peak_bin = p; centroid = c }) (record { broadband = other; peak_bin = q; centroid = d })
+summary_made one other p q c d same places centres i = record { broadband = same i; peak_bin = places i; centroid = centres i }

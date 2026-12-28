@@ -315,6 +315,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **The log-mel spectrogram is proved**, from a frame of samples to the log energy
   of each band and the MFCCs, for every frame length. It gives exactly what a
   short definition gives, and no band's energy overflows.
+- **Band energies are proved**, for vibration and other sensor signals: the log
+  energy of each frequency band, the strongest bin and the mean bin are exactly
+  what a short definition gives.
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
