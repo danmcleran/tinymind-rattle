@@ -1,0 +1,230 @@
+-- Groups of touching cells, for int8/fomo.rs: a fill that starts at one cell takes the cells that are joined to it, each once.
+from Rattle.tinymind.specs use At, IsGroup, Joined, Touches, class_at, here, middle_column, middle_row, onward, times_in, total_over
+from Prim.Native.Nat use max, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use elements, get_elem?, get_or, length, lengths, set
+from native.Nat use mul-le-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Being joined goes both ways
+
+pub touches_back : (diagonals : Bool) (width a b : ℕ) → Touches diagonals width a b → Touches diagonals width b a
+touches_back diagonals width a b (up , down , left , right , ways) =
+    (down , up , right , left , elim ways [ inl row ↦ inl (sym row) | inr (inl column) ↦ inr (inl (sym column)) | inr (inr corner) ↦ inr (inr corner) ])
+
+pub joined_class : (classes : List ℕ) (diagonals : Bool) (width a b : ℕ) → Joined classes diagonals width a b → class_at classes b ≡ class_at classes a
+joined_class classes diagonals width a _ here = refl
+joined_class classes diagonals width a _ (onward b c way _ same) = same ∙ joined_class classes diagonals width a b way
+
+pub joined_after : (classes : List ℕ) (diagonals : Bool) (width a b c : ℕ) → Joined classes diagonals width a b → Joined classes diagonals width b c
+    → Joined classes diagonals width a c
+joined_after classes diagonals width a b _ first here = first
+joined_after classes diagonals width a b _ first (onward c d way touch same) =
+    onward c d (joined_after classes diagonals width a b c first way) touch same
+
+pub joined_back : (classes : List ℕ) (diagonals : Bool) (width a b : ℕ) → Joined classes diagonals width a b → Joined classes diagonals width b a
+joined_back classes diagonals width a _ here = here
+joined_back classes diagonals width a _ (onward b c way touch same) =
+    joined_after classes diagonals width c b a (onward c b here (touches_back diagonals width b c touch) (sym same)) (joined_back classes diagonals width a b way)
+
+-- ---- Lists of cells
+
+pub times_append : (k : ℕ) (xs ys : List ℕ) → times_in k (xs ++ ys) ≡ times_in k xs + times_in k ys
+times_append k [] ys = omega
+times_append k (x ∷ xs) ys = omega (times_append k xs ys)
+
+pub times_single : (k c : ℕ) → times_in k (c ∷ []) ≡ cond (eqb k c) 1 0
+times_single k c = omega
+
+pub times_self : (k : ℕ) → times_in k (k ∷ []) ≡ 1
+times_self k = grind
+
+pub total_append : (f : ℕ → ℕ) (xs ys : List ℕ) → total_over f (xs ++ ys) ≡ total_over f xs + total_over f ys
+total_append f [] ys = omega
+total_append f (x ∷ xs) ys = omega (total_append f xs ys)
+
+pub total_last : (f : ℕ → ℕ) (xs : List ℕ) (c : ℕ) → total_over f (xs ++ c ∷ []) ≡ total_over f xs + f c
+total_last f xs c = omega (total_append f xs (c ∷ []))
+
+pub total_ones : (xs : List ℕ) → total_over (λ _. 1) xs ≡ length xs
+total_ones [] = refl
+total_ones (x ∷ xs) = grind (total_ones xs, lengths)
+
+abbrev without : ℕ → List ℕ → List ℕ
+without n [] = []
+without n (c ∷ cells) = cond (eqb n c) (without n cells) (c ∷ without n cells)
+
+times_without : (n k : ℕ) (cells : List ℕ) → times_in k (without n cells) ≡ cond (eqb k n) 0 (times_in k cells)
+times_without n k [] = grind
+times_without n k (c ∷ cells) = grind (times_without n k cells)
+
+total_without : (f : ℕ → ℕ) (n : ℕ) (cells : List ℕ) → total_over f cells ≡ times_in n cells * f n + total_over f (without n cells)
+total_without f n [] = omega
+total_without f n (c ∷ cells) = grind (total_without f n cells)
+
+-- `f` of each number below `n`.
+abbrev pub sum_to : (f : ℕ → ℕ) (n : ℕ) → ℕ
+sum_to f zero = 0
+sum_to f (suc n) = f n + sum_to f n
+
+pub total_most : (f : ℕ → ℕ) (n : ℕ) (cells : List ℕ) → ((k : ℕ) → times_in k cells ≤ 1) → ((k : ℕ) → 0 < times_in k cells → k < n)
+    → total_over f cells ≤ sum_to f n
+total_most f zero [] once below = omega
+total_most f zero (c ∷ cells) once below = absurd (omega (below c (grind)))
+total_most f (suc n) cells once below =
+    let others : total_over f (without n cells) ≤ sum_to f n =
+        total_most f n (without n cells) (λ k. grind (times_without n k cells, once k)) (λ k some_. grind (times_without n k cells, below k)) in
+    let one : times_in n cells * f n ≤ f n = most_once (times_in n cells) (f n) (once n) in
+    omega (others, one, total_without f n cells)
+  where
+    most_once : (t x : ℕ) → t ≤ 1 → t * x ≤ x
+    most_once zero x _ = omega
+    most_once (suc zero) x _ = omega
+    most_once (suc (suc t)) x few = absurd omega
+
+sum_ones : (n : ℕ) → sum_to (λ _. 1) n ≡ n
+sum_ones zero = refl
+sum_ones (suc n) = omega (sum_ones n)
+
+pub few_cells : (n : ℕ) (cells : List ℕ) → ((k : ℕ) → times_in k cells ≤ 1) → ((k : ℕ) → 0 < times_in k cells → k < n) → length cells ≤ n
+few_cells n cells once below = omega (total_most (λ _. 1) n cells once below, total_ones cells, sum_ones n)
+
+-- ---- How large a sum over a grid can be
+
+sum_block : (f : ℕ → ℕ) (m count : ℕ) (g : ℕ → ℕ) → ((i : ℕ) → i < count → f (m + i) ≡ g i) → sum_to f (m + count) ≡ sum_to f m + sum_to g count
+sum_block f m zero g same = ap (sum_to f) {x = m + 0} {y = m} omega ∙ omega
+sum_block f m (suc count) g same =
+    let next : m + suc count ≡ suc (m + count) = omega in
+    ap (sum_to f) next ∙ omega (sum_block f m count g (λ i below. same i omega), same count omega)
+
+sum_same : (c count : ℕ) → sum_to (λ _. c) count ≡ count * c
+sum_same c zero = omega
+sum_same c (suc count) = omega (sum_same c count)
+
+sum_odd : (count : ℕ) → sum_to (λ i. 2 * i + 1) count ≡ count * count
+sum_odd zero = refl
+sum_odd (suc count) = omega (sum_odd count)
+
+pub in_grid_row : (width row i : ℕ) → i < width → ((row * width + i) / width ≡ row) × ((row * width + i) % width ≡ i)
+in_grid_row width row i below = (grind , grind)
+
+rows_total : (width height : ℕ) → sum_to (middle_row width) (height * width) ≡ width * (height * height)
+rows_total width zero = ap (sum_to (middle_row width)) {x = 0 * width} {y = 0} omega ∙ omega
+rows_total width (suc height) =
+    let next : suc height * width ≡ height * width + width = omega in
+    ap (sum_to (middle_row width)) next
+        ∙ sum_block (middle_row width) (height * width) width (λ _. 2 * height + 1) (λ i below. ap (λ r. 2 * r + 1) (in_grid_row width height i below).0)
+        ∙ omega (rows_total width height, sum_same (2 * height + 1) width)
+
+columns_total : (width height : ℕ) → sum_to (middle_column width) (height * width) ≡ height * (width * width)
+columns_total width zero = ap (sum_to (middle_column width)) {x = 0 * width} {y = 0} omega ∙ omega
+columns_total width (suc height) =
+    let next : suc height * width ≡ height * width + width = omega in
+    ap (sum_to (middle_column width)) next
+        ∙ sum_block (middle_column width) (height * width) width (λ i. 2 * i + 1) (λ i below. ap (λ r. 2 * r + 1) (in_grid_row width height i below).1)
+        ∙ omega (columns_total width height, sum_odd width)
+
+cube_small : (a b : ℕ) → a ≤ 255 → b ≤ 255 → a * (b * b) ≤ 16581375
+cube_small a b a_small b_small =
+    let square : b * b ≤ 255 * 255 = mul-le-mul {n₁ = b} {m₁ = b} {n₂ = 255} {m₂ = 255} b_small b_small in
+    mul-le-mul {n₁ = a} {m₁ = b * b} {n₂ = 255} {m₂ = 255 * 255} a_small square
+
+pub rows_most : (width height : ℕ) → width ≤ 255 → height ≤ 255 → sum_to (middle_row width) (height * width) ≤ 16581375
+rows_most width height thin low = omega (rows_total width height, cube_small width height thin low)
+
+pub columns_most : (width height : ℕ) → width ≤ 255 → height ≤ 255 → sum_to (middle_column width) (height * width) ≤ 16581375
+columns_most width height thin low = omega (columns_total width height, cube_small height width low thin)
+
+-- Weighting each cell by at most 255.
+pub weighted_most : (weight place : ℕ → ℕ) (cells : List ℕ) → ((k : ℕ) → 0 < times_in k cells → weight k ≤ 255)
+    → total_over (λ k. weight k * place k) cells ≤ 255 * total_over place cells
+weighted_most weight place [] light = omega
+weighted_most weight place (c ∷ cells) light =
+    let first : weight c * place c ≤ 255 * place c =
+        mul-le-mul {n₁ = weight c} {m₁ = place c} {n₂ = 255} {m₂ = place c} (light c (grind)) omega in
+    omega (first, weighted_most weight place cells (λ k some_. light k (omega some_)))
+
+-- ---- Flooding
+
+pub record Flooding (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (before finished pending now : List ℕ) : Type 0 where
+  pub once : (k : ℕ) → times_in k finished + times_in k pending ≤ 1
+  pub member : (k : ℕ) → 0 < times_in k finished + times_in k pending → Joined classes diagonals width seed k × (class_at before k ≡ class_at before seed)
+  pub started : 0 < times_in seed finished + times_in seed pending
+  pub cleared : (k : ℕ) → 0 < times_in k finished + times_in k pending → class_at now k ≡ 0
+  pub same : (k : ℕ) → times_in k finished + times_in k pending ≡ 0 → class_at now k ≡ class_at before k
+  pub sizes : length now ≡ length before
+
+-- No cell that touches a finished one is left with the class.
+abbrev pub Looked : (diagonals : Bool) (width class : ℕ) (finished now : List ℕ) → Type 0
+Looked diagonals width class finished now = (a b : ℕ) → 0 < times_in a finished → Touches diagonals width a b → class_at now b ≢ class
+
+pub class_inside : (classes : List ℕ) (k : ℕ) → 0 < class_at classes k → k < length classes
+class_inside [] k some_ = absurd (grind (elements))
+class_inside (c ∷ classes) k some_ = grind (elements, lengths)
+
+pub class_set : (classes : List ℕ) (at k : ℕ) → class_at (set classes at 0) k ≡ cond (eqb k at) 0 (class_at classes k)
+class_set classes at k = grind (elements, lengths)
+
+mod _ (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (before : List ℕ) where
+    pub fill_start : Flooding classes diagonals width seed before [] (seed ∷ []) (set before seed 0)
+    fill_start = record {
+      once = λ k. grind;
+      member = λ k some_. let is : k ≡ seed = grind in (subst (Joined classes diagonals width seed) (sym is) here , ap (class_at before) is);
+      started = grind;
+      cleared = λ k some_. grind (class_set before seed k);
+      same = λ k none_. grind (class_set before seed k);
+      sizes = grind (lengths);
+    }
+
+    pub fill_pop : (finished rest now : List ℕ) (cell : ℕ) → Flooding classes diagonals width seed before finished (rest ++ cell ∷ []) now
+        → Flooding classes diagonals width seed before (finished ++ cell ∷ []) rest now
+    fill_pop finished rest now cell filling =
+        let moved : (k : ℕ) → times_in k (finished ++ cell ∷ []) + times_in k rest ≡ times_in k finished + times_in k (rest ++ cell ∷ []) =
+            λ k. omega (times_append k finished (cell ∷ []), times_append k rest (cell ∷ [])) in
+        record {
+          once = λ k. omega (moved k, filling.once k);
+          member = λ k some_. filling.member k (omega (moved k, some_));
+          started = omega (moved seed, filling.started);
+          cleared = λ k some_. filling.cleared k (omega (moved k, some_));
+          same = λ k none_. filling.same k (omega (moved k, none_));
+          sizes = filling.sizes;
+        }
+
+    pub fill_push : (finished pending now : List ℕ) (cell next : ℕ) → Flooding classes diagonals width seed before finished pending now
+        → 0 < times_in cell finished → Touches diagonals width cell next → 0 < class_at before seed → class_at now next ≡ class_at before seed
+        → class_at classes next ≡ class_at classes cell
+        → Flooding classes diagonals width seed before finished (pending ++ next ∷ []) (set now next 0)
+    fill_push finished pending now cell next filling done touch some_class same_class same_label =
+        let new : times_in next finished + times_in next pending ≡ 0 = free (times_in next finished + times_in next pending) refl in
+        let more : (k : ℕ) → times_in k finished + times_in k (pending ++ next ∷ []) ≡ times_in k finished + times_in k pending + cond (eqb k next) 1 0 =
+            λ k. omega (times_append k pending (next ∷ [])) in
+        record {
+          once = λ k. grind (more k, filling.once k, new);
+          member = λ k some_. was k (dec k) some_ new more;
+          started = omega (more seed, filling.started);
+          cleared = λ k some_. grind (more k, filling.cleared k, class_set now next k);
+          same = λ k none_. grind (more k, filling.same k, class_set now next k);
+          sizes = grind (lengths, filling.sizes);
+        }
+      where
+        free : (t : ℕ) → times_in next finished + times_in next pending ≡ t → times_in next finished + times_in next pending ≡ 0
+        free zero is = is
+        free (suc t) is = absurd (omega (filling.cleared next (omega is), same_class, some_class))
+        dec : (k : ℕ) → (k ≡ next) ⊎ (k ≢ next)
+        dec k = let ways : (k ≡ next) ⊎ ((k < next) ⊎ (next < k)) = omega in
+            elim ways [ inl is ↦ inl is | inr (inl low) ↦ inr (λ is. omega (is, low)) | inr (inr high) ↦ inr (λ is. omega (is, high)) ]
+        was : (k : ℕ) → (k ≡ next) ⊎ (k ≢ next) → 0 < times_in k finished + times_in k (pending ++ next ∷ [])
+            → times_in next finished + times_in next pending ≡ 0
+            → ((k : ℕ) → times_in k finished + times_in k (pending ++ next ∷ []) ≡ times_in k finished + times_in k pending + cond (eqb k next) 1 0)
+            → Joined classes diagonals width seed k × (class_at before k ≡ class_at before seed)
+        was k (inl is) some_ new more =
+            subst (λ k. Joined classes diagonals width seed k × (class_at before k ≡ class_at before seed)) (sym is)
+                (onward cell next (filling.member cell (omega done)).0 touch same_label , sym (filling.same next new) ∙ same_class)
+        was k (inr other) some_ new more = filling.member k (grind (more k, some_, other))
+
+    pub looked_on : (class : ℕ) (finished now : List ℕ) (next : ℕ) → 0 < class → Looked diagonals width class finished now
+        → Looked diagonals width class finished (set now next 0)
+    looked_on class finished now next some_ looked a b in_ touch is = looked a b in_ touch (grind (class_set now next b))

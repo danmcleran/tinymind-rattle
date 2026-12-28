@@ -1,0 +1,793 @@
+-- `decode` in int8/fomo.rs: which cells the loops have taken so far, what their sums hold, and what is found in the end.
+from Rattle.core.specs.Numbers.Int use SomeIf
+from Rattle.core.specs.Numbers.Unsigned use Fits as UnsignedFits
+from Rattle.core.specs.Numbers.Int use magnitude
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleIntegers.Integer use pos
+from Rattle.tinymind.crate.proofs.Groups use fill_push, looked_on
+from Rattle.core.specs.Traits.Iterator use ComparesSigned, CountsThrough, FollowsSigned
+from Rattle.tinymind.crate.proofs.Clipping use larger_grouped
+from native.Nat use div-lt_iff_lt-mul
+from Rattle.tinymind.types use int8-fomo-QFomoDetection
+from Rattle.tinymind.specs use AreGroups, At, Detects, Falling, IsGroup, Joined, Touches, centre_of, class_at, class_of, detection_of, first_best, greatest_of, here, large_enough, larger, middle_column, middle_row, onward, placed, score_at, strongest_first, times_in, total_over, weight_at, weighted_middle
+from Rattle.tinymind.crate.proofs.Groups use Flooding, Looked, class_inside, class_set, columns_most, few_cells, fill_pop, in_grid_row, joined_after, joined_back, joined_class, rows_most, sum_to, times_append, times_self, total_append, total_last, total_most, total_ones, touches_back, weighted_most
+from Rattle.tinymind.crate.proofs.Placing use Found, item_dropped, item_joined, item_kept, item_taken, length_placed, placed_falls, same_everywhere
+from Prim.Native.Nat use max, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use drop, elements, get_elem?, get_or, length, lengths, set, take
+from native.Nat use mul-le-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Group : Type 0
+Group = ℕ × List ℕ
+
+-- ---- The groups found before the loop reaches `seed`
+
+pub record GroupsSoFar (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (groups : List Group) (now : List ℕ) : Type 0 where
+  pub each : (i : ℕ) (g : Group) → At groups i g → IsGroup classes diagonals width g
+  pub behind : (i : ℕ) (g : Group) → At groups i g → g.0 < seed
+  pub order : (i j : ℕ) (one other : Group) → At groups i one → At groups j other → i < j → one.0 < other.0
+  pub kept : (k : ℕ) → (class_at now k ≡ 0) ⊎ (class_at now k ≡ class_at classes k)
+  pub gone : (k : ℕ) → 0 < class_at classes k → class_at now k ≡ 0 → (i : ℕ) × (g : Group) × At groups i g × (0 < times_in k g.1)
+  pub passed : (k : ℕ) → k < seed → class_at now k ≡ 0
+  pub closed : (a b : ℕ) → Touches diagonals width a b → class_at classes b ≡ class_at classes a → class_at now a ≡ 0 → class_at now b ≡ 0
+  pub sizes : length now ≡ length classes
+
+mod _ (classes : List ℕ) (diagonals : Bool) (width : ℕ) where
+    pub gather_start : GroupsSoFar classes diagonals width 0 [] classes
+    gather_start = record {
+      each = λ i g at. absurd (grind (elements, at));
+      behind = λ i g at. absurd (grind (elements, at));
+      order = λ i j one other at. absurd (grind (elements, at));
+      kept = λ k. inr refl;
+      gone = λ k some_ none_. absurd (omega (some_, none_));
+      passed = λ k less. absurd (omega less);
+      closed = λ a b touch same none_. same ∙ none_;
+      sizes = refl;
+    }
+
+    pub gather_skip : (seed : ℕ) (groups : List Group) (now : List ℕ) → GroupsSoFar classes diagonals width seed groups now → class_at now seed ≡ 0
+        → GroupsSoFar classes diagonals width (suc seed) groups now
+    gather_skip seed groups now it none_ = record {
+      each = it.each;
+      behind = λ i g at. omega (it.behind i g at);
+      order = it.order;
+      kept = it.kept;
+      gone = it.gone;
+      passed = λ k less. let ways : (k < seed) ⊎ (k ≡ seed) = omega less in elim ways [ inl before ↦ it.passed k before | inr is ↦ ap (class_at now) is ∙ none_ ];
+      closed = it.closed;
+      sizes = it.sizes;
+    }
+
+    -- Where the fill ends, it has every cell that is joined to its first one.
+    all_joined : (seed : ℕ) (groups : List Group) (before finished now : List ℕ) → GroupsSoFar classes diagonals width seed groups before
+        → Flooding classes diagonals width seed before finished [] now → Looked diagonals width (class_at before seed) finished now
+        → 0 < class_at before seed → class_at before seed ≡ class_at classes seed
+        → (k : ℕ) → Joined classes diagonals width seed k → 0 < times_in k finished
+    all_joined seed groups before finished now it filling looked some_class first k here = omega filling.started
+    all_joined seed groups before finished now it filling looked some_class first k (onward a b way touch same) =
+        let there : 0 < times_in a finished = all_joined seed groups before finished now it filling looked some_class first a way in
+        let from : class_at before a ≡ class_at before seed = (filling.member a (omega there)).1 in
+        let label : class_at classes b ≡ class_at before seed = same ∙ joined_class classes diagonals width seed a way ∙ sym first in
+        let was : class_at before b ≡ class_at before seed = elim (it.kept b) [
+            inl none_ ↦ absurd (omega (it.closed b a (touches_back diagonals width a b touch) (sym same) none_, from, some_class))
+          | inr kept_ ↦ kept_ ∙ label
+        ] in
+        found (times_in b finished) refl was (looked a b there touch)
+      where
+        found : (t : ℕ) → times_in b finished ≡ t → class_at before b ≡ class_at before seed → class_at now b ≢ class_at before seed → 0 < times_in b finished
+        found zero is was other = absurd (other (filling.same b (omega is) ∙ was))
+        found (suc t) is was other = omega is
+
+    pub gather_add : (seed : ℕ) (groups : List Group) (before finished now : List ℕ) → GroupsSoFar classes diagonals width seed groups before
+        → Flooding classes diagonals width seed before finished [] now → Looked diagonals width (class_at before seed) finished now
+        → 0 < class_at before seed
+        → GroupsSoFar classes diagonals width (suc seed) (groups ++ (seed , finished) ∷ []) now
+    gather_add seed groups before finished now it filling looked some_class =
+        let first : class_at before seed ≡ class_at classes seed = elim (it.kept seed) [ inl none_ ↦ absurd (omega (none_, some_class)) | inr is ↦ is ] in
+        let joined : (k : ℕ) → Joined classes diagonals width seed k → 0 < times_in k finished =
+            all_joined seed groups before finished now it filling looked some_class first in
+        let group : IsGroup classes diagonals width (seed , finished) =
+            (omega (first, some_class) , (λ k. omega (filling.once k)) , (λ k in_. (filling.member k (omega in_)).0)
+                , λ k way. (joined k way , least k (joined k way))) in
+        record {
+          each = λ i g at. elim (where_ i g at) [ inl (old , less) ↦ it.each i g old | inr (is , last) ↦ subst (IsGroup classes diagonals width) (sym is) group ];
+          behind = λ i g at. elim (where_ i g at) [ inl (old , less) ↦ omega (it.behind i g old) | inr (is , last) ↦ omega (ap (λ g. g.0) is) ];
+          order = λ i j one other at_one at_other less. elim (where_ j other at_other) [
+              inl (old_other , _) ↦ elim (where_ i one at_one) [
+                  inl (old_one , _) ↦ it.order i j one other old_one old_other less
+                | inr (_ , last) ↦ absurd (omega (last, less, inside j other old_other))
+              ]
+            | inr (is , last_) ↦ elim (where_ i one at_one) [
+                  inl (old_one , _) ↦ omega (it.behind i one old_one, ap (λ g. g.0) is)
+                | inr (_ , last) ↦ absurd (omega (last, last_, less))
+              ]
+          ];
+          kept = λ k. kept_ k (times_in k finished) refl;
+          gone = λ k some_ none_. gone_ k (times_in k finished) refl some_ none_;
+          passed = λ k less. passed_ k (times_in k finished) refl less;
+          closed = λ a b touch same none_. closed_ first joined a b touch same none_ (times_in a finished) refl (times_in b finished) refl;
+          sizes = filling.sizes ∙ it.sizes;
+        }
+      where
+        least : (k : ℕ) → 0 < times_in k finished → seed ≤ k
+        least k in_ =
+            let ways : (k < seed) ⊎ (seed ≤ k) = omega in
+            elim ways [ inl less ↦ absurd (omega (it.passed k less, (filling.member k (omega in_)).1, some_class)) | inr more ↦ more ]
+        inside : (j : ℕ) (g : Group) → At groups j g → j < length groups
+        inside j g at = grind (elements, lengths, at)
+        where_ : (i : ℕ) (g : Group) → At (groups ++ (seed , finished) ∷ []) i g → (At groups i g × (i < length groups)) ⊎ ((g ≡ (seed , finished)) × (i ≡ length groups))
+        where_ i g at = place (item_joined groups ((seed , finished) ∷ []) i)
+          where
+            only_one : (j : ℕ) → j ≡ 0 → get_elem? ((seed , finished) ∷ []) j ≡ some g → g ≡ (seed , finished)
+            only_one zero _ is = grind (elements, is)
+            only_one (suc j) no_ _ = absurd (omega no_)
+            nothing : (j : ℕ) → 0 < j → get_elem? ((seed , finished) ∷ []) j ≡ some g → ⊥
+            nothing zero no_ _ = omega no_
+            nothing (suc j) _ is = grind (elements, is)
+            place : get_elem? (groups ++ (seed , finished) ∷ []) i ≡ cond (ltb i (length groups)) (get_elem? groups i) (get_elem? ((seed , finished) ∷ []) (i - length groups))
+                → (At groups i g × (i < length groups)) ⊎ ((g ≡ (seed , finished)) × (i ≡ length groups))
+            place is =
+                let ways : (i < length groups) ⊎ (i ≡ length groups) ⊎ (length groups < i) = omega in
+                elim ways [
+                    inl less ↦ inl (grind only (is, at, less) , less)
+                  | inr (inl last) ↦ inr (only_one (i - length groups) (omega last) (grind only (is, at, last)) , last)
+                  | inr (inr more) ↦ absurd (nothing (i - length groups) (omega more) (grind only (is, at, more)))
+                ]
+        kept_ : (k t : ℕ) → times_in k finished ≡ t → (class_at now k ≡ 0) ⊎ (class_at now k ≡ class_at classes k)
+        kept_ k zero is = elim (it.kept k) [ inl none_ ↦ inl (filling.same k (omega is) ∙ none_) | inr same ↦ inr (filling.same k (omega is) ∙ same) ]
+        kept_ k (suc t) is = inl (filling.cleared k (omega is))
+        gone_ : (k t : ℕ) → times_in k finished ≡ t → 0 < class_at classes k → class_at now k ≡ 0
+            → (i : ℕ) × (g : Group) × At (groups ++ (seed , finished) ∷ []) i g × (0 < times_in k g.1)
+        gone_ k zero is some_ none_ =
+            let (i , g , at , in_) = it.gone k some_ (sym (filling.same k (omega is)) ∙ none_) in
+            (i , g , grind only (item_joined groups ((seed , finished) ∷ []) i, inside i g at, at) , in_)
+        gone_ k (suc t) is some_ none_ =
+            (length groups , (seed , finished)
+                , grind (elements, item_joined groups ((seed , finished) ∷ []) (length groups)) , omega is)
+        passed_ : (k t : ℕ) → times_in k finished ≡ t → k < suc seed → class_at now k ≡ 0
+        passed_ k (suc t) is less = filling.cleared k (omega is)
+        passed_ k zero is less =
+            let ways : (k < seed) ⊎ (k ≡ seed) = omega less in
+            elim ways [ inl before_ ↦ filling.same k (omega is) ∙ it.passed k before_ | inr last ↦ absurd (omega (filling.started, is, ap (λ k. times_in k finished) last)) ]
+        closed_ : class_at before seed ≡ class_at classes seed → ((k : ℕ) → Joined classes diagonals width seed k → 0 < times_in k finished)
+            → (a b : ℕ) → Touches diagonals width a b → class_at classes b ≡ class_at classes a → class_at now a ≡ 0
+            → (t : ℕ) → times_in a finished ≡ t → (u : ℕ) → times_in b finished ≡ u → class_at now b ≡ 0
+        closed_ first joined a b touch same none_ t is (suc u) has = filling.cleared b (omega has)
+        closed_ first joined a b touch same none_ zero is zero has = filling.same b (omega has) ∙ it.closed a b touch same (sym (filling.same a (omega is)) ∙ none_)
+        closed_ first joined a b touch same none_ (suc t) is zero has =
+            absurd (omega (has, joined b (onward a b (filling.member a (omega is)).0 touch same)))
+
+-- When the loop is over, these are all groups.
+pub gather_end : (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (groups : List Group) (now : List ℕ) → GroupsSoFar classes diagonals width seed groups now
+    → length classes ≤ seed → AreGroups classes diagonals width groups
+gather_end classes diagonals width seed groups now it over =
+    (it.each , it.order , λ k some_. it.gone k some_ (it.passed k (omega (class_inside classes k some_, over))))
+
+-- ---- What is kept of them
+
+abbrev pub Keeps : (most : ℕ) (old : List Found) (found : List Found) (now : List Found) (count : ℕ) → Type 0
+Keeps most old found now count =
+    (count ≡ min (length (strongest_first found)) most) × (now ≡ take most (strongest_first found) ++ drop count old) × (length old ≡ most) × Falling (strongest_first found)
+
+folded_last : (kept : List Found) (found : List Found) (d : Found)
+    → foldl (λ kept d. placed d kept) kept (found ++ d ∷ []) ≡ placed d (foldl (λ kept d. placed d kept) kept found)
+folded_last kept [] d = refl
+folded_last kept (x ∷ found) d = folded_last (placed x kept) found d
+
+placed_front : (d : Found) (most : ℕ) (kept : List Found) → take most (placed d (take most kept)) ≡ take most (placed d kept)
+placed_front d zero kept = grind (elements)
+placed_front d (suc most) [] = grind (elements)
+placed_front d (suc most) (x ∷ kept) = one (ltb_ℤ x.score d.score) most (placed_front d most kept)
+  where
+    shorter : (most : ℕ) (x : Found) (kept : List Found) → take most (x ∷ take most kept) ≡ take most (x ∷ kept)
+    shorter zero x kept = refl
+    shorter (suc most) x [] = refl
+    shorter (suc most) x (y ∷ kept) = ap (λ l. x ∷ l) (shorter most y kept)
+    one : (b : Bool) (most : ℕ) → take most (placed d (take most kept)) ≡ take most (placed d kept)
+        → take (suc most) (cond b (d ∷ x ∷ take most kept) (x ∷ placed d (take most kept))) ≡ take (suc most) (cond b (d ∷ x ∷ kept) (x ∷ placed d kept))
+    one true most _ = ap (λ l. d ∷ l) (shorter most x kept)
+    one false most rest = ap (λ l. x ∷ l) rest
+
+pub keeps_start : (most : ℕ) (old : List Found) → length old ≡ most → Keeps most old [] old 0
+keeps_start most old size = (grind (lengths) , grind (elements) , size , tt)
+
+front_is : (most count : ℕ) (all now old : List Found) → count ≡ min (length all) most → now ≡ take most all ++ drop count old → take count now ≡ take most all
+front_is most count all now old count_is now_is =
+    same_everywhere (take count now) (take most all) (λ i.
+        let long : length (take most all) ≡ count = grind (lengths, count_is) in
+        grind only (item_taken count now i, ap (λ l. get_elem? l i) now_is, item_joined (take most all) (drop count old) i, long, item_taken most all i, gone i))
+  where
+    gone : (i : ℕ) → count ≤ i → get_elem? (take most all) i ≡ none
+    gone i over = grind (elements, lengths, count_is, over, item_taken most all i)
+
+pub keeps_front : (most count : ℕ) (old found now : List Found) → Keeps most old found now count → Falling (take count now) × (count ≤ most)
+keeps_front most count old found now (count_is , now_is , size , falling) =
+    (subst Falling (sym (front_is most count (strongest_first found) now old count_is now_is)) (falling_front most (strongest_first found) falling) , omega count_is)
+  where
+    falling_front : (n : ℕ) (kept : List Found) → Falling kept → Falling (take n kept)
+    falling_front zero kept falling = tt
+    falling_front (suc n) [] falling = tt
+    falling_front (suc zero) (x ∷ kept) falling = tt
+    falling_front (suc (suc n)) (x ∷ []) falling = tt
+    falling_front (suc (suc n)) (x ∷ y ∷ kept) falling = (falling.0 , falling_front (suc n) (y ∷ kept) falling.1)
+
+pub keeps_next : (most count count' : ℕ) (old found now now' : List Found) (d : Found) → Keeps most old found now count
+    → count' ≡ min (count + 1) most → now' ≡ take most (placed d (take count now)) ++ drop count' now
+    → Keeps most old (found ++ d ∷ []) now' count'
+keeps_next most count count' old found now now' d (count_is , now_is , size , falling) next_is after_is =
+    let all_is : strongest_first (found ++ d ∷ []) ≡ placed d (strongest_first found) = folded_last [] found d in
+    let long : length (strongest_first (found ++ d ∷ [])) ≡ suc (length (strongest_first found)) = ap length all_is ∙ length_placed d (strongest_first found) in
+    let front : take count now ≡ take most (strongest_first found) = front_is most count (strongest_first found) now old count_is now_is in
+    let first : take most (placed d (take count now)) ≡ take most (strongest_first (found ++ d ∷ [])) =
+        ap (λ l. take most (placed d l)) front ∙ placed_front d most (strongest_first found) ∙ ap (take most) (sym all_is) in
+    (omega (next_is, count_is, long)
+        , after_is ∙ ap (λ l. l ++ drop count' now) first ∙ ap (λ l. take most (strongest_first (found ++ d ∷ [])) ++ l) rest
+        , size , subst Falling (sym all_is) (placed_falls d (strongest_first found) falling))
+  where
+    rest : drop count' now ≡ drop count' old
+    rest = same_everywhere (drop count' now) (drop count' old) (λ i.
+        let long : length (take most (strongest_first found)) ≡ count = grind (lengths, count_is) in
+        let far : (count ≤ count' + i) = omega (next_is, count_is) in
+        let back : count + (count' + i - count) ≡ count' + i = omega far in
+        grind only (item_dropped count' now i, item_dropped count' old i, ap (λ l. get_elem? l (count' + i)) now_is, item_joined (take most (strongest_first found)) (drop count old) (count' + i)
+            , long, far, item_dropped count old (count' + i - count), ap (get_elem? old) back))
+
+-- One group more, if it is large enough.
+pub large_last : (least : ℕ) (groups : List Group) (g : Group) → large_enough least (groups ++ g ∷ []) ≡ large_enough least groups ++ cond (ltb (length g.1) least) [] (g ∷ [])
+large_last least [] g = grind (elements)
+large_last least (h ∷ groups) g = one (ltb (length h.1) least) (large_last least groups g)
+  where
+    one : (b : Bool) → large_enough least (groups ++ g ∷ []) ≡ large_enough least groups ++ cond (ltb (length g.1) least) [] (g ∷ [])
+        → cond b (large_enough least (groups ++ g ∷ [])) (h ∷ large_enough least (groups ++ g ∷ []))
+            ≡ cond b (large_enough least groups) (h ∷ large_enough least groups) ++ cond (ltb (length g.1) least) [] (g ∷ [])
+    one true rest = rest
+    one false rest = ap (λ l. h ∷ l) rest
+
+pub map_last : {A B : Type 0} (f : A → B) (xs : List A) (x : A) → map f (xs ++ x ∷ []) ≡ map f xs ++ f x ∷ []
+map_last f [] x = refl
+map_last f (y ∷ xs) x = ap (λ l. f y ∷ l) (map_last f xs x)
+
+-- ---- Looking around a cell
+
+-- The cells around `cell` that come before the offset `(dr, dc)` don't have the class any more.
+abbrev pub Seen : (diagonals : Bool) (width class cell : ℕ) (now : List ℕ) (dr dc : ℤ) → Type 0
+Seen diagonals width class cell now dr dc = (b : ℕ) → Touches diagonals width cell b
+    → (pos (b / width) <ℤ pos (cell / width) +ℤ dr) ⊎ ((pos (b / width) ≡ pos (cell / width) +ℤ dr) × (pos (b % width) <ℤ pos (cell % width) +ℤ dc))
+    → class_at now b ≢ class
+
+-- An iterator over -1 to 1, and the first offset that it has left.
+abbrev pub Scans : (start end : ℤ) (is_exhausted : Bool) → Type 0
+Scans start end is_exhausted = (end ≡ pos 1) × (start ≤ℤ pos 1) × (negsuc 0 ≤ℤ start) × (is_exhausted ≡ true → start ≡ pos 1)
+
+abbrev pub offset_left : (start : ℤ) (is_exhausted : Bool) → ℤ
+offset_left start is_exhausted = cond is_exhausted (start +ℤ pos 1) start
+
+pub scan_start : Scans (negsuc 0) (pos 1) false
+scan_start = (refl , grind (integers) , grind (integers) , λ is. absurd (grind only (is)))
+
+mod _ (diagonals : Bool) (width class cell : ℕ) where
+    pub seen_start : (now : List ℕ) → Seen diagonals width class cell now (negsuc 0) (negsuc 0)
+    seen_start now b (up , down , left , right , _) (inl row) _ = grind only (integers, up, row)
+    seen_start now b (up , down , left , right , _) (inr (_ , column)) _ = grind only (integers, left, column)
+
+    pub seen_row : (now : List ℕ) (dr : ℤ) → Seen diagonals width class cell now dr (pos 2) → Seen diagonals width class cell now (dr +ℤ pos 1) (negsuc 0)
+    seen_row now dr seen b (up , down , left , right , _) (inr (_ , column)) = absurd (grind only (integers, left, column))
+    seen_row now dr seen b touch (inl row) = seen b touch (before (grind only (integers, row)))
+      where
+        before : (pos (b / width) <ℤ pos (cell / width) +ℤ dr) ⊎ (pos (b / width) ≡ pos (cell / width) +ℤ dr)
+            → (pos (b / width) <ℤ pos (cell / width) +ℤ dr) ⊎ ((pos (b / width) ≡ pos (cell / width) +ℤ dr) × (pos (b % width) <ℤ pos (cell % width) +ℤ pos 2))
+        before (inl less) = inl less
+        before (inr is) = inr (is , grind only (integers, touch.3))
+
+    pub seen_next : (now after : List ℕ) (dr dc : ℤ) → Seen diagonals width class cell now dr dc → ((b : ℕ) → class_at after b ≡ class → class_at now b ≡ class)
+        → ((b : ℕ) → Touches diagonals width cell b → pos (b / width) ≡ pos (cell / width) +ℤ dr → pos (b % width) ≡ pos (cell % width) +ℤ dc → class_at after b ≢ class)
+        → Seen diagonals width class cell after dr (dc +ℤ pos 1)
+    seen_next now after dr dc seen less this b touch (inl row) is = seen b touch (inl row) (less b is)
+    seen_next now after dr dc seen less this b touch (inr (row , column)) is = elim ways [
+        inl before ↦ seen b touch (inr (row , before)) (less b is)
+      | inr same ↦ this b touch row same is
+    ]
+      where
+        ways : (pos (b % width) <ℤ pos (cell % width) +ℤ dc) ⊎ (pos (b % width) ≡ pos (cell % width) +ℤ dc)
+        ways = grind only (integers, column)
+
+    pub seen_all : (now others : List ℕ) (dc : ℤ) → Looked diagonals width class others now → Seen diagonals width class cell now (pos 2) dc
+        → Looked diagonals width class (others ++ cell ∷ []) now
+    seen_all now others dc looked seen a b in_ touch = which (times_in a others) refl
+      where
+        which : (t : ℕ) → times_in a others ≡ t → class_at now b ≢ class
+        which (suc t) is = looked a b (omega is) touch
+        which zero is =
+            let same : a ≡ cell = grind (times_append a others (cell ∷ []), is, in_) in
+            let near : Touches diagonals width cell b = subst (λ a. Touches diagonals width a b) same touch in
+            seen b near (inl (grind only (integers, near.1)))
+
+-- A cell from its row and its column.
+pub cell_of : (width height row column : ℕ) → column < width → row < height
+    → ((row * width + column) / width ≡ row) × ((row * width + column) % width ≡ column) × (row * width + column < height * width)
+cell_of width height row column thin low =
+    let rows : suc row * width ≤ height * width = mul-le-mul {n₁ = suc row} {m₁ = width} {n₂ = height} {m₂ = width} low omega in
+    ((in_grid_row width row column thin).0 , (in_grid_row width row column thin).1 , omega (rows, thin))
+
+pub cell_is : (width b row column : ℕ) → 0 < width → b / width ≡ row → b % width ≡ column → b ≡ row * width + column
+cell_is width b row column some_ is_row is_column = grind only (is_row, is_column, some_)
+
+pub row_inside : (width height b : ℕ) → 0 < width → b < height * width → b / width < height
+row_inside width height b some_ inside = (div-lt_iff_lt-mul {x = b} {y = height} some_).1 inside
+
+-- ---- Running sums
+
+pub record Tallies (scores : List (List ℤ)) (class width : ℕ) (cells : List ℕ) (sum_w sum_y sum_x plain_y plain_x count : ℕ) (best : ℤ) : Type 0 where
+  pub light : (k : ℕ) → 0 < times_in k cells → (weight_at scores class k ≤ 255) × (negsuc 127 ≤ℤ score_at scores class k)
+  pub weights : sum_w ≡ total_over (weight_at scores class) cells
+  pub rows : sum_y ≡ total_over (λ k. weight_at scores class k * middle_row width k) cells
+  pub columns : sum_x ≡ total_over (λ k. weight_at scores class k * middle_column width k) cells
+  pub plain_rows : plain_y ≡ total_over (middle_row width) cells
+  pub plain_columns : plain_x ≡ total_over (middle_column width) cells
+  pub many : count ≡ length cells
+  pub strongest : best ≡ larger (negsuc 127) (greatest_of (map (score_at scores class) cells))
+
+pub tally_start : (scores : List (List ℤ)) (class width : ℕ) → Tallies scores class width [] 0 0 0 0 0 0 (negsuc 127)
+tally_start scores class width = record {
+  light = λ k no_. absurd (omega no_);
+  weights = refl;
+  rows = refl;
+  columns = refl;
+  plain_rows = refl;
+  plain_columns = refl;
+  many = refl;
+  strongest = refl;
+}
+
+weights_most : (weight : ℕ → ℕ) (cells : List ℕ) → ((k : ℕ) → 0 < times_in k cells → weight k ≤ 255) → total_over weight cells ≤ 255 * length cells
+weights_most weight [] light = omega
+weights_most weight (c ∷ cells) light = grind (lengths, light c (grind), weights_most weight cells (λ k some_. light k (omega some_)))
+
+greatest_last : (xs : List ℤ) (x : ℤ) → negsuc 127 ≤ℤ x → greatest_of (xs ++ x ∷ []) ≡ larger (greatest_of xs) x
+greatest_last [] x more = grind (integers, more)
+greatest_last (y ∷ xs) x more = ap (larger y) (greatest_last xs x more) ∙ sym (larger_grouped y (greatest_of xs) x)
+
+mod _ (scores : List (List ℤ)) (class width height : ℕ) (thin : width ≤ 255) (low : height ≤ 255) where
+    pub tallies_next : (others : List ℕ) (cell sum_w sum_y sum_x plain_y plain_x count w ry cx sum_w' sum_y' sum_x' plain_y' plain_x' count' : ℕ) (best score best' : ℤ)
+        → Tallies scores class width others sum_w sum_y sum_x plain_y plain_x count best
+        → ((k : ℕ) → times_in k (others ++ cell ∷ []) ≤ 1) → ((k : ℕ) → 0 < times_in k (others ++ cell ∷ []) → k < height * width)
+        → (negsuc 127 ≤ℤ score) → (score ≤ℤ pos 127) → score ≡ score_at scores class cell → w ≡ positive_part (score +ℤ pos 128)
+        → ry ≡ middle_row width cell → cx ≡ middle_column width cell
+        → sum_w' ≡ (sum_w + w) % 2 ^ 32 → sum_y' ≡ (sum_y + w * ry % 2 ^ 32) % 2 ^ 32 → sum_x' ≡ (sum_x + w * cx % 2 ^ 32) % 2 ^ 32
+        → plain_y' ≡ (plain_y + ry) % 2 ^ 32 → plain_x' ≡ (plain_x + cx) % 2 ^ 32 → count' ≡ (count + 1) % 2 ^ 16
+        → best' ≡ cond (ltb_ℤ best score) score best
+        → Tallies scores class width (others ++ cell ∷ []) sum_w' sum_y' sum_x' plain_y' plain_x' count' best'
+    tallies_next others cell sum_w sum_y sum_x plain_y plain_x count w ry cx sum_w' sum_y' sum_x' plain_y' plain_x' count' best score best'
+        it once inside least most score_is w_is ry_is cx_is sw_is sy_is sx_is py_is px_is count_is best_is =
+        let weight = weight_at scores class in
+        let w_same : w ≡ weight cell = w_is ∙ ap (λ s. positive_part (s +ℤ pos 128)) score_is in
+        let w_light : weight cell ≤ 255 = subst (λ w. w ≤ 255) w_same (grind only (integers, w_is, least, most)) in
+        let light_ : (k : ℕ) → 0 < times_in k (others ++ cell ∷ []) → (weight k ≤ 255) × (negsuc 127 ≤ℤ score_at scores class k) =
+            λ k in_. lit k w_light (times_in k others) refl in_ in
+        let light : (k : ℕ) → 0 < times_in k (others ++ cell ∷ []) → weight k ≤ 255 = λ k in_. (light_ k in_).0 in
+        let all_rows : total_over (middle_row width) (others ++ cell ∷ []) ≤ 16581375 =
+            omega (total_most (middle_row width) (height * width) (others ++ cell ∷ []) once inside, rows_most width height thin low) in
+        let all_columns : total_over (middle_column width) (others ++ cell ∷ []) ≤ 16581375 =
+            omega (total_most (middle_column width) (height * width) (others ++ cell ∷ []) once inside, columns_most width height thin low) in
+        let area : height * width ≤ 255 * 255 = mul-le-mul {n₁ = height} {m₁ = width} {n₂ = 255} {m₂ = 255} low thin in
+        let few : length (others ++ cell ∷ []) ≤ height * width = few_cells (height * width) (others ++ cell ∷ []) once inside in
+        let one_more : length (others ++ cell ∷ []) ≡ length others + 1 = grind (lengths) in
+        let w_total = total_last weight others cell in
+        let y_total = total_last (λ k. weight k * middle_row width k) others cell in
+        let x_total = total_last (λ k. weight k * middle_column width k) others cell in
+        let w_most = weights_most weight (others ++ cell ∷ []) light in
+        let y_most = weighted_most weight (middle_row width) (others ++ cell ∷ []) light in
+        let x_most = weighted_most weight (middle_column width) (others ++ cell ∷ []) light in
+        let y_same : w * ry ≡ weight cell * middle_row width cell = ap (λ w. w * ry) w_same ∙ ap (λ r. weight cell * r) ry_is in
+        let x_same : w * cx ≡ weight cell * middle_column width cell = ap (λ w. w * cx) w_same ∙ ap (λ r. weight cell * r) cx_is in
+        record {
+          light = light_;
+          weights = sw_is ∙ whole (sum_w + w) _ (omega (it.weights, w_same, w_total)) (omega (w_most, few, area));
+          rows = sy_is ∙ twice sum_y (w * ry) _ (omega (it.rows, y_same, y_total)) (omega (y_most, all_rows));
+          columns = sx_is ∙ twice sum_x (w * cx) _ (omega (it.columns, x_same, x_total)) (omega (x_most, all_columns));
+          plain_rows = py_is ∙ whole (plain_y + ry) _ (omega (it.plain_rows, ry_is, total_last (middle_row width) others cell)) (omega all_rows);
+          plain_columns = px_is ∙ whole (plain_x + cx) _ (omega (it.plain_columns, cx_is, total_last (middle_column width) others cell)) (omega all_columns);
+          many = omega (count_is, it.many, one_more, few, area);
+          strongest = best_is ∙ ap (λ b. larger b score) it.strongest ∙ larger_grouped (negsuc 127) (greatest_of (map (score_at scores class) others)) score
+              ∙ ap (larger (negsuc 127)) (sym (ap greatest_of (map_last (score_at scores class) others cell ∙ ap (λ s. map (score_at scores class) others ++ s ∷ []) (sym score_is))
+                  ∙ greatest_last (map (score_at scores class) others) score least));
+        }
+      where
+        whole : (x all : ℕ) → x ≡ all → all < 2 ^ 32 → x % 2 ^ 32 ≡ all
+        whole x all is small = omega (is, small)
+        twice : (x y all : ℕ) → x + y ≡ all → all < 2 ^ 32 → (x + y % 2 ^ 32) % 2 ^ 32 ≡ all
+        twice x y all is small = omega (is, small)
+        lit : (k : ℕ) → weight_at scores class cell ≤ 255 → (t : ℕ) → times_in k others ≡ t → 0 < times_in k (others ++ cell ∷ [])
+            → (weight_at scores class k ≤ 255) × (negsuc 127 ≤ℤ score_at scores class k)
+        lit k w_light (suc t) is in_ = it.light k (omega is)
+        lit k w_light zero is in_ =
+            let same : cell ≡ k = grind (times_append k others (cell ∷ []), is, in_) in
+            subst (λ k. (weight_at scores class k ≤ 255) × (negsuc 127 ≤ℤ score_at scores class k)) same (w_light , subst (λ s. negsuc 127 ≤ℤ s) score_is least)
+
+-- ---- What a group is reported as
+
+total_same : (f g : ℕ → ℕ) (cells : List ℕ) → ((k : ℕ) → f k ≡ g k) → total_over f cells ≡ total_over g cells
+total_same f g [] same = refl
+total_same f g (c ∷ cells) same = omega (same c, total_same f g cells same)
+
+places_most : (weight place : ℕ → ℕ) (cells : List ℕ) → ((k : ℕ) → 0 < times_in k cells → place k ≤ 509)
+    → total_over (λ k. weight k * place k) cells ≤ 509 * total_over weight cells
+places_most weight place [] near = omega
+places_most weight place (c ∷ cells) near =
+    let first : weight c * place c ≤ weight c * 509 = mul-le-mul {n₁ = weight c} {m₁ = place c} {n₂ = weight c} {m₂ = 509} omega (near c (grind)) in
+    omega (first, places_most weight place cells (λ k some_. near k (omega some_)))
+
+middle_small : (sum all : ℕ) → 0 < all → sum ≤ 509 * all → (sum * 128 + all / 2) / all < 65536
+middle_small sum all some_ small = (div-lt_iff_lt-mul {x = sum * 128 + all / 2} {y = 65536} some_).1 (omega (small, some_))
+
+not_zero : (t one other : ℕ) → 0 < t → cond (eqb t 0) one other ≡ other
+not_zero zero one other no_ = absurd (omega no_)
+not_zero (suc t) one other _ = grind
+
+-- A centroid as the code finds it: from the weighted sums, or from the plain ones if they are 0.
+pub centre_found : (weight place : ℕ → ℕ) (cells : List ℕ) (sum_w sum plain count found : ℕ) → 0 < length cells
+    → ((k : ℕ) → 0 < times_in k cells → place k ≤ 509)
+    → sum_w ≡ total_over weight cells → sum ≡ total_over (λ k. weight k * place k) cells → plain ≡ total_over place cells → count ≡ length cells
+    → (sum_w ≡ 0 → found ≡ (plain * 128 + count / 2) / count % 2 ^ 32) → (0 < sum_w → found ≡ (sum * 128 + sum_w / 2) / sum_w % 2 ^ 32)
+    → found % 2 ^ 16 ≡ centre_of weight place cells
+centre_found weight place cells sum_w sum plain count found some_ near w_is sum_is plain_is count_is when_none when_some = which sum_w refl
+  where
+    which : (w : ℕ) → sum_w ≡ w → found % 2 ^ 16 ≡ centre_of weight place cells
+    which zero is =
+        let ones : total_over (λ _. 1) cells ≡ count = total_ones cells ∙ sym count_is in
+        let same : total_over (λ k. 1 * place k) cells ≡ plain = total_same (λ k. 1 * place k) place cells (λ k. omega) ∙ sym plain_is in
+        let most : plain ≤ 509 * count = subst (λ s. s ≤ 509 * count) same (subst (λ n. total_over (λ k. 1 * place k) cells ≤ 509 * n) ones (places_most (λ _. 1) place cells near)) in
+        let small : (plain * 128 + count / 2) / count < 65536 = middle_small plain count (omega (some_, count_is)) most in
+        let value : found % 2 ^ 16 ≡ (plain * 128 + count / 2) / count = omega (when_none is, small) in
+        let none_ : total_over weight cells ≡ 0 = sym w_is ∙ is in
+        value ∙ sym (ap (λ s. (s * 128 + count / 2) / count) same) ∙ sym (ap (λ n. (total_over (λ k. 1 * place k) cells * 128 + n / 2) / n) ones)
+            ∙ sym (ap (λ t. cond (eqb t 0) (weighted_middle (λ _. 1) place cells) (weighted_middle weight place cells)) none_)
+    which (suc w) is =
+        let most : sum ≤ 509 * sum_w = subst (λ s. s ≤ 509 * sum_w) (sym sum_is) (subst (λ n. total_over (λ k. weight k * place k) cells ≤ 509 * n) (sym w_is) (places_most weight place cells near)) in
+        let small : (sum * 128 + sum_w / 2) / sum_w < 65536 = middle_small sum sum_w (omega is) most in
+        let value : found % 2 ^ 16 ≡ (sum * 128 + sum_w / 2) / sum_w = omega (when_some (omega is), small) in
+        let some_w : total_over weight cells ≡ suc w = sym w_is ∙ is in
+        value ∙ ap (λ s. (s * 128 + sum_w / 2) / sum_w) sum_is ∙ ap (λ n. (total_over (λ k. weight k * place k) cells * 128 + n / 2) / n) w_is
+            ∙ sym (not_zero (total_over weight cells) (weighted_middle (λ _. 1) place cells) (weighted_middle weight place cells) (omega some_w))
+
+pub best_found : (scores : List ℤ) (best : ℤ) → 0 < length scores → ((i : ℕ) (s : ℤ) → At scores i s → negsuc 127 ≤ℤ s) → best ≡ larger (negsuc 127) (greatest_of scores)
+    → best ≡ greatest_of scores
+best_found [] best some_ least is = absurd (grind (lengths, some_))
+best_found (s ∷ scores) best some_ least is = grind (integers, elements, is, least 0 s (grind (elements)))
+
+-- ---- The state of the loops
+
+abbrev pub classes_of : (threshold : ℤ) (scores : List (List ℤ)) → List ℕ
+classes_of threshold scores = map (class_of threshold) scores
+
+abbrev pub found_of : (scores : List (List ℤ)) (threshold : ℤ) (least width : ℕ) (groups : List Group) → List Found
+found_of scores threshold least width groups = map (detection_of scores (classes_of threshold scores) width) (large_enough least groups)
+
+abbrev pub Outer : (scores : List (List ℤ)) (threshold : ℤ) (least : ℕ) (diagonals : Bool) (width most : ℕ) (old : List Found) (seed : ℕ) (groups : List Group)
+    (before : List ℕ) (now : List Found) (count : ℕ) → Type 0
+Outer scores threshold least diagonals width most old seed groups before now count =
+    GroupsSoFar (classes_of threshold scores) diagonals width seed groups before × Keeps most old (found_of scores threshold least width groups) now count
+
+-- ---- The first loop: a cell's class
+
+pub best_next : (row : List ℤ) (k best : ℕ) (most s : ℤ) (best' : ℕ) (most' : ℤ) → drop k row ≡ s ∷ drop (suc k) row
+    → ((most <ℤ s) × (best' ≡ k) × (most' ≡ s)) ⊎ ((s ≤ℤ most) × (best' ≡ best) × (most' ≡ most))
+    → first_best best' most' (suc k) (drop (suc k) row) ≡ first_best best most k (drop k row)
+best_next row k best most s best' most' front ways =
+    sym (ap (first_best best most k) front ∙ elim ways [
+        inl (more , place , value) ↦ yes (ltb_ℤ most s) (grind only (integers, more)) ∙ ap (λ b. first_best b s (suc k) (drop (suc k) row)) (sym place) ∙ ap (λ m. first_best best' m (suc k) (drop (suc k) row)) (sym value)
+      | inr (less , place , value) ↦ no (ltb_ℤ most s) (grind only (integers, less)) ∙ ap (λ b. first_best b most (suc k) (drop (suc k) row)) (sym place) ∙ ap (λ m. first_best best' m (suc k) (drop (suc k) row)) (sym value)
+    ])
+  where
+    yes : (b : Bool) → b ≡ true → cond b (first_best k s (suc k) (drop (suc k) row)) (first_best best most (suc k) (drop (suc k) row)) ≡ first_best k s (suc k) (drop (suc k) row)
+    yes true _ = refl
+    yes false is = absurd (grind only (is))
+    no : (b : Bool) → b ≡ false → cond b (first_best k s (suc k) (drop (suc k) row)) (first_best best most (suc k) (drop (suc k) row)) ≡ first_best best most (suc k) (drop (suc k) row)
+    no false _ = refl
+    no true is = absurd (grind only (is))
+
+pub class_found : (threshold : ℤ) (row : List ℤ) (k best : ℕ) (most : ℤ) (value : ℕ) → drop k row ≡ []
+    → first_best best most k (drop k row) ≡ first_best 1 (get_or row 1 (negsuc 127)) 2 (drop 2 row) → best ≤ 255
+    → ((threshold ≤ℤ most) × (value ≡ best % 2 ^ 8)) ⊎ ((most <ℤ threshold) × (value ≡ 0)) → value ≡ class_of threshold row
+class_found threshold row k best most value over is small ways =
+    let found : first_best 1 (get_or row 1 (negsuc 127)) 2 (drop 2 row) ≡ (best , most) = sym is ∙ ap (first_best best most k) over in
+    let whole : class_of threshold row ≡ cond (leb_ℤ threshold most) best 0 = ap (λ (f : ℕ × ℤ). cond (leb_ℤ threshold f.1) f.0 0) found in
+    let kept : best % 2 ^ 8 ≡ best = omega small in
+    elim ways [ inl (more , value_is) ↦ grind only (integers, whole, more, value_is, kept) | inr (less , value_is) ↦ grind only (integers, whole, less, value_is) ]
+
+-- ---- One offset after the other
+
+pub scan_on : (start end x start' end' : ℤ) (over over' : Bool) → Scans start end over → CountsThrough ComparesSigned FollowsSigned start end over (some x) start' end' over'
+    → (over ≡ false) × (x ≡ start) × Scans start' end' over' × (offset_left start' over' ≡ x +ℤ pos 1) × (offset_left start over ≡ x) × (negsuc 0 ≤ℤ x) × (x ≤ℤ pos 1)
+scan_on start end x start' end' over over' (end_is , most , least , last) (going , _ , x_is , end_same , inl (before , next , on)) =
+    (going , x_is , (end_same ∙ end_is , grind only (integers, before, next, end_is) , grind only (integers, next, least) , λ is. absurd (grind only (is, on)))
+        , ap (offset_left start') on ∙ next ∙ ap (λ x. x +ℤ pos 1) (sym x_is) , ap (offset_left start) going ∙ sym x_is , subst (λ x. negsuc 0 ≤ℤ x) (sym x_is) least , subst (λ x. x ≤ℤ pos 1) (sym x_is) most)
+scan_on start end x start' end' over over' (end_is , most , least , last) (going , _ , x_is , end_same , inr (before , next , on)) =
+    (going , x_is , (end_same ∙ end_is , subst (λ s. s ≤ℤ pos 1) (sym next) most , subst (λ s. negsuc 0 ≤ℤ s) (sym next) least , λ _. grind only (integers, before, next, end_is, most))
+        , ap (offset_left start') on ∙ ap (λ x. x +ℤ pos 1) (next ∙ sym x_is) , ap (offset_left start) going ∙ sym x_is , subst (λ x. negsuc 0 ≤ℤ x) (sym x_is) least , subst (λ x. x ≤ℤ pos 1) (sym x_is) most)
+
+pub scan_over : (start end start' end' : ℤ) (over over' : Bool) → Scans start end over → CountsThrough ComparesSigned FollowsSigned start end over none start' end' over'
+    → offset_left start over ≡ pos 2
+scan_over start end start' end' over over' (end_is , most , least , last) (inl is , _ , _ , _) = ap (offset_left start) is ∙ ap (λ x. x +ℤ pos 1) (last is)
+scan_over start end start' end' over over' (end_is , most , least , last) (inr before , _ , _ , _) = absurd (grind only (integers, before, end_is, most))
+
+abbrev pub Nobody : (diagonals : Bool) (width cell class : ℕ) (now : List ℕ) (dr dc : ℤ) → Type 0
+Nobody diagonals width cell class now dr dc =
+    (b : ℕ) → Touches diagonals width cell b → pos (b / width) ≡ pos (cell / width) +ℤ dr → pos (b % width) ≡ pos (cell % width) +ℤ dc → class_at now b ≢ class
+
+mod _ (diagonals : Bool) (width height cell class : ℕ) (now : List ℕ) (dr dc : ℤ) (some_ : 0 < class) (wide : 0 < width) (size : length now ≡ height * width) where
+    pub skip_same : class_at now cell ≡ 0 → dr ≡ pos 0 → dc ≡ pos 0 → Nobody diagonals width cell class now dr dc
+    skip_same none_ dr_is dc_is b touch row column is =
+        let b_row : b / width ≡ cell / width = grind only (integers, row, dr_is) in
+        let b_column : b % width ≡ cell % width = grind only (integers, column, dc_is) in
+        let same : b ≡ cell = cell_is width b (cell / width) (cell % width) wide b_row b_column ∙ sym (cell_is width cell (cell / width) (cell % width) wide refl refl) in
+        omega (some_, none_, is, ap (class_at now) same)
+
+    pub skip_diagonal : diagonals ≡ false → dr ≢ pos 0 → dc ≢ pos 0 → Nobody diagonals width cell class now dr dc
+    skip_diagonal none_ dr_not dc_not b touch row column is = elim touch.4 [
+        inl same ↦ dr_not (grind only (integers, row, same))
+      | inr (inl same) ↦ dc_not (grind only (integers, column, same))
+      | inr (inr all) ↦ absurd (grind only (none_, all))
+    ]
+
+    pub skip_row : ((k : ℕ) → k < height → pos k ≢ pos (cell / width) +ℤ dr) → Nobody diagonals width cell class now dr dc
+    skip_row none_ b touch row column is =
+        none_ (b / width) (row_inside width height b wide (omega (class_inside now b (omega (some_, is)), size))) row
+
+    pub skip_column : ((k : ℕ) → k < width → pos k ≢ pos (cell % width) +ℤ dc) → Nobody diagonals width cell class now dr dc
+    skip_column none_ b touch row column is = none_ (b % width) (omega wide) column
+
+    pub skip_other : (nr nc : ℕ) → pos nr ≡ pos (cell / width) +ℤ dr → pos nc ≡ pos (cell % width) +ℤ dc → class_at now (nr * width + nc) ≢ class
+        → Nobody diagonals width cell class now dr dc
+    skip_other nr nc nr_is nc_is other b touch row column is =
+        other (ap (class_at now) (sym (cell_is width b nr nc wide (grind only (integers, row, nr_is)) (grind only (integers, column, nc_is)))) ∙ is)
+
+-- The cell at an offset touches, unless the offset is left out.
+pub touches_at : (diagonals : Bool) (width height cell nr nc : ℕ) (dr dc : ℤ) → nc < width → nr < height → negsuc 0 ≤ℤ dr → dr ≤ℤ pos 1 → negsuc 0 ≤ℤ dc → dc ≤ℤ pos 1
+    → pos nr ≡ pos (cell / width) +ℤ dr → pos nc ≡ pos (cell % width) +ℤ dc → (dr ≡ pos 0) ⊎ (dc ≡ pos 0) ⊎ (diagonals ≡ true)
+    → Touches diagonals width cell (nr * width + nc)
+touches_at diagonals width height cell nr nc dr dc thin low r_least r_most c_least c_most nr_is nc_is ways =
+    let (row , column , _) = cell_of width height nr nc thin low in
+    (grind only (integers, row, nr_is, r_least) , grind only (integers, row, nr_is, r_most) , grind only (integers, column, nc_is, c_least) , grind only (integers, column, nc_is, c_most)
+        , elim ways [ inl is ↦ inl (grind only (integers, row, nr_is, is)) | inr (inl is) ↦ inr (inl (grind only (integers, column, nc_is, is))) | inr (inr is) ↦ inr (inr is) ])
+
+-- ---- The stack
+
+taken_one : (items : List ℕ) (top x : ℕ) → get_elem? items top ≡ some x → take (suc top) items ≡ take top items ++ x ∷ []
+taken_one [] top x is = absurd (grind (elements, is))
+taken_one (y ∷ items) zero x is = grind (elements, is)
+taken_one (y ∷ items) (suc top) x is = ap (λ l. y ∷ l) (taken_one items top x (grind (elements, is)))
+
+taken_set : (items : List ℕ) (top x : ℕ) → top < length items → take (suc top) (set items top x) ≡ take top items ++ x ∷ []
+taken_set [] top x less = absurd (omega less)
+taken_set (y ∷ items) zero x less = grind (elements)
+taken_set (y ∷ items) (suc top) x less = ap (λ l. y ∷ l) (taken_set items top x (omega less))
+
+mod _ (classes : List ℕ) (diagonals : Bool) (width height seed : ℕ) (groups : List Group) (before : List ℕ) (it : GroupsSoFar classes diagonals width seed groups before)
+    (some_ : 0 < class_at before seed) (size : length classes ≡ height * width) where
+    pub seed_class : class_at before seed ≡ class_at classes seed
+    seed_class = elim (it.kept seed) [ inl none_ ↦ absurd (omega (none_, some_)) | inr is ↦ is ]
+
+    pub members_inside : (finished pending now : List ℕ) → Flooding classes diagonals width seed before finished pending now
+        → (k : ℕ) → 0 < times_in k finished + times_in k pending → k < height * width
+    members_inside finished pending now filling k in_ =
+        omega (class_inside classes k (omega (joined_class classes diagonals width seed k (filling.member k in_).0, seed_class, some_)), size)
+
+    pub cells_left : (finished pending now : List ℕ) → Flooding classes diagonals width seed before finished pending now → length finished + length pending ≤ height * width
+    cells_left finished pending now filling =
+        let both : length (finished ++ pending) ≡ length finished + length pending = grind (lengths) in
+        omega (both, few_cells (height * width) (finished ++ pending) (λ k. omega (times_append k finished pending, filling.once k))
+            (λ k in_. members_inside finished pending now filling k (omega (times_append k finished pending, in_))))
+
+    pub pop_on : (finished stack now : List ℕ) (top cell : ℕ) → Flooding classes diagonals width seed before finished (take (suc top) stack) now → get_elem? stack top ≡ some cell
+        → Flooding classes diagonals width seed before (finished ++ cell ∷ []) (take top stack) now
+    pop_on finished stack now top cell filling is =
+        fill_pop classes diagonals width seed before finished (take top stack) now cell
+            (subst (λ p. Flooding classes diagonals width seed before finished p now) (taken_one stack top cell is) filling)
+
+    pub push_on : (others stack now : List ℕ) (cell next top : ℕ) → Flooding classes diagonals width seed before (others ++ cell ∷ []) (take top stack) now
+        → Looked diagonals width (class_at before seed) others now → length stack ≡ height * width → top ≤ length stack
+        → Touches diagonals width cell next → class_at now next ≡ class_at before seed
+        → (top < length stack) × (next < height * width) × Flooding classes diagonals width seed before (others ++ cell ∷ []) (take (suc top) (set stack top next)) (set now next 0)
+            × Looked diagonals width (class_at before seed) others (set now next 0)
+    push_on others stack now cell next top filling looked deep fits touch is =
+        let done : 0 < times_in cell (others ++ cell ∷ []) = omega (times_append cell others (cell ∷ []), times_self cell) in
+        let cell_label : class_at classes cell ≡ class_at classes seed = joined_class classes diagonals width seed cell (filling.member cell (omega done)).0 in
+        let label : class_at classes next ≡ class_at classes cell = next_label (times_in next (others ++ cell ∷ []) + times_in next (take top stack)) refl ∙ seed_class ∙ sym cell_label in
+        let pushed = fill_push classes diagonals width seed before (others ++ cell ∷ []) (take top stack) now cell next filling done touch some_ is label in
+        let long : length (take top stack) ≡ top = grind (lengths, fits) in
+        let one_more : length (take top stack ++ next ∷ []) ≡ suc top = grind (lengths, long) in
+        let some_done : 0 < length (others ++ cell ∷ []) = grind (lengths) in
+        let left : top < length stack = omega (cells_left (others ++ cell ∷ []) (take top stack ++ next ∷ []) (set now next 0) pushed, one_more, some_done, deep) in
+        let self_in : 0 < times_in next (others ++ cell ∷ []) + times_in next (take top stack ++ next ∷ []) = omega (times_append next (take top stack) (next ∷ []), times_self next) in
+        (left , members_inside (others ++ cell ∷ []) (take top stack ++ next ∷ []) (set now next 0) pushed next self_in
+            , subst (λ p. Flooding classes diagonals width seed before (others ++ cell ∷ []) p (set now next 0)) (sym (taken_set stack top next left)) pushed
+            , looked_on classes diagonals width seed before (class_at before seed) others now next some_ looked)
+      where
+        next_label : (t : ℕ) → times_in next (others ++ cell ∷ []) + times_in next (take top stack) ≡ t → class_at classes next ≡ class_at before seed
+        next_label (suc t) in_ = absurd (omega (filling.cleared next (omega in_), is, some_))
+        next_label zero in_ = elim (it.kept next) [
+            inl none_ ↦ absurd (omega (filling.same next in_, none_, is, some_))
+          | inr same ↦ sym same ∙ sym (filling.same next in_) ∙ is
+        ]
+
+-- ---- A finished group
+
+nothing_more : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+nothing_more [] = refl
+nothing_more (x ∷ xs) = ap (λ l. x ∷ l) (nothing_more xs)
+
+pub found_skip : (scores : List (List ℤ)) (threshold : ℤ) (least width : ℕ) (groups : List Group) (g : Group) → length g.1 < least
+    → found_of scores threshold least width (groups ++ g ∷ []) ≡ found_of scores threshold least width groups
+found_skip scores threshold least width groups g few =
+    ap (map (detection_of scores (classes_of threshold scores) width)) (large_last least groups g ∙ out (ltb (length g.1) least) (grind only (few)))
+  where
+    out : (b : Bool) → b ≡ true → large_enough least groups ++ cond b [] (g ∷ []) ≡ large_enough least groups
+    out true _ = nothing_more (large_enough least groups)
+    out false is = absurd (grind only (is))
+
+pub found_add : (scores : List (List ℤ)) (threshold : ℤ) (least width : ℕ) (groups : List Group) (g : Group) → least ≤ length g.1
+    → found_of scores threshold least width (groups ++ g ∷ []) ≡ found_of scores threshold least width groups ++ detection_of scores (classes_of threshold scores) width g ∷ []
+found_add scores threshold least width groups g many =
+    ap (map (detection_of scores (classes_of threshold scores) width)) (large_last least groups g ∙ in_ (ltb (length g.1) least) (grind only (many)))
+        ∙ map_last (detection_of scores (classes_of threshold scores) width) (large_enough least groups) g
+  where
+    in_ : (b : Bool) → b ≡ false → large_enough least groups ++ cond b [] (g ∷ []) ≡ large_enough least groups ++ g ∷ []
+    in_ false _ = refl
+    in_ true is = absurd (grind only (is))
+
+pub same_detection : (a b : Found) → a.y ≡ b.y → a.x ≡ b.x → a.cells ≡ b.cells → a.class_index ≡ b.class_index → a.score ≡ b.score → a ≡ b
+same_detection a b y x cells class score = grind only (y, x, cells, class, score)
+
+pub class_none : (classes : List ℕ) (k c : ℕ) → c ≡ elim (get_elem? classes k) [ some x ↦ x | none ↦ 0 ] → class_at classes k ≡ c
+class_none classes k c is = sym (is ∙ read classes k)
+  where
+    read : (classes : List ℕ) (k : ℕ) → elim (get_elem? classes k) [ some x ↦ x | none ↦ 0 ] ≡ class_at classes k
+    read [] k = grind (elements)
+    read (x ∷ classes) zero = grind (elements)
+    read (x ∷ classes) (suc k) = grind (elements, read classes k)
+
+-- A cell's score as the code reads it.
+pub score_read {ℓ} : (scores : List (List ℤ)) (class cell : ℕ) (row : Option (RefValue (List ℤ))) (got : Option (RefValue ℤ)) (score : ℤ)
+    (Mapped : RefValue (List ℤ) → Type ℓ) (Default : Type ℓ)
+    → Gets (cell < length scores) (λ y. HasAt scores cell y.now) row
+    → ((it : RefValue (List ℤ)) → Mapped it → Gets (class < length it.now) (λ y. HasAt it.now class y.now) got) → (Default → got ≡ none)
+    → elim row [ some it ↦ Mapped it | none ↦ Default ] → score ≡ elim got [ some value ↦ value.now | none ↦ negsuc 127 ]
+    → score ≡ score_at scores class cell
+score_read scores class cell (some it) got score Mapped Default (fits , at) gets _ made is =
+    let row_is : get_or scores cell [] ≡ it.now = read_or scores cell [] ∙ ap (λ (o : Option _). elim o [ some x ↦ x | none ↦ [] ]) at in
+    is ∙ inner got (gets it made) ∙ sym (ap (λ r. get_or r class (negsuc 127)) row_is)
+  where
+    read_or : {A : Type 0} (xs : List A) (k : ℕ) (d : A) → get_or xs k d ≡ elim (get_elem? xs k) [ some x ↦ x | none ↦ d ]
+    read_or [] k d = grind (elements)
+    read_or (x ∷ xs) zero d = grind (elements)
+    read_or (x ∷ xs) (suc k) d = grind (elements, read_or xs k d)
+    inner : (got : Option (RefValue ℤ)) → Gets (class < length it.now) (λ y. HasAt it.now class y.now) got
+        → elim got [ some value ↦ value.now | none ↦ negsuc 127 ] ≡ get_or it.now class (negsuc 127)
+    inner (some s) (_ , here_) = sym (read_or it.now class (negsuc 127) ∙ ap (λ (o : Option _). elim o [ some x ↦ x | none ↦ negsuc 127 ]) here_)
+    inner none over = sym (read_or it.now class (negsuc 127) ∙ nothing (get_elem? it.now class) refl)
+      where
+        nothing : (o : Option ℤ) → get_elem? it.now class ≡ o → elim o [ some x ↦ x | none ↦ negsuc 127 ] ≡ negsuc 127
+        nothing none _ = refl
+        nothing (some x) is = absurd (over (grind (elements, lengths, is)))
+score_read scores class cell none got score Mapped Default over gets nothing_ made is =
+    is ∙ ap (λ (o : Option (RefValue ℤ)). elim o [ some value ↦ value.now | none ↦ negsuc 127 ]) (nothing_ made) ∙ sym (ap (λ r. get_or r class (negsuc 127)) (gone scores cell over))
+  where
+    gone : (scores : List (List ℤ)) (cell : ℕ) → (cell < length scores → ⊥) → get_or scores cell [] ≡ []
+    gone [] cell over = grind (elements)
+    gone (x ∷ scores) zero over = absurd (over omega)
+    gone (x ∷ scores) (suc cell) over = grind (elements, gone scores cell (λ less. over (omega less)))
+
+pub within_word : {n : ℕ} (k : ℕ) (x : ℤ) → k < n → pos k ≡ x → UnsignedFits n x
+within_word k x less is = subst (UnsignedFits _) is (grind only (integers, less))
+
+pub added_word : {n : ℕ} (k : ℕ) (x : ℤ) → UnsignedFits n x × (magnitude x ≡ k) → pos k ≡ x
+added_word k x (fits , is) = grind only (integers, fits, is)
+
+pub scan_first : (start end : ℤ) (over : Bool) → start ≡ negsuc 0 → end ≡ pos 1 → over ≡ false → Scans start end over
+scan_first start end over start_is end_is over_is =
+    (end_is , subst (λ s. s ≤ℤ pos 1) (sym start_is) (grind (integers)) , subst (λ s. negsuc 0 ≤ℤ s) (sym start_is) (grind (integers)) , λ is. absurd (grind only (is, over_is)))
+
+pub added_to : {n : ℕ} (got : Option ℕ) (k : ℕ) (x : ℤ) → got ≡ some k → SomeIf got (UnsignedFits n x) (magnitude x) → pos k ≡ x
+added_to none k x is made = absurd (grind only (is))
+added_to (some it) k x is made = added_word k x (made.0 , sym made.1 ∙ grind only (is))
+
+pub not_added : {n : ℕ} (got : Option ℕ) (x : ℤ) → got ≡ none → SomeIf got (UnsignedFits n x) (magnitude x) → (k : ℕ) → k < n → pos k ≢ x
+not_added (some it) x is made k less same = absurd (grind only (is))
+not_added none x is made k less same = made (within_word k x less same)
+
+pub class_got : (classes : List ℕ) (k c : ℕ) → get_elem? classes k ≡ some c → class_at classes k ≡ c
+class_got classes k c is = class_none classes k c (sym (ap (λ (o : Option ℕ). elim o [ some x ↦ x | none ↦ 0 ]) is))
+
+-- ---- What the loops over the offsets keep
+
+abbrev pub Around : (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (before others : List ℕ) (cell : ℕ) (dr dc : ℤ) (now stack : List ℕ) (top : ℕ) → Type 0
+Around classes diagonals width seed before others cell dr dc now stack top =
+    (top ≤ length stack) × Flooding classes diagonals width seed before (others ++ cell ∷ []) (take top stack) now
+        × Looked diagonals width (class_at before seed) others now × Seen diagonals width (class_at before seed) cell now dr dc
+
+pub same_around : (classes : List ℕ) (diagonals : Bool) (width seed : ℕ) (before others : List ℕ) (cell : ℕ) (dr dc : ℤ) (now now' stack stack' : List ℕ) (top top' : ℕ)
+    → now' ≡ now → stack' ≡ stack → top' ≡ top → Around classes diagonals width seed before others cell dr dc now stack top
+    → Around classes diagonals width seed before others cell dr dc now' stack' top'
+same_around classes diagonals width seed before others cell dr dc now now' stack stack' top top' now_is stack_is top_is it =
+    subst (λ now. Around classes diagonals width seed before others cell dr dc now stack' top') (sym now_is)
+        (subst (λ stack. Around classes diagonals width seed before others cell dr dc now stack top') (sym stack_is)
+            (subst (Around classes diagonals width seed before others cell dr dc now stack) (sym top_is) it))
+
+mod _ (classes : List ℕ) (diagonals : Bool) (width height seed : ℕ) (groups : List Group) (before : List ℕ) (it : GroupsSoFar classes diagonals width seed groups before)
+    (some_ : 0 < class_at before seed) (size : length classes ≡ height * width) where
+    pub around_pushed : (others stack now : List ℕ) (cell next nr nc top : ℕ) (dr dc : ℤ) → Around classes diagonals width seed before others cell dr dc now stack top
+        → 0 < width → length stack ≡ height * width → Touches diagonals width cell next → next ≡ nr * width + nc → class_at now next ≡ class_at before seed
+        → pos nr ≡ pos (cell / width) +ℤ dr → pos nc ≡ pos (cell % width) +ℤ dc
+        → Around classes diagonals width seed before others cell dr (dc +ℤ pos 1) (set now next 0) (set stack top next) (suc top)
+    around_pushed others stack now cell next nr nc top dr dc (fits , filling , looked , seen) wide deep touch next_is is nr_is nc_is =
+        let (left , inside , filling_after , looked_after) =
+                push_on classes diagonals width height seed groups before it some_ size others stack now cell next top filling looked deep fits touch is in
+        let long_after : length (set now next 0) ≡ height * width = filling_after.sizes ∙ it.sizes ∙ size in
+        let gone : class_at (set now next 0) (nr * width + nc) ≢ class_at before seed =
+                λ same. omega (some_, same, ap (class_at (set now next 0)) next_is, cleared) in
+        (grind (lengths, left) , filling_after , looked_after
+            , seen_next diagonals width (class_at before seed) cell now (set now next 0) dr dc seen less
+                (skip_other diagonals width height cell (class_at before seed) (set now next 0) dr dc some_ wide long_after nr nc nr_is nc_is gone))
+      where
+        cleared : class_at (set now next 0) next ≡ 0
+        cleared = grind (class_set now next next)
+        less : (b : ℕ) → class_at (set now next 0) b ≡ class_at before seed → class_at now b ≡ class_at before seed
+        less b same = grind (class_set now next b, same, some_)
+
+-- ---- The detection of a finished group
+
+pub some_cell : (k : ℕ) (cells : List ℕ) → 0 < times_in k cells → 0 < length cells
+some_cell k [] in_ = absurd (omega in_)
+some_cell k (c ∷ cells) in_ = omega
+
+item_from : {A : Type 0} (f : ℕ → A) (cells : List ℕ) (i : ℕ) (s : A) → At (map f cells) i s → (k : ℕ) × (0 < times_in k cells) × (s ≡ f k)
+item_from f [] i s is = absurd (grind (elements, is))
+item_from f (c ∷ cells) zero s is = (c , grind , grind (elements, is))
+item_from f (c ∷ cells) (suc i) s is =
+    let (k , in_ , same) = item_from f cells i s (grind (elements, is)) in
+    (k , omega in_ , same)
+
+map_long : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+map_long f [] = refl
+map_long f (x ∷ xs) = omega (map_long f xs)
+
+pub detection_made : (scores : List (List ℤ)) (classes : List ℕ) (width height seed class : ℕ) (cells : List ℕ) (sum_w sum_y sum_x plain_y plain_x count y x : ℕ) (best : ℤ) (d : Found)
+    → 0 < width → height ≤ 255 → width ≤ 255 → class ≡ class_at classes seed → 0 < times_in seed cells → ((k : ℕ) → 0 < times_in k cells → k < height * width)
+    → Tallies scores class width cells sum_w sum_y sum_x plain_y plain_x count best
+    → ((sum_w ≡ 0) × (y ≡ (plain_y * 128 + count / 2) / count % 2 ^ 32) × (x ≡ (plain_x * 128 + count / 2) / count % 2 ^ 32))
+        ⊎ ((0 < sum_w) × (y ≡ (sum_y * 128 + sum_w / 2) / sum_w % 2 ^ 32) × (x ≡ (sum_x * 128 + sum_w / 2) / sum_w % 2 ^ 32))
+    → d.y ≡ y % 2 ^ 16 → d.x ≡ x % 2 ^ 16 → d.cells ≡ count → d.class_index ≡ class → d.score ≡ best
+    → d ≡ detection_of scores classes width (seed , cells)
+detection_made scores classes width height seed class cells sum_w sum_y sum_x plain_y plain_x count y x best d wide low thin class_is in_ inside it ways y_is x_is cells_are index_is score_is =
+    let some_cells : 0 < length cells = some_cell seed cells in_ in
+    let of_class : d ≡ described class = same_detection d (described class)
+            (y_is ∙ centre_found (weight_at scores class) (middle_row width) cells sum_w sum_y plain_y count y some_cells near_row it.weights it.rows it.plain_rows it.many
+                (λ none_. elim ways [ inl way ↦ way.1 | inr way ↦ absurd (omega (none_, way.0)) ]) (λ more. elim ways [ inl way ↦ absurd (omega (more, way.0)) | inr way ↦ way.1 ]))
+            (x_is ∙ centre_found (weight_at scores class) (middle_column width) cells sum_w sum_x plain_x count x some_cells near_column it.weights it.columns it.plain_columns it.many
+                (λ none_. elim ways [ inl way ↦ way.2 | inr way ↦ absurd (omega (none_, way.0)) ]) (λ more. elim ways [ inl way ↦ absurd (omega (more, way.0)) | inr way ↦ way.2 ]))
+            (cells_are ∙ it.many) index_is
+            (score_is ∙ best_found (map (score_at scores class) cells) best (omega (some_cells, map_long (score_at scores class) cells)) all_light it.strongest) in
+    of_class ∙ ap described class_is
+  where
+    described : ℕ → Found
+    described class = record {
+      y = centre_of (weight_at scores class) (middle_row width) cells;
+      x = centre_of (weight_at scores class) (middle_column width) cells;
+      cells = length cells;
+      class_index = class;
+      score = greatest_of (map (score_at scores class) cells);
+    }
+    near_row : (k : ℕ) → 0 < times_in k cells → middle_row width k ≤ 509
+    near_row k some_ = omega (row_inside width height k wide (inside k some_), low)
+    near_column : (k : ℕ) → 0 < times_in k cells → middle_column width k ≤ 509
+    near_column k some_ = let small : k % width < width = omega wide in omega (small, thin)
+    all_light : (i : ℕ) (s : ℤ) → At (map (score_at scores class) cells) i s → negsuc 127 ≤ℤ s
+    all_light i s at = let (k , some_ , same) = item_from (score_at scores class) cells i s at in subst (λ s. negsuc 127 ≤ℤ s) (sym same) (it.light k some_).1

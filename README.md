@@ -321,6 +321,10 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.1`, on a 16-core machine:
 - **The statistics of a window are proved**: the mean, rms, spread, peaks and zero
   crossings of a signal are exact up to one rounding, its skewness and kurtosis
   are within a few parts in 2³⁰ of exact before theirs, and nothing overflows.
+- **Finding objects on a grid is proved.** From the scores of a FOMO network,
+  `QFomoDecoder` finds exactly the groups of touching cells of one class, and
+  reports the class, best score, size and center of the strongest ones. Its
+  stack never overflows and its sums never wrap.
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the

@@ -1,5 +1,5 @@
 -- What the contracts that patches/ add to tinymind's code say.
-from Rattle.tinymind.types use int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
+from Rattle.tinymind.types use int8-fomo-QFomoDetection, int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
 from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
@@ -3291,3 +3291,115 @@ HasShape count frac t1 t2 t3 t4 =
     (window : List ℤ) × (length window ≡ count) × (0 < count) × (count ≤ 16384) × (pos 0 <ℤ second_moment window) × (frac ≤ 14)
         × AreCentred (pos count) (sum_of window) (sum_by squared window) (sum_by cubed window) (sum_by fourth window) t1 (pos t2) t3 t4
         × CentredWithin count t1 t2 t3 t4
+
+-- ---- Groups of touching cells
+
+-- The first of the greatest scores: its place, and the score. `next` is the place of the first score in the list.
+abbrev pub first_best : (best : ℕ) (most : ℤ) (next : ℕ) (scores : List ℤ) → ℕ × ℤ
+first_best best most next [] = (best , most)
+first_best best most next (s ∷ scores) = cond (ltb_ℤ most s) (first_best next s (suc next) scores) (first_best best most (suc next) scores)
+
+-- A cell's class: the first of its best ones, without the background (class 0), or 0 if it scores less than the threshold.
+abbrev pub class_of : (threshold : ℤ) (scores : List ℤ) → ℕ
+class_of threshold scores =
+    let found = first_best 1 (get_or scores 1 (negsuc 127)) 2 (drop 2 scores) in
+    cond (leb_ℤ threshold found.1) found.0 0
+
+-- The class of cell `k`, where cells are numbered row by row.
+abbrev pub class_at : (classes : List ℕ) (k : ℕ) → ℕ
+class_at classes k = get_or classes k 0
+
+-- Whether two cells share a side, or, if `diagonals`, at least a corner. A cell touches itself.
+abbrev pub Touches : (diagonals : Bool) (width a b : ℕ) → Type 0
+Touches diagonals width a b =
+    (a / width ≤ b / width + 1) × (b / width ≤ a / width + 1) × (a % width ≤ b % width + 1) × (b % width ≤ a % width + 1)
+        × ((a / width ≡ b / width) ⊎ (a % width ≡ b % width) ⊎ (diagonals ≡ true))
+
+-- A way from one cell to another over touching cells of one class.
+pub data Joined (classes : List ℕ) (diagonals : Bool) (width start : ℕ) : ℕ → Type 0 where
+  here : Joined classes diagonals width start start
+  onward : (a b : ℕ) → Joined classes diagonals width start a → Touches diagonals width a b → class_at classes b ≡ class_at classes a
+      → Joined classes diagonals width start b
+
+abbrev pub times_in : (k : ℕ) (cells : List ℕ) → ℕ
+times_in k [] = 0
+times_in k (c ∷ cells) = cond (eqb k c) 1 0 + times_in k cells
+
+-- A group is its first cell, and the list of all cells that are joined to it, each of them once.
+abbrev pub IsGroup : (classes : List ℕ) (diagonals : Bool) (width : ℕ) (group : ℕ × List ℕ) → Type 0
+IsGroup classes diagonals width group =
+    (0 < class_at classes group.0) × ((k : ℕ) → times_in k group.1 ≤ 1)
+        × ((k : ℕ) → 0 < times_in k group.1 → Joined classes diagonals width group.0 k)
+        × ((k : ℕ) → Joined classes diagonals width group.0 k → (0 < times_in k group.1) × (group.0 ≤ k))
+
+-- All groups, in the order of their first cells.
+abbrev pub AreGroups : (classes : List ℕ) (diagonals : Bool) (width : ℕ) (groups : List (ℕ × List ℕ)) → Type 0
+AreGroups classes diagonals width groups =
+    ((i : ℕ) (group : ℕ × List ℕ) → At groups i group → IsGroup classes diagonals width group)
+        × ((i j : ℕ) (one other : ℕ × List ℕ) → At groups i one → At groups j other → i < j → one.0 < other.0)
+        × ((k : ℕ) → 0 < class_at classes k → (i : ℕ) × (group : ℕ × List ℕ) × At groups i group × (0 < times_in k group.1))
+
+abbrev pub total_over : (f : ℕ → ℕ) (cells : List ℕ) → ℕ
+total_over f [] = 0
+total_over f (c ∷ cells) = f c + total_over f cells
+
+-- The middle of a cell's row and of its column, in halves of a cell.
+abbrev pub middle_row : (width k : ℕ) → ℕ
+middle_row width k = 2 * (k / width) + 1
+
+abbrev pub middle_column : (width k : ℕ) → ℕ
+middle_column width k = 2 * (k % width) + 1
+
+-- A cell's score for a class, and how far that is above the least one.
+abbrev pub score_at : (scores : List (List ℤ)) (class k : ℕ) → ℤ
+score_at scores class k = get_or (get_or scores k []) class (negsuc 127)
+
+abbrev pub weight_at : (scores : List (List ℤ)) (class k : ℕ) → ℕ
+weight_at scores class k = positive_part (score_at scores class k +ℤ pos 128)
+
+-- The mean of `place`, weighted by `weight`, in 1/256 of a cell, rounded to the nearest, halves up.
+abbrev pub weighted_middle : (weight place : ℕ → ℕ) (cells : List ℕ) → ℕ
+weighted_middle weight place cells =
+    let all = total_over weight cells in
+    (total_over (λ k. weight k * place k) cells * 128 + all / 2) / all
+
+-- Where a group is: the mean of its cells' middles, weighted by their scores, or the plain one if no cell has a weight.
+abbrev pub centre_of : (weight place : ℕ → ℕ) (cells : List ℕ) → ℕ
+centre_of weight place cells = cond (eqb (total_over weight cells) 0) (weighted_middle (λ _. 1) place cells) (weighted_middle weight place cells)
+
+abbrev pub detection_of : (scores : List (List ℤ)) (classes : List ℕ) (width : ℕ) (group : ℕ × List ℕ) → int8-fomo-QFomoDetection
+detection_of scores classes width group =
+    let class = class_at classes group.0 in
+    record {
+      y = centre_of (weight_at scores class) (middle_row width) group.1;
+      x = centre_of (weight_at scores class) (middle_column width) group.1;
+      cells = length group.1;
+      class_index = class;
+      score = greatest_of (map (score_at scores class) group.1);
+    }
+
+-- Puts a detection behind all that are at least as strong, in a list with the strongest first.
+abbrev pub placed : (d : int8-fomo-QFomoDetection) (kept : List int8-fomo-QFomoDetection) → List int8-fomo-QFomoDetection
+placed d [] = d ∷ []
+placed d (x ∷ kept) = cond (ltb_ℤ x.score d.score) (d ∷ x ∷ kept) (x ∷ placed d kept)
+
+abbrev pub strongest_first : (found : List int8-fomo-QFomoDetection) → List int8-fomo-QFomoDetection
+strongest_first found = foldl (λ kept d. placed d kept) [] found
+
+abbrev pub large_enough : (least : ℕ) (groups : List (ℕ × List ℕ)) → List (ℕ × List ℕ)
+large_enough least [] = []
+large_enough least (g ∷ groups) = cond (ltb (length g.1) least) (large_enough least groups) (g ∷ large_enough least groups)
+
+-- Strongest first: each is at least as strong as the next.
+abbrev pub Falling : (kept : List int8-fomo-QFomoDetection) → Type 0
+Falling [] = ⊤
+Falling (x ∷ []) = ⊤
+Falling (x ∷ y ∷ kept) = (y.score ≤ℤ x.score) × Falling (y ∷ kept)
+
+-- What `decode` finds: the `most` strongest groups of at least `least` cells, those of one score in the order of their first cells.
+abbrev pub Detects : (threshold : ℤ) (least : ℕ) (diagonals : Bool) (width most : ℕ) (scores : List (List ℤ)) (before after : List int8-fomo-QFomoDetection) (count : ℕ) → Type 0
+Detects threshold least diagonals width most scores before after count =
+    let classes = map (class_of threshold) scores in
+    (groups : List (ℕ × List ℕ)) × AreGroups classes diagonals width groups
+        × (let all = strongest_first (map (detection_of scores classes width) (large_enough least groups)) in
+            (count ≡ min (length all) most) × (after ≡ take most all ++ drop count before))

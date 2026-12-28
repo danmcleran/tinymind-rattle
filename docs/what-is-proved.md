@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -1371,6 +1371,40 @@ NearKurtosis window frac value =
 Sixty breaks were refused, and so were 12 false contracts. Among the breaks are a moment with the wrong count in it, a 1 in place of the mean, a skewness with the wrong sign, a crossing counted only on the way up, a last sample that is lost if the window's length is odd, and blocks of 17 fourth powers in 64 bits, which overflow. The false contracts include an empty window, 16 fractional bits, and centred sums that are smaller than they can be.
 
 Not proved: that these are the numbers that scipy gives, which is a matter of its code. The definitions here are the usual ones, m₃ / m₂^1.5 for the skewness and m₄ / m₂² − 3 for the kurtosis, with mₖ the mean of (x − mean)ᵏ. The contract states them without fractions or roots, as whole numbers.
+
+## Finding objects on a grid
+
+A FOMO network ("Faster Objects, More Objects") tells a small camera what is where. It gives each cell of a coarse grid a score for each class, class 0 being the background. `QFomoDecoder` in `int8/fomo.rs` turns those scores into a list of objects: it finds the groups of touching cells of one class, and reports the class, the best score, the size and the center of each. For every grid of up to 255 × 255 cells, 2 to 255 classes, any threshold and any least size, `decode` is proved to:
+
+- **find exactly the groups**, and report them as below,
+- **always return**, and never overflow or panic, for any scores at all.
+
+This is the whole of what it finds:
+
+```
+Detects threshold least diagonals width most scores before after count =
+    let classes = map (class_of threshold) scores in
+    (groups : List (ℕ × List ℕ)) × AreGroups classes diagonals width groups
+        × (let all = strongest_first (map (detection_of scores classes width) (large_enough least groups)) in
+            (count ≡ min (length all) most) × (after ≡ take most all ++ drop count before))
+```
+
+- **A cell's class** is the first of its best ones, without the background, or none if that scores less than the threshold.
+- **A group** is a cell and every cell that can be reached from it over touching cells of its class. Cells touch at a side, or at a corner too if the decoder is told so. `AreGroups` says that each group has all of those cells and no others, each once, that each cell with a class is in a group, and that the groups come in the order of their first cells.
+- **The center** is the mean of the cells' middles, weighted by how far each score is above −128, in 1/256 of a cell, to nearest with halves up. If no cell has any weight, it is the plain mean.
+- **The list** has the strongest groups first, and those of the same score in the order of their first cells. If there are more than fit, the weakest are left out. Entries past the count stay as they were.
+
+The code doesn't search by recursion. It keeps the cells it still has to look at on a stack of its own, and clears each cell's class as it puts it there. The definition knows nothing of that. So the proof shows that the search reaches every cell that it should, that it never comes back to one, and three things that a reader has to take on trust otherwise:
+
+- **The stack never overflows.** It has one place for each cell of the grid. The code would silently drop a cell if it were full, but it never is, because no cell is put there twice.
+- **The sums never wrap.** They are 32-bit sums that wrap around. The largest that a grid can give, 255⁴, is only 1.5% below 2³².
+- **The work space is as good as new.** Its contents from the last call have no influence.
+
+`fomo_to_pixels`, which turns a coordinate into pixels of the input, is proved to give the exact product, to nearest with halves up, or `u32::MAX` if that is larger.
+
+Fifty breaks were refused, and so were 15 false contracts. Among the breaks are a neighbor that runs over into the next row, a cell that isn't cleared, a stack that leaves gaps, a tie that goes to the later class, and a detection put before others of its score. The false contracts include a grid of 256 columns, a cell that touches another two rows away, and equal scores in the other order.
+
+Not proved: that these groups are the objects in the picture. That is up to the network.
 
 ## Attention
 

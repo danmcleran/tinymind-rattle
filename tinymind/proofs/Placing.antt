@@ -1,0 +1,246 @@
+-- Keeping the strongest detections, for int8/fomo.rs: `insert` puts one behind all that are at least as strong.
+from Rattle.tinymind.types use int8-fomo-QFomoDetection
+from Rattle.tinymind.specs use At, Falling, placed
+from Prim.Native.Nat use max, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use drop, elements, get_elem?, length, lengths, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Found : Type 0
+Found = int8-fomo-QFomoDetection
+
+-- Two lists with the same item at every place are the same.
+pub same_everywhere : {A : Type 0} (xs ys : List A) → ((i : ℕ) → get_elem? xs i ≡ get_elem? ys i) → xs ≡ ys
+same_everywhere [] [] same = refl
+same_everywhere [] (y ∷ ys) same = absurd (grind (elements, same 0))
+same_everywhere (x ∷ xs) [] same = absurd (grind (elements, same 0))
+same_everywhere (x ∷ xs) (y ∷ ys) same =
+    let first : x ≡ y = grind (elements, same 0) in
+    ap (λ it. it ∷ xs) first ∙ ap (λ l. y ∷ l) (same_everywhere xs ys (λ i. grind (elements, same (suc i))))
+
+pub item_set : {A : Type 0} (xs : List A) (at : ℕ) (x : A) (i : ℕ) → at < length xs → get_elem? (set xs at x) i ≡ cond (eqb i at) (some x) (get_elem? xs i)
+item_set [] at x i there = absurd (grind (lengths, there))
+item_set (y ∷ xs) zero x zero there = grind (elements)
+item_set (y ∷ xs) zero x (suc i) there = grind (elements)
+item_set (y ∷ xs) (suc at) x zero there = grind (elements)
+item_set (y ∷ xs) (suc at) x (suc i) there = grind (elements, item_set xs at x i (grind (lengths, there)))
+
+pub item_taken : {A : Type 0} (n : ℕ) (xs : List A) (i : ℕ) → get_elem? (take n xs) i ≡ cond (ltb i n) (get_elem? xs i) none
+item_taken zero xs i = grind (elements)
+item_taken (suc n) [] i = grind (elements)
+item_taken (suc n) (x ∷ xs) zero = grind (elements)
+item_taken (suc n) (x ∷ xs) (suc i) = grind (elements, item_taken n xs i)
+
+pub item_dropped : {A : Type 0} (n : ℕ) (xs : List A) (i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+item_dropped zero xs i = grind (elements)
+item_dropped (suc n) [] i = grind (elements)
+item_dropped (suc n) (x ∷ xs) i = grind (elements, item_dropped n xs i)
+
+pub item_joined : {A : Type 0} (xs ys : List A) (i : ℕ) → get_elem? (xs ++ ys) i ≡ cond (ltb i (length xs)) (get_elem? xs i) (get_elem? ys (i - length xs))
+item_joined [] ys i = grind (elements)
+item_joined (x ∷ xs) ys zero = grind (elements)
+item_joined (x ∷ xs) ys (suc i) = grind (elements, lengths, item_joined xs ys i)
+
+-- The first `cut` of one list, then what another has from there on.
+pub item_kept : {A : Type 0} (most cut : ℕ) (xs ys : List A) → length (take most xs) ≡ cut → cut ≤ most → (i : ℕ)
+    → get_elem? (take most xs ++ drop cut ys) i ≡ cond (ltb i cut) (get_elem? xs i) (get_elem? ys i)
+item_kept most cut xs ys long low i = elim ways [
+    inl less ↦ grind only (item_joined (take most xs) (drop cut ys) i, long, less, low, item_taken most xs i)
+  | inr more ↦
+        let back : cut + (i - cut) ≡ i = omega more in
+        grind only (item_joined (take most xs) (drop cut ys) i, long, more, item_dropped cut ys (i - cut), ap (get_elem? ys) back)
+]
+  where
+    ways : (i < cut) ⊎ (cut ≤ i)
+    ways = omega
+
+pub length_placed : (d : Found) (kept : List Found) → length (placed d kept) ≡ suc (length kept)
+length_placed d [] = grind (lengths)
+length_placed d (x ∷ kept) = grind (lengths, length_placed d kept)
+
+-- The first is the strongest, so whoever isn't stronger than `most` isn't followed by one who is.
+falling_most : (x : Found) (kept : List Found) → Falling (x ∷ kept) → (i : ℕ) (y : Found) → At kept i y → y.score ≤ℤ x.score
+falling_most x [] falling i y is = absurd (grind (elements, is))
+falling_most x (z ∷ kept) falling zero y is = grind (elements, is, falling.0)
+falling_most x (z ∷ kept) falling (suc i) y is =
+    let rest : y.score ≤ℤ z.score = falling_most z kept falling.1 i y (grind (elements, is)) in
+    grind only (rest, falling.0, integers)
+
+falling_tail : (x : Found) (kept : List Found) → Falling (x ∷ kept) → Falling kept
+falling_tail x [] falling = tt
+falling_tail x (z ∷ kept) falling = falling.1
+
+pub placed_falls : (d : Found) (kept : List Found) → Falling kept → Falling (placed d kept)
+placed_falls d [] falling = tt
+placed_falls d (x ∷ []) falling = one (ltb_ℤ x.score d.score) refl
+  where
+    one : (b : Bool) → ltb_ℤ x.score d.score ≡ b → Falling (cond b (d ∷ x ∷ []) (x ∷ d ∷ []))
+    one true is = (grind (integers, is) , tt)
+    one false is = (grind (integers, is) , tt)
+placed_falls d (x ∷ y ∷ kept) falling = two (ltb_ℤ x.score d.score) refl (ltb_ℤ y.score d.score) refl (placed_falls d (y ∷ kept) falling.1)
+  where
+    two : (b : Bool) → ltb_ℤ x.score d.score ≡ b → (c : Bool) → ltb_ℤ y.score d.score ≡ c
+        → Falling (cond c (d ∷ y ∷ kept) (y ∷ placed d kept))
+        → Falling (cond b (d ∷ x ∷ y ∷ kept) (x ∷ cond c (d ∷ y ∷ kept) (y ∷ placed d kept)))
+    two true is c _ _ = (grind (integers, is) , falling)
+    two false is true _ later = (grind (integers, is) , later)
+    two false is false _ later = (falling.0 , later)
+
+-- Where the new one goes: behind the first `at`, which are all at least as strong.
+pub placed_at : (d : Found) (kept : List Found) (at : ℕ) → at ≤ length kept
+    → ((i : ℕ) (x : Found) → At kept i x → i < at → d.score ≤ℤ x.score) → ((i : ℕ) (x : Found) → At kept i x → at ≤ i → x.score <ℤ d.score)
+    → (i : ℕ) → get_elem? (placed d kept) i ≡ cond (ltb i at) (get_elem? kept i) (cond (eqb i at) (some d) (get_elem? kept (i - 1)))
+placed_at d [] zero short strong weak i = grind (elements)
+placed_at d [] (suc at) short strong weak i = absurd (grind (lengths, short))
+placed_at d (x ∷ kept) zero short strong weak i =
+    let less : x.score <ℤ d.score = weak 0 x (grind (elements)) omega in
+    grind (elements, integers, less)
+placed_at d (x ∷ kept) (suc at) short strong weak zero =
+    let more : d.score ≤ℤ x.score = strong 0 x (grind (elements)) omega in
+    grind (elements, integers, more)
+placed_at d (x ∷ kept) (suc at) short strong weak (suc i) =
+    let more : d.score ≤ℤ x.score = strong 0 x (grind (elements)) omega in
+    let rest : get_elem? (placed d kept) i ≡ cond (ltb i at) (get_elem? kept i) (cond (eqb i at) (some d) (get_elem? kept (i - 1))) =
+        placed_at d kept at (grind (lengths, short)) (λ j y is low. strong (suc j) y (grind (elements, is)) (omega low))
+            (λ j y is high. weak (suc j) y (grind (elements, is)) (omega high)) i in
+    grind (elements, integers, more, rest)
+
+-- If the last of the first `at` is strong enough, so are all of them.
+pub all_strong : (d : Found) (kept : List Found) (at : ℕ) (last : Found) → Falling kept → At kept at last → d.score ≤ℤ last.score
+    → (i : ℕ) (x : Found) → At kept i x → i ≤ at → d.score ≤ℤ x.score
+all_strong d [] at last falling is strong i x here_ low = absurd (grind (elements, is))
+all_strong d (y ∷ kept) zero last falling is strong zero x here_ low = grind (elements, is, here_, strong)
+all_strong d (y ∷ kept) zero last falling is strong (suc i) x here_ low = absurd omega
+all_strong d (y ∷ kept) (suc at) last falling is strong zero x here_ low =
+    let above : last.score ≤ℤ y.score = falling_most y kept falling at last (grind (elements, is)) in
+    let same : y ≡ x = grind (elements, here_) in
+    subst (λ x. d.score ≤ℤ x.score) same (grind only (above, strong, integers))
+all_strong d (y ∷ kept) (suc at) last falling is strong (suc i) x here_ low =
+    all_strong d kept at last (falling_tail y kept falling) (grind (elements, is)) strong i x (grind (elements, here_)) (omega low)
+
+-- ---- Making room
+
+-- The first place that the loop has moved already, while it goes down from `last` to `at + 1`.
+abbrev pub moved_from : (end : ℕ) (is_exhausted : Bool) → ℕ
+moved_from end is_exhausted = cond is_exhausted end (suc end)
+
+-- From there to `last`, each item is the one that stood before it.
+abbrev pub MovedUp : (old : List Found) (at last start end : ℕ) (is_exhausted : Bool) (now : List Found) → Type 0
+MovedUp old at last start end is_exhausted now =
+    (start ≡ at + 1) × (at < moved_from end is_exhausted) × (moved_from end is_exhausted ≤ last + 1) × (length now ≡ length old)
+        × ((i : ℕ) → get_elem? now i ≡ cond (ltb i (moved_from end is_exhausted)) (get_elem? old i) (cond (leb i last) (get_elem? old (i - 1)) (get_elem? old i)))
+        × (is_exhausted ≡ true → end ≤ start)
+
+pub weaker_next : (old : List Found) (count at : ℕ) (d x : Found) → 0 < at → at ≤ count → get_elem? old (at - 1) ≡ some x → x.score <ℤ d.score
+    → ((i : ℕ) (x : Found) → At (take count old) i x → at ≤ i → x.score <ℤ d.score)
+    → (i : ℕ) (y : Found) → At (take count old) i y → at - 1 ≤ i → y.score <ℤ d.score
+weaker_next old count at d x some_ low is less weaker i y here_ high = elim ways [ inl last ↦ this last | inr later ↦ weaker i y here_ later ]
+  where
+    ways : (i ≡ at - 1) ⊎ (at ≤ i)
+    ways = omega (some_, high)
+    this : i ≡ at - 1 → y.score <ℤ d.score
+    this last =
+        let one : get_elem? old i ≡ some y = grind only (item_taken count old i, here_) in
+        let same : x ≡ y = grind only (one, is, last) in
+        subst (λ y. y.score <ℤ d.score) same less
+
+pub moved_none : (old : List Found) (at last : ℕ) → at ≤ last → last < length old → MovedUp old at last (at + 1) last false old
+moved_none old at last low short = (refl , omega , omega , refl , (λ i. grind) , λ is. absurd (grind only (is)))
+
+pub moved_next : (old now after : List Found) (at last start end start' end' : ℕ) (is_exhausted is_exhausted' : Bool) (x : Found)
+    → MovedUp old at last start end is_exhausted now → last < length old → is_exhausted ≡ false → start ≤ end → start' ≡ start
+    → ((start < end) × (end' + 1 ≡ end) × (is_exhausted' ≡ false)) ⊎ ((end ≤ start) × (end' ≡ end) × (is_exhausted' ≡ true))
+    → get_elem? now (end - 1) ≡ some x → after ≡ set now end x
+    → MovedUp old at last start' end' is_exhausted' after
+moved_next old now after at last start end start' end' is_exhausted is_exhausted' x (start_is , low , high , size , items , _) short exh_is ordered same_start ways prev after_is =
+    let from : (moved_from end is_exhausted ≡ end + 1) = grind only (exh_is) in
+    let from' : (moved_from end' is_exhausted' ≡ end) = elim ways [ inl (_ , is , exh) ↦ grind only (is, exh) | inr (_ , is , exh) ↦ grind only (is, exh) ] in
+    let old_prev : get_elem? old (end - 1) ≡ some x = grind only (items (end - 1), prev, from, ordered, start_is) in
+    let inside : end < length now = omega (from, high, size, short) in
+    (omega (same_start, start_is) , omega (from', ordered, start_is) , omega (from', high, from) , grind only (after_is, lengths, size)
+        , (λ i. one i (dec i) from from' old_prev inside)
+        , λ is. elim ways [ inl (_ , _ , exh) ↦ absurd (grind only (is, exh)) | inr (over , end_is , _) ↦ omega (over, end_is, same_start) ])
+  where
+    dec : (i : ℕ) → (i ≡ end) ⊎ (i ≢ end)
+    dec i = let split : (i ≡ end) ⊎ ((i < end) ⊎ (end < i)) = omega in
+        elim split [ inl is ↦ inl is | inr (inl less) ↦ inr (λ is. omega (is, less)) | inr (inr more) ↦ inr (λ is. omega (is, more)) ]
+    one : (i : ℕ) → (i ≡ end) ⊎ (i ≢ end) → moved_from end is_exhausted ≡ end + 1 → moved_from end' is_exhausted' ≡ end → get_elem? old (end - 1) ≡ some x
+        → end < length now
+        → get_elem? after i ≡ cond (ltb i (moved_from end' is_exhausted')) (get_elem? old i) (cond (leb i last) (get_elem? old (i - 1)) (get_elem? old i))
+    one i (inl is) from from' old_prev inside =
+        let here_ : get_elem? after i ≡ some x = grind only (ap (λ l. get_elem? l i) after_is, item_set now end x i inside, is) in
+        grind only (here_, is, from', old_prev, from, high)
+    one i (inr other) from from' old_prev inside =
+        let here_ : get_elem? after i ≡ get_elem? now i = grind only (ap (λ l. get_elem? l i) after_is, item_set now end x i inside, other) in
+        grind only (here_, items i, other, from', from)
+
+-- When it is over, the new one goes to `at`.
+pub placed_all : (old now after : List Found) (d : Found) (count most at last start end : ℕ) (is_exhausted : Bool) → Falling (take count old)
+    → length old ≡ most → count ≤ most → at ≤ count → at < most → last ≡ cond (ltb count most) count (most - 1)
+    → ((i : ℕ) (x : Found) → At (take count old) i x → at ≤ i → x.score <ℤ d.score)
+    → ((i : ℕ) (x : Found) → At (take count old) i x → i < at → d.score ≤ℤ x.score)
+    → MovedUp old at last start end is_exhausted now → (is_exhausted ≡ true → end ≤ start) → (is_exhausted ≡ false → end < start)
+    → after ≡ set now at d
+    → after ≡ take most (placed d (take count old)) ++ drop (min (count + 1) most) old
+placed_all old now after d count most at last start end is_exhausted falling size few low inside last_is weaker stronger (start_is , above , below , same_size , items , _) done done' after_is =
+    same_everywhere after (take most (placed d (take count old)) ++ drop (min (count + 1) most) old) each
+  where
+    from : (b : Bool) → is_exhausted ≡ b → moved_from end is_exhausted ≡ at + 1
+    from true is = grind only (is, done is, above, start_is)
+    from false is = grind only (is, done' is, above, start_is)
+    written : (i : ℕ) → at < length now → get_elem? after i ≡ cond (eqb i at) (some d) (get_elem? now i)
+    written i there = ap (λ l. get_elem? l i) after_is ∙ item_set now at d i there
+    together : (i : ℕ) → get_elem? now i ≡ cond (ltb i (at + 1)) (get_elem? old i) (cond (leb i last) (get_elem? old (i - 1)) (get_elem? old i))
+        → get_elem? (placed d (take count old)) i ≡ cond (ltb i at) (get_elem? (take count old) i) (cond (eqb i at) (some d) (get_elem? (take count old) (i - 1)))
+        → get_elem? (take count old) i ≡ cond (ltb i count) (get_elem? old i) none → get_elem? (take count old) (i - 1) ≡ cond (ltb (i - 1) count) (get_elem? old (i - 1)) none
+        → cond (eqb i at) (some d) (get_elem? now i) ≡ cond (ltb i (min (count + 1) most)) (get_elem? (placed d (take count old)) i) (get_elem? old i)
+    together i now_is place one two = grind only (now_is, place, one, two, low, inside, few, last_is)
+    each : (i : ℕ) → get_elem? after i ≡ get_elem? (take most (placed d (take count old)) ++ drop (min (count + 1) most) old) i
+    each i =
+        let start_at : moved_from end is_exhausted ≡ at + 1 = from is_exhausted refl in
+        let long : length (take count old) ≡ count = grind (lengths, size, few) in
+        let place : get_elem? (placed d (take count old)) i ≡ cond (ltb i at) (get_elem? (take count old) i) (cond (eqb i at) (some d) (get_elem? (take count old) (i - 1))) =
+            placed_at d (take count old) at (omega (long, low)) stronger weaker i in
+        let all : length (placed d (take count old)) ≡ count + 1 = omega (length_placed d (take count old), long) in
+        let now_is : get_elem? now i ≡ cond (ltb i (at + 1)) (get_elem? old i) (cond (leb i last) (get_elem? old (i - 1)) (get_elem? old i)) =
+            subst (λ u. get_elem? now i ≡ cond (ltb i u) (get_elem? old i) (cond (leb i last) (get_elem? old (i - 1)) (get_elem? old i))) start_at (items i) in
+        let cut : length (take most (placed d (take count old))) ≡ min (count + 1) most = grind (lengths, all) in
+        let right : get_elem? (take most (placed d (take count old)) ++ drop (min (count + 1) most) old) i ≡ cond (ltb i (min (count + 1) most)) (get_elem? (placed d (take count old)) i) (get_elem? old i) =
+            item_kept most (min (count + 1) most) (placed d (take count old)) old cut (grind) i in
+        let left : get_elem? after i ≡ cond (eqb i at) (some d) (get_elem? now i) = written i (omega (same_size, size, inside)) in
+        let one : get_elem? (take count old) i ≡ cond (ltb i count) (get_elem? old i) none = item_taken count old i in
+        let two : get_elem? (take count old) (i - 1) ≡ cond (ltb (i - 1) count) (get_elem? old (i - 1)) none = item_taken count old (i - 1) in
+        left ∙ together i now_is place one two ∙ sym right
+
+-- What is known when the search stops.
+pub all_before : (d : Found) (old : List Found) (count at : ℕ) → Falling (take count old) → at ≤ count
+    → ((at ≡ 0) ⊎ ((x : Found) × (get_elem? old (at - 1) ≡ some x) × (d.score ≤ℤ x.score)))
+    → (i : ℕ) (x : Found) → At (take count old) i x → i < at → d.score ≤ℤ x.score
+all_before d old count at falling low (inl none_) i x is before = absurd (omega (none_, before))
+all_before d old count at falling low (inr (last , there , strong)) i x is before =
+    let one : get_elem? (take count old) (at - 1) ≡ some last = grind only (item_taken count old (at - 1), there, low, before) in
+    all_strong d (take count old) (at - 1) last falling one strong i x is (omega before)
+
+-- Where all places are taken by detections at least as strong, nothing changes.
+pub placed_nowhere : (d : Found) (old : List Found) (count most at : ℕ) → length old ≡ most → count ≤ most → at ≤ count → most ≤ at
+    → ((i : ℕ) (x : Found) → At (take count old) i x → at ≤ i → x.score <ℤ d.score)
+    → ((i : ℕ) (x : Found) → At (take count old) i x → i < at → d.score ≤ℤ x.score)
+    → old ≡ take most (placed d (take count old)) ++ drop count old
+placed_nowhere d old count most at size few low full weaker stronger = same_everywhere old (take most (placed d (take count old)) ++ drop count old) each
+  where
+    each : (i : ℕ) → get_elem? old i ≡ get_elem? (take most (placed d (take count old)) ++ drop count old) i
+    each i =
+        let long : length (take count old) ≡ count = grind (lengths, size, few) in
+        let place : get_elem? (placed d (take count old)) i ≡ cond (ltb i at) (get_elem? (take count old) i) (cond (eqb i at) (some d) (get_elem? (take count old) (i - 1))) =
+            placed_at d (take count old) at (omega (long, low)) stronger weaker i in
+        let all : length (placed d (take count old)) ≡ count + 1 = omega (length_placed d (take count old), long) in
+        let cut : length (take most (placed d (take count old))) ≡ count = grind (lengths, all, few, low, full) in
+        let right : get_elem? (take most (placed d (take count old)) ++ drop count old) i ≡ cond (ltb i count) (get_elem? (placed d (take count old)) i) (get_elem? old i) =
+            item_kept most count (placed d (take count old)) old cut few i in
+        let one : get_elem? (take count old) i ≡ cond (ltb i count) (get_elem? old i) none = item_taken count old i in
+        grind only (right, place, one, low, full, few)

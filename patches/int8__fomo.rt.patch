@@ -1,0 +1,92 @@
+--- a/int8/fomo.rt
++++ b/int8/fomo.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from native.List use drop, length, take };
++ghost { from std.List use ◌++◌ };
+ //! Centroid detection from a per-cell class map, ported from tinymind (C++)
+ //! v25.0's `cpp/qfomo.hpp`: the decoder of a FOMO model (Edge Impulse's
+ //! "Faster Objects, More Objects"). Re-exported from [`int8`](super).
+@@ -37,7 +40,11 @@
+ /// A centroid coordinate (1/256 cell) in input pixels, rounded to nearest,
+ /// for a grid whose cells are `cell_pixels` input pixels wide, or `u32::MAX`
+ /// if it is larger (C++ `qFomoToPixels`).
+-pub const fn fomo_to_pixels(coordinate: u16, cell_pixels: u32) -> u32 {
++#[total]
++#[never_panics]
++pub const fn fomo_to_pixels(coordinate: u16, cell_pixels: u32) -> u32
++    ensures { result ≡ min ((coordinate * cell_pixels + 128) / 256) 4294967295 }
++{
+     // Below 2^48, so nothing wraps in 64 bits.
+     let pixels = ((coordinate as u64) * (cell_pixels as u64) + 128) >> 8;
+     if pixels > u32::MAX as u64 {
+@@ -108,7 +115,11 @@
+ impl<const GH: usize, const GW: usize, const C: usize, const MAX: usize>
+     QFomoDecoder<GH, GW, C, MAX>
+ {
+-    const fn check() {
++    const fn check()
++        ensures { (0 < GH) × (0 < GW) × (2 ≤ C) × (C ≤ 255) × (0 < MAX) × (GH ≤ 255) × (GW ≤ 255) }
++        total_if { (0 < GH) × (0 < GW) × (2 ≤ C) × (C ≤ 255) × (0 < MAX) × (GH ≤ 255) × (GW ≤ 255) }
++        panics_only_if { ¬ ((0 < GH) × (0 < GW) × (2 ≤ C) × (C ≤ 255) × (0 < MAX) × (GH ≤ 255) × (GW ≤ 255)) }
++    {
+         assert!(GH > 0 && GW > 0, "QFomoDecoder: empty grid");
+         assert!(
+             C >= 2 && C <= 255,
+@@ -131,7 +142,11 @@
+         scores: &[[[i8; C]; GW]; GH],
+         detections: &mut [QFomoDetection; MAX],
+         workspace: &mut QFomoWorkspace<GH, GW>,
+-    ) -> usize {
++    ) -> usize
++        ensures { specs.Detects self.now.threshold self.now.min_cells self.now.connect_diagonals GW MAX (flattened scores.now) detections.old detections.new result }
++        total_if { (0 < GH) × (0 < GW) × (2 ≤ C) × (C ≤ 255) × (0 < MAX) × (GH ≤ 255) × (GW ≤ 255) }
++        panics_only_if { ¬ ((0 < GH) × (0 < GW) × (2 ≤ C) × (C ≤ 255) × (0 < MAX) × (GH ≤ 255) × (GW ≤ 255)) }
++    {
+         { Self::check() };
+         let scores = scores.as_flattened();
+         let cell_class = workspace.cell_class.as_flattened_mut();
+@@ -211,7 +226,7 @@
+                             continue;
+                         }
+                         let next = nr * GW + nc;
+-                        if cell_class.get(next) == Some(&class) {
++                        if matches!(cell_class.get(next), Some(c) if *c == class) {
+                             if let Some(nclass) = cell_class.get_mut(next) {
+                                 *nclass = 0;
+                             }
+@@ -249,7 +264,11 @@
+ 
+ /// `round(128 x sum / weights)`, the weighted mean of `2 r + 1` in 1/256 cell
+ /// (C++ `centroid`); 0 for no weight, which the decoder never passes.
+-fn centroid(sum: u32, weights: u32) -> u32 {
++#[total]
++#[never_panics]
++fn centroid(sum: u32, weights: u32) -> u32
++    ensures { 0 < weights → result ≡ (sum * 128 + weights / 2) / weights % 2 ^ 32 }
++{
+     match core::num::NonZeroU64::new(u64::from(weights)) {
+         Some(w) => ((u64::from(sum) * 128 + u64::from(weights / 2)) / w) as u32,
+         None => 0,
+@@ -258,11 +277,19 @@
+ 
+ /// Keeps the `MAX` strongest, strongest first; a later group goes after an
+ /// earlier one of the same score (C++ `insert`). Returns the new count.
++#[total]
++#[never_panics]
+ fn insert<const MAX: usize>(
+     detections: &mut [QFomoDetection; MAX],
+     count: usize,
+     d: QFomoDetection,
+-) -> usize {
++) -> usize
++    requires some_ { 0 < MAX }
++    requires few { count ≤ MAX }
++    requires sorted { specs.Falling (take count detections.old) }
++    ensures how_many { result ≡ min (count + 1) MAX }
++    ensures kept { detections.new ≡ take MAX (specs.placed d (take count detections.old)) ++ drop result detections.old }
++{
+     let mut at = count;
+     while at > 0
+         && detections
