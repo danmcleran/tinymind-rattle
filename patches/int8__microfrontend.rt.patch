@@ -1,6 +1,16 @@
 --- a/int8/microfrontend.rt
 +++ b/int8/microfrontend.rt
-@@ -59,12 +59,20 @@
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌ };
++ghost { from native.List use get_or, replicate, set };
++ghost { from std.List use List, map };
++ghost { from std.Bool use cond };
++ghost { from RattleLanguage.Options use pair_up };
+ //! The audio front end of TensorFlow Lite Micro's micro_speech example, in
+ //! integer arithmetic that gives the same bits as TFLite Micro's signal
+ //! library, ported from tinymind (C++) `cpp/qmicrofrontend.hpp`.
+@@ -59,43 +64,71 @@
  
  /// The position of the most significant set bit, counting from 1, and 32 for
  /// 0: TFLite Micro's `MostSignificantBit32` as GCC builds it.
@@ -9,6 +19,7 @@
 +const fn msb32(x: u32) -> u32
 +    ensures { 0 < x → (2 ^ (result - 1) ≤ x) × (x < 2 ^ result) × (0 < result) }
 +    ensures at_most { result ≤ 32 }
++    ensures place { result ≡ specs.top_bit 32 x }
 +{
      if x == 0 { 32 } else { 32 - x.leading_zeros() }
  }
@@ -23,7 +34,608 @@
      if x == 0 { 64 } else { 64 - x.leading_zeros() }
  }
  
-@@ -377,7 +385,10 @@
+ /// `x << s`, 0 once every bit is shifted out (the C++ is undefined there).
+-const fn shl32(x: u32, s: u32) -> u32 {
++#[total]
++const fn shl32(x: u32, s: u32) -> u32
++    ensures { result ≡ specs.shifted_up s x }
++{
+     if s >= 32 { 0 } else { x << s }
+ }
+ 
+ /// `x >> s`, 0 once every bit is shifted out.
+-const fn shr32(x: u32, s: u32) -> u32 {
++#[total]
++const fn shr32(x: u32, s: u32) -> u32
++    ensures { result ≡ x / 2 ^ s }
++{
+     if s >= 32 { 0 } else { x >> s }
+ }
+ 
+ /// `x >> s` for 64 bits, 0 once every bit is shifted out.
+-const fn shr64(x: u64, s: u32) -> u64 {
++#[total]
++const fn shr64(x: u64, s: u32) -> u64
++    ensures { result ≡ x / 2 ^ s }
++{
+     if s >= 64 { 0 } else { x >> s }
+ }
+ 
+ /// kissfft's `sround` for 16-bit samples (FRACBITS 15): add half, shift, and
+ /// keep the low 16 bits.
+-const fn sround(x: i32) -> i16 {
++#[total]
++const fn sround(x: i32) -> i16
++    ensures { result ≡ specs.kiss_round x }
++{
+     (((x as u32).wrapping_add(16384) as i32) >> 15) as i16
+ }
+ 
+ /// kissfft's `DIVSCALAR`: `x / radix` in Q15, rounded.
+-const fn fixdiv(x: i16, radix: i32) -> i16 {
++#[total]
++const fn fixdiv(x: i16, radix: i32) -> i16
++    requires { pos 0 <ℤ radix }
++    ensures { result ≡ specs.kiss_part (positive_part radix) x }
++{
+     sround(x as i32 * (32767 / radix))
+ }
+ 
+ /// kissfft's complex multiply, rounded per part.
+-const fn cmul(a: [i16; 2], b: [i16; 2]) -> [i16; 2] {
++#[total]
++const fn cmul(a: [i16; 2], b: [i16; 2]) -> [i16; 2]
++    ensures { result ≡ specs.kiss_times a b }
++{
+     let (ar, ai, br, bi) = (a[0] as i32, a[1] as i32, b[0] as i32, b[1] as i32);
+     [
+         sround((ar * br).wrapping_sub(ai * bi)),
+@@ -104,24 +137,39 @@
+ }
+ 
+ /// Complex addition, wrapping at 16 bits.
+-const fn cadd(a: [i16; 2], b: [i16; 2]) -> [i16; 2] {
++#[total]
++const fn cadd(a: [i16; 2], b: [i16; 2]) -> [i16; 2]
++    ensures { result ≡ specs.kiss_plus a b }
++{
+     [a[0].wrapping_add(b[0]), a[1].wrapping_add(b[1])]
+ }
+ 
+ /// Complex subtraction, wrapping at 16 bits.
+-const fn csub(a: [i16; 2], b: [i16; 2]) -> [i16; 2] {
++#[total]
++const fn csub(a: [i16; 2], b: [i16; 2]) -> [i16; 2]
++    ensures { result ≡ specs.kiss_minus a b }
++{
+     [a[0].wrapping_sub(b[0]), a[1].wrapping_sub(b[1])]
+ }
+ 
+ /// Both parts divided by `radix`, as kissfft's `C_FIXDIV`.
+-const fn cfixdiv(a: [i16; 2], radix: i32) -> [i16; 2] {
++#[total]
++const fn cfixdiv(a: [i16; 2], radix: i32) -> [i16; 2]
++    requires { pos 0 <ℤ radix }
++    ensures { result ≡ specs.kiss_parts (positive_part radix) a }
++{
+     [fixdiv(a[0], radix), fixdiv(a[1], radix)]
+ }
+ 
+ /// TFLite Micro's `ApplyWindow`: `(x * window) >> shift`, saturated to `i16`,
+ /// for as many samples as the three slices share.
+-pub fn signal_window(input: &[i16], window: &[i16], shift: u32, output: &mut [i16]) {
+-    for ((y, &x), &w) in output.iter_mut().zip(input).zip(window) {
++#[total]
++pub fn signal_window(input: &[i16], window: &[i16], shift: u32, output: &mut [i16])
++    ensures { output.new ≡ specs.over {B = ℤ × ℤ} (λ _ item. specs.window_sample shift item.0 item.1) output.old (pair_up (λ x w. (x, w)) input.now window.now) }
++{
++    let shared = output.len().min(input.len()).min(window.len());
++    let (front, _) = output.split_at_mut(shared);
++    for ((y, &x), &w) in front.iter_mut().zip(input).zip(window) {
+         let raw = (i32::from(x) * i32::from(w)) >> shift.min(31);
+         *y = if raw < -32768 {
+             -32768
+@@ -137,7 +185,11 @@
+ /// left before it passes bit 14. The search is TFLite Micro's, including its
+ /// handling of -32768 (negated and stored back into an `i16`, it stays
+ /// -32768, and every later sample then compares greater).
+-fn auto_scale_bits(input: &[i16]) -> u32 {
++#[total]
++fn auto_scale_bits(input: &[i16]) -> u32
++    ensures { result ≡ specs.auto_scale input.now }
++    ensures at_most { result ≤ 14 }
++{
+     let mut largest: i16 = 0;
+     for &value in input {
+         if value > largest {
+@@ -153,9 +205,15 @@
+ /// TFLite Micro's `FftAutoScale`: shifts the frame left so its largest
+ /// magnitude reaches bit 14, keeping the low 16 bits of each sample, and
+ /// returns the shift (0 to 15).
+-pub fn signal_fft_auto_scale(input: &[i16], output: &mut [i16]) -> u32 {
++#[total]
++pub fn signal_fft_auto_scale(input: &[i16], output: &mut [i16]) -> u32
++    ensures { result ≡ specs.auto_scale input.now }
++    ensures scaled { output.new ≡ specs.over (λ _ x. specs.raised_sample (specs.auto_scale input.now) x) output.old input.now }
++{
+     let scale_bits = auto_scale_bits(input);
+-    for (y, &x) in output.iter_mut().zip(input) {
++    let shared = output.len().min(input.len());
++    let (front, _) = output.split_at_mut(shared);
++    for (y, &x) in front.iter_mut().zip(input) {
+         *y = (i32::from(x) << scale_bits) as i16;
+     }
+     scale_bits
+@@ -184,7 +242,11 @@
+ }
+ 
+ impl<const FFT: usize, const HALF: usize> QSignalRfft16<'_, FFT, HALF> {
+-    const fn check_const() -> () {
++    const fn check_const() -> ()
++        ensures { (4 ≤ FFT) × (HALF * 2 ≡ FFT) × ((bits : ℕ) × (HALF ≡ 2 ^ bits)) }
++        total_if { specs.IsSignalSize FFT HALF (HALF + 1) }
++        panics_only_if { ¬ specs.IsSignalSize FFT HALF (HALF + 1) }
++    {
+         {
+         assert!(
+             FFT >= 4 && FFT.is_power_of_two(),
+@@ -201,126 +263,274 @@
+         input: &[i16; FFT],
+         output: &mut [[i16; 2]; BINS],
+         scratch: &mut [[i16; 2]; HALF],
+-    ) {
++    )
++        ensures {
++            (bits : ℕ) → HALF ≡ 2 ^ bits
++                → (index : ℕ) → index ≤ HALF
++                → specs.complex_or output.new index ≡ specs.kiss_real self.now.twiddles.now self.now.super_twiddles.now bits input.now index
++        }
++        ensures sizes { specs.IsSignalSize FFT HALF BINS }
++        total_if { specs.IsSignalSize FFT HALF BINS }
++        panics_only_if { ¬ specs.IsSignalSize FFT HALF BINS }
++    {
+         { Self::check_const() };
+         { assert!(BINS == HALF + 1, "QSignalRfft16: BINS must be HALF + 1") };
+-        let twiddle = |i: usize| self.twiddles.get(i).copied().unwrap_or([0, 0]);
+ 
+         // Stage radices, outermost first: kissfft's kf_factor takes out
+         // fours, then a two. Every size is a power of two, so the stages are
+         // kept as bit counts and the arithmetic is shifts (total, with no
+         // division a compiler must prove nonzero).
+         let log2_half = HALF.trailing_zeros();
+-        let fours = log2_half / 2;
+-        let stages = log2_half - fours;
+-        let stage_bits = |s: u32| if s < fours { 2 } else { 1 };
+ 
+         // kissfft's recursion reads the input at a mixed-radix digit
+         // reversal of each output position; the butterflies of a stage only
+         // combine values within a block, so the stages can run innermost
+         // first over the whole buffer.
+-        for (pos, slot) in scratch.iter_mut().enumerate() {
+-            let (mut rem, mut span_bits, mut stride_bits, mut source) = (pos, log2_half, 0, 0);
+-            for s in 0..stages {
+-                let bits = stage_bits(s);
+-                span_bits = span_bits.saturating_sub(bits);
+-                let digit = rem.checked_shr(span_bits).unwrap_or(0);
+-                source += digit.checked_shl(stride_bits).unwrap_or(0);
+-                rem &= (1usize.checked_shl(span_bits).unwrap_or(0)).wrapping_sub(1);
+-                stride_bits += bits;
+-            }
+-            let pair = |k: usize| input.get(k).copied().unwrap_or(0);
+-            *slot = [pair(2 * source), pair(2 * source + 1)];
+-        }
++        load_samples(input, scratch, log2_half);
++        run_stages(self.twiddles, scratch, log2_half);
++        split_bins(self.super_twiddles, scratch, output);
++    }
++}
+ 
+-        for s in (0..stages).rev() {
+-            // Radix-4 stages come first, so the stride is 4^s.
+-            let fstride_bits = 2 * s;
+-            let fstride = 1usize.checked_shl(fstride_bits).unwrap_or(0);
+-            let bits = stage_bits(s);
+-            let p = 1usize << bits;
+-            let block_size = HALF.checked_shr(fstride_bits).unwrap_or(0);
+-            let m = block_size >> bits;
+-            for block in scratch.chunks_exact_mut(block_size.max(1)) {
+-                if p == 4 {
+-                    for k in 0..m {
+-                        let f = [k, k + m, k + 2 * m, k + 3 * m]
+-                            .map(|i| cfixdiv(block.get(i).copied().unwrap_or([0, 0]), 4));
+-                        let s0 = cmul(f[1], twiddle(k * fstride));
+-                        let s1 = cmul(f[2], twiddle(k * fstride * 2));
+-                        let s2 = cmul(f[3], twiddle(k * fstride * 3));
+-                        let s5 = csub(f[0], s1);
+-                        let f0 = cadd(f[0], s1);
+-                        let s3 = cadd(s0, s2);
+-                        let s4 = csub(s0, s2);
+-                        let out = [
+-                            cadd(f0, s3),
+-                            [s5[0].wrapping_add(s4[1]), s5[1].wrapping_sub(s4[0])],
+-                            csub(f0, s3),
+-                            [s5[0].wrapping_sub(s4[1]), s5[1].wrapping_add(s4[0])],
+-                        ];
+-                        for (j, v) in out.into_iter().enumerate() {
+-                            if let Some(slot) = block.get_mut(k + j * m) {
+-                                *slot = v;
+-                            }
+-                        }
+-                    }
+-                } else {
+-                    for k in 0..m {
+-                        let a = cfixdiv(block.get(k).copied().unwrap_or([0, 0]), 2);
+-                        let b = cfixdiv(block.get(k + m).copied().unwrap_or([0, 0]), 2);
+-                        let t = cmul(b, twiddle(k * fstride));
+-                        if let Some(slot) = block.get_mut(k + m) {
+-                            *slot = csub(a, t);
+-                        }
+-                        if let Some(slot) = block.get_mut(k) {
+-                            *slot = cadd(a, t);
+-                        }
+-                    }
+-                }
+-            }
+-        }
++/// Entry `i` of `z`, 0 past its end.
++#[total]
++fn complex_at(z: &[[i16; 2]], i: usize) -> [i16; 2]
++    ensures { result ≡ specs.complex_or z.now i }
++{
++    match z.get(i) {
++        Some(&v) => v,
++        None => [0, 0],
++    }
++}
+ 
+-        // Real split (kiss_fftr).
+-        let tdc = cfixdiv(scratch[0], 2);
+-        output[0] = [tdc[0].wrapping_add(tdc[1]), 0];
+-        if let Some(last) = output.last_mut() {
+-            *last = [tdc[0].wrapping_sub(tdc[1]), 0];
+-        }
+-        for k in 1..=HALF / 2 {
+-            let fpk = cfixdiv(scratch.get(k).copied().unwrap_or([0, 0]), 2);
+-            let mirror = scratch.get(HALF - k).copied().unwrap_or([0, 0]);
+-            let fpnk = cfixdiv([mirror[0], mirror[1].wrapping_neg()], 2);
+-            let f1k = cadd(fpk, fpnk);
+-            let f2k = csub(fpk, fpnk);
+-            let tw = cmul(
+-                f2k,
+-                self.super_twiddles.get(k - 1).copied().unwrap_or([0, 0]),
+-            );
+-            let (f1r, f1i, twr, twi) = (
+-                i32::from(f1k[0]),
+-                i32::from(f1k[1]),
+-                i32::from(tw[0]),
+-                i32::from(tw[1]),
+-            );
+-            if let Some(slot) = output.get_mut(k) {
+-                *slot = [((f1r + twr) >> 1) as i16, ((f1i + twi) >> 1) as i16];
+-            }
+-            if let Some(slot) = output.get_mut(HALF - k) {
+-                *slot = [((f1r - twr) >> 1) as i16, ((twi - f1i) >> 1) as i16];
++/// Stores `v` at `i`, if `z` has such an entry.
++#[total]
++fn put_complex(z: &mut [[i16; 2]], i: usize, v: [i16; 2])
++    ensures { z.new ≡ set z.old i v }
++{
++    if let Some(slot) = z.get_mut(i) {
++        *slot = v;
++    }
++}
++
++/// Where the sample for output position `pos` stands: the digits of `pos`,
++/// two bits each and then one if `log2_half` is odd, in reverse.
++#[total]
++fn digit_reversed(pos: usize, log2_half: u32) -> usize
++    requires { (pos < 2 ^ log2_half) × (log2_half < usize_bits) }
++    ensures { result ≡ specs.kiss_source log2_half pos }
++    ensures within { result < 2 ^ log2_half }
++{
++    let fours = log2_half / 2;
++    let stages = log2_half - fours;
++    let (mut rem, mut span_bits, mut stride_bits, mut source) = (pos, log2_half, 0, 0);
++    for s in 0..stages {
++        let bits = stage_bits(s, fours);
++        span_bits = span_bits.saturating_sub(bits);
++        let digit = rem.checked_shr(span_bits).unwrap_or(0);
++        source += digit.checked_shl(stride_bits).unwrap_or(0);
++        rem &= (1usize.checked_shl(span_bits).unwrap_or(0)).wrapping_sub(1);
++        stride_bits += bits;
++    }
++    source
++}
++
++/// The bits of stage `s`'s radix: 2 for the first `fours` stages, then 1.
++#[total]
++const fn stage_bits(s: u32, fours: u32) -> u32
++    ensures { result ≡ cond (ltb s fours) 2 1 }
++{
++    if s < fours { 2 } else { 1 }
++}
++
++/// The samples in pairs, each at its digit-reversed position.
++#[total]
++fn load_samples<const FFT: usize, const HALF: usize>(
++    input: &[i16; FFT],
++    scratch: &mut [[i16; 2]; HALF],
++    log2_half: u32,
++)
++    requires { (HALF ≡ 2 ^ log2_half) × (HALF * 2 < 2 ^ usize_bits) }
++    ensures {
++        (pos : ℕ) → pos < HALF → specs.complex_or scratch.new pos ≡ specs.kiss_pair input.now (specs.kiss_source log2_half pos)
++    }
++{
++    for (pos, slot) in scratch.iter_mut().enumerate() {
++        let source = digit_reversed(pos, log2_half);
++        *slot = [
++            sample_at(input, 2 * source),
++            sample_at(input, 2 * source + 1),
++        ];
++    }
++}
++
++/// Sample `i`, 0 past the end.
++#[total]
++fn sample_at(input: &[i16], i: usize) -> i16
++    ensures { result ≡ get_or input.now i (pos 0) }
++{
++    match input.get(i) {
++        Some(&v) => v,
++        None => 0,
++    }
++}
++
++/// Every stage, innermost first.
++#[total]
++fn run_stages<const HALF: usize>(twiddles: &[[i16; 2]], scratch: &mut [[i16; 2]; HALF], log2_half: u32)
++    requires { (HALF ≡ 2 ^ log2_half) × (log2_half < usize_bits) }
++    ensures {
++        (sample : ℕ → List ℤ)
++            → ((pos : ℕ) → pos < HALF → specs.complex_or scratch.old pos ≡ sample (specs.kiss_source log2_half pos))
++            → (index : ℕ) → index < HALF → specs.complex_or scratch.new index ≡ specs.kiss_fft twiddles.now HALF log2_half sample index
++    }
++{
++    let fours = log2_half / 2;
++    let stages = log2_half - fours;
++    for s in (0..stages).rev() {
++        // Radix-4 stages come first, so the stride is 4^s.
++        let fstride_bits = 2 * s;
++        let fstride = 1usize.checked_shl(fstride_bits).unwrap_or(0);
++        let bits = stage_bits(s, fours);
++        let block_size = HALF.checked_shr(fstride_bits).unwrap_or(0);
++        let m = block_size >> bits;
++        run_stage(twiddles, scratch, fstride, block_size, bits == 2, m);
++    }
++}
++
++/// One stage: `fstride` blocks of `block_size` values, each `m` butterflies
++/// of radix 4, or 2 if not `four`.
++#[total]
++fn run_stage<const HALF: usize>(
++    twiddles: &[[i16; 2]],
++    scratch: &mut [[i16; 2]; HALF],
++    fstride: usize,
++    block_size: usize,
++    four: bool,
++    m: usize,
++)
++    requires { (HALF ≡ fstride * block_size) × (block_size ≡ cond four 4 2 * m) }
++    ensures { specs.StageRun (cond four 4 2) m fstride twiddles.now scratch.old scratch.new }
++{
++    for block in 0..fstride {
++        let top = block * block_size;
++        for k in 0..m {
++            if four {
++                butterfly_four(twiddles, scratch, top + k, m, k * fstride);
++            } else {
++                butterfly_two(twiddles, scratch, top + k, m, k * fstride);
+             }
+         }
+     }
+ }
+ 
++/// A radix-4 butterfly on the entries `i`, `i + m`, `i + 2 * m` and
++/// `i + 3 * m`, with twiddles `w`, `2 * w` and `3 * w`.
++#[total]
++fn butterfly_four<const HALF: usize>(twiddles: &[[i16; 2]], scratch: &mut [[i16; 2]; HALF], i: usize, m: usize, w: usize)
++    requires { (i + 3 * m < HALF) × (w * 3 < 2 ^ usize_bits) }
++    ensures {
++        let made = specs.kiss_four (λ j. specs.complex_or twiddles.now (w * j)) (λ j. specs.complex_or scratch.old (i + j * m)) in
++        scratch.new ≡ set (set (set (set scratch.old i (made 0)) (i + m) (made 1)) (i + 2 * m) (made 2)) (i + 3 * m) (made 3)
++    }
++{
++    let f0 = cfixdiv(complex_at(scratch, i), 4);
++    let f1 = cfixdiv(complex_at(scratch, i + m), 4);
++    let f2 = cfixdiv(complex_at(scratch, i + 2 * m), 4);
++    let f3 = cfixdiv(complex_at(scratch, i + 3 * m), 4);
++    let s0 = cmul(f1, complex_at(twiddles, w));
++    let s1 = cmul(f2, complex_at(twiddles, w * 2));
++    let s2 = cmul(f3, complex_at(twiddles, w * 3));
++    let s5 = csub(f0, s1);
++    let g0 = cadd(f0, s1);
++    let s3 = cadd(s0, s2);
++    let s4 = csub(s0, s2);
++    put_complex(scratch, i, cadd(g0, s3));
++    put_complex(scratch, i + m, [s5[0].wrapping_add(s4[1]), s5[1].wrapping_sub(s4[0])]);
++    put_complex(scratch, i + 2 * m, csub(g0, s3));
++    put_complex(scratch, i + 3 * m, [s5[0].wrapping_sub(s4[1]), s5[1].wrapping_add(s4[0])]);
++}
++
++/// A radix-2 butterfly on the entries `i` and `i + m`, with twiddle `w`.
++#[total]
++fn butterfly_two<const HALF: usize>(twiddles: &[[i16; 2]], scratch: &mut [[i16; 2]; HALF], i: usize, m: usize, w: usize)
++    requires { i + m < HALF }
++    ensures {
++        let made = specs.kiss_two (λ j. specs.complex_or twiddles.now (w * j)) (λ j. specs.complex_or scratch.old (i + j * m)) in
++        scratch.new ≡ set (set scratch.old (i + m) (made 1)) i (made 0)
++    }
++{
++    let a = cfixdiv(complex_at(scratch, i), 2);
++    let b = cfixdiv(complex_at(scratch, i + m), 2);
++    let t = cmul(b, complex_at(twiddles, w));
++    put_complex(scratch, i + m, csub(a, t));
++    put_complex(scratch, i, cadd(a, t));
++}
++
++/// The real-split step (kiss_fftr): bins 0 to `HALF` from the complex FFT
++/// of the samples in pairs.
++#[total]
++fn split_bins<const HALF: usize, const BINS: usize>(
++    super_twiddles: &[[i16; 2]],
++    scratch: &[[i16; 2]; HALF],
++    output: &mut [[i16; 2]; BINS],
++)
++    requires { (BINS ≡ HALF + 1) × (0 < HALF) × (HALF % 2 ≡ 0) }
++    ensures {
++        (index : ℕ) → index ≤ HALF → specs.complex_or output.new index ≡ specs.kiss_bin super_twiddles.now HALF (specs.complex_or scratch.now) index
++    }
++{
++    let tdc = cfixdiv(complex_at(scratch, 0), 2);
++    put_complex(output, 0, [tdc[0].wrapping_add(tdc[1]), 0]);
++    put_complex(output, HALF, [tdc[0].wrapping_sub(tdc[1]), 0]);
++    for k in 1..=HALF / 2 {
++        let (low, high) = split_pair(
++            complex_at(scratch, k),
++            complex_at(scratch, HALF - k),
++            complex_at(super_twiddles, k - 1),
++        );
++        put_complex(output, k, low);
++        put_complex(output, HALF - k, high);
++    }
++}
++
++/// Bin `k` and its mirror, from the complex FFT's value there and at its
++/// mirror.
++#[total]
++fn split_pair(z: [i16; 2], mirror: [i16; 2], w: [i16; 2]) -> ([i16; 2], [i16; 2])
++    ensures { (result.0 ≡ specs.kiss_low w z mirror) × (result.1 ≡ specs.kiss_high w z mirror) }
++{
++    let fpk = cfixdiv(z, 2);
++    let fpnk = cfixdiv([mirror[0], mirror[1].wrapping_neg()], 2);
++    let f1k = cadd(fpk, fpnk);
++    let f2k = csub(fpk, fpnk);
++    let tw = cmul(f2k, w);
++    let (f1r, f1i, twr, twi) = (
++        i32::from(f1k[0]),
++        i32::from(f1k[1]),
++        i32::from(tw[0]),
++        i32::from(tw[1]),
++    );
++    (
++        [((f1r + twr) >> 1) as i16, ((f1i + twi) >> 1) as i16],
++        [((f1r - twr) >> 1) as i16, ((twi - f1i) >> 1) as i16],
++    )
++}
++
+ /// TFLite Micro's `SpectrumToEnergy`: `real^2 + imaginary^2` for
+ /// `start <= k < end`. Entries outside the range are left untouched, as in
+ /// TFLite Micro; [`QMicroFrontend`] sets them to 0.
+-pub fn signal_energy(spectrum: &[[i16; 2]], start: usize, end: usize, output: &mut [u32]) {
+-    let bins = spectrum.iter().zip(output.iter_mut()).take(end).skip(start);
+-    for (&[re, im], y) in bins {
+-        let (re, im) = (i32::from(re), i32::from(im));
+-        *y = ((re * re) as u32).wrapping_add((im * im) as u32);
++#[total]
++pub fn signal_energy(spectrum: &[[i16; 2]], start: usize, end: usize, output: &mut [u32])
++    ensures { output.new ≡ specs.energies start end 0 spectrum.now output.old }
++{
++    let shared = output.len().min(spectrum.len());
++    let (front, _) = output.split_at_mut(shared);
++    for (k, (y, &[re, im])) in front.iter_mut().zip(spectrum).enumerate() {
++        if start <= k && k < end {
++            let (re, im) = (i32::from(re), i32::from(im));
++            *y = ((re * re) as u32).wrapping_add((im * im) as u32);
++        }
+     }
+ }
+ 
+@@ -345,29 +555,69 @@
+     pub widths: &'a [i16],
+ }
+ 
++/// Entry `i` of a table of bin or weight numbers, 0 past its end.
++#[total]
++fn number_at(table: &[i16], i: usize) -> i32
++    ensures { result ≡ get_or table.now i (pos 0) }
++    ensures small { result ≤ℤ pos 32767 }
++{
++    match table.get(i) {
++        Some(&v) => i32::from(v),
++        None => 0,
++    }
++}
++
++/// The weight at `i`, 0 outside the table.
++#[total]
++fn weight_at(table: &[i16], i: i32) -> i16
++    ensures { result ≡ specs.weight_or_0 table.now i }
++{
++    let Ok(k) = usize::try_from(i) else {
++        return 0;
++    };
++    match table.get(k) {
++        Some(&v) => v,
++        None => 0,
++    }
++}
++
++/// The energy of bin `i`, 0 outside the spectrum.
++#[total]
++fn energy_at(energy: &[u32], i: i32) -> u64
++    ensures { result ≡ specs.energy_or_0 energy.now i }
++{
++    let Ok(k) = usize::try_from(i) else {
++        return 0;
++    };
++    match energy.get(k) {
++        Some(&e) => u64::from(e),
++        None => 0,
++    }
++}
++
+ impl QSignalFilterBank<'_> {
+     /// `output`: the first `num_channels` values (TFLite Micro's work area
+     /// without entry 0). Sums wrap at 64 bits, as the C++'s unsigned ones.
+-    pub fn apply(&self, energy: &[u32], output: &mut [u64]) {
+-        let at = |table: &[i16], i: usize| table.get(i).copied().map_or(0, i32::from);
++    #[total]
++    pub fn apply(&self, energy: &[u32], output: &mut [u64])
++        ensures { output.new ≡ specs.renewed (specs.bank_channel self.now energy.now) self.now.num_channels output.old }
++    {
+         let mut weighted: u64 = 0;
+         let mut unweighted: u64 = 0;
+         for c in 0..=self.num_channels {
+-            let start = at(self.frequency_starts, c);
+-            let weight_start = at(self.weight_starts, c);
+-            for j in 0..at(self.widths, c) {
+-                let e = usize::try_from(start + j)
+-                    .ok()
+-                    .and_then(|k| energy.get(k))
+-                    .map_or(0, |&e| u64::from(e));
+-                let w = usize::try_from(weight_start + j).ok();
+-                let weight = w.and_then(|k| self.weights.get(k)).map_or(0, |&v| v);
+-                let unweight = w.and_then(|k| self.unweights.get(k)).map_or(0, |&v| v);
++            let start = number_at(self.frequency_starts, c);
++            let weight_start = number_at(self.weight_starts, c);
++            for j in 0..number_at(self.widths, c) {
++                let e = energy_at(energy, start + j);
++                let weight = weight_at(self.weights, weight_start + j);
++                let unweight = weight_at(self.unweights, weight_start + j);
+                 weighted = weighted.wrapping_add((i64::from(weight) as u64).wrapping_mul(e));
+                 unweighted = unweighted.wrapping_add((i64::from(unweight) as u64).wrapping_mul(e));
+             }
+-            if let Some(y) = c.checked_sub(1).and_then(|k| output.get_mut(k)) {
+-                *y = weighted;
++            if c >= 1 {
++                if let Some(y) = output.get_mut(c - 1) {
++                    *y = weighted;
++                }
+             }
+             weighted = unweighted;
+             unweighted = 0;
+@@ -377,7 +627,10 @@
  
  /// TFLite Micro's `Sqrt32`: the integer square root, rounded (saturating at
  /// `0xFFFF`).
@@ -35,7 +647,7 @@
      if num == 0 {
          return 0;
      }
-@@ -402,7 +413,11 @@
+@@ -402,7 +655,11 @@
  /// TFLite Micro's `Sqrt64`. Below 2^32 it takes [`signal_sqrt32`], which is
  /// off by one near 2^32 (its result saturates at `0xFFFF`); TFLite Micro
  /// accepts that, and so does this.
@@ -48,3 +660,383 @@
      if num >> 32 == 0 {
          return u32::from(signal_sqrt32(num as u32));
      }
+@@ -450,51 +707,78 @@
+ /// One frame of spectral subtraction: updates `noise_estimate` (the state
+ /// carried from frame to frame) and writes the noise-reduced channels, for
+ /// as many channels as the three slices share.
++#[total]
+ pub fn signal_spectral_subtraction(
+     p: &QSignalNoiseReductionParams,
+     input: &[u32],
+     output: &mut [u32],
+     noise_estimate: &mut [u32],
+-) {
+-    for (i, ((y, &x), noise)) in output
++)
++    ensures { output.new ≡ specs.cleaned_from p.now 0 input.now noise_estimate.old output.old }
++    ensures noise { noise_estimate.new ≡ specs.noises_from p.now 0 input.now noise_estimate.old output.old }
++{
++    let shared = output.len().min(input.len()).min(noise_estimate.len());
++    let (front, _) = output.split_at_mut(shared);
++    let (noises, _) = noise_estimate.split_at_mut(shared);
++    for (i, ((y, &x), noise)) in front
+         .iter_mut()
+         .zip(input)
+-        .zip(noise_estimate.iter_mut())
++        .zip(noises.iter_mut())
+         .enumerate()
+     {
+-        let (smoothing, one_minus) = if i & 1 != 0 {
+-            (p.alternate_smoothing, p.alternate_one_minus_smoothing)
+-        } else {
+-            (p.smoothing, p.one_minus_smoothing)
+-        };
+-        let scaled = shl32(x, p.smoothing_bits);
+-        let mixed = u64::from(scaled)
+-            .wrapping_mul(u64::from(smoothing))
+-            .wrapping_add(u64::from(*noise).wrapping_mul(u64::from(one_minus)));
+-        *noise = shr64(mixed, p.spectral_subtraction_bits) as u32;
+-        let mut estimate = *noise;
+-        if estimate > scaled {
+-            estimate = scaled;
+-            if p.clamping {
+-                *noise = estimate;
+-            }
++        *y = subtract_noise(p, i & 1 != 0, x, noise);
++    }
++}
++
++/// One channel's step: updates its noise estimate and returns the signal
++/// that is left.
++#[total]
++fn subtract_noise(p: &QSignalNoiseReductionParams, odd: bool, x: u32, noise: &mut u32) -> u32
++    ensures { result ≡ specs.cleaned p.now odd x noise.old }
++    ensures noise { noise.new ≡ specs.noise_after p.now odd x noise.old }
++{
++    let (smoothing, one_minus) = if odd {
++        (p.alternate_smoothing, p.alternate_one_minus_smoothing)
++    } else {
++        (p.smoothing, p.one_minus_smoothing)
++    };
++    let scaled = shl32(x, p.smoothing_bits);
++    let mixed = u64::from(scaled)
++        .wrapping_mul(u64::from(smoothing))
++        .wrapping_add(u64::from(*noise).wrapping_mul(u64::from(one_minus)));
++    *noise = shr64(mixed, p.spectral_subtraction_bits) as u32;
++    let mut estimate = *noise;
++    if estimate > scaled {
++        estimate = scaled;
++        if p.clamping {
++            *noise = estimate;
+         }
+-        let floor = shr64(
+-            u64::from(x).wrapping_mul(u64::from(p.min_signal_remaining)),
+-            p.spectral_subtraction_bits,
+-        ) as u32;
+-        let subtracted = shr32(scaled - estimate, p.smoothing_bits);
+-        *y = subtracted.max(floor);
+     }
++    let floor = shr64(
++        u64::from(x).wrapping_mul(u64::from(p.min_signal_remaining)),
++        p.spectral_subtraction_bits,
++    ) as u32;
++    let subtracted = shr32(scaled - estimate, p.smoothing_bits);
++    subtracted.max(floor)
++}
++
++/// Entry `i` of the gain table, 0 past its end.
++#[total]
++fn gain_at(gain_table: &[i16], i: usize) -> i16
++    ensures { result ≡ get_or gain_table.now i (pos 0) }
++{
++    gain_table.get(i).copied().unwrap_or(0)
+ }
+ 
+ /// TFLite Micro's `WideDynamicFunction`: the PCAN gain for a noise level,
+ /// from a table of three coefficients per octave (`3 + 4 * 30 + 2` entries
+ /// for 32-bit levels; the importer copies it out of the model).
+-pub fn signal_pcan_gain(x: u32, gain_table: &[i16]) -> i16 {
+-    let at = |i: usize| gain_table.get(i).copied().unwrap_or(0);
++#[total]
++pub fn signal_pcan_gain(x: u32, gain_table: &[i16]) -> i16
++    ensures { result ≡ specs.pcan_gain gain_table.now x }
++{
+     if x <= 2 {
+-        return at(x as usize);
++        return gain_at(gain_table, x as usize);
+     }
+     let interval = msb32(x);
+     let lut = (4 * interval - 6) as usize;
+@@ -504,15 +788,18 @@
+         x >> (interval - 11)
+     };
+     let frac = (shifted & 0x3FF) as i32;
+-    let mut result = ((i32::from(at(lut + 2)) * frac) >> 5) as u32;
+-    result = result.wrapping_add((i32::from(at(lut + 1)) as u32) << 5);
++    let mut result = ((i32::from(gain_at(gain_table, lut + 2)) * frac) >> 5) as u32;
++    result = result.wrapping_add((i32::from(gain_at(gain_table, lut + 1)) as u32) << 5);
+     result = result.wrapping_mul(frac as u32);
+     let value = (result.wrapping_add(1 << 14) as i32) >> 15;
+-    value.wrapping_add(i32::from(at(lut))) as i16
++    value.wrapping_add(i32::from(gain_at(gain_table, lut))) as i16
+ }
+ 
+ /// TFLite Micro's `PcanShrink` (12 SNR bits, 6 output bits).
+-pub const fn signal_pcan_shrink(x: u32) -> u32 {
++#[total]
++pub const fn signal_pcan_shrink(x: u32) -> u32
++    ensures { result ≡ specs.pcan_shrink x }
++{
+     if x < 2 << 12 {
+         (x * x) >> (2 + 2 * 12 - 6)
+     } else {
+@@ -522,23 +809,44 @@
+ 
+ /// One frame of PCAN, in place on `channels`, for as many channels as the
+ /// two slices share.
++#[total]
+ pub fn signal_pcan(
+     gain_table: &[i16],
+     snr_shift: u32,
+     noise_estimate: &[u32],
+     channels: &mut [u32],
+-) {
+-    for (channel, &noise) in channels.iter_mut().zip(noise_estimate) {
++)
++    ensures { channels.new ≡ specs.over (λ c n. specs.pcan_channel gain_table.now snr_shift n c) channels.old noise_estimate.now }
++{
++    let shared = channels.len().min(noise_estimate.len());
++    let (front, _) = channels.split_at_mut(shared);
++    for (channel, &noise) in front.iter_mut().zip(noise_estimate) {
+         let gain = i32::from(signal_pcan_gain(noise, gain_table)) as u32;
+         let snr = shr64(u64::from(*channel) * u64::from(gain), snr_shift) as u32;
+         *channel = signal_pcan_shrink(snr);
+     }
+ }
+ 
++/// Entry `i` of [`LOG_TABLE`], 0 past its end.
++#[total]
++fn log_entry(i: usize) -> i32
++    ensures { result ≡ specs.log_entry i }
++    ensures small { result ≤ℤ pos 65535 }
++{
++    match LOG_TABLE.get(i) {
++        Some(&v) => i32::from(v),
++        None => 0,
++    }
++}
++
+ /// TFLite Micro's `Log32`: `ln(x) * out_scale / 65536`, rounded, for
+ /// `x > 0` (0 gives what TFLite Micro's arithmetic gives, without reading
+ /// past its table).
+-pub fn signal_log32(x: u32, out_scale: u32) -> u32 {
++pub fn signal_log32(x: u32, out_scale: u32) -> u32
++    ensures { 0 < x → result ≡ specs.log_32 out_scale x }
++    total_if { 0 < x }
++    panics_only_if { x ≡ 0 }
++{
+     let integer = msb32(x) - 1;
+     let mut frac = (i64::from(x) - (1i64 << integer)) as i32;
+     if integer < 16 {
+@@ -547,8 +855,8 @@
+         frac >>= integer - 16;
+     }
+     let base_seg = (frac as u32 >> 9) as usize;
+-    let c0 = LOG_TABLE.get(base_seg).map_or(0, |&v| i32::from(v));
+-    let c1 = LOG_TABLE.get(base_seg + 1).map_or(0, |&v| i32::from(v));
++    let c0 = log_entry(base_seg);
++    let c1 = log_entry(base_seg + 1);
+     let seg_base = (512 * base_seg) as i32;
+     let rel_pos = (c1 - c0).wrapping_mul(frac.wrapping_sub(seg_base)) >> 16;
+     let fraction = frac.wrapping_add(c0).wrapping_add(rel_pos) as u32;
+@@ -559,13 +867,18 @@
+ 
+ /// TFLite Micro's `FilterbankLog`: `i16` log features, for as many channels
+ /// as the two slices share.
++#[total]
+ pub fn signal_filter_bank_log(
+     input: &[u32],
+     output_scale: u32,
+     correction_bits: u32,
+     output: &mut [i16],
+-) {
+-    for (y, &x) in output.iter_mut().zip(input) {
++)
++    ensures { output.new ≡ specs.over (λ _ x. specs.log_feature output_scale correction_bits x) output.old input.now }
++{
++    let shared = output.len().min(input.len());
++    let (front, _) = output.split_at_mut(shared);
++    for (y, &x) in front.iter_mut().zip(input) {
+         let scaled = shl32(x, correction_bits);
+         *y = if scaled > 1 {
+             signal_log32(scaled, output_scale).min(32767) as i16
+@@ -597,7 +910,10 @@
+ 
+ impl QSignalInt8Output {
+     /// One feature.
+-    pub const fn apply(&self, v: i16) -> i8 {
++    #[total]
++    pub const fn apply(&self, v: i16) -> i8
++        ensures { result ≡ specs.feature_8 self.now v }
++    {
+         let num = (v as i32).wrapping_mul(self.mul).wrapping_add(self.add);
+         let quotient = if self.div == 0 {
+             0
+@@ -684,7 +1000,11 @@
+     const CHANNELS: usize,
+ > QMicroFrontend<'a, WINDOW, FFT, HALF, BINS, CHANNELS>
+ {
+-    const fn check_const() -> () {
++    const fn check_const() -> ()
++        ensures { (WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS }
++        total_if { (WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS }
++        panics_only_if { ¬ ((WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS) }
++    {
+         {
+         assert!(
+             WINDOW <= FFT,
+@@ -700,7 +1020,12 @@
+     }
+ 
+     /// A front end on `config`, its noise estimate cleared.
+-    pub const fn new(config: &'a QMicroFrontendConfig<'a>) -> Self {
++    pub const fn new(config: &'a QMicroFrontendConfig<'a>) -> Self
++        ensures { (result.config ≡ config) × (result.accumulated ≡ replicate CHANNELS 0) × (result.noise_estimate ≡ replicate CHANNELS 0) }
++        ensures sizes { (WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS }
++        total_if { (WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS }
++        panics_only_if { ¬ ((WINDOW ≤ FFT) × specs.IsSignalSize FFT HALF BINS) }
++    {
+         { Self::check_const() };
+         Self {
+             config,
+@@ -716,28 +1041,37 @@
+     }
+ 
+     /// Clears the noise estimate, as TFLite Micro's interpreter reset does.
+-    pub fn reset(&mut self) {
++    #[total]
++    pub fn reset(&mut self)
++        ensures { self.new ≡ record self.old { noise_estimate = replicate CHANNELS 0; } }
++    {
+         self.noise_estimate = [0; CHANNELS];
+     }
+ 
+     /// The noise estimate carried to the next frame.
+-    pub const fn noise(&self) -> &[u32; CHANNELS] {
++    #[total]
++    pub const fn noise(&self) -> &[u32; CHANNELS]
++        ensures { result.now ≡ self.now.noise_estimate }
++    {
+         &self.noise_estimate
+     }
+ 
+     /// One frame of `WINDOW` samples to `CHANNELS` `i16` log features.
+-    pub fn process_log(&mut self, frame: &[i16; WINDOW], log_features: &mut [i16; CHANNELS]) {
++    pub fn process_log(&mut self, frame: &[i16; WINDOW], log_features: &mut [i16; CHANNELS])
++        ensures {
++            WINDOW ≤ FFT → (bits : ℕ) → HALF ≡ 2 ^ bits
++                → specs.FrontFrame self.old.config.now FFT BINS bits frame.now self.old.accumulated self.old.noise_estimate self.new.accumulated self.new.noise_estimate log_features.new
++        }
++        ensures config { self.new.config ≡ self.old.config }
++        total_if { specs.IsSignalSize FFT HALF BINS }
++        panics_only_if { ¬ specs.IsSignalSize FFT HALF BINS }
++    {
+         let c = self.config;
+         // Zeroed first: past the window the FFT reads zeros, and a window
+         // table shorter than WINDOW (which the importer never writes) leaves
+         // zeros rather than the last frame's samples.
+         self.samples = [0; FFT];
+-        let head = self.samples.get_mut(..WINDOW).unwrap_or(&mut []);
+-        signal_window(frame, c.window, c.window_shift, head);
+-        let scale_bits = auto_scale_bits(head);
+-        for x in head.iter_mut() {
+-            *x = (i32::from(*x) << scale_bits) as i16;
+-        }
++        let scale_bits = prepare_samples(c.window, c.window_shift, frame, &mut self.samples);
+         let fft = QSignalRfft16::<FFT, HALF> {
+             twiddles: c.twiddles,
+             super_twiddles: c.super_twiddles,
+@@ -751,9 +1085,7 @@
+             &mut self.energy,
+         );
+         c.filter_bank.apply(&self.energy, &mut self.accumulated);
+-        for (m, &a) in self.magnitude.iter_mut().zip(&self.accumulated) {
+-            *m = signal_sqrt64(a) >> scale_bits;
+-        }
++        scaled_roots(&self.accumulated, scale_bits, &mut self.magnitude);
+         signal_spectral_subtraction(
+             &c.noise_reduction,
+             &self.magnitude,
+@@ -775,7 +1107,15 @@
+     }
+ 
+     /// One frame to `CHANNELS` `i8` features, the model's input row.
+-    pub fn process(&mut self, frame: &[i16; WINDOW], features: &mut [i8; CHANNELS]) {
++    pub fn process(&mut self, frame: &[i16; WINDOW], features: &mut [i8; CHANNELS])
++        ensures {
++            WINDOW ≤ FFT → (bits : ℕ) → HALF ≡ 2 ^ bits
++                → (logs : List ℤ) × specs.FrontFrame self.old.config.now FFT BINS bits frame.now self.old.accumulated self.old.noise_estimate self.new.accumulated self.new.noise_estimate logs
++                    × (features.new ≡ map (specs.feature_8 self.old.config.now.output) logs)
++        }
++        total_if { specs.IsSignalSize FFT HALF BINS }
++        panics_only_if { ¬ specs.IsSignalSize FFT HALF BINS }
++    {
+         let mut log_features = [0i16; CHANNELS];
+         self.process_log(frame, &mut log_features);
+         for (y, &v) in features.iter_mut().zip(&log_features) {
+@@ -784,6 +1124,55 @@
+     }
+ }
+ 
++/// Windows `frame` into the first `WINDOW` samples and scales those up to
++/// fill 16 bits. Returns the bits scaled by.
++#[total]
++fn prepare_samples<const WINDOW: usize, const FFT: usize>(
++    window: &[i16],
++    window_shift: u32,
++    frame: &[i16; WINDOW],
++    samples: &mut [i16; FFT],
++) -> u32
++    ensures {
++        WINDOW ≤ FFT → samples.old ≡ replicate FFT (pos 0)
++            → let windowed = specs.windowed_frame window.now window_shift frame.now in
++                (result ≡ specs.auto_scale windowed) × (samples.new ≡ specs.scaled_frame_16 FFT windowed)
++    }
++    ensures few { result < 32 }
++{
++    let head = samples.get_mut(..WINDOW).unwrap_or(&mut []);
++    signal_window(frame, window, window_shift, head);
++    let scale_bits = auto_scale_bits(head);
++    raise_samples(head, scale_bits);
++    scale_bits
++}
++
++/// Every sample shifted up by `scale_bits`.
++#[total]
++fn raise_samples(samples: &mut [i16], scale_bits: u32)
++    requires { scale_bits < 32 }
++    ensures { samples.new ≡ map (specs.raised_sample scale_bits) samples.old }
++{
++    for x in samples.iter_mut() {
++        *x = (i32::from(*x) << scale_bits) as i16;
++    }
++}
++
++/// The square root of each sum, with the samples' scale taken back out.
++#[total]
++fn scaled_roots<const CHANNELS: usize>(
++    sums: &[u64; CHANNELS],
++    scale_bits: u32,
++    magnitude: &mut [u32; CHANNELS],
++)
++    requires { scale_bits < 32 }
++    ensures { specs.ScaledRoots sums.now scale_bits magnitude.new }
++{
++    for (m, &a) in magnitude.iter_mut().zip(sums) {
++        *m = signal_sqrt64(a) >> scale_bits;
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

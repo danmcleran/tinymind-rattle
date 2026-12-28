@@ -322,6 +322,14 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
 - **The statistics of a window are proved**: the mean, rms, spread, peaks and zero
   crossings of a signal are exact up to one rounding, its skewness and kurtosis
   are within a few parts in 2³⁰ of exact before theirs, and nothing overflows.
+- **The audio front end is proved.** `QMicroFrontend`, the port of TensorFlow Lite
+  Micro's front end for keyword spotting, gives for each frame exactly the int8
+  features that a short definition gives, for any settings. It always ends,
+  without a panic.
+- **Anomaly scores are proved**, and so is training them on the device. The
+  k-means and both Gaussian scores and the autoencoder's error are exactly what
+  short definitions give. The trainer moves only the nearest center, by the exact
+  rounded step, and its sums never overflow.
 - **Finding objects on a grid is proved.** From the scores of a FOMO network,
   `QFomoDecoder` finds exactly the groups of touching cells of one class, and
   reports the class, best score, size and center of the strongest ones. Its

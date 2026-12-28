@@ -1,0 +1,810 @@
+-- Anomaly scores, for int8/anomaly.rt.
+from Prim.Native.Nat use log2, max, min, suc, zero
+from native.Bits use log2_self-le, lt-log2_self
+from native.Nat use div-mul-le_self, eq-or-lt_of_le, add-div_right, add-mul, add-zero, add_assoc, le-div_iff_mul-le, eq-zero-or-pos, le_trans, div-lt_iff_lt-mul, mod-le, mul_assoc, mul_comm, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add, sub-le, suc-mul, div-div-eq-div-mul, div-eq_of_lt, div-le_self, mod-eq_of_lt, mul-le-mul, one-le-pow, pow-le-pow_right, pow-suc, zero-add
+from Rattle.tinymind.crate.proofs.Dots use Fits, wraps_once
+from Rattle.tinymind.crate.proofs.Mel use all_dropped, one_dropped
+from RattleLanguage.Syntax use i8, i16, i32
+from RattleLanguage.Operators use wrap
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use ◌&&◌, eqb, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use magnitude, wrapped
+from Rattle.tinymind.specs use capped_square, cluster_distance, diagonal_score, dot, gap, gaussian_score, halved_to_nearest, kmeans_score, lesser, plain_gaps, scaled_distance, weighted_gaps, whitened
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take, set, take
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.tinymind.specs use Along, CountedWithin, ErrorScore, ResidualAfter, SumsWithin, inverse_radius, FirstLeast, RootMean, learning_gaps, pair_total, squared_16, squared_8
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌∷◌
+from RattleLanguage.Options use pair_up
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Actions use read_or
+from Rattle.core.specs.Numbers.Int use SomeIf
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+lesser_most : (a b : ℤ) → b ≤ℤ pos 2147483647 → lesser a b ≤ℤ pos 2147483647
+lesser_most a b most = grind only (integers, most)
+
+-- ---- What the loops keep
+
+-- The rows of the triangle from row `i` on lie in `rest`, and with what they add, `sum` is the whole.
+abbrev pub RowsLeft : (xs triangle offsets : List ℤ) (size i sum : ℕ) (rest : List ℤ) → Type 0
+RowsLeft xs triangle offsets size i sum rest =
+    (i ≤ size) × (2 * length rest + i * (i + 1) ≡ size * (size + 1)) × (sum ≤ i * 2 ^ 54)
+        × (sum + whitened xs i rest (drop i offsets) ≡ whitened xs 0 triangle offsets)
+
+-- Two rows' sums at once, the second row having one entry more: what is left of it and of the sample ends as they do.
+abbrev pub SumsTwo : (xs one other : List ℤ) (a b : ℤ) (one_left other_left xs_left : List ℤ) → Type 0
+SumsTwo xs one other a b one_left other_left xs_left =
+    (length other_left ≡ suc (length one_left)) × (suc (length one_left) ≤ length xs_left)
+        × (drop (length one_left) other_left ≡ drop (length one) other) × (drop (length one_left) xs_left ≡ drop (length one) xs)
+        × (wrapped 32 (a +ℤ dot (pos 0) xs_left one_left) ≡ wrapped 32 (dot (pos 0) xs one))
+        × (wrapped 32 (b +ℤ dot (pos 0) xs_left other_left) ≡ wrapped 32 (dot (pos 0) xs other))
+
+-- ---- Squares
+
+-- A square past the cap is the cap.
+pub capped_far : (z : ℤ) → 134217728 ≤ magnitude z → capped_square z ≡ 2 ^ 54
+capped_far z far = min_right (magnitude z * magnitude z) (2 ^ 54) (mul-le-mul far far)
+  where
+    min_right : (a b : ℕ) → b ≤ a → min a b ≡ b
+    min_right a b less = grind only (less)
+
+pub capped_most : (z : ℤ) → capped_square z ≤ 2 ^ 54
+capped_most z = least_most (magnitude z * magnitude z) (2 ^ 54)
+  where
+    least_most : (a b : ℕ) → min a b ≤ b
+    least_most a b = grind
+
+-- A row's product is below 2^30 in size. If its difference from the offset wraps, both the difference and what it wraps to
+-- are past the cap's root.
+pub capped_wrapped : (sum offset : ℤ) → negsuc 1073741823 ≤ℤ sum → sum ≤ℤ pos 1073741823 → Fits i32 offset
+    → capped_square (wrapped 32 (sum -ℤ offset)) ≡ capped_square (sum -ℤ offset)
+capped_wrapped sum offset low high fits = elim ways [
+      | inl same ↦ ap capped_square same
+      | inr far ↦ capped_far (wrapped 32 (sum -ℤ offset)) far.0 ∙ sym (capped_far (sum -ℤ offset) far.1) ]
+  where
+    ways : (wrapped 32 (sum -ℤ offset) ≡ sum -ℤ offset) ⊎ ((134217728 ≤ magnitude (wrapped 32 (sum -ℤ offset))) × (134217728 ≤ magnitude (sum -ℤ offset)))
+    ways = grind (integers, low, high, fits)
+
+-- A square from the two halves of its root.
+pub from_halves : (m high low : ℕ) → m ≡ high * 65536 + low → high * high * 2 ^ 32 + 2 * high * low * 2 ^ 16 + low * low ≡ m * m
+from_halves m high low is = omega (is, ap (λ n. n * n) is)
+
+-- ---- The rows of a triangle
+
+pub row_fits : (size i left : ℕ) → i < size → 2 * left + i * (i + 1) ≡ size * (size + 1) → suc i ≤ left
+row_fits size i left more is = go (size - suc i) (omega more)
+  where
+    go : (k : ℕ) → size ≡ suc i + k → suc i ≤ left
+    go k size_is = omega (is, ap (λ n. n * (n + 1)) size_is)
+
+-- With two rows to go, both fit.
+pub rows_fit : (size i left : ℕ) → suc i < size → 2 * left + i * (i + 1) ≡ size * (size + 1) → suc i + suc (suc i) ≤ left
+rows_fit size i left more is = go (size - suc (suc i)) (omega more)
+  where
+    go : (k : ℕ) → size ≡ suc (suc i) + k → suc i + suc (suc i) ≤ left
+    go k size_is = omega (is, ap (λ n. n * (n + 1)) size_is)
+
+pub triangle_step : (xs triangle offsets : List ℤ) (size i sum : ℕ) (rest : List ℤ) → length offsets ≡ size → i < size
+    → RowsLeft xs triangle offsets size i sum rest
+    → RowsLeft xs triangle offsets size (suc i) (sum + capped_square (dot (pos 0) xs (take (suc i) rest) -ℤ get_or offsets i (pos 0))) (drop (suc i) rest)
+triangle_step xs triangle offsets size i sum rest long more (inside , left , small , is) =
+    let square = capped_square (dot (pos 0) xs (take (suc i) rest) -ℤ get_or offsets i (pos 0)) in
+    let fits = row_fits size i (length rest) more left in
+    (more
+    , count (length (drop (suc i) rest)) (length-drop (suc i) rest) fits
+    , omega (small, capped_most (dot (pos 0) xs (take (suc i) rest) -ℤ get_or offsets i (pos 0)))
+    , add_assoc sum square (whitened xs (suc i) (drop (suc i) rest) (drop (suc i) offsets))
+        ∙ ap (λ l. sum + whitened xs i rest l) (sym (one_dropped offsets i (omega (more, long)))) ∙ is)
+  where
+    count : (m : ℕ) → m ≡ length rest - suc i → suc i ≤ length rest → 2 * m + suc i * (suc i + 1) ≡ size * (size + 1)
+    count m m_is enough = omega (left_is (length rest) m m_is enough, left, next_square i)
+      where
+        next_square : (i : ℕ) → suc i * (suc i + 1) ≡ i * (i + 1) + 2 * suc i
+        next_square i = grind
+        left_is : (n m : ℕ) → m ≡ n - suc i → suc i ≤ n → m + suc i ≡ n
+        left_is n m m_is enough = omega (m_is, enough)
+
+-- After the last row, the sum is the whole, and small.
+pub triangle_done : (xs triangle offsets : List ℤ) (size i sum : ℕ) (rest : List ℤ) → length offsets ≡ size → size ≤ i → size ≤ 255
+    → RowsLeft xs triangle offsets size i sum rest → (sum ≡ whitened xs 0 triangle offsets) × (sum ≤ 255 * 2 ^ 54)
+triangle_done xs triangle offsets size i sum rest long past few (inside , left , small , is) =
+    (sym (add-zero sum) ∙ ap (λ l. sum + whitened xs i rest l) (sym (all_dropped offsets i (omega (past, long)))) ∙ is
+    , omega (small, inside, few))
+
+pub triangle_whole : (xs triangle offsets : List ℤ) (size width : ℕ) → length triangle ≡ width → width ≡ size * (size + 1) / 2
+    → RowsLeft xs triangle offsets size 0 0 triangle
+triangle_whole xs triangle offsets size width long width_is =
+    (omega , omega (even size, long, width_is) , omega , zero-add (whitened xs 0 triangle offsets))
+  where
+    even : (n : ℕ) → 2 * (n * (n + 1) / 2) ≡ n * (n + 1)
+    even zero = refl
+    even (suc n) = grind (even n)
+
+-- ---- A row's product
+
+abbrev pub Row8 : List ℤ → Type 0
+Row8 items = (i : ℕ) (item : ℤ) → get_elem? items i ≡ some item → Fits i8 item
+
+abbrev pub Row16 : List ℤ → Type 0
+Row16 items = (i : ℕ) (item : ℤ) → get_elem? items i ≡ some item → Fits i16 item
+
+term_16 : (w x : ℤ) → Fits i16 w → Fits i8 x → (negsuc 4194303 ≤ℤ w *ℤ (x -ℤ pos 0)) × (w *ℤ (x -ℤ pos 0) ≤ℤ pos 4194304)
+term_16 w x in_w in_x = grind integers
+
+pub row_small : (xs row : List ℤ) → Row8 xs → Row16 row
+    → (negative (4194304 * length xs) ≤ℤ dot (pos 0) xs row) × (dot (pos 0) xs row ≤ℤ pos (4194304 * length xs))
+row_small [] row in_x in_w = grind integers
+row_small (x ∷ xs) [] in_x in_w = grind integers
+row_small (x ∷ xs) (w ∷ row) in_x in_w =
+    let term = term_16 w x (in_w 0 w refl) (in_x 0 x refl) in
+    let rest = row_small xs row (λ i. in_x (suc i)) (λ i. in_w (suc i)) in
+    grind (integers, term, rest)
+
+-- So a row's product never wraps, and is below 2^30 in size.
+pub triangle_row : (xs row : List ℤ) → Row8 xs → Row16 row → length xs ≤ 255
+    → (negsuc 1073741823 ≤ℤ dot (pos 0) xs row) × (dot (pos 0) xs row ≤ℤ pos 1073741823) × (wrapped 32 (dot (pos 0) xs row) ≡ dot (pos 0) xs row)
+triangle_row xs row in_x in_w few = let small = row_small xs row in_x in_w in grind (integers, small, few)
+
+pub taken_in : {A : Type 0} (n : ℕ) (items : List A) (i : ℕ) (item : A) → get_elem? (take n items) i ≡ some item → get_elem? items i ≡ some item
+taken_in zero items i item at = absurd (grind only (at))
+taken_in (suc n) [] i item at = at
+taken_in (suc n) (x ∷ items) zero item at = at
+taken_in (suc n) (x ∷ items) (suc i) item at = taken_in n items i item at
+
+-- One turn of the loop over two rows.
+pub two_turned : (xs one other : List ℤ) (a b a_after b_after w0 w1 v : ℤ) (one_left other_left xs_left one_next other_next xs_next : List ℤ)
+    → SumsTwo xs one other a b one_left other_left xs_left → one_left ≡ w0 ∷ one_next → other_left ≡ w1 ∷ other_next → xs_left ≡ v ∷ xs_next
+    → a_after ≡ wrapped 32 (a +ℤ w0 *ℤ v) → b_after ≡ wrapped 32 (b +ℤ w1 *ℤ v)
+    → SumsTwo xs one other a_after b_after one_next other_next xs_next
+two_turned xs one other a b a_after b_after w0 w1 v one_left other_left xs_left one_next other_next xs_next inv one_is other_is xs_is a_is b_is =
+    let (lengths , enough , ends , ends_x , sum_a , sum_b) =
+            subst (λ l. SumsTwo xs one other a b (w0 ∷ one_next) (w1 ∷ other_next) l) xs_is
+                (subst (λ l. SumsTwo xs one other a b (w0 ∷ one_next) l xs_left) other_is (subst (λ l. SumsTwo xs one other a b l other_left xs_left) one_is inv)) in
+    (omega lengths , omega enough , ends , ends_x
+    , added a w0 v (dot (pos 0) xs_next one_next) a_after a_is ∙ sum_a
+    , added b w1 v (dot (pos 0) xs_next other_next) b_after b_is ∙ sum_b)
+  where
+    added : (sum w x rest after : ℤ) → after ≡ wrapped 32 (sum +ℤ w *ℤ x) → wrapped 32 (after +ℤ rest) ≡ wrapped 32 (sum +ℤ (w *ℤ (x -ℤ pos 0) +ℤ rest))
+    added sum w x rest after is = ap (λ n. wrapped 32 (n +ℤ rest)) is ∙ wraps_once sum (w *ℤ x) rest ∙ ap (λ n. wrapped 32 (sum +ℤ (n +ℤ rest))) (less_none w x)
+      where
+        less_none : (w x : ℤ) → w *ℤ x ≡ w *ℤ (x -ℤ pos 0)
+        less_none w x = grind integers
+
+-- At the end the first row is used up, and the second has its last entry left, whose product is still to add.
+pub two_ended : (xs one other : List ℤ) (a b w v b_after : ℤ) (one_left other_left xs_left : List ℤ)
+    → SumsTwo xs one other a b one_left other_left xs_left → one_left ≡ [] → get_elem? other (length one) ≡ some w → get_elem? xs (length one) ≡ some v
+    → Fits i32 a → b_after ≡ wrapped 32 (b +ℤ w *ℤ v)
+    → (a ≡ wrapped 32 (dot (pos 0) xs one)) × (b_after ≡ wrapped 32 (dot (pos 0) xs other))
+two_ended xs one other a b w v b_after one_left other_left xs_left inv none_ w_at v_at fits b_is =
+    let (lengths , enough , ends , ends_x , sum_a , sum_b) = subst (λ l. SumsTwo xs one other a b l other_left xs_left) none_ inv in
+    let other_is : other_left ≡ w ∷ [] = only_one other_left (omega lengths) (length one) other ends w w_at in
+    let (later , xs_is) = first_ xs_left (length one) xs ends_x v v_at in
+    (grind only (integers, fits, sum_a, nothing_ xs_left)
+    , b_is ∙ last_ b w v (dot (pos 0) later []) (nothing_ later)
+        ∙ ap (λ l. wrapped 32 (b +ℤ dot (pos 0) l (w ∷ []))) (sym xs_is) ∙ ap (λ l. wrapped 32 (b +ℤ dot (pos 0) xs_left l)) (sym other_is) ∙ sum_b)
+  where
+    nothing_ : (l : List ℤ) → dot (pos 0) l [] ≡ pos 0
+    nothing_ [] = refl
+    nothing_ (x ∷ l) = refl
+    last_ : (b w v rest : ℤ) → rest ≡ pos 0 → wrapped 32 (b +ℤ w *ℤ v) ≡ wrapped 32 (b +ℤ (w *ℤ (v -ℤ pos 0) +ℤ rest))
+    last_ b w v rest is = grind only (integers, is)
+    first_ : (left : List ℤ) (n : ℕ) (all : List ℤ) → left ≡ drop n all → (x : ℤ) → get_elem? all n ≡ some x → (later : List ℤ) × (left ≡ x ∷ later)
+    first_ left zero [] is x at = absurd (grind only (at))
+    first_ left zero (y ∷ all) is x at = (all , grind only (is, at))
+    first_ left (suc n) [] is x at = absurd (grind only (at))
+    first_ left (suc n) (y ∷ all) is x at = first_ left n all is x at
+    only_one : (left : List ℤ) → length left ≡ 1 → (n : ℕ) (all : List ℤ) → left ≡ drop n all → (x : ℤ) → get_elem? all n ≡ some x → left ≡ x ∷ []
+    only_one left one_ n all is x at = let (later , left_is) = first_ left n all is x at in left_is ∙ ap (x ∷◌) (none_long later (omega (one_, ap length left_is)))
+      where
+        none_long : (l : List ℤ) → length l ≡ 0 → l ≡ []
+        none_long [] none_ = refl
+        none_long (x ∷ l) none_ = absurd (omega none_)
+
+-- ---- A component's value
+
+pub nearest_half : (n less : ℕ) → (n / 2 ^ less + 1) / 2 ≡ halved_to_nearest n (suc less)
+nearest_half n less =
+    ap (λ m. m / 2) (sym (add-div_right n (one-le-pow less 2 omega))) ∙ div-div-eq-div-mul (n + 2 ^ less) (2 ^ less) 2 ∙ ap (λ m. (n + 2 ^ less) / m) (sym (pow-suc 2 less))
+
+-- A shift by 64 places or more leaves nothing of a sum below 2^64.
+pub shifted_out : (n less : ℕ) → n < 2 ^ 64 → 64 ≤ less → n / 2 ^ less ≡ 0
+shifted_out n less small far = div-eq_of_lt (more_than n (2 ^ 64) (2 ^ less) small (pow-le-pow_right (two_some) far))
+  where
+    two_some : 0 < 2
+    two_some = omega
+    more_than : (a b c : ℕ) → a < b → b ≤ c → a < c
+    more_than a b c less most = omega (less, most)
+
+pub halved_most : (n shift : ℕ) → n ≤ 255 * 2 ^ 54 → halved_to_nearest n shift ≤ 255 * 2 ^ 54
+halved_most n zero small = small
+halved_most n (suc less) small = subst (λ m. m ≤ 255 * 2 ^ 54) (nearest_half n less) (half_most (n / 2 ^ less) (div-le_self n (2 ^ less)))
+  where
+    half_most : (m : ℕ) → m ≤ n → (m + 1) / 2 ≤ 255 * 2 ^ 54
+    half_most m less_ = omega (less_, small)
+
+-- ---- The smallest score
+
+pub gaussian_most : (xs : List ℤ) (triangles offsets : List (List ℤ)) (shifts : List ℕ) (biases : List ℤ) → gaussian_score xs triangles offsets shifts biases ≤ℤ pos 2147483647
+gaussian_most xs [] offsets shifts biases = grind integers
+gaussian_most xs (t ∷ triangles) [] shifts biases = grind integers
+gaussian_most xs (t ∷ triangles) (o ∷ offsets) [] biases = grind integers
+gaussian_most xs (t ∷ triangles) (o ∷ offsets) (s ∷ shifts) [] = grind integers
+gaussian_most xs (t ∷ triangles) (o ∷ offsets) (s ∷ shifts) (b ∷ biases) = lesser_most (pos (halved_to_nearest (whitened xs 0 t o) s) +ℤ b) _ (gaussian_most xs triangles offsets shifts biases)
+
+pub diagonal_most : (xs : List ℤ) (means : List (List ℤ)) (precisions : List (List ℕ)) (biases : List ℤ) → diagonal_score xs means precisions biases ≤ℤ pos 2147483647
+diagonal_most xs [] precisions biases = grind integers
+diagonal_most xs (m ∷ means) [] biases = grind integers
+diagonal_most xs (m ∷ means) (p ∷ precisions) [] = grind integers
+diagonal_most xs (m ∷ means) (p ∷ precisions) (b ∷ biases) = lesser_most (pos ((weighted_gaps xs m p + 32768) / 65536) +ℤ b) _ (diagonal_most xs means precisions biases)
+
+pub kmeans_most : (weights : Option (RefValue (List ℕ))) (xs : List ℤ) (centres : List (List ℤ)) (inverses : List ℕ) → kmeans_score weights xs centres inverses ≤ 2147483647
+kmeans_most weights xs [] inverses = omega
+kmeans_most weights xs (c ∷ centres) [] = omega
+kmeans_most weights xs (c ∷ centres) (zero ∷ inverses) = kmeans_most weights xs centres inverses
+kmeans_most weights xs (c ∷ centres) (suc n ∷ inverses) =
+    grind (kmeans_most weights xs centres inverses)
+
+pub far_above : (score : ℤ) → score ≤ℤ pos 2147483647 → lesser (pos 9223372036854775807) score ≡ score
+far_above score most = grind only (integers, most)
+
+pub lesser_moved : (a b rest : ℤ) → lesser (lesser a b) rest ≡ lesser a (lesser b rest)
+lesser_moved a b rest = grind only (integers)
+
+-- ---- Distances
+
+abbrev pub Fits8 : ℤ → Type 0
+Fits8 x = (negsuc 127 ≤ℤ x) × (x ≤ℤ pos 127)
+
+-- The code squares the difference as an `i32`.
+pub gap_square : (x c : ℤ) → positive_part ((x -ℤ c) *ℤ (x -ℤ c)) ≡ gap x c * gap x c
+gap_square x c = grind integers
+
+pub gap_most : (x c : ℤ) → Fits i8 x → Fits i8 c → gap x c * gap x c ≤ 65025
+gap_most x c in_x in_c = mul-le-mul (few in_x in_c) (few in_x in_c)
+  where
+    few : Fits i8 x → Fits i8 c → gap x c ≤ 255
+    few in_x in_c = grind integers
+
+pub plain_most : (xs cs : List ℤ) → Row8 xs → Row8 cs → plain_gaps xs cs ≤ 65025 * length xs
+plain_most [] cs in_x in_c = omega
+plain_most (x ∷ xs) [] in_x in_c = omega
+plain_most (x ∷ xs) (c ∷ cs) in_x in_c =
+    omega (gap_most x c (in_x 0 x refl) (in_c 0 c refl), plain_most xs cs (λ i. in_x (suc i)) (λ i. in_c (suc i)))
+
+-- With weights up to `most`.
+pub weighted_most : (most : ℕ) (xs cs : List ℤ) (weights : List ℕ) → Row8 xs → Row8 cs → ((i w : ℕ) → get_elem? weights i ≡ some w → w ≤ most)
+    → weighted_gaps xs cs weights ≤ 65025 * most * length xs
+weighted_most most [] cs weights in_x in_c in_w = omega
+weighted_most most (x ∷ xs) [] weights in_x in_c in_w = omega
+weighted_most most (x ∷ xs) (c ∷ cs) [] in_x in_c in_w = omega
+weighted_most most (x ∷ xs) (c ∷ cs) (w ∷ weights) in_x in_c in_w =
+    let one = mul-le-mul (gap_most x c (in_x 0 x refl) (in_c 0 c refl)) (in_w 0 w refl) in
+    let rest = weighted_most most xs cs weights (λ i. in_x (suc i)) (λ i. in_c (suc i)) (λ i. in_w (suc i)) in
+    omega (one, rest, longer (65025 * most) (length xs))
+  where
+    longer : (a n : ℕ) → a * suc n ≡ a + a * n
+    longer a n = grind
+
+-- When a zip ends, one of its lists has.
+pub plain_ended : (xs cs : List ℤ) → (xs ≡ []) ⊎ (cs ≡ []) → plain_gaps xs cs ≡ 0
+plain_ended [] cs over = refl
+plain_ended (x ∷ xs) [] over = refl
+plain_ended (x ∷ xs) (c ∷ cs) over = absurd (grind only (over))
+
+pub weighted_ended : (xs cs : List ℤ) (weights : List ℕ) → ((xs ≡ []) ⊎ (cs ≡ [])) ⊎ (weights ≡ []) → weighted_gaps xs cs weights ≡ 0
+weighted_ended [] cs weights over = refl
+weighted_ended (x ∷ xs) [] weights over = refl
+weighted_ended (x ∷ xs) (c ∷ cs) [] over = refl
+weighted_ended (x ∷ xs) (c ∷ cs) (w ∷ weights) over = absurd (grind only (over))
+
+-- A sum that wraps is the whole at the end, if the whole fits.
+pub unwrapped_sum : (bits sum rest whole most : ℕ) → rest ≡ 0 → (sum + rest) % 2 ^ bits ≡ whole % 2 ^ bits → sum < 2 ^ bits → whole ≤ most → most < 2 ^ bits → sum ≡ whole
+unwrapped_sum bits sum rest whole most none_ is fits small room =
+    sym (mod-eq_of_lt fits) ∙ ap (λ n. n % 2 ^ bits) (omega none_) ∙ is ∙ mod-eq_of_lt (omega (small, room))
+
+-- ---- One row of the Gaussian score
+
+-- What the code squares is the row's product less the offset.
+pub row_squared : (xs row : List ℤ) (offset product difference : ℤ) (square : ℕ) → product ≡ wrapped 32 (dot (pos 0) xs row) → difference ≡ wrapped 32 (product -ℤ offset)
+    → square ≡ capped_square difference → Row8 xs → Row16 row → length xs ≤ 255 → Fits i32 offset → square ≡ capped_square (dot (pos 0) xs row -ℤ offset)
+row_squared xs row offset product difference square product_is difference_is square_is in_x in_w few in_o =
+    let (low , high , same) = triangle_row xs row in_x in_w few in
+    square_is ∙ ap capped_square (difference_is ∙ ap (λ n. wrapped 32 (n -ℤ offset)) (product_is ∙ same)) ∙ capped_wrapped (dot (pos 0) xs row) offset low high in_o
+
+-- Up to 255 capped squares never wrap.
+pub squares_added : (sum square after i : ℕ) → after ≡ (sum + square) % 2 ^ 64 → sum ≤ i * 2 ^ 54 → i < 256 → square ≤ 2 ^ 54 → after ≡ sum + square
+squares_added sum square after i after_is small few most = after_is ∙ mod-eq_of_lt (omega (small, few, most))
+
+pub all_taken_in : (n : ℕ) (items : List ℤ) → Row16 items → Row16 (take n items)
+all_taken_in n items each i item at = each i item (taken_in n items i item at)
+
+-- The fold over a row's products.
+pub products_folded : (kept : ℤ) (row xs : List ℤ) → wrapped 32 kept ≡ kept
+    → foldl (λ sum (p : ℤ × ℤ). wrapped 32 (sum +ℤ p.0 *ℤ p.1)) kept (pair_up (λ w x. (w, x)) row xs) ≡ wrapped 32 (kept +ℤ dot (pos 0) xs row)
+products_folded kept [] [] fits = grind only (integers, fits)
+products_folded kept [] (x ∷ xs) fits = grind only (integers, fits)
+products_folded kept (w ∷ row) [] fits = grind only (integers, fits)
+products_folded kept (w ∷ row) (x ∷ xs) fits =
+    products_folded (wrapped 32 (kept +ℤ w *ℤ x)) row xs (grind only (integers)) ∙ wraps_once kept (w *ℤ x) (dot (pos 0) xs row)
+        ∙ ap (λ n. wrapped 32 (kept +ℤ (n +ℤ dot (pos 0) xs row))) (less_none w x)
+  where
+    less_none : (w x : ℤ) → w *ℤ x ≡ w *ℤ (x -ℤ pos 0)
+    less_none w x = grind only (integers)
+
+pub entry_fits : (w x : ℤ) → Fits i16 w → Fits i8 x → Fits i32 (w *ℤ x)
+entry_fits w x in_w in_x = grind integers
+
+-- The shifted sum, as the code gets it.
+pub shifted_is : (sum : ℕ) (shift : ℕ) (got : Option ℕ) (halved : ℕ) → sum ≤ 255 * 2 ^ 54 → 1 ≤ shift → SomeIf got (shift - 1 < 64) (sum / 2 ^ (shift - 1))
+    → halved ≡ elim got [ some it ↦ it | none ↦ 0 ] → (halved + 1) / 2 ≡ halved_to_nearest sum shift
+shifted_is sum zero got halved small some_ is halved_is = absurd (omega some_)
+shifted_is sum (suc less) got halved small some_ is halved_is =
+    ap (λ n. (n + 1) / 2) (halved_is ∙ read got (subst (λ n. SomeIf got (n < 64) (sum / 2 ^ n)) less_is is)) ∙ nearest_half sum less
+  where
+    less_is : suc less - 1 ≡ less
+    less_is = omega
+    read : (got : Option ℕ) → SomeIf got (less < 64) (sum / 2 ^ less) → elim got [ some it ↦ it | none ↦ 0 ] ≡ sum / 2 ^ less
+    read (some it) is = is.1
+    read none is = sym (shifted_out sum less (omega small) (omega is))
+
+-- One row's square goes into the sum.
+pub row_goes_in : (xs triangle offsets : List ℤ) (size i sum : ℕ) (rest row tail : List ℤ) (product offset difference : ℤ) (square after : ℕ)
+    → length xs ≡ size → size ≤ 255 → length offsets ≡ size → i < size → Row8 xs → Row16 rest → RowsLeft xs triangle offsets size i sum rest
+    → row ≡ take (suc i) rest → tail ≡ drop (suc i) rest → product ≡ wrapped 32 (dot (pos 0) xs row) → offset ≡ get_or offsets i (pos 0) → Fits i32 offset
+    → difference ≡ wrapped 32 (product -ℤ offset) → square ≡ capped_square difference → after ≡ (sum + square) % 2 ^ 64
+    → RowsLeft xs triangle offsets size (suc i) after tail
+row_goes_in xs triangle offsets size i sum rest row tail product offset difference square after long few offsets_long inside in_x in_w inv row_is tail_is product_is offset_is in_o difference_is square_is after_is =
+    let (at_most , left , small , is) = inv in
+    let part = take (suc i) rest in
+    let squared : square ≡ capped_square (dot (pos 0) xs part -ℤ offset) =
+            row_squared xs part offset product difference square (product_is ∙ ap (λ l. wrapped 32 (dot (pos 0) xs l)) row_is) difference_is square_is in_x (all_taken_in (suc i) rest in_w)
+                (omega (long, few)) in_o in
+    let sum_is : after ≡ sum + capped_square (dot (pos 0) xs part -ℤ get_or offsets i (pos 0)) =
+            squares_added sum square after i after_is small (omega (inside, few)) (subst (λ n. n ≤ 2 ^ 54) (sym square_is) (capped_most difference))
+                ∙ ap (λ n. sum + n) (squared ∙ ap (λ o. capped_square (dot (pos 0) xs part -ℤ o)) offset_is) in
+    subst (λ l. RowsLeft xs triangle offsets size (suc i) after l) (sym tail_is)
+        (subst (λ n. RowsLeft xs triangle offsets size (suc i) n (drop (suc i) rest)) (sym sum_is) (triangle_step xs triangle offsets size i sum rest offsets_long inside inv))
+
+pub all_dropped_in : (n : ℕ) (items : List ℤ) → Row16 items → Row16 (drop n items)
+all_dropped_in zero items each = each
+all_dropped_in (suc n) [] each = each
+all_dropped_in (suc n) (x ∷ items) each = all_dropped_in n items (λ i. each (suc i))
+
+pub entry_there : (items : List ℤ) (index : ℕ) → index < length items → get_elem? items index ≡ some (get_or items index (pos 0))
+entry_there [] index inside = absurd (omega inside)
+entry_there (x ∷ items) zero inside = refl
+entry_there (x ∷ items) (suc index) inside = entry_there items index (omega inside)
+
+-- The smaller of a component's value and what comes after.
+pub value_goes_in : (best value bias rest whole : ℤ) (quadratic halved : ℕ) → quadratic ≡ halved → halved ≤ 255 * 2 ^ 54 → value ≡ wrapped 64 (pos quadratic +ℤ bias) → Fits i32 bias
+    → lesser best (lesser (pos halved +ℤ bias) rest) ≡ whole → lesser (lesser best value) rest ≡ whole
+value_goes_in best value bias rest whole quadratic halved is small value_is in_b goes =
+    lesser_moved best value rest ∙ ap (λ v. lesser best (lesser v rest)) (value_is ∙ ap (λ q. wrapped 64 (pos q +ℤ bias)) is ∙ fits_64 halved bias small in_b) ∙ goes
+  where
+    fits_64 : (n : ℕ) (b : ℤ) → n ≤ 255 * 2 ^ 54 → Fits i32 b → wrapped 64 (pos n +ℤ b) ≡ pos n +ℤ b
+    fits_64 n b small in_b = grind only (integers, small, in_b)
+
+-- Reading an offset, or 0 past the end.
+pub offset_read : (items : List ℤ) (index : ℕ) (got : Option (RefValue ℤ)) (copied : Option ℤ) (result : ℤ)
+    → Gets (index < length items) (λ it. HasAt items index it.now) got → copied ≡ elim got as (λ _. Option ℤ) [ some v ↦ some v.now | none ↦ none ]
+    → result ≡ elim copied as (λ _. ℤ) [ some v ↦ v | none ↦ pos 0 ] → result ≡ get_or items index (pos 0)
+offset_read items index got copied result gets copied_is result_is =
+    result_is ∙ ap (λ o. elim o as (λ _. ℤ) [ some v ↦ v | none ↦ pos 0 ]) copied_is ∙ through got ∙ read_or items index (pos 0) got gets
+  where
+    through : (got : Option (RefValue ℤ)) → elim (elim got as (λ _. Option ℤ) [ some v ↦ some v.now | none ↦ none ]) as (λ _. ℤ) [ some v ↦ v | none ↦ pos 0 ] ≡ elim got as (λ _. ℤ) [ some v ↦ v.now | none ↦ pos 0 ]
+    through (some v) = refl
+    through none = refl
+
+-- ---- Reconstruction error
+
+-- While at most `safe` pairs are to be added, of values that `safe` times fit 64 bits, the sum is exact.
+abbrev pub SafeSum : {A : Type 0} (measure : A → A → ℕ) (safe sum : ℕ) (xs ys xs_left ys_left : List A) → Type 0
+SafeSum measure safe sum xs ys xs_left ys_left =
+    min (length xs) (length ys) ≤ safe
+        → (done : ℕ) × (done + min (length xs_left) (length ys_left) ≡ min (length xs) (length ys)) × (sum * safe ≤ done * (2 ^ 64 - 1))
+            × (sum + pair_total measure xs_left ys_left ≡ pair_total measure xs ys)
+
+pub safe_start : {A : Type 0} (measure : A → A → ℕ) (safe : ℕ) (xs ys : List A) → SafeSum measure safe 0 xs ys xs ys
+safe_start measure safe xs ys few = (0 , grind , grind , grind)
+
+either : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+either zero b = inl (omega)
+either (suc a) zero = inr (omega)
+either (suc a) (suc b) = elim (either a b) [ | inl fits ↦ inl (up fits) | inr over ↦ inr (up over) ]
+  where
+    up : {m n : ℕ} → m ≤ n → suc m ≤ suc n
+    up fits = omega fits
+
+cancelled : (a most safe : ℕ) → 0 < safe → a * safe ≤ safe * most → a ≤ most
+cancelled a most safe some_ under = elim (either a most) [
+    | inl fits ↦ fits
+    | inr over ↦ absurd (omega (some_, under, mul_comm safe most, suc-mul most safe, mul-le-mul_right safe over)) ]
+
+pub safe_step : {A : Type 0} (measure : A → A → ℕ) (safe sum square after : ℕ) (xs ys xs_left ys_left : List A) (x y : A) (xs_next ys_next : List A)
+    → xs_left ≡ x ∷ xs_next → ys_left ≡ y ∷ ys_next → square ≡ measure x y → square * safe < 2 ^ 64 → after ≡ (sum + square) % 2 ^ 64
+    → SafeSum measure safe sum xs ys xs_left ys_left → SafeSum measure safe after xs ys xs_next ys_next
+safe_step measure safe sum square after xs ys xs_left ys_left x y xs_next ys_next xs_is ys_is square_is small after_is inv few =
+    let (done , left , bound , is) = inv few in
+    let left' : done + suc (min (length xs_next) (length ys_next)) ≡ min (length xs) (length ys) = grind only (left, xs_is, ys_is) in
+    let is' : sum + (measure x y + pair_total measure xs_next ys_next) ≡ pair_total measure xs ys = subst (λ l. sum + pair_total measure l (y ∷ ys_next) ≡ pair_total measure xs ys) xs_is (subst (λ l. sum + pair_total measure xs_left l ≡ pair_total measure xs ys) ys_is is) in
+    let more : (sum + square) * safe ≤ suc done * (2 ^ 64 - 1) = omega (add-mul sum square safe, suc-mul done (2 ^ 64 - 1), bound, small) in
+    let whole : (sum + square) * safe ≤ safe * (2 ^ 64 - 1) = le_trans more (mul-le-mul_right (2 ^ 64 - 1) (omega (left', few))) in
+    let fits : sum + square ≤ 2 ^ 64 - 1 = cancelled (sum + square) (2 ^ 64 - 1) safe (omega (left', few)) whole in
+    let same : after ≡ sum + square = after_is ∙ mod-eq_of_lt (omega fits) in
+    (suc done , omega left' , subst (λ n. n * safe ≤ suc done * (2 ^ 64 - 1)) (sym same) more , omega (same, square_is, is'))
+
+pub safe_end : {A : Type 0} (measure : A → A → ℕ) (safe sum : ℕ) (xs ys xs_left ys_left : List A) → (xs_left ≡ []) ⊎ (ys_left ≡ [])
+    → SafeSum measure safe sum xs ys xs_left ys_left → min (length xs) (length ys) ≤ safe → sum ≡ pair_total measure xs ys
+safe_end measure safe sum xs ys xs_left ys_left over inv few =
+    let (done , left , bound , is) = inv few in
+    omega (is, nothing xs_left ys_left over)
+  where
+    nothing : (l r : List _) → (l ≡ []) ⊎ (r ≡ []) → pair_total measure l r ≡ 0
+    nothing [] r over = refl
+    nothing (x ∷ l) [] over = refl
+    nothing (x ∷ l) (y ∷ r) over = absurd (grind only (over))
+
+pub pairs_split : {A : Type 0} (measure : A → A → ℕ) (n : ℕ) (xs ys : List A) → pair_total measure (take n xs) (take n ys) + pair_total measure (drop n xs) (drop n ys) ≡ pair_total measure xs ys
+pairs_split measure zero xs ys = omega
+pairs_split measure (suc n) [] ys = refl
+pairs_split measure (suc n) (x ∷ xs) [] = none_right (take n xs) (drop n xs)
+  where
+    none_right : (l r : List _) → pair_total measure (x ∷ l) [] + pair_total measure r [] ≡ 0
+    none_right l [] = refl
+    none_right l (a ∷ r) = refl
+pairs_split measure (suc n) (x ∷ xs) (y ∷ ys) = omega (pairs_split measure n xs ys)
+
+-- The total so far, with what is left, saturates as the whole does.
+pub block_step : {A : Type 0} (measure : A → A → ℕ) (block total sum after : ℕ) (xs ys xs_next ys_next : List A) (whole : ℕ)
+    → xs_next ≡ drop block xs → ys_next ≡ drop block ys → sum ≡ pair_total measure (take block xs) (take block ys) → after ≡ min (total + sum) (2 ^ 64 - 1)
+    → min (total + pair_total measure xs ys) (2 ^ 64 - 1) ≡ whole → min (after + pair_total measure xs_next ys_next) (2 ^ 64 - 1) ≡ whole
+block_step measure block total sum after xs ys xs_next ys_next whole xs_is ys_is sum_is after_is goes =
+    let split = pairs_split measure block xs ys in
+    let next_is : pair_total measure xs_next ys_next ≡ pair_total measure (drop block xs) (drop block ys) = ap (λ l. pair_total measure l ys_next) xs_is ∙ ap (pair_total measure (drop block xs)) ys_is in
+    omega (split, next_is, sum_is, after_is, goes)
+
+pub block_few : {A : Type 0} (block safe : ℕ) (xs ys : List A) → block ≤ safe → min (length (take block xs)) (length (take block ys)) ≤ safe
+block_few block safe xs ys fits = omega (length-take block xs, fits)
+
+-- The root of a mean that fits, and the score of one that doesn't.
+pub root_fits : (shift sum count mean root rest score : ℕ) → shift ≤ 8 → count < 2 ^ 32 → sum < count * 2 ^ (32 - shift) % 2 ^ 64 → mean ≡ sum * 2 ^ shift % 2 ^ 64 / count
+    → root * root + rest ≡ mean % 2 ^ 32 → mean % 2 ^ 32 < (root + 1) * (root + 1) → score ≡ root % 2 ^ 16 → RootMean shift sum count score
+root_fits shift sum count mean root rest score shifts few below mean_is low high score_is =
+    let below' : sum < count * 2 ^ (32 - shift) = le_trans below (mod-le (count * 2 ^ (32 - shift)) (2 ^ 64)) in
+    let whole_is : 32 - shift + shift ≡ 32 = omega shifts in
+    let powers : 2 ^ (32 - shift) * 2 ^ shift ≡ 2 ^ 32 = sym (pow-add 2 (32 - shift) shift) ∙ ap (λ n. 2 ^ n) whole_is in
+    let under : sum * 2 ^ shift < count * 2 ^ 32 = subst (λ n. sum * 2 ^ shift < n) (mul_assoc count (2 ^ (32 - shift)) (2 ^ shift) ∙ ap (λ n. count * n) powers) (mul-lt-mul_of_pos_right below' (one-le-pow shift 2 (omega))) in
+    let some_ : 0 < count = above_none count under in
+    let whole : sum * 2 ^ shift % 2 ^ 64 ≡ sum * 2 ^ shift = mod-eq_of_lt (omega (under, few)) in
+    let mean' : mean ≡ sum * 2 ^ shift / count = mean_is ∙ ap (λ n. n / count) whole in
+    let mean_low : mean < 2 ^ 32 = subst (λ n. n < 2 ^ 32) (sym mean') ((div-lt_iff_lt-mul some_).1 (omega (under, mul_comm count (2 ^ 32)))) in
+    let exact : mean % 2 ^ 32 ≡ mean = mod-eq_of_lt mean_low in
+    let root_low : root ≤ 65535 = small_root root (omega (low, exact, mean_low)) in
+    let same : score ≡ root = score_is ∙ mod-eq_of_lt (omega root_low) in
+    ( omega (same, root_low) , (λ none_. absurd (omega (none_, some_))) , (λ _. subst (λ n. n * n ≤ sum * 2 ^ shift / count) (sym same) (omega (low, exact, mean')))
+    , λ _ _. subst (λ n. sum * 2 ^ shift / count < (n + 1) * (n + 1)) (sym same) (omega (high, exact, mean')) )
+  where
+    above_none : (count : ℕ) {n : ℕ} → n < count * 2 ^ 32 → 0 < count
+    above_none zero over = absurd (omega over)
+    above_none (suc count) over = omega
+    small_root : (root : ℕ) → root * root < 2 ^ 32 → root ≤ 65535
+    small_root root low = elim (either root 65535) [ | inl fits ↦ fits | inr over ↦ absurd (omega (low, mul-le-mul over over)) ]
+
+pub root_over : (shift sum count score : ℕ) → shift ≤ 8 → count < 2 ^ 32 → count * 2 ^ (32 - shift) % 2 ^ 64 ≤ sum → (count ≡ 0 → score ≡ 0) → (0 < count → score ≡ 65535) → RootMean shift sum count score
+root_over shift sum count score shifts few above none_ some_ =
+    let whole_is : 32 - shift + shift ≡ 32 = omega shifts in
+    let powers : 2 ^ (32 - shift) * 2 ^ shift ≡ 2 ^ 32 = sym (pow-add 2 (32 - shift) shift) ∙ ap (λ n. 2 ^ n) whole_is in
+    let most : 2 ^ (32 - shift) ≤ 2 ^ 32 = pow-le-pow_right {n = 2} (omega) (sub-le 32 shift) in
+    let whole : count * 2 ^ (32 - shift) % 2 ^ 64 ≡ count * 2 ^ (32 - shift) = mod-eq_of_lt (omega (mul-le-mul_left count most, few)) in
+    let over : count * 2 ^ 32 ≤ sum * 2 ^ shift = subst (λ n. n ≤ sum * 2 ^ shift) (mul_assoc count (2 ^ (32 - shift)) (2 ^ shift) ∙ ap (λ n. count * n) powers) (mul-le-mul_right (2 ^ shift) (omega (whole, above))) in
+    let at_most : score ≤ 65535 = elim (eq-zero-or-pos count) [ | inl z ↦ omega (none_ z) | inr s ↦ omega (some_ s) ] in
+    let large : 0 < count → 2 ^ 32 ≤ sum * 2 ^ shift / count = λ s. (le-div_iff_mul-le s).1 (omega (over, mul_comm count (2 ^ 32))) in
+    (at_most , none_ , (λ s. subst (λ n. n * n ≤ sum * 2 ^ shift / count) (sym (some_ s)) (omega (large s))) , λ s below. absurd (omega (some_ s, below)))
+
+-- Halving a count of 2^32 or more by its bits above the 32nd.
+pub halved_count : (count zeros : ℕ) → LeadingZeros 64 count zeros → 2 ^ 32 ≤ count → (2 ^ 31 ≤ count / 2 ^ (32 - zeros)) × (count / 2 ^ (32 - zeros) < 2 ^ 32)
+halved_count count zeros is many =
+    let some_ : 0 < count = omega many in
+    let bits : log2 count + 1 + zeros ≡ 64 = is.above_one some_ in
+    let low : 2 ^ log2 count ≤ count = log2_self-le count (omega some_) in
+    let high : count < 2 ^ (log2 count + 1) = omega (lt-log2_self count) in
+    let at_least : 32 < log2 count + 1 = elim (either (log2 count + 1) 32) [ | inl less ↦ absurd (omega (many, high, pow-le-pow_right {n = 2} (omega) less)) | inr more ↦ more ] in
+    let part = 32 - zeros in
+    let low_is : log2 count ≡ 31 + part = omega (bits, at_least) in
+    let high_is : log2 count + 1 ≡ 32 + part = omega (bits, at_least) in
+    let low' : 2 ^ 31 * 2 ^ part ≤ count = subst (λ n. n ≤ count) (ap (λ n. 2 ^ n) low_is ∙ pow-add 2 31 part) low in
+    let high' : count < 2 ^ 32 * 2 ^ part = subst (λ n. count < n) (ap (λ n. 2 ^ n) high_is ∙ pow-add 2 32 part) high in
+    ((le-div_iff_mul-le (one-le-pow part 2 (omega))).1 low' , (div-lt_iff_lt-mul (one-le-pow part 2 (omega))).1 high')
+
+-- The two squared differences.
+rescaled_most : (x m : ℤ) (far : ℕ) → pos 1 ≤ℤ m → m ≤ℤ pos 8388608 → negative far ≤ℤ x → x ≤ℤ pos far → (negative (far * 8388608) ≤ℤ x *ℤ m) × (x *ℤ m ≤ℤ pos (far * 8388608))
+rescaled_most (pos x) (pos m) far low high above below =
+    let most : x * m ≤ far * 8388608 = mul-le-mul (grind only (integers, below)) (grind only (integers, high)) in grind only (integers, most)
+rescaled_most (negsuc x) (pos m) far low high above below =
+    let most : suc x * m ≤ far * 8388608 = mul-le-mul (grind only (integers, above)) (grind only (integers, high)) in grind only (integers, most)
+rescaled_most x (negsuc m) far low high above below = absurd (grind only (integers, low))
+
+square_least : (e : ℤ) (far : ℕ) → negative far ≤ℤ e → e ≤ℤ pos far → (e *ℤ e ≡ pos (magnitude e * magnitude e)) × (magnitude e * magnitude e ≤ far * far)
+square_least e far low high = (grind integers , mul-le-mul (least low high) (least low high))
+  where
+    least : negative far ≤ℤ e → e ≤ℤ pos far → magnitude e ≤ far
+    least low high = grind integers
+
+pub difference_8 : (m zx zy x y : ℤ) → pos 1 ≤ℤ m → m ≤ℤ pos 8388608 → Fits i8 x → Fits i8 y → Fits i8 zx → Fits i8 zy → (e : ℤ)
+    → e ≡ floor_div (wrapped 32 (wrapped 32 ((x -ℤ zx) *ℤ m) +ℤ pos 32768)) 65536 -ℤ (y -ℤ zy) *ℤ pos 16
+    → (e *ℤ e ≡ pos (squared_8 m zx zy x y)) × (squared_8 m zx zy x y ≤ 36720 * 36720)
+difference_8 m zx zy x y low high in_x in_y in_zx in_zy e is =
+    let (above , below) = rescaled_most (x -ℤ zx) m 255 low high (grind only (integers, in_x, in_zx)) (grind only (integers, in_x, in_zx)) in
+    let exact : e ≡ floor_div ((x -ℤ zx) *ℤ m +ℤ pos 32768) 65536 -ℤ (y -ℤ zy) *ℤ pos 16 = is ∙ unwrapped ((x -ℤ zx) *ℤ m) above below ((y -ℤ zy) *ℤ pos 16) in
+    let (e_low , e_high) = near ((x -ℤ zx) *ℤ m) above below in_y in_zy in
+    subst (λ d. (d *ℤ d ≡ pos (squared_8 m zx zy x y)) × (squared_8 m zx zy x y ≤ 36720 * 36720)) (sym exact) (square_least _ 36720 e_low e_high)
+  where
+    unwrapped : (p : ℤ) → negative (255 * 8388608) ≤ℤ p → p ≤ℤ pos (255 * 8388608) → (q : ℤ) → floor_div (wrapped 32 (wrapped 32 p +ℤ pos 32768)) 65536 -ℤ q ≡ floor_div (p +ℤ pos 32768) 65536 -ℤ q
+    unwrapped p above below q = ap (λ n. floor_div n 65536 -ℤ q) (grind only (integers, above, below))
+    near : (p : ℤ) → negative (255 * 8388608) ≤ℤ p → p ≤ℤ pos (255 * 8388608) → Fits i8 y → Fits i8 zy
+        → (negative 36720 ≤ℤ floor_div (p +ℤ pos 32768) 65536 -ℤ (y -ℤ zy) *ℤ pos 16) × (floor_div (p +ℤ pos 32768) 65536 -ℤ (y -ℤ zy) *ℤ pos 16 ≤ℤ pos 36720)
+    near p above below in_y in_zy = grind only (integers, above, below, in_y, in_zy)
+
+pub difference_16 : (m zx zy x y : ℤ) → pos 1 ≤ℤ m → m ≤ℤ pos 8388608 → Fits i16 x → Fits i16 y → Fits i16 zx → Fits i16 zy → (e : ℤ)
+    → e ≡ wrapped 32 (floor_div ((x -ℤ zx) *ℤ m +ℤ pos 524288) 1048576) -ℤ (y -ℤ zy)
+    → (e *ℤ e ≡ pos (squared_16 m zx zy x y)) × (squared_16 m zx zy x y ≤ 589815 * 589815)
+difference_16 m zx zy x y low high in_x in_y in_zx in_zy e is =
+    let (above , below) = rescaled_most (x -ℤ zx) m 65535 low high (grind only (integers, in_x, in_zx)) (grind only (integers, in_x, in_zx)) in
+    let exact : e ≡ floor_div ((x -ℤ zx) *ℤ m +ℤ pos 524288) 1048576 -ℤ (y -ℤ zy) = is ∙ unwrapped ((x -ℤ zx) *ℤ m) above below (y -ℤ zy) in
+    let (e_low , e_high) = near ((x -ℤ zx) *ℤ m) above below in_y in_zy in
+    subst (λ d. (d *ℤ d ≡ pos (squared_16 m zx zy x y)) × (squared_16 m zx zy x y ≤ 589815 * 589815)) (sym exact) (square_least _ 589815 e_low e_high)
+  where
+    unwrapped : (p : ℤ) → negative (65535 * 8388608) ≤ℤ p → p ≤ℤ pos (65535 * 8388608) → (q : ℤ) → wrapped 32 (floor_div (p +ℤ pos 524288) 1048576) -ℤ q ≡ floor_div (p +ℤ pos 524288) 1048576 -ℤ q
+    unwrapped p above below q = ap (λ n. n -ℤ q) (grind only (integers, above, below))
+    near : (p : ℤ) → negative (65535 * 8388608) ≤ℤ p → p ≤ℤ pos (65535 * 8388608) → Fits i16 y → Fits i16 zy
+        → (negative 589815 ≤ℤ floor_div (p +ℤ pos 524288) 1048576 -ℤ (y -ℤ zy)) × (floor_div (p +ℤ pos 524288) 1048576 -ℤ (y -ℤ zy) ≤ℤ pos 589815)
+    near p above below in_y in_zy = grind only (integers, above, below, in_y, in_zy)
+
+-- What is scored: the total and the count, or both halved.
+abbrev pub Halved : (total count sum few : ℕ) → Type 0
+Halved total count sum few =
+    ((halvings : ℕ) × (sum ≡ total / 2 ^ halvings) × (few ≡ count / 2 ^ halvings) × (2 ^ 31 ≤ few) × (few < 2 ^ 32) × (2 ^ 32 ≤ count) × (total ≡ 2 ^ 64 - 1 → ⊥))
+        ⊎ ((sum ≡ total) × (few ≡ count) × (count < 2 ^ 32))
+
+pub error_score : (shift total count sum few score : ℕ) → Halved total count sum few → (few < 2 ^ 32 → RootMean shift sum few score) → ErrorScore shift total count score
+error_score shift total count sum few score (inl (halvings , sum_is , few_is , low , high , many , fits)) root =
+    ( (λ less. absurd (omega (less, many))) , (λ _ whole. absurd (fits whole))
+    , λ _ _. (halvings , subst (λ n. 2 ^ 31 ≤ n) few_is low , subst (λ n. n < 2 ^ 32) few_is high
+            , subst (λ n. RootMean shift n (count / 2 ^ halvings) score) sum_is (subst (λ n. RootMean shift sum n score) few_is (root high))) )
+error_score shift total count sum few score (inr (sum_is , few_is , less)) root =
+    ( (λ _. subst (λ n. RootMean shift n count score) sum_is (subst (λ n. RootMean shift sum n score) few_is (root (omega (few_is, less)))))
+    , (λ many. absurd (omega (less, many))) , λ many. absurd (omega (less, many)) )
+
+pub as_wrapped : (n : ℤ) → wrap i32 n ≡ wrapped 32 n
+as_wrapped n = grind integers
+
+-- ---- The k-means trainer
+
+-- What a loop over places lent out keeps: if what is left comes out right, the whole does.
+abbrev pub GoesOn : {A B : Type 0} (R : A → B → A → Type 0) (olds : List A) (mids : List B) (news olds_first : List A) (mids_first : List B) (news_first : List A) → Type 0
+GoesOn R olds mids news olds_first mids_first news_first = (length olds ≡ length mids) × (Along R olds mids news → Along R olds_first mids_first news_first)
+
+-- A list of values, each made from its partner alone.
+pub alone_made : {A B : Type 0} (f : B → A) (olds : List A) (mids : List B) (news : List A) → length olds ≡ length mids → Along (λ _ m after. after ≡ f m) olds mids news → news ≡ map f mids
+alone_made f [] [] [] long all = refl
+alone_made f [] [] (n ∷ news) long all = absurd all
+alone_made f [] (m ∷ mids) news long all = absurd (omega long)
+alone_made f (o ∷ olds) [] news long all = absurd all
+alone_made f (o ∷ olds) (m ∷ mids) [] long all = absurd all
+alone_made f (o ∷ olds) (m ∷ mids) (n ∷ news) long (is , all) = ap (λ x. x ∷ news) is ∙ ap (λ l. f m ∷ l) (alone_made f olds mids news (omega long) all)
+
+pub learning_ended : (xs cs : List ℤ) → (xs ≡ []) ⊎ (cs ≡ []) → learning_gaps xs cs ≡ 0
+learning_ended [] cs over = refl
+learning_ended (x ∷ xs) [] over = refl
+learning_ended (x ∷ xs) (c ∷ cs) over = absurd (grind only (over))
+
+pub learning_gap : (x c : ℤ) → Fits i8 x → Fits i16 c → gap (x *ℤ pos 256) c ≤ 65535
+learning_gap x c in_x in_c = grind integers
+
+pub learning_most : (xs cs : List ℤ) → Row8 xs → Row16 cs → learning_gaps xs cs ≤ 4294836225 * length xs
+learning_most [] cs in_x in_c = omega
+learning_most (x ∷ xs) [] in_x in_c = omega
+learning_most (x ∷ xs) (c ∷ cs) in_x in_c =
+    let small = learning_gap x c (in_x 0 x refl) (in_c 0 c refl) in
+    omega (mul-le-mul small small, learning_most xs cs (λ i. in_x (suc i)) (λ i. in_c (suc i)))
+
+-- `nearest` is where the smallest of the first `at` values is, and the first such place.
+abbrev pub LeastSoFar : (values : List ℕ) (at best nearest : ℕ) → Type 0
+LeastSoFar values at best nearest =
+    (nearest < at) × (best ≡ get_or values nearest 0) × ((index : ℕ) → index < at → (best ≤ get_or values index 0) × (index < nearest → best < get_or values index 0))
+
+pub least_first : (values : List ℕ) (value : ℕ) → get_or values 0 0 ≡ value → LeastSoFar values 1 value 0
+least_first values value is = (omega , sym is , λ index inside. (at_most index inside , λ before. absurd (omega before)))
+  where
+    at_most : (index : ℕ) → index < 1 → value ≤ get_or values index 0
+    at_most zero inside = omega is
+    at_most (suc index) inside = absurd (omega inside)
+
+pub least_moves : (values : List ℕ) (at best nearest value : ℕ) → LeastSoFar values at best nearest → get_or values at 0 ≡ value → value < best → LeastSoFar values (suc at) value at
+least_moves values at best nearest value (_ , _ , all) is less =
+    (omega , sym is , λ index inside. elim (eq-or-lt_of_le inside) [
+        | inl last ↦ (subst (λ i. value ≤ get_or values i 0) (sym (one_less last)) (omega is) , λ before. absurd (omega (before, last)))
+        | inr within ↦ let way = all index (omega within) in (omega (way.0, less) , λ _. omega (way.0, less)) ])
+  where
+    one_less : {a b : ℕ} → suc a ≡ suc b → a ≡ b
+    one_less same = omega same
+
+pub least_stays : (values : List ℕ) (at best nearest value : ℕ) → LeastSoFar values at best nearest → get_or values at 0 ≡ value → best ≤ value → LeastSoFar values (suc at) best nearest
+least_stays values at best nearest value (inside_is , best_is , all) is most =
+    (omega inside_is , best_is , λ index inside. elim (eq-or-lt_of_le inside) [
+        | inl last ↦ (subst (λ i. best ≤ get_or values i 0) (sym (one_less last)) (omega (is, most)) , λ before. absurd (omega (before, last, inside_is)))
+        | inr within ↦ all index (omega within) ])
+  where
+    one_less : {a b : ℕ} → suc a ≡ suc b → a ≡ b
+    one_less same = omega same
+
+pub least_whole : (values : List ℕ) (at best nearest : ℕ) → at ≡ length values → LeastSoFar values at best nearest → FirstLeast values nearest
+least_whole values at best nearest whole (inside_is , best_is , all) =
+    (omega (inside_is, whole) , λ index inside. let way = all index (omega (inside, whole)) in
+        (subst (λ n. n ≤ get_or values index 0) best_is way.0 , λ before. subst (λ n. n < get_or values index 0) best_is (way.1 before)))
+
+-- What the measure gives of the item at `at`, in the list of all, and of those before `limit`.
+pub measured_at : {A : Type 0} (f : A → ℕ) (items : List A) (at : ℕ) (item : A) (rest : List A) → drop at items ≡ item ∷ rest
+    → (get_or (map f items) at 0 ≡ f item) × (at < length items) × (drop (suc at) items ≡ rest)
+measured_at f [] zero item rest is = absurd (grind only (is))
+measured_at f [] (suc at) item rest is = absurd (grind only (is))
+measured_at f (x ∷ items) zero item rest is = grind only (is)
+measured_at f (x ∷ items) (suc at) item rest is = let (value , inside , next) = measured_at f items at item rest is in (value , omega inside , next)
+
+pub measured_within : {A : Type 0} (f : A → ℕ) (items : List A) (limit at : ℕ) (item : A) (rest : List A) → drop at items ≡ item ∷ rest → at < limit
+    → get_or (map f (take limit items)) at 0 ≡ f item
+measured_within f items zero at item rest is inside = absurd (omega inside)
+measured_within f [] (suc limit) zero item rest is inside = absurd (grind only (is))
+measured_within f [] (suc limit) (suc at) item rest is inside = absurd (grind only (is))
+measured_within f (x ∷ items) (suc limit) zero item rest is inside = grind only (is)
+measured_within f (x ∷ items) (suc limit) (suc at) item rest is inside = measured_within f items limit at item rest is (omega inside)
+
+pub used_whole : {A : Type 0} (items : List A) (at : ℕ) → drop at items ≡ [] → length items ≤ at
+used_whole items at is = omega (length-drop at items, ap length is)
+
+-- One halving more.
+abbrev pub Halvings : (mean own numerator denominator : ℕ) → Type 0
+Halvings mean own numerator denominator =
+    (halvings : ℕ) × (numerator ≡ mean / 2 ^ halvings) × (denominator ≡ own / 2 ^ halvings) × ((fewer : ℕ) → fewer < halvings → 2 ^ 55 ≤ mean / 2 ^ fewer)
+
+pub halved_once : (mean own numerator denominator : ℕ) → Halvings mean own numerator denominator → 2 ^ 55 ≤ numerator → Halvings mean own (numerator / 2) (denominator / 2)
+halved_once mean own numerator denominator (h , n_is , d_is , all) large =
+    (suc h , ap (λ n. n / 2) n_is ∙ again mean h , ap (λ n. n / 2) d_is ∙ again own h , λ fewer inside. elim (eq-or-lt_of_le inside) [
+        | inl last ↦ subst (λ i. 2 ^ 55 ≤ mean / 2 ^ i) (sym (one_less last)) (subst (λ n. 2 ^ 55 ≤ n) n_is large)
+        | inr within ↦ all fewer (omega within) ])
+  where
+    again : (n h : ℕ) → n / 2 ^ h / 2 ≡ n / 2 ^ suc h
+    again n h = div-div-eq-div-mul n (2 ^ h) 2 ∙ ap (λ m. n / m) (sym (pow-suc 2 h))
+    one_less : {a b : ℕ} → suc a ≡ suc b → a ≡ b
+    one_less same = omega same
+
+-- The search's step, whichever value is smaller.
+pub least_next : (values : List ℕ) (at best nearest value best_next nearest_next : ℕ) → (at ≡ 0 → best ≡ 2 ^ 64 - 1) → (0 < at → LeastSoFar values at best nearest)
+    → get_or values at 0 ≡ value → value < 2 ^ 48 → ((value < best) × (best_next ≡ value) × (nearest_next ≡ at)) ⊎ ((best ≤ value) × (best_next ≡ best) × (nearest_next ≡ nearest))
+    → LeastSoFar values (suc at) best_next nearest_next
+least_next values zero best nearest value best_next nearest_next start inv is small (inl (less , best_is , nearest_is)) =
+    subst (λ b. LeastSoFar values 1 b nearest_next) (sym best_is) (subst (LeastSoFar values 1 value) (sym nearest_is) (least_first values value is))
+least_next values zero best nearest value best_next nearest_next start inv is small (inr (most , best_is , nearest_is)) = absurd (omega (start refl, most, small))
+least_next values (suc at) best nearest value best_next nearest_next start inv is small (inl (less , best_is , nearest_is)) =
+    subst (λ b. LeastSoFar values (suc (suc at)) b nearest_next) (sym best_is) (subst (LeastSoFar values (suc (suc at)) value) (sym nearest_is) (least_moves values (suc at) best nearest value (inv (omega)) is less))
+least_next values (suc at) best nearest value best_next nearest_next start inv is small (inr (most , best_is , nearest_is)) =
+    subst (λ b. LeastSoFar values (suc (suc at)) b nearest_next) (sym best_is) (subst (LeastSoFar values (suc (suc at)) best) (sym nearest_is) (least_stays values (suc at) best nearest value (inv (omega)) is most))
+
+-- What a place lent out of a list was, and what the list becomes.
+pub place_lent : {A : Type 0} (items after : List A) (index : ℕ) (old new otherwise : A) → HasAt items index old → after ≡ set items index new → (old ≡ get_or items index otherwise) × (after ≡ set items index new)
+place_lent items after index old new otherwise there is = (read_there' items index there , is)
+  where
+    read_there' : (items : List _) (index : ℕ) → HasAt items index old → old ≡ get_or items index otherwise
+    read_there' [] index there = absurd (grind only (there))
+    read_there' (x ∷ items) zero there = grind only (there)
+    read_there' (x ∷ items) (suc index) there = read_there' items index there
+
+pub residuals_within : (settled : Bool) (count : ℕ) (sums : List ℕ) (xs cs : List ℤ) (after : List ℕ) → SumsWithin 4294836225 count sums → Row8 xs → Row16 cs
+    → Along (ResidualAfter settled) sums (pair_up (λ x c. (x, c)) xs cs) after → SumsWithin 4294836225 (count + cond settled 1 0) after
+residuals_within settled count [] xs cs [] within in_x in_c all = λ index inside. absurd (omega inside)
+residuals_within settled count [] xs cs (a ∷ after) within in_x in_c all = absurd all
+residuals_within settled count (s ∷ sums) [] cs after within in_x in_c all = absurd all
+residuals_within settled count (s ∷ sums) (x ∷ xs) [] after within in_x in_c all = absurd all
+residuals_within settled count (s ∷ sums) (x ∷ xs) (c ∷ cs) [] within in_x in_c all = absurd all
+residuals_within settled count (s ∷ sums) (x ∷ xs) (c ∷ cs) (a ∷ after) within in_x in_c (is , all) =
+    each (residuals_within settled count sums xs cs after (λ i there. within (suc i) (omega there)) (λ i. in_x (suc i)) (λ i. in_c (suc i)) all)
+  where
+    bounded : (settled : Bool) → a ≡ (s + cond settled (gap (x *ℤ pos 256) c * gap (x *ℤ pos 256) c) 0) % 2 ^ 64 → gap (x *ℤ pos 256) c * gap (x *ℤ pos 256) c ≤ 65535 * 65535 → s ≤ count * 4294836225 → a ≤ (count + cond settled 1 0) * 4294836225
+    bounded true is most low = omega (is, mod-le (s + gap (x *ℤ pos 256) c * gap (x *ℤ pos 256) c) (2 ^ 64), most, low)
+    bounded false is most low = omega (is, mod-le (s + 0) (2 ^ 64), low)
+    small : gap (x *ℤ pos 256) c ≤ 65535
+    small = learning_gap x c (in_x 0 x refl) (in_c 0 c refl)
+    each : SumsWithin 4294836225 (count + cond settled 1 0) after → SumsWithin 4294836225 (count + cond settled 1 0) (a ∷ after)
+    each others zero inside = bounded settled is (mul-le-mul small small) (within 0 (omega))
+    each others (suc index) inside = others index (omega inside)
+
+pub counted_set : (most : ℕ) (counts sums : List ℕ) (place count sum : ℕ) → length counts ≡ length sums → CountedWithin most counts sums → sum ≤ count * most → CountedWithin most (set counts place count) (set sums place sum)
+counted_set most [] [] place count sum long within fits = λ index inside. absurd (omega inside)
+counted_set most [] (s ∷ sums) place count sum long within fits = absurd (omega long)
+counted_set most (c ∷ counts) [] place count sum long within fits = absurd (omega long)
+counted_set most (c ∷ counts) (s ∷ sums) zero count sum long within fits = each
+  where
+    each : CountedWithin most (count ∷ counts) (sum ∷ sums)
+    each zero inside = fits
+    each (suc index) inside = within (suc index) inside
+counted_set most (c ∷ counts) (s ∷ sums) (suc place) count sum long within fits =
+    each (counted_set most counts sums place count sum (omega long) (λ i there. within (suc i) (omega there)) fits)
+  where
+    each : CountedWithin most (set counts place count) (set sums place sum) → CountedWithin most (c ∷ set counts place count) (s ∷ set sums place sum)
+    each others zero inside = within 0 (omega)
+    each others (suc index) inside = others index (omega inside)
+
+pub each_measured : {A : Type 0} (f : A → ℕ) (items : List A) (limit most : ℕ) → ((index : ℕ) (item : A) → get_elem? items index ≡ some item → f item ≤ most) → (index : ℕ) → get_or (map f (take limit items)) index 0 ≤ most
+each_measured f items zero most each index = omega
+each_measured f [] (suc limit) most each index = omega
+each_measured f (x ∷ items) (suc limit) most each zero = each 0 x refl
+each_measured f (x ∷ items) (suc limit) most each (suc index) = each_measured f items limit most (λ i. each (suc i)) index
+
+pub cluster_most : (weights : Option (RefValue (List ℕ))) (xs cs : List ℤ) → Row8 xs → Row8 cs → ((w : RefValue (List ℕ)) → weights ≡ some w → (i n : ℕ) → get_elem? w.now i ≡ some n → n ≤ 65535)
+    → cluster_distance weights xs cs ≤ length xs * 4261413375
+cluster_most none xs cs in_x in_c in_w = omega (plain_most xs cs in_x in_c)
+cluster_most (some w) xs cs in_x in_c in_w = omega (weighted_most 65535 xs cs w.now in_x in_c (in_w w refl))
+
+-- A cluster's sum with one more distance, while its count is below the limit.
+pub calibration_fits : (features limit count sum distance : ℕ) → 0 < features → limit ≤ 4294967295 / features → count < limit → sum ≤ count * (features * 4261413375) → distance ≤ features * 4261413375
+    → (sum + distance ≤ (count + 1) * (features * 4261413375)) × (sum + distance ≤ 4294967295 * 4261413375) × (count + 1 ≤ 4294967295)
+calibration_fits features limit count sum distance some_ few below within near =
+    let more : sum + distance ≤ (count + 1) * (features * 4261413375) = omega (within, near, add-mul count 1 (features * 4261413375)) in
+    let uses : (count + 1) * features ≤ 4294967295 = le_trans (mul-le-mul_right features (omega (few, below))) (div-mul-le_self 4294967295 features) in
+    let whole : (count + 1) * (features * 4261413375) ≤ 4294967295 * 4261413375 = subst (λ n. n ≤ 4294967295 * 4261413375) (mul_assoc (count + 1) features 4261413375) (mul-le-mul_right 4261413375 uses) in
+    (more , le_trans more whole , omega (below, few, div-le_self 4294967295 features))
+
+pub inverse_is : (sum count total : ℕ) (quotient : Option ℕ) (radius greatest inverse : ℕ) → 0 < count → sum ≤ 4294967295 * 4261413375 → count ≤ 4294967295 → total ≡ (sum + (count - 1)) % 2 ^ 64
+    → SomeIf quotient (0 < count) (total / count) → quotient ≡ some radius → greatest ≡ max radius 1 → inverse ≡ min (2 ^ 32 / greatest) (2 ^ 32 - 1) → inverse ≡ inverse_radius sum count
+inverse_is sum count total quotient radius greatest inverse some_ small few total_is is quotient_is greatest_is inverse_is_ =
+    let whole : total ≡ sum + (count - 1) = total_is ∙ mod-eq_of_lt (omega (small, few)) in
+    let radius_is : radius ≡ total / count = read (subst (λ q. SomeIf q (0 < count) (total / count)) quotient_is is) in
+    inverse_is_ ∙ ap (λ g. min (2 ^ 32 / g) (2 ^ 32 - 1)) (greatest_is ∙ ap (λ r. max r 1) (radius_is ∙ ap (λ n. n / count) whole))
+  where
+    read : SomeIf (some radius) (0 < count) (total / count) → radius ≡ total / count
+    read is = is.1
+
+pub learnt_count : (settled : Bool) (count limit one after : ℕ) (many : Bool) → settled ≡ many && ltb count limit → one ≡ cond settled 1 0 → after ≡ (count + one) % 2 ^ 32 → limit < 2 ^ 32 → count < 2 ^ 32 → after ≡ count + cond settled 1 0
+learnt_count true count limit one after true is one_is after_is few fits = after_is ∙ ap (λ n. (count + n) % 2 ^ 32) one_is ∙ mod-eq_of_lt (grind (is, few))
+learnt_count true count limit one after false is one_is after_is few fits = absurd (grind only (is))
+learnt_count false count limit one after many is one_is after_is few fits = after_is ∙ ap (λ n. (count + n) % 2 ^ 32) one_is ∙ mod-eq_of_lt (omega fits)
+
+-- The search over the calibrated clusters, which starts with none.
+pub cluster_next : (few : Type 0) (values : List ℕ) (at best value best_next : ℕ) (nearest nearest_next : Option ℕ) → (at ≡ 0 → nearest ≡ none)
+    → (0 < at → (n : ℕ) × (nearest ≡ some n) × (few → LeastSoFar values at best n)) → (few → get_or values at 0 ≡ value)
+    → (((value < best) ⊎ (nearest ≡ none)) × (best_next ≡ value) × (nearest_next ≡ some at)) ⊎ ((best ≤ value) × (nearest ≡ none → ⊥) × (best_next ≡ best) × (nearest_next ≡ nearest))
+    → (n : ℕ) × (nearest_next ≡ some n) × (few → LeastSoFar values (suc at) best_next n)
+cluster_next few values zero best value best_next nearest nearest_next start inv is (inl (less , best_is , nearest_is)) =
+    (0 , nearest_is , λ f. subst (λ b. LeastSoFar values 1 b 0) (sym best_is) (least_first values value (is f)))
+cluster_next few values zero best value best_next nearest nearest_next start inv is (inr (most , there , best_is , nearest_is)) = absurd (there (start refl))
+cluster_next few values (suc at) best value best_next nearest nearest_next start inv is (inl (less , best_is , nearest_is)) =
+    let (n , n_is , all) = inv (omega) in
+    let less' : value < best = elim less [ | inl below ↦ below | inr none_ ↦ absurd (grind only (none_, n_is)) ] in
+    (suc at , nearest_is , λ f. subst (λ b. LeastSoFar values (suc (suc at)) b (suc at)) (sym best_is) (least_moves values (suc at) best n value (all f) (is f) less'))
+cluster_next few values (suc at) best value best_next nearest nearest_next start inv is (inr (most , there , best_is , nearest_is)) =
+    let (n , n_is , all) = inv (omega) in
+    (n , nearest_is ∙ n_is , λ f. subst (λ b. LeastSoFar values (suc (suc at)) b n) (sym best_is) (least_stays values (suc at) best n value (all f) (is f) most))
+
+pub set_kept : (items : List ℕ) (index : ℕ) (n : ℕ) → HasAt items index n → set items index n ≡ items
+set_kept [] index n there = refl
+set_kept (x ∷ items) zero n there = grind only (there)
+set_kept (x ∷ items) (suc index) n there = ap (λ l. x ∷ l) (set_kept items index n there)
+
+pub residuals_kept : (sums : List ℕ) (pairs : List (ℤ × ℤ)) → length sums ≡ length pairs → ((i n : ℕ) → get_elem? sums i ≡ some n → n < 2 ^ 64) → Along (ResidualAfter false) sums pairs sums
+residuals_kept [] pairs long small = record {}
+residuals_kept (s ∷ sums) [] long small = absurd (omega long)
+residuals_kept (s ∷ sums) (p ∷ pairs) long small = (omega (small 0 s refl) , residuals_kept sums pairs (omega long) (λ i. small (suc i)))
+
+pub length_paired : (xs cs : List ℤ) → length xs ≡ length cs → length {A = ℤ × ℤ} (pair_up (λ x c. (x, c)) xs cs) ≡ length xs
+length_paired [] cs long = refl
+length_paired (x ∷ xs) [] long = absurd (omega long)
+length_paired (x ∷ xs) (c ∷ cs) long = omega (length_paired xs cs (omega long))
+
+pub place_inside : (items : List ℕ) (index n : ℕ) → HasAt items index n → index < length items
+place_inside [] index n there = absurd (grind only (there))
+place_inside (x ∷ items) zero n there = omega
+place_inside (x ∷ items) (suc index) n there = omega (place_inside items index n there)

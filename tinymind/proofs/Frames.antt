@@ -1,0 +1,78 @@
+-- One frame through the whole audio front end, for int8/microfrontend.rt.
+from Prim.Native.Nat use suc, zero
+from native.List use drop, get_or, length, replicate, take
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.Nat use pow-add, pow-suc
+from RattleIntegers.Integer use pos, ℤ
+from Rattle.tinymind.specs use IsSignalSize, Root64, ScaledRoots, cleaned, cleaned_from, noise_after, noises_from, over, tabulated
+from Rattle.tinymind.types use int8-microfrontend-QSignalNoiseReductionParams
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleGenerated.Prelude use eqb, ◌%◌
+
+-- What a loop over lent places keeps when each becomes `f` of itself.
+abbrev pub Raising : (f : ℤ → ℤ) (olds news olds_first news_first : List ℤ) → Type 0
+Raising f olds news olds_first news_first = news ≡ map f olds → news_first ≡ map f olds_first
+
+abbrev pub Rooting : (scale : ℕ) (sums olds news sums_first news_first : List ℕ) → Type 0
+Rooting scale sums olds news sums_first news_first = (length olds ≡ length sums) × (ScaledRoots sums scale news → ScaledRoots sums_first scale news_first)
+
+abbrev pub Mapping : (f : ℤ → ℤ) (olds others news others_first news_first : List ℤ) → Type 0
+Mapping f olds others news others_first news_first = (length olds ≡ length others) × (news ≡ map f others → news_first ≡ map f others_first)
+
+pub rooting_next : (scale : ℕ) (sums olds news sums_first news_first sums' olds' news' : List ℕ) (sum old new root : ℕ) → sums ≡ sum ∷ sums' → olds ≡ old ∷ olds' → news ≡ new ∷ news' → Root64 sum root → new ≡ root / 2 ^ scale
+    → Rooting scale sums olds news sums_first news_first → Rooting scale sums' olds' news' sums_first news_first
+rooting_next scale sums olds news sums_first news_first sums' olds' news' sum old new root sums_is olds_is news_is rooted new_is (long , goes_on) =
+    (omega (long, ap length sums_is, ap length olds_is) , λ rest. goes_on (subst (λ l. ScaledRoots l scale news) (sym sums_is) (subst (λ l. ScaledRoots (sum ∷ sums') scale l) (sym news_is)
+        (omega (rest.0) , λ channel channel_in. at rest channel channel_in))))
+  where
+    at : ScaledRoots sums' scale news' → (channel : ℕ) → channel < suc (length sums') → (root : ℕ) × Root64 (get_or (sum ∷ sums') channel 0) root × (get_or (new ∷ news') channel 0 ≡ root / 2 ^ scale)
+    at rest zero channel_in = (root , rooted , new_is)
+    at rest (suc channel) channel_in = rest.1 channel (omega channel_in)
+
+pub roots_none : (scale : ℕ) → ScaledRoots [] scale []
+roots_none scale = (refl , λ channel channel_in. absurd (omega channel_in))
+
+pub is_tabulated : {A : Type 0} (default : A) (f : ℕ → A) (count : ℕ) (items : List A) → length items ≡ count → ((i : ℕ) → i < count → get_or items i default ≡ f i) → items ≡ tabulated f count
+is_tabulated default f zero [] long same = refl
+is_tabulated default f zero (x ∷ items) long same = absurd (omega long)
+is_tabulated default f (suc count) [] long same = absurd (omega long)
+is_tabulated default f (suc count) (x ∷ items) long same =
+    ap (λ y. y ∷ items) (same 0 (omega)) ∙ ap (λ l. f 0 ∷ l) (is_tabulated default (λ n. f (suc n)) count items (omega long) (λ i i_in. same (suc i) (omega i_in)))
+
+pub over_all : {A B : Type 0} (f : B → A) (olds : List A) (others : List B) → length olds ≡ length others → over (λ _ x. f x) olds others ≡ map f others
+over_all f [] [] long = refl
+over_all f [] (x ∷ others) long = absurd (omega long)
+over_all f (o ∷ olds) [] long = absurd (omega long)
+over_all f (o ∷ olds) (x ∷ others) long = ap (λ l. f x ∷ l) (over_all f olds others (omega long))
+
+-- Spectral subtraction doesn't read what its output held.
+pub noise_same : (p : int8-microfrontend-QSignalNoiseReductionParams) (at : ℕ) (inputs noises olds olds' : List ℕ) → length inputs ≡ length noises → length olds ≡ length noises → length olds' ≡ length noises
+    → (cleaned_from p at inputs noises olds ≡ cleaned_from p at inputs noises olds') × (noises_from p at inputs noises olds ≡ noises_from p at inputs noises olds')
+noise_same p at [] [] [] [] one two three = (refl , refl)
+noise_same p at [] [] (o ∷ olds) olds' one two three = absurd (omega two)
+noise_same p at [] [] [] (o ∷ olds') one two three = absurd (omega three)
+noise_same p at [] (m ∷ noises) olds olds' one two three = absurd (omega one)
+noise_same p at (x ∷ inputs) [] olds olds' one two three = absurd (omega one)
+noise_same p at (x ∷ inputs) (m ∷ noises) [] olds' one two three = absurd (omega two)
+noise_same p at (x ∷ inputs) (m ∷ noises) (o ∷ olds) [] one two three = absurd (omega three)
+noise_same p at (x ∷ inputs) (m ∷ noises) (o ∷ olds) (o' ∷ olds') one two three =
+    let rest = noise_same p (suc at) inputs noises olds olds' (omega one) (omega two) (omega three) in
+    (ap (λ l. cleaned p (eqb (at % 2) 1) x m ∷ l) rest.0 , ap (λ l. noise_after p (eqb (at % 2) 1) x m ∷ l) rest.1)
+
+pub take_same : {A : Type 0} (x : A) (n m : ℕ) → n ≤ m → take n (replicate m x) ≡ replicate n x
+unfolding replicate
+take_same x zero m few = grind
+take_same x (suc n) zero few = absurd (omega few)
+take_same x (suc n) (suc m) few = ap (λ l. x ∷ l) (take_same x n m (omega few))
+
+pub drop_same : {A : Type 0} (x : A) (n m : ℕ) → n ≤ m → drop n (replicate m x) ≡ replicate (m - n) x
+unfolding replicate
+drop_same x zero m few = grind
+drop_same x (suc n) zero few = absurd (omega few)
+drop_same x (suc n) (suc m) few = drop_same x n m (omega few) ∙ ap (λ k. replicate k x) (omega few)
+
+pub signal_sizes : (bits fft half bins : ℕ) → half ≡ 2 ^ bits → half * 2 ≡ fft → 4 ≤ fft → bins ≡ half + 1 → IsSignalSize fft half bins
+signal_sizes zero fft half bins half_is twice big bins_is = absurd (omega (half_is, twice, big))
+signal_sizes (suc bits) fft half bins half_is twice big bins_is =
+    (bits , omega (twice, half_is, pow-suc 2 bits, pow-add 2 bits 2) , half_is ∙ ap (λ n. 2 ^ n) (omega) , bins_is)

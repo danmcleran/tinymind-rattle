@@ -6,9 +6,10 @@ from Rattle.tinymind.types use int8-Requantizer, int8-attention-QAttention1D, in
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, neuralnet-Connection, neuralnet-Neuron, int16x8-QConv2D, int16x8-QConv2DPerChannel, int16x8-Requantizer, int16x8-Requantizer32, int16x8-acc32-QConv2D, int16x8-acc32-QConv2DPerChannel, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
+from Rattle.tinymind.types use int8-microfrontend-LOG_TABLE, int8-microfrontend-QMicroFrontendConfig, int8-microfrontend-QSignalFilterBank, int8-microfrontend-QSignalInt8Output, int8-microfrontend-QSignalNoiseReductionParams
 from Prim.Native.Nat use bit_xor, log2, max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
 from RattleOwnership.References use RefValue
-from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, wrapped
+from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, unsigned, wrapped
 from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
@@ -16,6 +17,7 @@ from RattleGenerated.Prelude use inl, inr, refl
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
 from native.Bool use eqb, leb
 from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from RattleLanguage.Options use pair_up
 from native.List use drop, get_elem?, get_or, length, replicate, set, take
 from std.Option use Option, none, some
 from RattleGenerated.Prelude use Lift, ⊤, ◌⊎◌, ◌↔◌
@@ -3432,3 +3434,478 @@ Detects threshold least diagonals width most scores before after count =
     (groups : List (ℕ × List ℕ)) × AreGroups classes diagonals width groups
         × (let all = strongest_first (map (detection_of scores classes width) (large_enough least groups)) in
             (count ≡ min (length all) most) × (after ≡ take most all ++ drop count before))
+
+-- ---- Anomaly scores (int8/anomaly.rt)
+
+-- The sum of the squared differences of two rows.
+abbrev pub plain_gaps : (xs cs : List ℤ) → ℕ
+plain_gaps [] cs = 0
+plain_gaps (x ∷ xs) [] = 0
+plain_gaps (x ∷ xs) (c ∷ cs) = gap x c * gap x c + plain_gaps xs cs
+
+-- The same, each square times its feature's weight.
+abbrev pub weighted_gaps : (xs cs : List ℤ) (weights : List ℕ) → ℕ
+weighted_gaps [] cs weights = 0
+weighted_gaps (x ∷ xs) [] weights = 0
+weighted_gaps (x ∷ xs) (c ∷ cs) [] = 0
+weighted_gaps (x ∷ xs) (c ∷ cs) (w ∷ weights) = gap x c * gap x c * w + weighted_gaps xs cs weights
+
+-- A sample's squared distance from a cluster's centre, weighted if there are weights.
+abbrev pub cluster_distance : (weights : Option (RefValue (List ℕ))) (xs cs : List ℤ) → ℕ
+cluster_distance none xs cs = plain_gaps xs cs
+cluster_distance (some weights) xs cs = weighted_gaps xs cs weights.now
+
+-- A squared distance times a Q32 inverse, in Q8. From 2^32 on, the distance's lowest 16 bits are left out.
+abbrev pub scaled_distance : (distance inverse : ℕ) → ℕ
+scaled_distance distance inverse = cond (leb distance 4294967295) (distance * inverse / 2 ^ 24) (distance / 2 ^ 16 * inverse / 2 ^ 8)
+
+-- The smallest scaled_distance distance over the clusters whose inverse isn't 0, or the greatest `i32` if none is below that.
+abbrev pub kmeans_score : (weights : Option (RefValue (List ℕ))) (xs : List ℤ) (centres : List (List ℤ)) (inverses : List ℕ) → ℕ
+kmeans_score weights xs [] inverses = 2147483647
+kmeans_score weights xs (c ∷ centres) [] = 2147483647
+kmeans_score weights xs (c ∷ centres) (inverse ∷ inverses) =
+    cond (eqb inverse 0) (kmeans_score weights xs centres inverses)
+        (min (scaled_distance (cluster_distance weights xs c) inverse) (kmeans_score weights xs centres inverses))
+
+-- The smaller of a component's value and the rest's.
+abbrev pub lesser : (a b : ℤ) → ℤ
+lesser a b = cond (leb_ℤ a b) a b
+
+-- The smallest over the components of the weighted squared distance, to Q8 and rounded, plus the component's bias. It stops at
+-- the greatest `i32`.
+abbrev pub diagonal_score : (xs : List ℤ) (means : List (List ℤ)) (precisions : List (List ℕ)) (biases : List ℤ) → ℤ
+diagonal_score xs [] precisions biases = pos 2147483647
+diagonal_score xs (mean ∷ means) [] biases = pos 2147483647
+diagonal_score xs (mean ∷ means) (precision ∷ precisions) [] = pos 2147483647
+diagonal_score xs (mean ∷ means) (precision ∷ precisions) (bias ∷ biases) =
+    lesser (pos ((weighted_gaps xs mean precision + 32768) / 65536) +ℤ bias) (diagonal_score xs means precisions biases)
+
+-- A square, or 2^54 if it is above that.
+abbrev pub capped_square : (z : ℤ) → ℕ
+capped_square z = min (magnitude z * magnitude z) (2 ^ 54)
+
+-- The rows of a lower triangle lie one after the other, row `i` with `i + 1` entries. Each row's product with the sample, less
+-- the row's offset, is squared and capped, and the squares are added.
+abbrev pub whitened : (xs : List ℤ) (row : ℕ) (triangle offsets : List ℤ) → ℕ
+whitened xs row triangle [] = 0
+whitened xs row triangle (offset ∷ offsets) =
+    capped_square (dot (pos 0) xs (take (suc row) triangle) -ℤ offset) + whitened xs (suc row) (drop (suc row) triangle) offsets
+
+-- `n / 2^shift`, to nearest with ties up.
+abbrev pub halved_to_nearest : (n shift : ℕ) → ℕ
+halved_to_nearest n zero = n
+halved_to_nearest n (suc less) = (n + 2 ^ less) / 2 ^ suc less
+
+-- The smallest over the components of the whitened distance, shifted and rounded, plus the component's bias. It stops at the
+-- greatest `i32`.
+abbrev pub gaussian_score : (xs : List ℤ) (triangles offsets : List (List ℤ)) (shifts : List ℕ) (biases : List ℤ) → ℤ
+gaussian_score xs [] offsets shifts biases = pos 2147483647
+gaussian_score xs (triangle ∷ triangles) [] shifts biases = pos 2147483647
+gaussian_score xs (triangle ∷ triangles) (offset ∷ offsets) [] biases = pos 2147483647
+gaussian_score xs (triangle ∷ triangles) (offset ∷ offsets) (shift ∷ shifts) [] = pos 2147483647
+gaussian_score xs (triangle ∷ triangles) (offset ∷ offsets) (shift ∷ shifts) (bias ∷ biases) =
+    lesser (pos (halved_to_nearest (whitened xs 0 triangle offset) shift) +ℤ bias) (gaussian_score xs triangles offsets shifts biases)
+
+-- The squared difference of an int8 output and its input, which is rescaled by a Q16 multiplier, in 1/256 of a squared step.
+abbrev pub squared_8 : (multiplier zero_in zero_out x y : ℤ) → ℕ
+squared_8 multiplier zero_in zero_out x y =
+    let e = floor_div ((x -ℤ zero_in) *ℤ multiplier +ℤ pos 32768) 65536 -ℤ (y -ℤ zero_out) *ℤ pos 16 in
+    magnitude e * magnitude e
+
+-- The same for int16, with a Q20 multiplier, in squared steps.
+abbrev pub squared_16 : (multiplier zero_in zero_out x y : ℤ) → ℕ
+squared_16 multiplier zero_in zero_out x y =
+    let e = floor_div ((x -ℤ zero_in) *ℤ multiplier +ℤ pos 524288) 1048576 -ℤ (y -ℤ zero_out) in
+    magnitude e * magnitude e
+
+-- The sum of a number per pair of items, as far as both lists go.
+abbrev pub pair_total : {A : Type 0} (measure : A → A → ℕ) (xs ys : List A) → ℕ
+pair_total measure [] ys = 0
+pair_total measure (x ∷ xs) [] = 0
+pair_total measure (x ∷ xs) (y ∷ ys) = measure x y + pair_total measure xs ys
+
+-- The root, rounded down, of the mean of `count` values that add up to `total / 2^-shift`, or 65535 if it is above that. It is 0
+-- for no values.
+abbrev pub RootMean : (shift total count score : ℕ) → Type 0
+RootMean shift total count score =
+    let mean = total * 2 ^ shift / count in
+    (score ≤ 65535) × (count ≡ 0 → score ≡ 0) × (0 < count → score * score ≤ mean) × (0 < count → score < 65535 → mean < (score + 1) * (score + 1))
+
+-- The same for any count. One of 2^32 or more is halved with the total until it is below that, and then a total of 2^64 - 1, which
+-- stands for any above, scores 65535.
+abbrev pub ErrorScore : (shift total count score : ℕ) → Type 0
+ErrorScore shift total count score =
+    (count < 2 ^ 32 → RootMean shift total count score)
+        × (2 ^ 32 ≤ count → total ≡ 2 ^ 64 - 1 → score ≡ 65535)
+        × (2 ^ 32 ≤ count → total < 2 ^ 64 - 1
+            → (halvings : ℕ) × (2 ^ 31 ≤ count / 2 ^ halvings) × (count / 2 ^ halvings < 2 ^ 32) × RootMean shift (total / 2 ^ halvings) (count / 2 ^ halvings) score)
+
+-- ---- Training the k-means model
+
+-- Where the smallest value is, and the first such place.
+abbrev pub FirstLeast : (values : List ℕ) (best : ℕ) → Type 0
+FirstLeast values best =
+    (best < length values) × ((index : ℕ) → index < length values
+        → (get_or values best 0 ≤ get_or values index 0) × (index < best → get_or values best 0 < get_or values index 0))
+
+-- An int8 sample's squared distance from a centroid in Q8.
+abbrev pub learning_gaps : (xs centroid : List ℤ) → ℕ
+learning_gaps [] centroid = 0
+learning_gaps (x ∷ xs) [] = 0
+learning_gaps (x ∷ xs) (c ∷ centroid) = gap (x *ℤ pos 256) c * gap (x *ℤ pos 256) c + learning_gaps xs centroid
+
+-- A coordinate of a centroid that counts `count` samples, after a new one: it moves by the difference over the count, rounded to
+-- nearest, ties away from zero.
+abbrev pub moved_coordinate : (count : ℕ) (c x : ℤ) → ℤ
+moved_coordinate count c x = c +ℤ symmetric (count / 2) count (x *ℤ pos 256 -ℤ c)
+
+-- Every sum is of at most `count` numbers up to `most`.
+abbrev pub SumsWithin : (most count : ℕ) (sums : List ℕ) → Type 0
+SumsWithin most count sums = (index : ℕ) → index < length sums → get_or sums index 0 ≤ count * most
+
+-- The same with a count of its own for each.
+abbrev pub CountedWithin : (most : ℕ) (counts sums : List ℕ) → Type 0
+CountedWithin most counts sums = (index : ℕ) → index < length sums → get_or sums index 0 ≤ get_or counts index 0 * most
+
+-- A feature's weight in Q8, the mean variance over its own. Both are halved until the mean times 256 fits 64 bits.
+abbrev pub weight_from : (mean own : ℕ) → ℕ
+weight_from mean own = cond (eqb own 0) 65535 (min (max ((mean * 256 + own / 2) / own) 1) 65535)
+
+abbrev pub FeatureWeight : (mean own weight : ℕ) → Type 0
+FeatureWeight mean own weight =
+    (halvings : ℕ) × (mean / 2 ^ halvings < 2 ^ 55) × ((fewer : ℕ) → fewer < halvings → 2 ^ 55 ≤ mean / 2 ^ fewer)
+        × (weight ≡ weight_from (mean / 2 ^ halvings) (own / 2 ^ halvings))
+
+-- The Q32 inverse of a cluster's mean squared distance, which is rounded up and at least 1.
+abbrev pub inverse_radius : (sum count : ℕ) → ℕ
+inverse_radius sum count = min (2 ^ 32 / max ((sum + (count - 1)) / count) 1) (2 ^ 32 - 1)
+
+-- A feature's residual sum after a sample: with the squared difference if the centroid is settled, and in 64 bits.
+abbrev pub ResidualAfter : (settled : Bool) (sum : ℕ) (pair : ℤ × ℤ) (after : ℕ) → Type 0
+ResidualAfter settled sum pair after =
+    after ≡ (sum + cond settled (gap (pair.0 *ℤ pos 256) pair.1 * gap (pair.0 *ℤ pos 256) pair.1) 0) % 2 ^ 64
+
+-- One learning step once every centroid is seeded. The nearest centroid counts the sample, up to `maximum`, and moves toward
+-- it. If it had 8 samples and there are fewer than `limit` residuals, the squared differences are added to them.
+abbrev pub LearnsSample : (limit maximum : ℕ) (x : List ℤ) (centroids : List (List ℤ)) (counts sums : List ℕ) (residuals : ℕ)
+    (centroids_after : List (List ℤ)) (counts_after sums_after : List ℕ) (residuals_after : ℕ) → Type 0
+LearnsSample limit maximum x centroids counts sums residuals centroids_after counts_after sums_after residuals_after =
+    (nearest : ℕ) × FirstLeast (map (learning_gaps x) centroids) nearest
+        × let before = get_or counts nearest 0 in
+          let count = cond (ltb before maximum) (before + 1) before in
+          let settled = cond (leb 8 before) (ltb residuals limit) false in
+          let centroid = get_or centroids nearest [] in
+          (counts_after ≡ set counts nearest count) × (residuals_after ≡ residuals + cond settled 1 0)
+            × Along (ResidualAfter settled) sums (pair_up (λ x c. (x, c)) x centroid) sums_after
+            × (moved : List ℤ) × (centroids_after ≡ set centroids nearest moved) × Along (λ c x after. after ≡ moved_coordinate count c x) centroid x moved
+
+-- One calibration step: the nearest cluster's distance is added to its sum, unless it has `limit` samples, and its inverse
+-- radius is made again.
+abbrev pub CalibratesWith : (limit : ℕ) (distances sums counts inverses sums_after counts_after inverses_after : List ℕ) → Type 0
+CalibratesWith limit distances sums counts inverses sums_after counts_after inverses_after =
+    (nearest : ℕ) × FirstLeast distances nearest
+        × let count = get_or counts nearest 0 in
+          let sum = get_or sums nearest 0 + get_or distances nearest 0 in
+          (limit ≤ count → (sums_after ≡ sums) × (counts_after ≡ counts) × (inverses_after ≡ inverses))
+            × (count < limit → (sums_after ≡ set sums nearest sum) × (counts_after ≡ set counts nearest (count + 1))
+                × (inverses_after ≡ set inverses nearest (inverse_radius sum (count + 1))))
+
+-- ---- TFLite Micro's audio front end
+
+-- The position of the highest set bit, counting from 1, or `bits` for 0.
+abbrev pub top_bit : (bits x : ℕ) → ℕ
+top_bit bits x = cond (eqb x 0) bits (log2 x + 1)
+
+-- What 32 bits keep of a number moved up by `places` bits.
+abbrev pub shifted_up : (places x : ℕ) → ℕ
+shifted_up places x = x * 2 ^ places % 2 ^ 32
+
+-- The first items of `olds`, each put together with its item of `others` by `f`. Items that have none stay as they are.
+abbrev pub over : {A B : Type 0} (f : A → B → A) (olds : List A) (others : List B) → List A
+over f [] others = []
+over f (o ∷ olds) [] = o ∷ olds
+over f (o ∷ olds) (x ∷ others) = f o x ∷ over f olds others
+
+-- The first `count` items of `olds` become what `f` gives for their places.
+abbrev pub renewed : {A : Type 0} (f : ℕ → A) (count : ℕ) (olds : List A) → List A
+renewed f zero olds = olds
+renewed f (suc count) [] = []
+renewed f (suc count) (o ∷ olds) = f 0 ∷ renewed (λ n. f (suc n)) count olds
+
+-- kissfft's rounding of a number with 15 more fractional bits, to nearest with ties up. The low 16 bits are kept.
+abbrev pub kiss_round : ℤ → ℤ
+kiss_round x = wrapped 16 (floor_div (x +ℤ pos 16384) 32768)
+
+-- A complex number is a list of its real and its imaginary part.
+abbrev pub real_of : List ℤ → ℤ
+real_of z = get_or z 0 (pos 0)
+
+abbrev pub imaginary_of : List ℤ → ℤ
+imaginary_of z = get_or z 1 (pos 0)
+
+-- A number divided by `radix`, as a product with `1 / radix` in Q15, which is rounded down.
+abbrev pub kiss_part : (radix : ℕ) → ℤ → ℤ
+kiss_part radix x = kiss_round (x *ℤ pos (32767 / radix))
+
+abbrev pub kiss_parts : (radix : ℕ) → List ℤ → List ℤ
+kiss_parts radix z = kiss_part radix (real_of z) ∷ kiss_part radix (imaginary_of z) ∷ []
+
+abbrev pub kiss_times : (a b : List ℤ) → List ℤ
+kiss_times a b =
+    kiss_round (real_of a *ℤ real_of b -ℤ imaginary_of a *ℤ imaginary_of b)
+        ∷ kiss_round (real_of a *ℤ imaginary_of b +ℤ imaginary_of a *ℤ real_of b) ∷ []
+
+abbrev pub kiss_plus : (a b : List ℤ) → List ℤ
+kiss_plus a b = wrapped 16 (real_of a +ℤ real_of b) ∷ wrapped 16 (imaginary_of a +ℤ imaginary_of b) ∷ []
+
+abbrev pub kiss_minus : (a b : List ℤ) → List ℤ
+kiss_minus a b = wrapped 16 (real_of a -ℤ real_of b) ∷ wrapped 16 (imaginary_of a -ℤ imaginary_of b) ∷ []
+
+abbrev pub complex_or : (values : List (List ℤ)) (place : ℕ) → List ℤ
+complex_or values place = get_or values place (pos 0 ∷ pos 0 ∷ [])
+
+-- What kissfft's butterflies give at output `j` for the values `z` and the twiddles `w`.
+abbrev pub kiss_four : (w z : ℕ → List ℤ) (j : ℕ) → List ℤ
+kiss_four w z j =
+    let f0 = kiss_parts 4 (z 0) in
+    let s0 = kiss_times (kiss_parts 4 (z 1)) (w 1) in
+    let s1 = kiss_times (kiss_parts 4 (z 2)) (w 2) in
+    let s2 = kiss_times (kiss_parts 4 (z 3)) (w 3) in
+    let s5 = kiss_minus f0 s1 in
+    let s4 = kiss_minus s0 s2 in
+    cond (eqb j 0) (kiss_plus (kiss_plus f0 s1) (kiss_plus s0 s2))
+        (cond (eqb j 1) (wrapped 16 (real_of s5 +ℤ imaginary_of s4) ∷ wrapped 16 (imaginary_of s5 -ℤ real_of s4) ∷ [])
+            (cond (eqb j 2) (kiss_minus (kiss_plus f0 s1) (kiss_plus s0 s2))
+                (wrapped 16 (real_of s5 -ℤ imaginary_of s4) ∷ wrapped 16 (imaginary_of s5 +ℤ real_of s4) ∷ [])))
+
+abbrev pub kiss_two : (w z : ℕ → List ℤ) (j : ℕ) → List ℤ
+kiss_two w z j =
+    let a = kiss_parts 2 (z 0) in
+    let t = kiss_times (kiss_parts 2 (z 1)) (w 1) in
+    cond (eqb j 0) (kiss_plus a t) (kiss_minus a t)
+
+abbrev pub kiss_wing : (radix : ℕ) (w z : ℕ → List ℤ) (j : ℕ) → List ℤ
+kiss_wing radix w z j = cond (eqb radix 4) (kiss_four w z j) (kiss_two w z j)
+
+-- kissfft's transform of `2 ^ bits` samples at `index`, for an FFT of `size` values: four transforms of a quarter
+-- of the samples, joined by a butterfly, and at the end of an odd number of bits one of two samples.
+abbrev pub kiss_fft : (twiddles : List (List ℤ)) (size bits : ℕ) (sample : ℕ → List ℤ) (index : ℕ) → List ℤ
+kiss_fft twiddles size zero sample index = sample 0
+kiss_fft twiddles size (suc zero) sample index = kiss_two (λ j. complex_or twiddles 0) sample index
+kiss_fft twiddles size (suc (suc bits)) sample index =
+    let quarter = 2 ^ bits in
+    let place = index % quarter in
+    kiss_four (λ j. complex_or twiddles (place * (size / (4 * quarter)) * j))
+        (λ j. kiss_fft twiddles size bits (λ n. sample (4 * n + j)) place) (index / quarter)
+
+-- The number whose `count` base-4 digits are those of `n` in reverse.
+abbrev pub reversed_4 : (count n : ℕ) → ℕ
+reversed_4 zero n = 0
+reversed_4 (suc count) n = reversed_4 count (n / 4) + n % 4 * 4 ^ count
+
+-- Where the transform of `2 ^ bits` samples reads the sample that starts at position `n`.
+abbrev pub kiss_source : (bits n : ℕ) → ℕ
+kiss_source bits n =
+    cond (eqb (bits % 2) 0) (reversed_4 (bits / 2) n) (reversed_4 (bits / 2) (n / 2) + n % 2 * 4 ^ (bits / 2))
+
+-- Real samples in pairs: the even ones are the real parts, the odd ones the imaginary parts.
+abbrev pub kiss_pair : (input : List ℤ) (n : ℕ) → List ℤ
+kiss_pair input n = get_or input (2 * n) (pos 0) ∷ get_or input (2 * n + 1) (pos 0) ∷ []
+
+-- One stage: `m` butterflies in each of `blocks` blocks of `radix * m` values.
+abbrev pub StageRun : (radix m blocks : ℕ) (twiddles olds news : List (List ℤ)) → Type 0
+StageRun radix m blocks twiddles olds news =
+    (block j place : ℕ) → block < blocks → j < radix → place < m
+        → complex_or news (block * (radix * m) + j * m + place)
+            ≡ kiss_wing radix (λ i. complex_or twiddles (place * blocks * i)) (λ i. complex_or olds (block * (radix * m) + i * m + place)) j
+
+-- A bin of a real FFT and its mirror, from the transform's value there `z` and at the mirror.
+abbrev pub kiss_low : (w z mirror : List ℤ) → List ℤ
+kiss_low w z mirror =
+    let a = kiss_parts 2 z in
+    let b = kiss_parts 2 (real_of mirror ∷ wrapped 16 (pos 0 -ℤ imaginary_of mirror) ∷ []) in
+    let even = kiss_plus a b in
+    let odd = kiss_times (kiss_minus a b) w in
+    wrapped 16 (floor_div (real_of even +ℤ real_of odd) 2) ∷ wrapped 16 (floor_div (imaginary_of even +ℤ imaginary_of odd) 2) ∷ []
+
+abbrev pub kiss_high : (w z mirror : List ℤ) → List ℤ
+kiss_high w z mirror =
+    let a = kiss_parts 2 z in
+    let b = kiss_parts 2 (real_of mirror ∷ wrapped 16 (pos 0 -ℤ imaginary_of mirror) ∷ []) in
+    let even = kiss_plus a b in
+    let odd = kiss_times (kiss_minus a b) w in
+    wrapped 16 (floor_div (real_of even -ℤ real_of odd) 2) ∷ wrapped 16 (floor_div (imaginary_of odd -ℤ imaginary_of even) 2) ∷ []
+
+-- Bins 0 to `half`, from the transform `z` of the samples in pairs. The middle one is made as a mirror.
+abbrev pub kiss_bin : (super_twiddles : List (List ℤ)) (half : ℕ) (z : ℕ → List ℤ) (index : ℕ) → List ℤ
+kiss_bin super_twiddles half z index =
+    let first = kiss_parts 2 (z 0) in
+    cond (eqb index 0) (wrapped 16 (real_of first +ℤ imaginary_of first) ∷ pos 0 ∷ [])
+        (cond (eqb index half) (wrapped 16 (real_of first -ℤ imaginary_of first) ∷ pos 0 ∷ [])
+            (cond (ltb index (half / 2)) (kiss_low (complex_or super_twiddles (index - 1)) (z index) (z (half - index)))
+                (kiss_high (complex_or super_twiddles (half - index - 1)) (z (half - index)) (z index))))
+
+abbrev pub kiss_real : (twiddles super_twiddles : List (List ℤ)) (bits : ℕ) (input : List ℤ) (index : ℕ) → List ℤ
+kiss_real twiddles super_twiddles bits input = kiss_bin super_twiddles (2 ^ bits) (kiss_fft twiddles (2 ^ bits) bits (kiss_pair input))
+
+-- The sizes that the front end's FFT accepts: a power of two from 4, half as many values, and one more bin than those.
+abbrev pub IsSignalSize : (fft half bins : ℕ) → Type 0
+IsSignalSize fft half bins = (bits : ℕ) × (fft ≡ 2 ^ (bits + 2)) × (half ≡ 2 ^ (bits + 1)) × (bins ≡ half + 1)
+
+-- A sample times its window value, which has `shift` fractional bits. A shift above 31 is one of 31.
+abbrev pub window_sample : (shift : ℕ) (x w : ℤ) → ℤ
+window_sample shift x w = saturated 16 (floor_div (x *ℤ w) (2 ^ min shift 31))
+
+-- The largest magnitude so far, in 16 bits. There the negative of the least number is itself, and every number after it is larger.
+abbrev pub peak_after : (largest x : ℤ) → ℤ
+peak_after largest x = cond (ltb_ℤ largest x) x (cond (ltb_ℤ largest (pos 0 -ℤ x)) (wrapped 16 (pos 0 -ℤ x)) largest)
+
+-- How many bits the samples can be moved up by until the largest reaches bit 14.
+abbrev pub auto_scale : (samples : List ℤ) → ℕ
+auto_scale samples =
+    let peak : ℤ = foldl peak_after (pos 0) samples in
+    cond (ltb_ℤ (pos 0) peak) (14 - log2 (positive_part peak)) 0
+
+abbrev pub raised_sample : (places : ℕ) → ℤ → ℤ
+raised_sample places x = wrapped 16 (x *ℤ pos (2 ^ places))
+
+abbrev pub bin_energy : List ℤ → ℕ
+bin_energy z = magnitude (real_of z) * magnitude (real_of z) + magnitude (imaginary_of z) * magnitude (imaginary_of z)
+
+-- The energies of the bins from `start` to before `end`. The first bin here is bin `at`.
+abbrev pub energies : (start end at : ℕ) (spectrum : List (List ℤ)) (olds : List ℕ) → List ℕ
+energies start end at spectrum [] = []
+energies start end at [] (o ∷ olds) = o ∷ olds
+energies start end at (z ∷ spectrum) (o ∷ olds) =
+    cond (leb start at) (cond (ltb at end) (bin_energy z) o) o ∷ energies start end (suc at) spectrum olds
+
+-- The item at a place that may be below 0. There is a 0 outside the list.
+abbrev pub weight_or_0 : (weights : List ℤ) (place : ℤ) → ℤ
+weight_or_0 weights place = cond (ltb_ℤ place (pos 0)) (pos 0) (get_or weights (positive_part place) (pos 0))
+
+abbrev pub energy_or_0 : (energy : List ℕ) (place : ℤ) → ℕ
+energy_or_0 energy place = cond (ltb_ℤ place (pos 0)) 0 (get_or energy (positive_part place) 0)
+
+-- The sum of `count` bins' energies, each times its weight.
+abbrev pub weighted_bins : (weights : List ℤ) (energy : List ℕ) (weight_start start : ℤ) (count : ℕ) → ℤ
+weighted_bins weights energy weight_start start zero = pos 0
+weighted_bins weights energy weight_start start (suc count) =
+    weighted_bins weights energy weight_start start count
+        +ℤ weight_or_0 weights (weight_start +ℤ pos count) *ℤ pos (energy_or_0 energy (start +ℤ pos count))
+
+-- The sum over entry `entry` of the filter bank.
+abbrev pub entry_bins : (bank : int8-microfrontend-QSignalFilterBank) (weights : List ℤ) (energy : List ℕ) (entry : ℕ) → ℤ
+entry_bins bank weights energy entry =
+    weighted_bins weights energy (get_or bank.weight_starts.now entry (pos 0)) (get_or bank.frequency_starts.now entry (pos 0))
+        (positive_part (get_or bank.widths.now entry (pos 0)))
+
+-- A channel: its own entry's weights, and the unweights of the entry before it. The sum wraps to 64 bits.
+abbrev pub bank_channel : (bank : int8-microfrontend-QSignalFilterBank) (energy : List ℕ) (channel : ℕ) → ℕ
+bank_channel bank energy channel =
+    unsigned 64 (entry_bins bank bank.unweights.now energy channel +ℤ entry_bins bank bank.weights.now energy (suc channel))
+
+-- The new frame's share of the noise estimate and the old estimate's, and the first is moved up by the extra bits.
+abbrev pub noise_mixed : (p : int8-microfrontend-QSignalNoiseReductionParams) (odd : Bool) (x noise : ℕ) → ℕ
+noise_mixed p odd x noise =
+    (shifted_up p.smoothing_bits x * cond odd p.alternate_smoothing p.smoothing
+        + noise * cond odd p.alternate_one_minus_smoothing p.one_minus_smoothing) % 2 ^ 64 / 2 ^ p.spectral_subtraction_bits % 2 ^ 32
+
+abbrev pub noise_after : (p : int8-microfrontend-QSignalNoiseReductionParams) (odd : Bool) (x noise : ℕ) → ℕ
+noise_after p odd x noise =
+    cond p.clamping (min (noise_mixed p odd x noise) (shifted_up p.smoothing_bits x)) (noise_mixed p odd x noise)
+
+-- The signal less its noise, or the fraction of it that is always kept if that is more.
+abbrev pub cleaned : (p : int8-microfrontend-QSignalNoiseReductionParams) (odd : Bool) (x noise : ℕ) → ℕ
+cleaned p odd x noise =
+    max ((shifted_up p.smoothing_bits x - noise_mixed p odd x noise) / 2 ^ p.smoothing_bits)
+        (x * p.min_signal_remaining / 2 ^ p.spectral_subtraction_bits % 2 ^ 32)
+
+-- One frame. The first channel here is channel `at`.
+abbrev pub cleaned_from : (p : int8-microfrontend-QSignalNoiseReductionParams) (at : ℕ) (inputs noises olds : List ℕ) → List ℕ
+cleaned_from p at (x ∷ inputs) (n ∷ noises) (o ∷ olds) = cleaned p (eqb (at % 2) 1) x n ∷ cleaned_from p (suc at) inputs noises olds
+cleaned_from p at _ _ olds = olds
+
+abbrev pub noises_from : (p : int8-microfrontend-QSignalNoiseReductionParams) (at : ℕ) (inputs noises outputs : List ℕ) → List ℕ
+noises_from p at (x ∷ inputs) (n ∷ noises) (o ∷ outputs) = noise_after p (eqb (at % 2) 1) x n ∷ noises_from p (suc at) inputs noises outputs
+noises_from p at _ noises _ = noises
+
+-- The gain for a noise level: from three coefficients for each octave, a quadratic of the 10 bits after the highest.
+abbrev pub pcan_gain : (table : List ℤ) (x : ℕ) → ℤ
+pcan_gain table x =
+    let place = 4 * log2 x - 2 in
+    let part = x * 1024 / 2 ^ log2 x % 1024 in
+    let slope : ℤ = floor_div (get_or table (place + 2) (pos 0) *ℤ pos part) 32 +ℤ get_or table (place + 1) (pos 0) *ℤ pos 32 in
+    cond (leb x 2) (get_or table x (pos 0))
+        (wrapped 16 (floor_div (wrapped 32 (slope *ℤ pos part +ℤ pos 16384)) 32768 +ℤ get_or table place (pos 0)))
+
+abbrev pub pcan_shrink : ℕ → ℕ
+pcan_shrink x = cond (ltb x 8192) (x * x / 2 ^ 20) (x / 64 - 64)
+
+abbrev pub pcan_channel : (table : List ℤ) (snr_shift noise channel : ℕ) → ℕ
+pcan_channel table snr_shift noise channel =
+    pcan_shrink (channel * unsigned 32 (pcan_gain table noise) / 2 ^ snr_shift % 2 ^ 32)
+
+abbrev pub log_entry : (place : ℕ) → ℤ
+log_entry place = pos (get_or int8-microfrontend-LOG_TABLE place 0)
+
+-- The base-2 logarithm with 16 fractional bits: the bits after the highest, and their correction from the table, interpolated.
+abbrev pub log2_16 : (x : ℕ) → ℕ
+log2_16 x =
+    let part = (x - 2 ^ log2 x) * 65536 / 2 ^ log2 x in
+    let low : ℤ = log_entry (part / 512) in
+    let high : ℤ = log_entry (part / 512 + 1) in
+    unsigned 32 (pos (log2 x * 65536 + part) +ℤ low +ℤ floor_div ((high -ℤ low) *ℤ pos (part % 512)) 65536)
+
+-- The natural logarithm times `scale / 65536`, to nearest.
+abbrev pub log_32 : (scale x : ℕ) → ℕ
+log_32 scale x = (scale * ((45426 * log2_16 x + 32768) / 65536) + 32768) % 2 ^ 32 / 65536
+
+abbrev pub log_feature : (scale correction_bits x : ℕ) → ℤ
+log_feature scale correction_bits x =
+    let raised = shifted_up correction_bits x in
+    cond (ltb 1 raised) (pos (min (log_32 scale raised) 32767)) (pos 0)
+
+-- A log feature as an input of the model.
+abbrev pub feature_8 : (map : int8-microfrontend-QSignalInt8Output) (v : ℤ) → ℤ
+feature_8 map v =
+    let sum : ℤ = wrapped 32 (v *ℤ map.mul +ℤ map.add) in
+    let ratio : ℤ = cond (eqb_ℤ map.div (pos 0)) (pos 0) (wrapped 32 (quotient sum map.div)) in
+    wrapped 8 (clipped map.low map.high (wrapped 32 (ratio +ℤ map.offset)))
+
+-- ---- The whole audio front end
+
+abbrev pub tabulated : {A : Type 0} (f : ℕ → A) (count : ℕ) → List A
+tabulated f zero = []
+tabulated f (suc count) = f 0 ∷ tabulated (λ n. f (suc n)) count
+
+-- A frame through its window. Samples past the end of the window's table are 0.
+abbrev pub windowed_frame : (window : List ℤ) (shift : ℕ) (frame : List ℤ) → List ℤ
+windowed_frame window shift frame =
+    over {B = ℤ × ℤ} (λ _ item. window_sample shift item.0 item.1) (replicate (length frame) (pos 0)) (pair_up (λ x w. (x, w)) frame window)
+
+-- What the FFT reads: the windowed samples, scaled to fill 16 bits, and zeros after them.
+abbrev pub scaled_frame_16 : (fft : ℕ) (windowed : List ℤ) → List ℤ
+scaled_frame_16 fft windowed = map (raised_sample (auto_scale windowed)) windowed ++ replicate (fft - length windowed) (pos 0)
+
+-- The integer nearest to the square root of a 64-bit number, as `signal_sqrt64` limits it.
+abbrev pub Root64 : (num root : ℕ) → Type 0
+Root64 num root = (2 ^ 32 ≤ num → NearestRootUpTo 4294967295 (4 * num) root) × (num < 2 ^ 32 → NearestRootUpTo 65535 (4 * num) root)
+
+abbrev pub ScaledRoots : (sums : List ℕ) (scale : ℕ) (magnitudes : List ℕ) → Type 0
+ScaledRoots sums scale magnitudes =
+    (length magnitudes ≡ length sums)
+        × ((channel : ℕ) → channel < length sums → (root : ℕ) × Root64 (get_or sums channel 0) root × (get_or magnitudes channel 0 ≡ root / 2 ^ scale))
+
+-- One frame through the front end: `sums` and `noise` are the filter bank's sums and the noise estimate before it,
+-- `sums'` and `noise'` those after it, and `logs` the features.
+abbrev pub FrontFrame : (config : int8-microfrontend-QMicroFrontendConfig) (fft bins bits : ℕ) (frame : List ℤ) (sums noise sums' noise' : List ℕ) (logs : List ℤ) → Type 0
+FrontFrame config fft bins bits frame sums noise sums' noise' logs =
+    let windowed = windowed_frame config.window.now config.window_shift frame in
+    let samples = scaled_frame_16 fft windowed in
+    let spectrum = tabulated (kiss_real config.twiddles.now config.super_twiddles.now bits samples) bins in
+    let energy = energies config.energy_start config.energy_end 0 spectrum (replicate bins 0) in
+    (sums' ≡ renewed (bank_channel config.filter_bank energy) config.filter_bank.num_channels sums)
+        × ((magnitudes : List ℕ) × ScaledRoots sums' (auto_scale windowed) magnitudes
+            × (noise' ≡ noises_from config.noise_reduction 0 magnitudes noise magnitudes)
+            × (logs ≡ map (log_feature config.log_output_scale config.log_correction_bits)
+                (over (λ c n. pcan_channel config.pcan_gain_table.now config.pcan_snr_shift n c) (cleaned_from config.noise_reduction 0 magnitudes noise magnitudes) noise')))

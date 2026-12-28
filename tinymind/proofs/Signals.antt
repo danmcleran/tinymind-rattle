@@ -1,0 +1,250 @@
+-- The TFLite Micro audio front end, for int8/microfrontend.rt.
+from Prim.Native.Nat use bit_and, log2, max, min, suc, zero
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self
+from native.Bits use two-pow-pos
+from Rattle.tinymind.types use int8-microfrontend-QSignalNoiseReductionParams
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from native.Nat use mul-mod-mod, mul-div_cancel_left,  mul-lt-mul_of_pos_right, add-mul, div-div-eq-div-mul, div-lt_iff_lt-mul, eq-zero-or-pos, le-div_iff_mul-le, le_trans, mod-eq_of_lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, pow-add, pow-le-pow_right
+from native.List use drop, get_elem?, get_or, length, set, take
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use magnitude, wrapped, unsigned
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from RattleLanguage.Syntax use i16
+from Rattle.tinymind.specs use bin_energy, cleaned, cleaned_from, noise_after, energies, kiss_round, noises_from, over, renewed, shifted_up, top_bit, weighted_bins
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from RattleLanguage.Options use pair_up
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Moving a 32-bit number by 32 or more bits leaves nothing of it.
+pub multiple_lost : (x more : ℕ) → x * 2 ^ (32 + more) % 2 ^ 32 ≡ 0
+multiple_lost x more =
+    let whole : x * 2 ^ (32 + more) ≡ (x * 2 ^ more) * 2 ^ 32 = ap (λ n. x * n) (pow-add 2 32 more ∙ mul_comm (2 ^ 32) (2 ^ more)) ∙ sym (mul_assoc x (2 ^ more) (2 ^ 32)) in
+    omega whole
+
+pub all_shifted_out : (x bits s : ℕ) → x < 2 ^ bits → bits ≤ s → 0 ≡ x / 2 ^ s
+all_shifted_out x bits s small far =
+    let most : 2 ^ bits ≤ 2 ^ s = pow-le-pow_right {n = 2} (omega) far in
+    let none_ : x / 2 ^ s < 1 = (div-lt_iff_lt-mul (omega most)).1 (omega (small, most)) in
+    omega none_
+
+-- What wraps at 32 bits before kissfft's rounding doesn't change what it keeps.
+pub round_wrapped : (x : ℤ) → kiss_round (wrapped 32 x) ≡ kiss_round x
+round_wrapped x = grind integers
+
+pub product_30 : (a b : ℤ) → negsuc 32767 ≤ℤ a → a ≤ℤ pos 32767 → negsuc 32767 ≤ℤ b → b ≤ℤ pos 32767 → (negsuc 1073741823 ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos 1073741824)
+product_30 a b low_a high_a low_b high_b = grind (integers, low_a, high_a, low_b, high_b)
+
+pub item_there : {A : Type 0} (items : List A) (index : ℕ) (item default : A) → get_elem? items index ≡ some item → item ≡ get_or items index default
+item_there [] index item default there = absurd (grind only (there))
+item_there (x ∷ items) zero item default there = grind only (there)
+item_there (x ∷ items) (suc index) item default there = item_there items index item default there
+
+-- What a loop over places lent out keeps: if what is left comes out as `over` says, the whole does.
+abbrev pub Overs : {A B : Type 0} (f : A → B → A) (olds : List A) (others : List B) (news olds_first : List A) (others_first : List B) (news_first : List A) → Type 0
+Overs f olds others news olds_first others_first news_first =
+    (length olds ≤ length others) × (length news ≡ length olds) × (news ≡ over f olds others → news_first ≡ over f olds_first others_first)
+
+up_to_or_past : (n m : ℕ) → (n ≤ m) ⊎ (suc m ≤ n)
+up_to_or_past zero m = inl (omega)
+up_to_or_past (suc n) zero = inr (omega)
+up_to_or_past (suc n) (suc m) = elim (up_to_or_past n m) [ | inl a ↦ inl (omega a) | inr b ↦ inr (omega b) ]
+
+-- The scale: a peak above 0 has its highest bit at `log2`, and one below 0 has all 32 bits.
+pub scale_made : (peak : ℤ) (word bits result : ℕ) → negsuc 32767 ≤ℤ peak → peak ≤ℤ pos 32767 → word ≡ modulo peak (2 ^ 32) → bits ≡ top_bit 32 word → result ≡ 16 - (bits + 1)
+    → result ≡ cond (ltb_ℤ (pos 0) peak) (14 - log2 (positive_part peak)) 0
+scale_made (pos zero) word bits result low high word_is bits_is result_is = grind (word_is, bits_is, result_is)
+scale_made (pos (suc n)) word bits result low high word_is bits_is result_is =
+    let same : word ≡ suc n = word_is ∙ mod-eq_of_lt (grind (integers, high)) in
+    let place : bits ≡ log2 (suc n) + 1 = bits_is ∙ ap (top_bit 32) same ∙ grind in
+    made (log2 (suc n)) (omega (place, result_is))
+  where
+    made : (l : ℕ) → result ≡ 14 - l → result ≡ cond (ltb_ℤ (pos 0) (pos (suc n))) (14 - l) 0
+    made l is = grind (is)
+scale_made (negsuc n) word bits result low high word_is bits_is result_is =
+    let far : 2 ^ 31 ≤ word = grind (integers, word_is, low) in
+    let some_ : 0 < word = omega far in
+    let place : bits ≡ log2 word + 1 = bits_is ∙ grind only (some_) in
+    elim (up_to_or_past (log2 word) 30) [
+      | inl near ↦
+        let exponent : log2 word + 1 ≤ 31 = omega near in
+        let most : 2 ^ (log2 word + 1) ≤ 2 ^ 31 = pow-le-pow_right {n = 2} (omega) exponent in
+        absurd (omega (lt-log2_self word, most, far))
+      | inr high_ ↦
+        let none_ : result ≡ 0 = omega (result_is, place, high_) in
+        none_ ∙ grind ]
+
+mod-mod-times : (a k n : ℕ) → a * (k % n) % n ≡ a * k % n
+mod-mod-times a k n = mul-mod-mod a k n
+
+pub times_wrapped : (n : ℕ) (a : ℤ) (k : ℕ) → 0 < n → modulo a n * k % n ≡ modulo (a *ℤ pos k) n
+times_wrapped n a k some_ = sym (modulo-mul n some_ a (pos k) ∙ mod-mod-times (modulo a n) k n)
+
+-- One bin more in a sum that wraps to 64 bits.
+pub bin_added : (carry before product after e : ℕ) (sum w : ℤ) → before ≡ unsigned 64 (pos carry +ℤ sum) → product ≡ modulo w (2 ^ 64) * e % 2 ^ 64 → after ≡ (before + product) % 2 ^ 64
+    → after ≡ unsigned 64 (pos carry +ℤ (sum +ℤ w *ℤ pos e))
+bin_added carry before product after e sum w before_is product_is after_is =
+    let whole : product ≡ modulo (w *ℤ pos e) (2 ^ 64) = product_is ∙ times_wrapped (2 ^ 64) w e (omega) in
+    joined_64 carry before product after sum (w *ℤ pos e) before_is whole after_is
+  where
+    joined_64 : (carry before product after : ℕ) (sum term : ℤ) → before ≡ unsigned 64 (pos carry +ℤ sum) → product ≡ modulo term (2 ^ 64) → after ≡ (before + product) % 2 ^ 64 → after ≡ unsigned 64 (pos carry +ℤ (sum +ℤ term))
+    joined_64 carry before product after sum term before_is product_is after_is = grind (integers, before_is, product_is, after_is)
+
+-- What is carried from one entry to the next wraps too.
+pub carried_in : (carry result : ℕ) (one two : ℤ) → carry ≡ unsigned 64 one → result ≡ unsigned 64 (pos carry +ℤ two) → result ≡ unsigned 64 (one +ℤ two)
+carried_in carry result one two carry_is result_is = grind (integers, carry_is, result_is)
+
+pub renewed_next : {A : Type 0} (f : ℕ → A) (count : ℕ) (olds : List A) (n : A) → n ≡ f count → set (renewed f count olds) count n ≡ renewed f (suc count) olds
+renewed_next f zero [] n is = refl
+renewed_next f zero (o ∷ olds) n is = grind only (is)
+renewed_next f (suc count) [] n is = refl
+renewed_next f (suc count) (o ∷ olds) n is = ap (λ l. f 0 ∷ l) (renewed_next (λ k. f (suc k)) count olds n is)
+
+pub renewed_whole : {A : Type 0} (f : ℕ → A) (count : ℕ) (olds : List A) → length olds ≤ count → renewed f count olds ≡ renewed f (suc count) olds
+renewed_whole f zero [] over_ = refl
+renewed_whole f zero (o ∷ olds) over_ = absurd (omega over_)
+renewed_whole f (suc count) [] over_ = refl
+renewed_whole f (suc count) (o ∷ olds) over_ = ap (λ l. f 0 ∷ l) (renewed_whole (λ k. f (suc k)) count olds (omega over_))
+
+pub length_renewed : {A : Type 0} (f : ℕ → A) (count : ℕ) (olds : List A) → length (renewed f count olds) ≡ length olds
+length_renewed f zero olds = refl
+length_renewed f (suc count) [] = refl
+length_renewed f (suc count) (o ∷ olds) = ap suc (length_renewed (λ k. f (suc k)) count olds)
+
+-- ---- The gain table and the logarithm
+
+-- A number moved up by `k` bits and then down by `l`, in one step.
+pub moved_up : (d l k : ℕ) → l ≤ k → d * 2 ^ (k - l) ≡ d * 2 ^ k / 2 ^ l
+moved_up d l k most =
+    let split : 2 ^ k ≡ 2 ^ (k - l) * 2 ^ l = ap (λ n. 2 ^ n) (omega most) ∙ pow-add 2 (k - l) l in
+    sym (ap (λ n. d * n / 2 ^ l) split ∙ ap (λ n. n / 2 ^ l) (sym (mul_assoc d (2 ^ (k - l)) (2 ^ l)) ∙ mul_comm (d * 2 ^ (k - l)) (2 ^ l)) ∙ mul-div_cancel_left (d * 2 ^ (k - l)) (two-pow-pos l))
+
+pub moved_down : (d l k : ℕ) → k ≤ l → d / 2 ^ (l - k) ≡ d * 2 ^ k / 2 ^ l
+moved_down d l k most =
+    let split : 2 ^ l ≡ 2 ^ k * 2 ^ (l - k) = ap (λ n. 2 ^ n) (omega most) ∙ pow-add 2 k (l - k) in
+    sym (ap (λ n. d * 2 ^ k / n) split ∙ sym (div-div-eq-div-mul (d * 2 ^ k) (2 ^ k) (2 ^ (l - k)))
+            ∙ ap (λ n. n / 2 ^ (l - k)) (ap (λ n. n / 2 ^ k) (mul_comm d (2 ^ k)) ∙ mul-div_cancel_left d (two-pow-pos k)))
+
+pub below_moved : (d a k b : ℕ) → d < 2 ^ a → a + k ≡ b → d * 2 ^ k < 2 ^ b
+below_moved d a k b less is = subst (λ n. d * 2 ^ k < n) (sym (pow-add 2 a k) ∙ ap (λ n. 2 ^ n) is) (mul-lt-mul_of_pos_right less (two-pow-pos k))
+
+pub below_next : (x : ℕ) → x < 2 ^ (log2 x + 1)
+below_next x = subst (λ n. x < 2 ^ n) (omega) (lt-log2_self x)
+
+-- The 10 bits after the highest, whichever way they are moved.
+pub part_up : (x top shifted : ℕ) → top ≡ log2 x + 1 → top < 11 → shifted ≡ x * 2 ^ (11 - top) % 2 ^ 32 → shifted ≡ x * 1024 / 2 ^ log2 x
+part_up x top shifted top_is few is =
+    let less : x * 2 ^ (10 - log2 x) < 2 ^ 11 = below_moved x (log2 x + 1) (10 - log2 x) 11 (below_next x) (omega (top_is, few)) in
+    let same : 11 - top ≡ 10 - log2 x = omega (top_is, few) in
+    is ∙ ap (λ n. x * 2 ^ n % 2 ^ 32) same ∙ mod-eq_of_lt (omega less) ∙ moved_up x (log2 x) 10 (omega (top_is, few))
+
+pub part_down : (x top shifted : ℕ) → top ≡ log2 x + 1 → 11 ≤ top → shifted ≡ x / 2 ^ (top - 11) → shifted ≡ x * 1024 / 2 ^ log2 x
+part_down x top shifted top_is many is =
+    let same : top - 11 ≡ log2 x - 10 = omega (top_is, many) in
+    is ∙ ap (λ n. x / 2 ^ n) same ∙ moved_down x (log2 x) 10 (omega (top_is, many))
+
+-- The quadratic of the gain table, as the code computes it in 32 bits without a sign.
+pub gain_made : (g0 g1 slope : ℤ) (part first sum product nudged : ℕ) (value total result : ℤ) → first ≡ modulo slope (2 ^ 32) → sum ≡ (first + modulo g1 (2 ^ 32) * 32 % 2 ^ 32) % 2 ^ 32
+    → product ≡ sum * part % 2 ^ 32 → nudged ≡ (product + 16384) % 2 ^ 32 → value ≡ floor_div (wrapped 32 (pos nudged)) 32768 → total ≡ wrapped 32 (value +ℤ g0) → result ≡ wrapped 16 total
+    → result ≡ wrapped 16 (floor_div (wrapped 32 ((slope +ℤ g1 *ℤ pos 32) *ℤ pos part +ℤ pos 16384)) 32768 +ℤ g0)
+gain_made g0 g1 slope part first sum product nudged value total result first_is sum_is product_is nudged_is value_is total_is result_is =
+    let both : sum ≡ modulo (slope +ℤ g1 *ℤ pos 32) (2 ^ 32) = grind (integers, first_is, sum_is) in
+    let times = product_is ∙ ap (λ n. n * part % 2 ^ 32) both ∙ times_wrapped (2 ^ 32) (slope +ℤ g1 *ℤ pos 32) part (omega) in
+    let all : wrapped 32 (pos nudged) ≡ wrapped 32 ((slope +ℤ g1 *ℤ pos 32) *ℤ pos part +ℤ pos 16384) = wrap_made ((slope +ℤ g1 *ℤ pos 32) *ℤ pos part) product nudged times nudged_is in
+    result_is ∙ ap (wrapped 16) total_is ∙ inner value g0 ∙ ap (λ v. wrapped 16 (v +ℤ g0)) (value_is ∙ ap (λ n. floor_div n 32768) all)
+  where
+    wrap_made : (a : ℤ) (product nudged : ℕ) → product ≡ modulo a (2 ^ 32) → nudged ≡ (product + 16384) % 2 ^ 32 → wrapped 32 (pos nudged) ≡ wrapped 32 (a +ℤ pos 16384)
+    wrap_made a product nudged product_is nudged_is = grind (integers, product_is, nudged_is)
+    inner : (a b : ℤ) → wrapped 16 (wrapped 32 (a +ℤ b)) ≡ wrapped 16 (a +ℤ b)
+    inner a b = grind integers
+
+-- The 16 bits after the highest.
+pub tail_up : (d l frac : ℕ) → d < 2 ^ l → l < 16 → frac ≡ d * 2 ^ (16 - l) % 2 ^ 32 → frac ≡ d * 65536 / 2 ^ l
+tail_up d l frac less few is =
+    let small : d * 2 ^ (16 - l) < 2 ^ 16 = below_moved d l (16 - l) 16 less (omega few) in
+    is ∙ mod-eq_of_lt (omega small) ∙ moved_up d l 16 (omega few)
+
+pub tail_small : (d l : ℕ) → d < 2 ^ l → d * 65536 / 2 ^ l < 65536
+tail_small d l less = (div-lt_iff_lt-mul (two-pow-pos l)).1 (subst (λ n. d * 65536 < n) (mul_comm (2 ^ l) 65536) (mul-lt-mul_of_pos_right less (omega)))
+
+-- The sum of the logarithm's parts, as the code makes it in 32 bits.
+pub log_made : (l part log : ℕ) (low rel inner fraction : ℤ) → part < 65536 → l ≤ 31 → inner ≡ wrapped 32 (pos part +ℤ low) → fraction ≡ wrapped 32 (inner +ℤ rel)
+    → log ≡ (l * 65536 % 2 ^ 32 + modulo fraction (2 ^ 32)) % 2 ^ 32 → log ≡ unsigned 32 (pos (l * 65536 + part) +ℤ low +ℤ rel)
+log_made l part log low rel inner fraction small few inner_is fraction_is log_is = grind (integers, inner_is, fraction_is, log_is)
+
+pub between_fits : (low high : ℤ) (rest : ℕ) → pos 0 ≤ℤ low → low ≤ℤ pos 65535 → pos 0 ≤ℤ high → high ≤ℤ pos 65535 → rest < 512 → wrapped 32 ((high -ℤ low) *ℤ pos rest) ≡ (high -ℤ low) *ℤ pos rest
+between_fits low high rest low0 low1 high0 high1 small = grind (integers, low0, low1, high0, high1, small)
+
+-- ---- Lists
+
+-- What is past the shorter list's end stays, so the lists can be cut there first.
+pub over_cut : {A B : Type 0} (f : A → B → A) (olds : List A) (others : List B) (n : ℕ) → n ≡ min (length olds) (length others) → over f (take n olds) others ++ drop n olds ≡ over f olds others
+over_cut f [] others zero n_is = refl
+over_cut f [] others (suc n) n_is = refl
+over_cut f (o ∷ olds) [] zero n_is = refl
+over_cut f (o ∷ olds) [] (suc n) n_is = absurd (omega n_is)
+over_cut f (o ∷ olds) (x ∷ others) zero n_is = absurd (omega n_is)
+over_cut f (o ∷ olds) (x ∷ others) (suc n) n_is = ap (λ l. f o x ∷ l) (over_cut f olds others n (omega n_is))
+
+pub energies_cut : (start end at : ℕ) (spectrum : List (List ℤ)) (olds : List ℕ) (n : ℕ) → n ≡ min (length olds) (length spectrum)
+    → energies start end at spectrum (take n olds) ++ drop n olds ≡ energies start end at spectrum olds
+energies_cut start end at spectrum [] zero n_is = refl
+energies_cut start end at spectrum [] (suc n) n_is = refl
+energies_cut start end at [] (o ∷ olds) zero n_is = refl
+energies_cut start end at [] (o ∷ olds) (suc n) n_is = absurd (omega n_is)
+energies_cut start end at (z ∷ spectrum) (o ∷ olds) zero n_is = absurd (omega n_is)
+energies_cut start end at (z ∷ spectrum) (o ∷ olds) (suc n) n_is =
+    ap (λ l. cond (leb start at) (cond (ltb at end) (bin_energy z) o) o ∷ l) (energies_cut start end (suc at) spectrum olds n (omega n_is))
+
+pub noise_cut : (p : int8-microfrontend-QSignalNoiseReductionParams) (at : ℕ) (inputs noises olds : List ℕ) (n : ℕ) → n ≡ min (min (length olds) (length inputs)) (length noises)
+    → (cleaned_from p at inputs (take n noises) (take n olds) ++ drop n olds ≡ cleaned_from p at inputs noises olds)
+        × (noises_from p at inputs (take n noises) (take n olds) ++ drop n noises ≡ noises_from p at inputs noises olds)
+noise_cut p at [] noises olds zero n_is = (refl , refl)
+noise_cut p at [] noises olds (suc n) n_is = absurd (omega n_is)
+noise_cut p at (x ∷ inputs) [] olds zero n_is = (refl , refl)
+noise_cut p at (x ∷ inputs) [] olds (suc n) n_is = absurd (omega n_is)
+noise_cut p at (x ∷ inputs) (m ∷ noises) [] zero n_is = (refl , refl)
+noise_cut p at (x ∷ inputs) (m ∷ noises) [] (suc n) n_is = absurd (omega n_is)
+noise_cut p at (x ∷ inputs) (m ∷ noises) (o ∷ olds) zero n_is = absurd (omega n_is)
+noise_cut p at (x ∷ inputs) (m ∷ noises) (o ∷ olds) (suc n) n_is =
+    let rest = noise_cut p (suc at) inputs noises olds n (omega n_is) in
+    (ap (λ l. cleaned p (eqb (at % 2) 1) x m ∷ l) rest.0 , ap (λ l. noise_after p (eqb (at % 2) 1) x m ∷ l) rest.1)
+
+pub paired_length : (xs ws : List ℤ) → length {A = ℤ × ℤ} (pair_up (λ x w. (x, w)) xs ws) ≡ min (length xs) (length ws)
+paired_length [] ws = grind
+paired_length (x ∷ xs) [] = grind
+paired_length (x ∷ xs) (w ∷ ws) = omega (paired_length xs ws)
+
+pub product_64 : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 → a * b < 2 ^ 64
+product_64 a b small_a small_b =
+    let small_a' : a ≤ 2 ^ 32 - 1 = omega small_a in
+    let small_b' : b ≤ 2 ^ 32 - 1 = omega small_b in
+    let most : a * b ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) = mul-le-mul small_a' small_b' in
+    omega most
+
+pub item_nonneg : (items : List ℕ) (most : ℕ) (place : ℕ) → pos 0 ≤ℤ pos (get_or items place 0)
+item_nonneg items most place = omega
+
+pub energy_made : (z : List ℤ) (k at start end old : ℕ) (re im r i : ℤ) → re ≡ get_or z 0 (pos 0) → im ≡ get_or z 1 (pos 0) → r ≡ re → i ≡ im → k ≡ at → start ≤ k → k < end
+    → Fits i16 re → Fits i16 im → (modulo (r *ℤ r) (2 ^ 32) + modulo (i *ℤ i) (2 ^ 32)) % 2 ^ 32 ≡ cond (leb start at) (cond (ltb at end) (bin_energy z) old) old
+energy_made z k at start end old re im r i re_is im_is r_is i_is at_is from_ to_ in_re in_im =
+    let a = square_made re in_re in
+    let b = square_made im in_im in
+    let small : magnitude re * magnitude re + magnitude im * magnitude im < 2 ^ 32 = omega (a.1, b.1) in
+    let sum : (modulo (r *ℤ r) (2 ^ 32) + modulo (i *ℤ i) (2 ^ 32)) % 2 ^ 32 ≡ bin_energy z =
+            ap (λ (n : ℤ). (modulo (n *ℤ n) (2 ^ 32) + modulo (i *ℤ i) (2 ^ 32)) % 2 ^ 32) r_is ∙ ap (λ (n : ℤ). (modulo (re *ℤ re) (2 ^ 32) + modulo (n *ℤ n) (2 ^ 32)) % 2 ^ 32) i_is
+                ∙ ap (λ n. (n + modulo (im *ℤ im) (2 ^ 32)) % 2 ^ 32) a.0 ∙ ap (λ n. (magnitude re * magnitude re + n) % 2 ^ 32) b.0
+                ∙ mod-eq_of_lt small
+                ∙ ap (λ n. magnitude n * magnitude n + magnitude im * magnitude im) re_is ∙ ap (λ n. magnitude (get_or z 0 (pos 0)) * magnitude (get_or z 0 (pos 0)) + magnitude n * magnitude n) im_is in
+    sum ∙ grind only (at_is, from_, to_)
+  where
+    n_most : (n : ℕ) → Fits i16 (pos n) → n ≤ 32767
+    n_most n in_x = grind (integers, in_x)
+    m_most : (n : ℕ) → Fits i16 (negsuc n) → suc n ≤ 32768
+    m_most n in_x = grind (integers, in_x)
+    square_made : (x : ℤ) → Fits i16 x → (modulo (x *ℤ x) (2 ^ 32) ≡ magnitude x * magnitude x) × (magnitude x * magnitude x ≤ 1073741824)
+    square_made (pos n) in_x = let most : n * n ≤ 32767 * 32767 = mul-le-mul (n_most n in_x) (n_most n in_x) in (mod-eq_of_lt (omega most) , omega most)
+    square_made (negsuc n) in_x = let most : suc n * suc n ≤ 32768 * 32768 = mul-le-mul (m_most n in_x) (m_most n in_x) in (mod-eq_of_lt (omega most) , omega most)

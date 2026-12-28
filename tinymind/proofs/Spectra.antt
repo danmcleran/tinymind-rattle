@@ -1,0 +1,568 @@
+-- kissfft's transform, for the FFT in int8/microfrontend.rt.
+from Prim.Native.Nat use bit_and, suc, zero
+from native.Bits use two-pow-lt-two-pow, two-pow-pos
+from native.Nat use add-zero, add_assoc, div-add-mod', div-div-eq-div-mul, div-eq_of_lt, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-add-div_right, mul-add-mod_self_right, mul-div_cancel, mul-le-mul_right, mul_assoc, mul_comm, pow-add, pow-suc
+from native.List use get_or, length, length-set, set
+from RattleGenerated.Prelude use eqb, inl, inr, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.tinymind.crate.proofs.Fourier use one_place
+from Rattle.tinymind.crate.proofs.Packing use set_other, set_same
+from Rattle.tinymind.specs use StageRun, complex_or, imaginary_of, kiss_bin, kiss_fft, kiss_four, kiss_high, kiss_low, kiss_parts, kiss_source, kiss_two, kiss_wing, real_of, reversed_4
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub four_power : (s : ℕ) → 4 ^ s ≡ 2 ^ (2 * s)
+four_power zero = refl
+four_power (suc s) =
+    let more : 2 ^ (2 * suc s) ≡ 2 ^ (2 * s) * 4 = ap (λ n. 2 ^ n) {y = 2 * s + 2} (omega) ∙ pow-add 2 (2 * s) 2 in
+    pow-suc 4 s ∙ ap (λ n. n * 4) (four_power s) ∙ sym more
+
+-- Digits in reverse.
+pub reversed_small : (count n : ℕ) → reversed_4 count n < 4 ^ count
+reversed_small zero n = omega
+reversed_small (suc count) n =
+    let most : n % 4 * 4 ^ count ≤ 3 * 4 ^ count = mul-le-mul_right (4 ^ count) (omega) in
+    omega (reversed_small count (n / 4), most, pow-suc 4 count)
+
+pub next_digit : (count b j : ℕ) → j < 4 → reversed_4 (suc count) (4 * b + j) ≡ reversed_4 count b + j * 4 ^ count
+next_digit count b j j_in =
+    ap (λ n. reversed_4 count n + (4 * b + j) % 4 * 4 ^ count) {y = b} (omega (j_in)) ∙ ap (λ d. reversed_4 count b + d * 4 ^ count) {y = j} (omega (j_in))
+
+pub source_even : (s n : ℕ) → kiss_source (2 * s) n ≡ reversed_4 s n
+source_even s n =
+    let none_ : 2 * s % 2 ≡ 0 = omega in
+    let half : 2 * s / 2 ≡ s = omega in
+    grind only (none_, half)
+
+pub source_odd : (s n : ℕ) → kiss_source (2 * s + 1) n ≡ reversed_4 s (n / 2) + n % 2 * 4 ^ s
+source_odd s n =
+    let one_ : (2 * s + 1) % 2 ≡ 1 = omega in
+    let half : (2 * s + 1) / 2 ≡ s = omega in
+    grind only (one_, half)
+
+pub source_small : (bits n : ℕ) → n < 2 ^ bits → kiss_source bits n < 2 ^ bits
+source_small bits n small = elim way [
+      | inl even ↦ subst (λ (l : ℕ). kiss_source l n < 2 ^ l) (sym even)
+            (subst (λ (m : ℕ). m < 2 ^ (2 * (bits / 2))) (sym (source_even (bits / 2) n)) (subst (λ (m : ℕ). reversed_4 (bits / 2) n < m) (four_power (bits / 2)) (reversed_small (bits / 2) n)))
+      | inr odd ↦ subst (λ (l : ℕ). kiss_source l n < 2 ^ l) (sym odd) (odd_small (bits / 2)) ]
+  where
+    way : (bits ≡ 2 * (bits / 2)) ⊎ (bits ≡ 2 * (bits / 2) + 1)
+    way = omega
+    odd_small : (s : ℕ) → kiss_source (2 * s + 1) n < 2 ^ (2 * s + 1)
+    odd_small s =
+        let most : n % 2 * 4 ^ s ≤ 1 * 4 ^ s = mul-le-mul_right (4 ^ s) (omega) in
+        omega (source_odd s n, reversed_small s (n / 2), most, four_power s, pow-add 2 (2 * s) 1)
+
+-- The digit in base `radix` above `radix`-free `P`: what is left below `P * radix`, divided by `P`.
+pub digit_of : (n P radix : ℕ) → 0 < P → 0 < radix → (n % (P * radix) / P ≡ n / P % radix) × (n % (P * radix) % P ≡ n % P)
+digit_of n P radix some_ some_radix =
+    let q = n / P in
+    let low : n % P < P = mod-lt n some_ in
+    let digit_in : q % radix < radix = mod-lt q some_radix in
+    let rest = q % radix * P + n % P in
+    let whole : n ≡ q / radix * (P * radix) + rest = grind (div-add-mod' n P, div-add-mod' q radix) in
+    let below : (q % radix + 1) * P ≤ radix * P = mul-le-mul_right P (omega digit_in) in
+    let rest_in : rest < P * radix = omega (low, below, add_mul_one (q % radix) P, mul_comm P radix) in
+    let left_ : n % (P * radix) ≡ rest = ap (λ m. m % (P * radix)) whole ∙ mul-add-mod_self_right (q / radix) (P * radix) rest ∙ mod-eq_of_lt rest_in in
+    ( ap (λ m. m / P) left_ ∙ mul-add-div_right some_ (q % radix) (n % P) ∙ ap (λ m. q % radix + m) (div-eq_of_lt low) ∙ add-zero (q % radix)
+    , ap (λ m. m % P) left_ ∙ mul-add-mod_self_right (q % radix) P (n % P) ∙ mod-eq_of_lt low )
+  where
+    add_mul_one : (d p : ℕ) → (d + 1) * p ≡ d * p + p
+    add_mul_one d p = grind
+
+-- The digits of `position` that `digit_reversed` has moved before stage `s`.
+abbrev pub Digits : (bits position s rem span stride source : ℕ) → Type 0
+Digits bits position s rem span stride source =
+    (s ≤ bits / 2 → (span + 2 * s ≡ bits) × (stride ≡ 2 * s) × (rem ≡ position % 2 ^ span) × (source ≡ reversed_4 s (position / 2 ^ span)))
+        × (bits / 2 < s → (stride ≤ bits) × (source ≡ kiss_source bits position))
+
+pub digits_start : (bits position : ℕ) → position < 2 ^ bits → Digits bits position 0 position bits 0 0
+digits_start bits position small = ((λ early. (omega , refl , sym (mod-eq_of_lt small) , refl)) , (λ late. absurd (omega late)))
+
+pub digits_next : (bits position s rem span stride source taken digit : ℕ) → s < bits - bits / 2 → taken ≡ cond (ltb s (bits / 2)) 2 1 → digit ≡ rem / 2 ^ (span - taken)
+    → Digits bits position s rem span stride source → Digits bits position (suc s) (rem % 2 ^ (span - taken)) (span - taken) (stride + taken) (source + digit * 2 ^ stride)
+digits_next bits position s rem span stride source taken digit s_in taken_is digit_is (early , late) = elim way [
+      | inl before ↦ (λ on. four before , λ past. absurd (omega (before, past)))
+      | inr at ↦ (λ on. absurd (omega (at, on)) , λ past. two at) ]
+  where
+    way : (s < bits / 2) ⊎ (s ≡ bits / 2)
+    way = omega s_in
+    four : s < bits / 2 → (span - taken + 2 * suc s ≡ bits) × (stride + taken ≡ 2 * suc s) × (rem % 2 ^ (span - taken) ≡ position % 2 ^ (span - taken))
+            × (source + digit * 2 ^ stride ≡ reversed_4 (suc s) (position / 2 ^ (span - taken)))
+    four before =
+        let two_ : taken ≡ 2 = taken_is ∙ grind only (before) in
+        let (span_is , stride_is , rem_is , source_is) = early (omega before) in
+        let P = 2 ^ (span - taken) in
+        let wide : 2 ^ span ≡ P * 4 = ap (λ n. 2 ^ n) {y = span - taken + 2} (omega (two_, span_is, before)) ∙ pow-add 2 (span - taken) 2 in
+        let cut = digit_of position P 4 (two-pow-pos (span - taken)) (omega) in
+        let rem_wide : rem ≡ position % (P * 4) = rem_is ∙ ap (λ n. position % n) wide in
+        let digit_4 : digit ≡ position / P % 4 = digit_is ∙ ap (λ n. n / P) rem_wide ∙ cut.0 in
+        let source_4 : source ≡ reversed_4 s (position / P / 4) = source_is ∙ ap (λ n. reversed_4 s (position / n)) wide ∙ ap (reversed_4 s) (sym (div-div-eq-div-mul position P 4)) in
+        let stride_4 : 2 ^ stride ≡ 4 ^ s = ap (λ n. 2 ^ n) stride_is ∙ sym (four_power s) in
+        ( omega (two_, span_is, before) , omega (two_, stride_is) , ap (λ n. n % P) rem_wide ∙ cut.1
+        , ap (λ n. n + digit * 2 ^ stride) source_4 ∙ ap (λ n. reversed_4 s (position / P / 4) + n * 2 ^ stride) digit_4 ∙ ap (λ n. reversed_4 s (position / P / 4) + position / P % 4 * n) stride_4 )
+    two : s ≡ bits / 2 → (stride + taken ≤ bits) × (source + digit * 2 ^ stride ≡ kiss_source bits position)
+    two at =
+        let one_ : taken ≡ 1 = taken_is ∙ grind only (at) in
+        let (span_is , stride_is , rem_is , source_is) = early (omega at) in
+        let bits_is : bits ≡ 2 * s + 1 = omega (at, s_in) in
+        let span_1 : span ≡ 1 = omega (span_is, bits_is) in
+        let left_ : span - taken ≡ 0 = omega (span_1, one_) in
+        let digit_2 : digit ≡ position % 2 = digit_is ∙ ap (λ n. rem / 2 ^ n) left_ ∙ omega ∙ rem_is ∙ ap (λ n. position % 2 ^ n) span_1 in
+        let source_2 : source ≡ reversed_4 s (position / 2) = source_is ∙ ap (λ n. reversed_4 s (position / 2 ^ n)) span_1 in
+        let stride_2 : 2 ^ stride ≡ 4 ^ s = ap (λ n. 2 ^ n) stride_is ∙ sym (four_power s) in
+        ( omega (one_, stride_is, bits_is)
+        , ap (λ n. n + digit * 2 ^ stride) source_2 ∙ ap (λ n. reversed_4 s (position / 2) + n * 2 ^ stride) digit_2 ∙ ap (λ n. reversed_4 s (position / 2) + position % 2 * n) stride_2
+            ∙ sym (ap (λ n. kiss_source n position) bits_is ∙ source_odd s position) )
+
+pub digits_done : (bits position s rem span stride source : ℕ) → s ≡ bits - bits / 2 → Digits bits position s rem span stride source → source ≡ kiss_source bits position
+digits_done bits position s rem span stride source ended (early , late) = elim way [
+      | inl even ↦
+        let (span_is , stride_is , rem_is , source_is) = early (omega (even, ended)) in
+        let none_ : span ≡ 0 = omega (span_is, even, ended) in
+        let twice : bits ≡ 2 * s = omega (even, ended) in
+        source_is ∙ ap (λ n. reversed_4 s (position / 2 ^ n)) none_ ∙ ap (reversed_4 s) (omega) ∙ sym (ap (λ n. kiss_source n position) twice ∙ source_even s position)
+      | inr odd ↦ (late (omega (odd, ended))).1 ]
+  where
+    way : (bits ≡ 2 * (bits / 2)) ⊎ (bits ≡ 2 * (bits / 2) + 1)
+    way = omega
+
+pub digits_small : (bits position s rem span stride source : ℕ) → position < 2 ^ bits → Digits bits position s rem span stride source → (source < 2 ^ bits) × (stride ≤ bits)
+digits_small bits position s rem span stride source small (early , late) = elim way [
+      | inl on ↦
+        let (span_is , stride_is , rem_is , source_is) = early on in
+        let below : reversed_4 s (position / 2 ^ span) < 2 ^ (2 * s) = subst (λ (m : ℕ). reversed_4 s (position / 2 ^ span) < m) (four_power s) (reversed_small s (position / 2 ^ span)) in
+        let split : 2 ^ bits ≡ 2 ^ span * 2 ^ (2 * s) = ap (λ n. 2 ^ n) (sym span_is) ∙ pow-add 2 span (2 * s) in
+        let most : 1 * 2 ^ (2 * s) ≤ 2 ^ span * 2 ^ (2 * s) = mul-le-mul_right (2 ^ (2 * s)) (omega (two-pow-pos span)) in
+        (omega (source_is, below, split, most) , omega (span_is, stride_is))
+      | inr past ↦ let (stride_in , source_is) = late past in
+        (subst (λ (m : ℕ). m < 2 ^ bits) (sym source_is) (source_small bits position small) , stride_in) ]
+  where
+    way : (s ≤ bits / 2) ⊎ (bits / 2 < s)
+    way = omega
+
+-- The butterflies look only at the values and twiddles that they name.
+four_from : (w1 w2 w3 z0 z1 z2 z3 : List ℤ) (j : ℕ) → List ℤ
+four_from w1 w2 w3 z0 z1 z2 z3 = kiss_four (λ i. cond (eqb i 1) w1 (cond (eqb i 2) w2 w3)) (λ i. cond (eqb i 0) z0 (cond (eqb i 1) z1 (cond (eqb i 2) z2 z3)))
+
+pub four_same : (w w' z z' : ℕ → List ℤ) → ((i : ℕ) → w i ≡ w' i) → ((i : ℕ) → i < 4 → z i ≡ z' i) → (j : ℕ) → kiss_four w z j ≡ kiss_four w' z' j
+unfolding four_from
+four_same w w' z z' ws zs j =
+    ap (λ x. four_from x (w 2) (w 3) (z 0) (z 1) (z 2) (z 3) j) (ws 1) ∙ ap (λ x. four_from (w' 1) x (w 3) (z 0) (z 1) (z 2) (z 3) j) (ws 2)
+        ∙ ap (λ x. four_from (w' 1) (w' 2) x (z 0) (z 1) (z 2) (z 3) j) (ws 3) ∙ ap (λ x. four_from (w' 1) (w' 2) (w' 3) x (z 1) (z 2) (z 3) j) (zs 0 (omega))
+        ∙ ap (λ x. four_from (w' 1) (w' 2) (w' 3) (z' 0) x (z 2) (z 3) j) (zs 1 (omega)) ∙ ap (λ x. four_from (w' 1) (w' 2) (w' 3) (z' 0) (z' 1) x (z 3) j) (zs 2 (omega))
+        ∙ ap (λ x. four_from (w' 1) (w' 2) (w' 3) (z' 0) (z' 1) (z' 2) x j) (zs 3 (omega))
+
+two_from : (w1 z0 z1 : List ℤ) (j : ℕ) → List ℤ
+two_from w1 z0 z1 = kiss_two (λ i. w1) (λ i. cond (eqb i 0) z0 z1)
+
+pub two_same : (w w' z z' : ℕ → List ℤ) → w 1 ≡ w' 1 → ((i : ℕ) → i < 2 → z i ≡ z' i) → (j : ℕ) → kiss_two w z j ≡ kiss_two w' z' j
+unfolding two_from
+two_same w w' z z' ws zs j =
+    ap (λ x. two_from x (z 0) (z 1) j) ws ∙ ap (λ x. two_from (w' 1) x (z 1) j) (zs 0 (omega)) ∙ ap (λ x. two_from (w' 1) (z' 0) x j) (zs 1 (omega))
+
+pub wing_same : (four : Bool) (w w' z z' : ℕ → List ℤ) → ((i : ℕ) → w i ≡ w' i) → ((i : ℕ) → i < cond four 4 2 → z i ≡ z' i) → (j : ℕ) → kiss_wing (cond four 4 2) w z j ≡ kiss_wing (cond four 4 2) w' z' j
+wing_same true w w' z z' ws zs j = four_same w w' z z' ws zs j
+wing_same false w w' z z' ws zs j = two_same w w' z z' (ws 1) zs j
+
+pub kissed_same : (twiddles : List (List ℤ)) (size bits : ℕ) (one other : ℕ → List ℤ) → ((n : ℕ) → one n ≡ other n) → (index : ℕ) → kiss_fft twiddles size bits one index ≡ kiss_fft twiddles size bits other index
+kissed_same twiddles size zero one other same index = same 0
+kissed_same twiddles size (suc zero) one other same index = two_same (λ j. complex_or twiddles 0) (λ j. complex_or twiddles 0) one other refl (λ i i_in. same i) index
+kissed_same twiddles size (suc (suc bits)) one other same index =
+    let quarter = 2 ^ bits in
+    let place = index % quarter in
+    let w = λ (j : ℕ). complex_or twiddles (place * (size / (4 * quarter)) * j) in
+    four_same w w (λ j. kiss_fft twiddles size bits (λ n. one (4 * n + j)) place) (λ j. kiss_fft twiddles size bits (λ n. other (4 * n + j)) place) (λ i. refl)
+        (λ i i_in. kissed_same twiddles size bits (λ n. one (4 * n + i)) (λ n. other (4 * n + i)) (λ n. same (4 * n + i)) place) (index / quarter)
+
+-- Before stage `s` runs, each of `4 ^ s` blocks holds the transform of every `4 ^ s`th sample.
+abbrev pub StagesDone : (twiddles : List (List ℤ)) (size : ℕ) (sample : ℕ → List ℤ) (s rest : ℕ) (values : List (List ℤ)) → Type 0
+StagesDone twiddles size sample s rest values =
+    (b p : ℕ) → b < 4 ^ s → p < 2 ^ rest → complex_or values (b * 2 ^ rest + p) ≡ kiss_fft twiddles size rest (λ n. sample (n * 4 ^ s + reversed_4 s b)) p
+
+pub stage_four : (twiddles : List (List ℤ)) (size : ℕ) (sample : ℕ → List ℤ) (s rest : ℕ) (olds news : List (List ℤ)) → size ≡ 4 ^ s * (4 * 2 ^ rest)
+    → StagesDone twiddles size sample (suc s) rest olds → StageRun 4 (2 ^ rest) (4 ^ s) twiddles olds news → StagesDone twiddles size sample s (suc (suc rest)) news
+stage_four twiddles size sample s rest olds news size_is done run b p b_in p_in =
+    let q = 2 ^ rest in
+    let some_ : 0 < q = two-pow-pos rest in
+    let big : 2 ^ suc (suc rest) ≡ 4 * q = omega (pow-suc 2 (suc rest), pow-suc 2 rest) in
+    let j_in : p / q < 4 = (div-lt_iff_lt-mul some_).1 (omega (p_in, big)) in
+    let place = p % q in
+    let place_in : place < q = mod-lt p some_ in
+    let where_ : b * 2 ^ suc (suc rest) + p ≡ b * (4 * q) + p / q * q + place = ap (λ n. b * n + p) big ∙ omega (div-add-mod' p q) in
+    let many : 0 < 4 * q = omega some_ in
+    let stride_is : 4 ^ s ≡ size / (4 * q) = sym (ap (λ n. n / (4 * q)) size_is ∙ mul-div_cancel (4 ^ s) many) in
+    let S = λ (n : ℕ). sample (n * 4 ^ s + reversed_4 s b) in
+    let part : (i : ℕ) → i < 4 → complex_or olds (b * (4 * q) + i * q + place) ≡ kiss_fft twiddles size rest (λ n. S (4 * n + i)) place = λ i i_in.
+        ap (complex_or olds) {y = (4 * b + i) * q + place} (grind) ∙ done (4 * b + i) place (omega (b_in, i_in, pow-suc 4 s)) place_in
+            ∙ kissed_same twiddles size rest (λ n. sample (n * 4 ^ suc s + reversed_4 (suc s) (4 * b + i))) (λ n. S (4 * n + i))
+                (λ n. ap sample (ap (λ m. n * 4 ^ suc s + m) (next_digit s b i i_in) ∙ ap (λ m. n * m + (reversed_4 s b + i * 4 ^ s)) (pow-suc 4 s) ∙ grind)) place in
+    ap (complex_or news) where_ ∙ run b (p / q) place b_in j_in place_in
+        ∙ four_same (λ i. complex_or twiddles (place * 4 ^ s * i)) (λ i. complex_or twiddles (place * (size / (4 * q)) * i)) (λ i. complex_or olds (b * (4 * q) + i * q + place)) (λ i. kiss_fft twiddles size rest (λ n. S (4 * n + i)) place)
+            (λ i. ap (λ m. complex_or twiddles (place * m * i)) stride_is) part (p / q)
+
+pub stage_two : (twiddles : List (List ℤ)) (size : ℕ) (sample : ℕ → List ℤ) (s : ℕ) (olds news : List (List ℤ))
+    → ((position : ℕ) → position < 4 ^ s * 2 → complex_or olds position ≡ sample (kiss_source (2 * s + 1) position)) → StageRun 2 1 (4 ^ s) twiddles olds news → StagesDone twiddles size sample s 1 news
+stage_two twiddles size sample s olds news loaded run b p b_in p_in =
+    let part : (i : ℕ) → i < 2 → complex_or olds (b * (2 * 1) + i * 1 + 0) ≡ sample (i * 4 ^ s + reversed_4 s b) = λ i i_in.
+        ap (complex_or olds) {y = 2 * b + i} (omega) ∙ loaded (2 * b + i) (omega (b_in, i_in)) ∙ ap sample (source_odd s (2 * b + i)
+            ∙ ap (λ n. reversed_4 s n + (2 * b + i) % 2 * 4 ^ s) {y = b} (omega i_in) ∙ ap (λ d. reversed_4 s b + d * 4 ^ s) {y = i} (omega i_in) ∙ omega) in
+    ap (complex_or news) {y = b * (2 * 1) + p * 1 + 0} (omega) ∙ run b p 0 b_in (omega p_in) (omega)
+        ∙ two_same (λ i. complex_or twiddles (0 * 4 ^ s * i)) (λ i. complex_or twiddles 0) (λ i. complex_or olds (b * (2 * 1) + i * 1 + 0)) (λ i. sample (i * 4 ^ s + reversed_4 s b)) (ap (complex_or twiddles) (omega)) part p
+
+abbrev pub AtStage : (twiddles : List (List ℤ)) (size bits : ℕ) (sample : ℕ → List ℤ) (s : ℕ) (firsts values : List (List ℤ)) → Type 0
+AtStage twiddles size bits sample s firsts values = (bits < 2 * s → values ≡ firsts) × ((rest : ℕ) → bits ≡ rest + 2 * s → StagesDone twiddles size sample s rest values)
+
+pub stages_start : (twiddles : List (List ℤ)) (size bits : ℕ) (sample : ℕ → List ℤ) (firsts : List (List ℤ)) → ((position : ℕ) → position < 2 ^ bits → complex_or firsts position ≡ sample (kiss_source bits position))
+    → AtStage twiddles size bits sample (bits - bits / 2) firsts firsts
+stages_start twiddles size bits sample firsts loaded = (λ odd. refl , even)
+  where
+    even : (rest : ℕ) → bits ≡ rest + 2 * (bits - bits / 2) → StagesDone twiddles size sample (bits - bits / 2) rest firsts
+    even (suc rest) bits_is b p b_in p_in = absurd (omega bits_is)
+    even zero bits_is b p b_in p_in =
+        let s = bits - bits / 2 in
+        let twice : bits ≡ 2 * s = omega bits_is in
+        let first : p ≡ 0 = omega p_in in
+        ap (complex_or firsts) {y = b} (omega first) ∙ loaded b (omega (b_in, four_power s, ap (λ n. 2 ^ n) twice))
+            ∙ ap sample (ap (λ n. kiss_source n b) twice ∙ source_even s b ∙ omega)
+
+pub stages_next : (twiddles : List (List ℤ)) (size bits : ℕ) (sample : ℕ → List ℤ) (s m : ℕ) (four : Bool) (firsts olds news : List (List ℤ)) → size ≡ 2 ^ bits
+    → ((position : ℕ) → position < 2 ^ bits → complex_or firsts position ≡ sample (kiss_source bits position))
+    → s < bits - bits / 2 → four ≡ ltb s (bits / 2) → 2 ^ (bits - 2 * s) ≡ cond four 4 2 * m
+    → AtStage twiddles size bits sample (suc s) firsts olds → StageRun (cond four 4 2) m (4 ^ s) twiddles olds news → AtStage twiddles size bits sample s firsts news
+stages_next twiddles size bits sample s m true firsts olds news size_is loaded s_in four_is m_is (odd , done) run =
+    (λ past. absurd (omega (past, s_in)) , λ rest bits_is. at rest bits_is)
+  where
+    before : s < bits / 2
+    before = grind (four_is)
+    at : (rest : ℕ) → bits ≡ rest + 2 * s → StagesDone twiddles size sample s rest news
+    at zero bits_is = absurd (omega (bits_is, before))
+    at (suc zero) bits_is = absurd (omega (bits_is, before))
+    at (suc (suc rest)) bits_is =
+        let split : 2 ^ (bits - 2 * s) ≡ 4 * 2 ^ rest = ap (λ n. 2 ^ n) {y = suc (suc rest)} (omega bits_is) ∙ omega (pow-suc 2 (suc rest), pow-suc 2 rest) in
+        let m_q : m ≡ 2 ^ rest = omega (split, m_is) in
+        let whole : size ≡ 4 ^ s * (4 * 2 ^ rest) = size_is ∙ ap (λ n. 2 ^ n) {y = 2 * s + suc (suc rest)} (omega bits_is) ∙ pow-add 2 (2 * s) (suc (suc rest))
+                ∙ ap (λ n. n * 2 ^ suc (suc rest)) (sym (four_power s)) ∙ ap (λ n. 4 ^ s * n) (omega (pow-suc 2 (suc rest), pow-suc 2 rest)) in
+        stage_four twiddles size sample s rest olds news whole (done rest (omega bits_is)) (subst (λ (n : ℕ). StageRun 4 n (4 ^ s) twiddles olds news) m_q run)
+stages_next twiddles size bits sample s m false firsts olds news size_is loaded s_in four_is m_is (odd , done) run =
+    (λ past. absurd (omega (past, s_in)) , λ rest bits_is. at rest bits_is)
+  where
+    last_ : bits / 2 ≤ s
+    last_ = grind (four_is)
+    at : (rest : ℕ) → bits ≡ rest + 2 * s → StagesDone twiddles size sample s rest news
+    at zero bits_is = absurd (omega (bits_is, last_, s_in))
+    at (suc (suc rest)) bits_is = absurd (omega (bits_is, last_, s_in))
+    at (suc zero) bits_is =
+        let whole : bits ≡ 2 * s + 1 = omega bits_is in
+        let one_ : 2 ^ (bits - 2 * s) ≡ 2 = ap (λ n. 2 ^ n) {y = 1} (omega bits_is) in
+        let m_1 : m ≡ 1 = omega (one_, m_is) in
+        let size_2 : 2 ^ bits ≡ 4 ^ s * 2 = ap (λ n. 2 ^ n) whole ∙ pow-add 2 (2 * s) 1 ∙ ap (λ n. n * 2) (sym (four_power s)) in
+        stage_two twiddles size sample s olds news
+            (λ position p_in. ap (λ l. complex_or l position) (odd (omega bits_is)) ∙ loaded position (omega (p_in, size_2)) ∙ ap (λ n. sample (kiss_source n position)) whole)
+            (subst (λ (n : ℕ). StageRun 2 n (4 ^ s) twiddles olds news) m_1 run)
+
+pub stages_last : (twiddles : List (List ℤ)) (size bits : ℕ) (sample : ℕ → List ℤ) (firsts values : List (List ℤ)) → AtStage twiddles size bits sample 0 firsts values
+    → (index : ℕ) → index < 2 ^ bits → complex_or values index ≡ kiss_fft twiddles size bits sample index
+stages_last twiddles size bits sample firsts values (odd , done) index index_in =
+    ap (complex_or values) {y = 0 * 2 ^ bits + index} (omega) ∙ done bits (omega) 0 index (omega) index_in
+        ∙ kissed_same twiddles size bits (λ n. sample (n * 4 ^ 0 + reversed_4 0 0)) sample (λ n. ap sample (omega)) index
+
+-- A stage with the butterflies below `count` done: those of `count / m` whole blocks and `count % m` more.
+abbrev pub StagePart : (radix m blocks : ℕ) (twiddles olds news : List (List ℤ)) (count : ℕ) → Type 0
+StagePart radix m blocks twiddles olds news count =
+    (b j p : ℕ) → b < blocks → j < radix → p < m
+        → (b * m + p < count → complex_or news (b * (radix * m) + j * m + p) ≡ kiss_wing radix (λ i. complex_or twiddles (p * blocks * i)) (λ i. complex_or olds (b * (radix * m) + i * m + p)) j)
+            × (count ≤ b * m + p → complex_or news (b * (radix * m) + j * m + p) ≡ complex_or olds (b * (radix * m) + j * m + p))
+
+pub part_start : (radix m blocks : ℕ) (twiddles olds : List (List ℤ)) → StagePart radix m blocks twiddles olds olds 0
+part_start radix m blocks twiddles olds b j p b_in j_in p_in = (λ below. absurd (omega below) , λ above. refl)
+
+pub part_last : (radix m blocks : ℕ) (twiddles olds news : List (List ℤ)) → StagePart radix m blocks twiddles olds news (blocks * m) → StageRun radix m blocks twiddles olds news
+part_last radix m blocks twiddles olds news done b j p b_in j_in p_in =
+    let most : (b + 1) * m ≤ blocks * m = mul-le-mul_right m (omega b_in) in
+    let one_more : (b + 1) * m ≡ b * m + m = grind in
+    (done b j p b_in j_in p_in).0 (omega (most, one_more, p_in))
+
+same_spot : (radix m b j p b' j' p' : ℕ) → j < radix → p < m → j' < radix → p' < m → b * (radix * m) + j * m + p ≡ b' * (radix * m) + j' * m + p' → (b ≡ b') × (j ≡ j') × (p ≡ p')
+same_spot radix m b j p b' j' p' j_in p_in j'_in p'_in same =
+    let inside : (x y : ℕ) → x < radix → y < m → x * m + y < radix * m = λ x y x_in y_in.
+        let most : (x + 1) * m ≤ radix * m = mul-le-mul_right m (omega x_in) in
+        let one_more : (x + 1) * m ≡ x * m + m = grind in
+        omega (most, one_more, y_in) in
+    let blocks_ = one_place (radix * m) b b' (j * m + p) (j' * m + p') (inside j p j_in p_in) (inside j' p' j'_in p'_in) (omega same) in
+    let offsets = one_place m j j' p p' p_in p'_in blocks_.1 in
+    (blocks_.0 , offsets.0 , offsets.1)
+
+pub part_next : (four : Bool) (m blocks : ℕ) (twiddles olds now news : List (List ℤ)) (block k : ℕ) → block < blocks → k < m
+    → ((j : ℕ) → j < cond four 4 2 → complex_or news (block * (cond four 4 2 * m) + j * m + k)
+            ≡ kiss_wing (cond four 4 2) (λ i. complex_or twiddles (k * blocks * i)) (λ i. complex_or now (block * (cond four 4 2 * m) + i * m + k)) j)
+    → ((x : ℕ) → ((j : ℕ) → j < cond four 4 2 → x ≢ block * (cond four 4 2 * m) + j * m + k) → complex_or news x ≡ complex_or now x)
+    → StagePart (cond four 4 2) m blocks twiddles olds now (block * m + k) → StagePart (cond four 4 2) m blocks twiddles olds news (block * m + suc k)
+part_next four m blocks twiddles olds now news block k block_in k_in hit miss before b j p b_in j_in p_in =
+    (λ below. elim way [
+          | inl less ↦ kept (λ at. omega (less, at)) ∙ (before b j p b_in j_in p_in).0 less
+          | inr (inl at) ↦ here at
+          | inr (inr more) ↦ absurd (omega (below, more)) ]
+    , λ above. kept (λ at. omega (above, at)) ∙ (before b j p b_in j_in p_in).1 (omega above))
+  where
+    radix : ℕ
+    radix = cond four 4 2
+    way : (b * m + p < block * m + k) ⊎ (b * m + p ≡ block * m + k) ⊎ (block * m + k < b * m + p)
+    way = omega
+    kept : b * m + p ≢ block * m + k → complex_or news (b * (cond four 4 2 * m) + j * m + p) ≡ complex_or now (b * (cond four 4 2 * m) + j * m + p)
+    kept other = miss (b * (cond four 4 2 * m) + j * m + p) (λ i i_in same.
+        let (b_is , j_is , p_is) = same_spot (cond four 4 2) m b j p block i k j_in p_in i_in k_in same in
+        other (ap (λ n. n * m + p) b_is ∙ ap (λ n. block * m + n) p_is))
+    here : b * m + p ≡ block * m + k → complex_or news (b * (cond four 4 2 * m) + j * m + p)
+            ≡ kiss_wing (cond four 4 2) (λ i. complex_or twiddles (p * blocks * i)) (λ i. complex_or olds (b * (cond four 4 2 * m) + i * m + p)) j
+    here at =
+        let (b_is , p_is) = one_place m b block p k p_in k_in at in
+        let place : (i : ℕ) → b * (cond four 4 2 * m) + i * m + p ≡ block * (cond four 4 2 * m) + i * m + k = λ i.
+            ap (λ n. n * (cond four 4 2 * m) + i * m + p) b_is ∙ ap (λ n. block * (cond four 4 2 * m) + i * m + n) p_is in
+        ap (complex_or news) (place j) ∙ hit j j_in
+            ∙ wing_same four (λ i. complex_or twiddles (k * blocks * i)) (λ i. complex_or twiddles (p * blocks * i)) (λ i. complex_or now (block * (cond four 4 2 * m) + i * m + k)) (λ i. complex_or olds (b * (cond four 4 2 * m) + i * m + p))
+                (λ i. ap (λ n. complex_or twiddles (n * blocks * i)) (sym p_is))
+                (λ i i_in. ap (complex_or now) (sym (place i)) ∙ (before b i p b_in i_in p_in).1 (omega at)) j
+
+pub part_block : (radix m blocks : ℕ) (twiddles olds news : List (List ℤ)) (block : ℕ) → StagePart radix m blocks twiddles olds news (block * m + m) → StagePart radix m blocks twiddles olds news (suc block * m + 0)
+part_block radix m blocks twiddles olds news block done = subst (λ (n : ℕ). StagePart radix m blocks twiddles olds news n) {x = block * m + m} (grind) done
+
+-- What the writes of one butterfly leave.
+pub four_put : (olds : List (List ℤ)) (i m : ℕ) (made : ℕ → List ℤ) → 0 < m → i + 3 * m < length olds
+    → let news = set (set (set (set olds i (made 0)) (i + m) (made 1)) (i + 2 * m) (made 2)) (i + 3 * m) (made 3) in
+        ((j : ℕ) → j < 4 → complex_or news (i + j * m) ≡ made j) × ((x : ℕ) → ((j : ℕ) → j < 4 → x ≢ i + j * m) → complex_or news x ≡ complex_or olds x)
+four_put olds i m made some_ inside = (hit , miss)
+  where
+    zeros : List ℤ
+    zeros = pos 0 ∷ pos 0 ∷ []
+    one : List (List ℤ)
+    one = set olds i (made 0)
+    two : List (List ℤ)
+    two = set one (i + m) (made 1)
+    three : List (List ℤ)
+    three = set two (i + 2 * m) (made 2)
+    long_1 : length one ≡ length olds
+    long_1 = length-set olds i (made 0)
+    long_2 : length two ≡ length olds
+    long_2 = length-set one (i + m) (made 1) ∙ long_1
+    long_3 : length three ≡ length olds
+    long_3 = length-set two (i + 2 * m) (made 2) ∙ long_2
+    hit : (j : ℕ) → j < 4 → complex_or (set three (i + 3 * m) (made 3)) (i + j * m) ≡ made j
+    hit zero j_in = ap (complex_or (set three (i + 3 * m) (made 3))) {y = i} (omega) ∙ set_other three (i + 3 * m) i (made 3) zeros (λ same. omega (same, some_)) ∙ set_other two (i + 2 * m) i (made 2) zeros (λ same. omega (same, some_))
+        ∙ set_other one (i + m) i (made 1) zeros (λ same. omega (same, some_)) ∙ set_same olds i (made 0) zeros (omega inside)
+    hit (suc zero) j_in = ap (complex_or (set three (i + 3 * m) (made 3))) {y = i + m} (omega) ∙ set_other three (i + 3 * m) (i + m) (made 3) zeros (λ same. omega (same, some_)) ∙ set_other two (i + 2 * m) (i + m) (made 2) zeros (λ same. omega (same, some_))
+        ∙ set_same one (i + m) (made 1) zeros (omega (inside, long_1))
+    hit (suc (suc zero)) j_in = set_other three (i + 3 * m) (i + 2 * m) (made 3) zeros (λ same. omega (same, some_)) ∙ set_same two (i + 2 * m) (made 2) zeros (omega (inside, long_2))
+    hit (suc (suc (suc zero))) j_in = set_same three (i + 3 * m) (made 3) zeros (omega (inside, long_3))
+    hit (suc (suc (suc (suc j)))) j_in = absurd (omega j_in)
+    miss : (x : ℕ) → ((j : ℕ) → j < 4 → x ≢ i + j * m) → complex_or (set three (i + 3 * m) (made 3)) x ≡ complex_or olds x
+    miss x other = set_other three (i + 3 * m) x (made 3) zeros (other 3 (omega)) ∙ set_other two (i + 2 * m) x (made 2) zeros (other 2 (omega))
+        ∙ set_other one (i + m) x (made 1) zeros (λ same. other 1 (omega) (omega same)) ∙ set_other olds i x (made 0) zeros (λ same. other 0 (omega) (omega same))
+
+pub two_put : (olds : List (List ℤ)) (i m : ℕ) (made : ℕ → List ℤ) → 0 < m → i + m < length olds
+    → let news = set (set olds (i + m) (made 1)) i (made 0) in
+        ((j : ℕ) → j < 2 → complex_or news (i + j * m) ≡ made j) × ((x : ℕ) → ((j : ℕ) → j < 2 → x ≢ i + j * m) → complex_or news x ≡ complex_or olds x)
+two_put olds i m made some_ inside = (hit , miss)
+  where
+    zeros : List ℤ
+    zeros = pos 0 ∷ pos 0 ∷ []
+    one : List (List ℤ)
+    one = set olds (i + m) (made 1)
+    hit : (j : ℕ) → j < 2 → complex_or (set one i (made 0)) (i + j * m) ≡ made j
+    hit zero j_in = ap (complex_or (set one i (made 0))) {y = i} (omega) ∙ set_same one i (made 0) zeros (omega (inside, length-set olds (i + m) (made 1)))
+    hit (suc zero) j_in = ap (complex_or (set one i (made 0))) {y = i + m} (omega) ∙ set_other one i (i + m) (made 0) zeros (λ same. omega (same, some_)) ∙ set_same olds (i + m) (made 1) zeros inside
+    hit (suc (suc j)) j_in = absurd (omega j_in)
+    miss : (x : ℕ) → ((j : ℕ) → j < 2 → x ≢ i + j * m) → complex_or (set one i (made 0)) x ≡ complex_or olds x
+    miss x other = set_other one i x (made 0) zeros (λ same. other 0 (omega) (omega same)) ∙ set_other olds (i + m) x (made 1) zeros (λ same. other 1 (omega) (omega same))
+
+-- The real split with the bins and mirrors before `k` done.
+abbrev pub BinsDone : (super_twiddles : List (List ℤ)) (half : ℕ) (z : ℕ → List ℤ) (output : List (List ℤ)) (k : ℕ) → Type 0
+BinsDone super_twiddles half z output k =
+    let first = kiss_parts 2 (z 0) in
+    (complex_or output 0 ≡ wrapped 16 (real_of first +ℤ imaginary_of first) ∷ pos 0 ∷ []) × (complex_or output half ≡ wrapped 16 (real_of first -ℤ imaginary_of first) ∷ pos 0 ∷ [])
+        × ((i : ℕ) → 1 ≤ i → i < k
+            → (i < half / 2 → complex_or output i ≡ kiss_low (complex_or super_twiddles (i - 1)) (z i) (z (half - i)))
+                × (complex_or output (half - i) ≡ kiss_high (complex_or super_twiddles (i - 1)) (z i) (z (half - i))))
+
+pub bins_start : (super_twiddles : List (List ℤ)) (half : ℕ) (z : ℕ → List ℤ) (olds : List (List ℤ)) (a b : List ℤ) → 0 < half → length olds ≡ half + 1
+    → a ≡ wrapped 16 (real_of (kiss_parts 2 (z 0)) +ℤ imaginary_of (kiss_parts 2 (z 0))) ∷ pos 0 ∷ [] → b ≡ wrapped 16 (real_of (kiss_parts 2 (z 0)) -ℤ imaginary_of (kiss_parts 2 (z 0))) ∷ pos 0 ∷ []
+    → BinsDone super_twiddles half z (set (set olds 0 a) half b) 1
+bins_start super_twiddles half z olds a b some_ long a_is b_is =
+    ( set_other (set olds 0 a) half 0 b (pos 0 ∷ pos 0 ∷ []) (λ same. omega (same, some_)) ∙ set_same olds 0 a (pos 0 ∷ pos 0 ∷ []) (omega long) ∙ a_is
+    , set_same (set olds 0 a) half b (pos 0 ∷ pos 0 ∷ []) (omega (long, length-set olds 0 a)) ∙ b_is
+    , λ i low high. absurd (omega (low, high)) )
+
+pub bins_next : (super_twiddles : List (List ℤ)) (half : ℕ) (z : ℕ → List ℤ) (olds : List (List ℤ)) (k : ℕ) (low high : List ℤ) → 1 ≤ k → k ≤ half / 2 → length olds ≡ half + 1
+    → low ≡ kiss_low (complex_or super_twiddles (k - 1)) (z k) (z (half - k)) → high ≡ kiss_high (complex_or super_twiddles (k - 1)) (z k) (z (half - k))
+    → BinsDone super_twiddles half z olds k → BinsDone super_twiddles half z (set (set olds k low) (half - k) high) (suc k)
+bins_next super_twiddles half z olds k low high k_low k_high long low_is high_is (first , middle , done) =
+    ( away 0 (λ same. omega (same, k_low)) (λ same. omega (same, k_low, k_high)) ∙ first
+    , away half (λ same. omega (same, k_low, k_high)) (λ same. omega (same, k_low, k_high)) ∙ middle
+    , λ i i_low i_high. elim (way i i_high) [
+          | inl before ↦ let (one , two) = done i i_low before in
+            ( (λ below. away i (λ same. omega (same, before)) (λ same. omega (same, before, k_high)) ∙ one below)
+            , away (half - i) (λ same. omega (same, before, k_high)) (λ same. omega (same, before, k_high)) ∙ two )
+          | inr at ↦ subst (λ (n : ℕ). (n < half / 2 → complex_or news n ≡ kiss_low (complex_or super_twiddles (n - 1)) (z n) (z (half - n)))
+                    × (complex_or news (half - n) ≡ kiss_high (complex_or super_twiddles (n - 1)) (z n) (z (half - n)))) (sym at) here ] )
+  where
+    zeros : List ℤ
+    zeros = pos 0 ∷ pos 0 ∷ []
+    news : List (List ℤ)
+    news = set (set olds k low) (half - k) high
+    way : (i : ℕ) → i < suc k → (i < k) ⊎ (i ≡ k)
+    way i i_high = omega i_high
+    away : (x : ℕ) → x ≢ k → x ≢ half - k → complex_or news x ≡ complex_or olds x
+    away x one two = set_other (set olds k low) (half - k) x high zeros two ∙ set_other olds k x low zeros one
+    here : (k < half / 2 → complex_or news k ≡ kiss_low (complex_or super_twiddles (k - 1)) (z k) (z (half - k)))
+            × (complex_or news (half - k) ≡ kiss_high (complex_or super_twiddles (k - 1)) (z k) (z (half - k)))
+    here =
+        ( (λ below. set_other (set olds k low) (half - k) k high zeros (λ same. omega (same, below)) ∙ set_same olds k low zeros (omega (long, k_high)) ∙ low_is)
+        , set_same (set olds k low) (half - k) high zeros (omega (long, length-set olds k low)) ∙ high_is )
+
+pub bins_last : (super_twiddles : List (List ℤ)) (half : ℕ) (z : ℕ → List ℤ) (output : List (List ℤ)) (k : ℕ) → 0 < half → half % 2 ≡ 0 → half / 2 < k → BinsDone super_twiddles half z output k
+    → (index : ℕ) → index ≤ half → complex_or output index ≡ kiss_bin super_twiddles half z index
+bins_last super_twiddles half z output k some_ even all_ (first , middle , done) index index_in = elim way [
+      | inl none_ ↦ ap (complex_or output) none_ ∙ first ∙ grind only (none_)
+      | inr (inl last_) ↦
+        let positive : index ≢ 0 = λ same. omega (same, last_, some_) in
+        ap (complex_or output) last_ ∙ middle ∙ grind only (positive, last_)
+      | inr (inr (inl (low , below))) ↦
+        let positive : index ≢ 0 = λ same. omega (same, low) in
+        let not_last : index ≢ half = λ same. omega (same, below, some_) in
+        (done index low (omega (below, all_))).0 below ∙ grind only (positive, not_last, below)
+      | inr (inr (inr (high , inside))) ↦
+        let positive : index ≢ 0 = λ same. omega (same, high, some_, even) in
+        let not_last : index ≢ half = λ same. omega (same, inside) in
+        let back : half - (half - index) ≡ index = omega index_in in
+        let not_below : half / 2 ≤ index = high in
+        ap (complex_or output) (sym back) ∙ (done (half - index) (omega inside) (omega (high, all_, even))).1
+            ∙ ap (λ n. kiss_high (complex_or super_twiddles (half - index - 1)) (z (half - index)) (z n)) back ∙ grind only (positive, not_last, not_below) ]
+  where
+    way : (index ≡ 0) ⊎ (index ≡ half) ⊎ ((1 ≤ index) × (index < half / 2)) ⊎ ((half / 2 ≤ index) × (index < half))
+    way = omega index_in
+
+pub bin_same : (super_twiddles : List (List ℤ)) (half : ℕ) (z z' : ℕ → List ℤ) → 0 < half → ((i : ℕ) → i < half → z i ≡ z' i) → (index : ℕ) → index ≤ half → kiss_bin super_twiddles half z index ≡ kiss_bin super_twiddles half z' index
+bin_same super_twiddles half z z' some_ same index index_in = elim way [
+      | inl none_ ↦ let first = same 0 some_ in grind only (first, none_)
+      | inr (inl last_) ↦
+        let first = same 0 some_ in
+        let positive : index ≢ 0 = λ is. omega (is, last_, some_) in
+        grind only (first, last_, positive)
+      | inr (inr (low , high)) ↦
+        let one = same index high in
+        let two = same (half - index) (omega (low, high)) in
+        let positive : index ≢ 0 = λ is. omega (is, low) in
+        let not_last : index ≢ half = λ is. omega (is, high) in
+        grind only (one, two, positive, not_last) ]
+  where
+    way : (index ≡ 0) ⊎ (index ≡ half) ⊎ ((1 ≤ index) × (index < half))
+    way = omega index_in
+
+-- The places from `at` on get what `load` says if those that are left do.
+abbrev pub LoadedFrom : (load : ℕ → List ℤ) (at : ℕ) (olds news olds_first news_first : List (List ℤ)) → Type 0
+LoadedFrom load at olds news olds_first news_first =
+    (at + length olds ≡ length olds_first) × (length news ≡ length olds → length news_first ≡ length olds_first)
+        × (((i : ℕ) → i < length news → complex_or news i ≡ load (at + i)) → (i : ℕ) → i < length news_first → complex_or news_first i ≡ load i)
+
+pub loaded_next : (load : ℕ → List ℤ) (at : ℕ) (olds news olds_first news_first olds' news' : List (List ℤ)) (old new : List ℤ) → olds ≡ old ∷ olds' → news ≡ new ∷ news' → new ≡ load at
+    → LoadedFrom load at olds news olds_first news_first → LoadedFrom load (suc at) olds' news' olds_first news_first
+loaded_next load at olds news olds_first news_first olds' news' old new olds_is news_is new_is (count_is , same , goes_on) =
+    (omega (count_is, ap length olds_is) , (λ longs. same (omega (longs, ap length olds_is, ap length news_is))) , λ rest. goes_on (λ i i_in. ap (λ l. complex_or l i) news_is ∙ step rest i (subst (λ l. i < length l) news_is i_in)))
+  where
+    step : ((i : ℕ) → i < length news' → complex_or news' i ≡ load (suc at + i)) → (i : ℕ) → i < suc (length news') → complex_or (new ∷ news') i ≡ load (at + i)
+    step rest zero i_in = new_is ∙ ap load (omega)
+    step rest (suc i) i_in = rest i (omega i_in) ∙ ap load (omega)
+
+pub digits_are : (bits position : ℕ) {s s' rem rem' span span' stride stride' source source' : ℕ} → s ≡ s' → rem ≡ rem' → span ≡ span' → stride ≡ stride' → source ≡ source'
+    → Digits bits position s rem span stride source → Digits bits position s' rem' span' stride' source'
+digits_are bits position {s} {s'} {rem} {rem'} {span} {span'} {stride} {stride'} {source} {source'} s_is rem_is span_is stride_is source_is digits =
+    subst (λ n. Digits bits position s' rem' span' stride' n) source_is (subst (λ n. Digits bits position s' rem' span' n source) stride_is
+        (subst (λ n. Digits bits position s' rem' n stride source) span_is (subst (λ n. Digits bits position s' n span stride source) rem_is (subst (λ n. Digits bits position n rem span stride source) s_is digits))))
+
+-- The sizes of stage `s`: `4 ^ s` blocks, each of 4 or 2 parts.
+pub stage_sizes : (bits s : ℕ) (four : Bool) → s < bits - bits / 2 → four ≡ ltb s (bits / 2)
+    → (2 * s < bits) × (2 ^ bits ≡ 4 ^ s * 2 ^ (bits - 2 * s)) × (2 ^ bits / 2 ^ (2 * s) ≡ 2 ^ (bits - 2 * s)) × (2 ^ (bits - 2 * s) ≡ cond four 4 2 * (2 ^ (bits - 2 * s) / 2 ^ cond four 2 1))
+stage_sizes bits s four s_in four_is =
+    let inside : 2 * s < bits = omega s_in in
+    let split : 2 ^ bits ≡ 2 ^ (2 * s) * 2 ^ (bits - 2 * s) = ap (λ n. 2 ^ n) {y = 2 * s + (bits - 2 * s)} (omega inside) ∙ pow-add 2 (2 * s) (bits - 2 * s) in
+    ( inside , split ∙ ap (λ n. n * 2 ^ (bits - 2 * s)) (sym (four_power s))
+    , ap (λ n. n / 2 ^ (2 * s)) (split ∙ mul_comm (2 ^ (2 * s)) (2 ^ (bits - 2 * s))) ∙ mul-div_cancel (2 ^ (bits - 2 * s)) (two-pow-pos (2 * s))
+    , parts four four_is )
+  where
+    parts : (four : Bool) → four ≡ ltb s (bits / 2) → 2 ^ (bits - 2 * s) ≡ cond four 4 2 * (2 ^ (bits - 2 * s) / 2 ^ cond four 2 1)
+    parts true four_is =
+        let before : s < bits / 2 = grind (four_is) in
+        let split : 2 ^ (bits - 2 * s) ≡ 2 ^ (bits - 2 * s - 2) * 4 = ap (λ n. 2 ^ n) {y = bits - 2 * s - 2 + 2} (omega before) ∙ pow-add 2 (bits - 2 * s - 2) 2 in
+        omega split
+    parts false four_is =
+        let split : 2 ^ (bits - 2 * s) ≡ 2 ^ (bits - 2 * s - 1) * 2 = ap (λ n. 2 ^ n) {y = bits - 2 * s - 1 + 1} (omega s_in) ∙ pow-add 2 (bits - 2 * s - 1) 1 in
+        omega split
+
+block_inside : (radix m blocks block j k : ℕ) → block < blocks → j < radix → k < m → block * (radix * m) + j * m + k < blocks * (radix * m)
+block_inside radix m blocks block j k block_in j_in k_in =
+    let part : (j + 1) * m ≤ radix * m = mul-le-mul_right m (omega j_in) in
+    let whole : (block + 1) * (radix * m) ≤ blocks * (radix * m) = mul-le-mul_right (radix * m) (omega block_in) in
+    let one_part : (j + 1) * m ≡ j * m + m = grind in
+    let one_block : (block + 1) * (radix * m) ≡ block * (radix * m) + radix * m = grind in
+    omega (part, whole, one_part, one_block, k_in)
+
+pub part_four : (m blocks : ℕ) (twiddles olds now news : List (List ℤ)) (block k i : ℕ) → i ≡ block * (4 * m) + k → length now ≡ blocks * (4 * m) → block < blocks → k < m
+    → (let made = kiss_four (λ j. complex_or twiddles (k * blocks * j)) (λ j. complex_or now (i + j * m)) in
+        news ≡ set (set (set (set now i (made 0)) (i + m) (made 1)) (i + 2 * m) (made 2)) (i + 3 * m) (made 3))
+    → StagePart 4 m blocks twiddles olds now (block * m + k) → StagePart 4 m blocks twiddles olds news (block * m + suc k)
+part_four m blocks twiddles olds now news block k i i_is long block_in k_in news_is before =
+    let w = λ (j : ℕ). complex_or twiddles (k * blocks * j) in
+    let made = kiss_four w (λ j. complex_or now (i + j * m)) in
+    let (hit , miss) = four_put now i m made (omega k_in) (omega (block_inside 4 m blocks block 3 k block_in (omega) k_in, i_is, long)) in
+    let place : (j : ℕ) → block * (4 * m) + j * m + k ≡ i + j * m = λ j. omega i_is in
+    part_next true m blocks twiddles olds now news block k block_in k_in
+        (λ j j_in. ap (complex_or news) (place j) ∙ ap (λ l. complex_or l (i + j * m)) news_is ∙ hit j j_in
+            ∙ four_same w w (λ j. complex_or now (i + j * m)) (λ i. complex_or now (block * (4 * m) + i * m + k)) (λ i. refl) (λ j j_in. ap (complex_or now) (sym (place j))) j)
+        (λ x other. ap (λ l. complex_or l x) news_is ∙ miss x (λ j j_in same. other j j_in (same ∙ sym (place j)))) before
+
+pub part_two : (m blocks : ℕ) (twiddles olds now news : List (List ℤ)) (block k i : ℕ) → i ≡ block * (2 * m) + k → length now ≡ blocks * (2 * m) → block < blocks → k < m
+    → (let made = kiss_two (λ j. complex_or twiddles (k * blocks * j)) (λ j. complex_or now (i + j * m)) in news ≡ set (set now (i + m) (made 1)) i (made 0))
+    → StagePart 2 m blocks twiddles olds now (block * m + k) → StagePart 2 m blocks twiddles olds news (block * m + suc k)
+part_two m blocks twiddles olds now news block k i i_is long block_in k_in news_is before =
+    let w = λ (j : ℕ). complex_or twiddles (k * blocks * j) in
+    let made = kiss_two w (λ j. complex_or now (i + j * m)) in
+    let (hit , miss) = two_put now i m made (omega k_in) (omega (block_inside 2 m blocks block 1 k block_in (omega) k_in, i_is, long)) in
+    let place : (j : ℕ) → block * (2 * m) + j * m + k ≡ i + j * m = λ j. omega i_is in
+    part_next false m blocks twiddles olds now news block k block_in k_in
+        (λ j j_in. ap (complex_or news) (place j) ∙ ap (λ l. complex_or l (i + j * m)) news_is ∙ hit j j_in
+            ∙ two_same w w (λ j. complex_or now (i + j * m)) (λ i. complex_or now (block * (2 * m) + i * m + k)) refl (λ j j_in. ap (complex_or now) (sym (place j))) j)
+        (λ x other. ap (λ l. complex_or l x) news_is ∙ miss x (λ j j_in same. other j j_in (same ∙ sym (place j)))) before
+
+pub half_power : (exponent size half : ℕ) → size ≡ 2 ^ exponent → 4 ≤ size → half * 2 ≡ size → (bits : ℕ) × (half ≡ 2 ^ bits)
+half_power zero size half size_is big twice = absurd (omega (size_is, big))
+half_power (suc e) size half size_is big twice = (e , omega (size_is, twice, pow-suc 2 e))
+
+pub lower_power : (a b : ℕ) → 2 ^ a < 2 ^ b → a < b
+lower_power a b small = elim way [
+      | inl less ↦ less
+      | inr (inl same) ↦ absurd (omega (ap (λ n. 2 ^ n) same, small))
+      | inr (inr more) ↦ absurd (omega (two-pow-lt-two-pow b a more, small)) ]
+  where
+    way : (a < b) ⊎ (a ≡ b) ⊎ (b < a)
+    way = omega
+
+-- What stage `s` computes for its sizes.
+pub stage_made : (bits s : ℕ) {size : ℕ} → size ≡ 2 ^ bits
+    → (2 * s < bits) × (2 ^ bits ≡ 4 ^ s * 2 ^ (bits - 2 * s)) × (2 ^ bits / 2 ^ (2 * s) ≡ 2 ^ (bits - 2 * s)) × (2 ^ (bits - 2 * s) ≡ cond (ltb s (bits / 2)) 4 2 * (2 ^ (bits - 2 * s) / 2 ^ cond (ltb s (bits / 2)) 2 1))
+    → {word : ℕ} → bits < word → {stride_bits : ℕ} → stride_bits ≡ 2 * s → {taken : ℕ} → taken ≡ cond (ltb s (bits / 2)) 2 1 → (fstride block : ℕ)
+    → (stride_bits < word → fstride ≡ 1 * 2 ^ stride_bits % 2 ^ word) → (stride_bits < word → block ≡ size / 2 ^ stride_bits) → {m : ℕ} → m ≡ block / 2 ^ taken
+    → (fstride ≡ 4 ^ s) × (block ≡ 2 ^ (bits - 2 * s)) × (m ≡ 2 ^ (bits - 2 * s) / 2 ^ cond (ltb s (bits / 2)) 2 1) × (eqb taken 2 ≡ ltb s (bits / 2))
+stage_made bits s {size} size_is (inside , split , quotient , parts) {word} near {stride_bits} stride_is {taken} taken_is fstride block fstride_is block_is {m} m_is =
+    let small : stride_bits < word = omega (stride_is, inside, near) in
+    let room : 2 ^ stride_bits < 2 ^ word = two-pow-lt-two-pow stride_bits word small in
+    let one_ : 1 * 2 ^ stride_bits ≡ 2 ^ stride_bits = omega in
+    let block_2 : block ≡ 2 ^ (bits - 2 * s) = block_is small ∙ ap (λ n. n / 2 ^ stride_bits) size_is ∙ ap (λ n. 2 ^ bits / 2 ^ n) stride_is ∙ quotient in
+    ( fstride_is small ∙ ap (λ n. n % 2 ^ word) one_ ∙ mod-eq_of_lt room ∙ ap (λ n. 2 ^ n) stride_is ∙ sym (four_power s)
+    , block_2 , m_is ∙ ap (λ n. n / 2 ^ taken) block_2 ∙ ap (λ n. 2 ^ (bits - 2 * s) / 2 ^ n) taken_is
+    , ap (λ n. eqb n 2) taken_is ∙ which (ltb s (bits / 2)) )
+  where
+    which : (b : Bool) → eqb (cond b 2 1) 2 ≡ b
+    which true = refl
+    which false = refl

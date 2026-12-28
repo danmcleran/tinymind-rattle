@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -1397,6 +1397,41 @@ Sixty breaks were refused, and so were 12 false contracts. Among the breaks are 
 
 Not proved: that these are the numbers that scipy gives, which is a matter of its code. The definitions here are the usual ones, m₃ / m₂^1.5 for the skewness and m₄ / m₂² − 3 for the kurtosis, with mₖ the mean of (x − mean)ᵏ. The contract states them without fractions or roots, as whole numbers.
 
+## The audio front end
+
+`int8/microfrontend.rs` is a port of the front end that TensorFlow Lite Micro puts before its keyword spotters. It turns a window of audio samples into one int8 feature per channel, in fixed point throughout: a window function, an FFT, a filter bank, a root, noise suppression, gain control, a log, and the scale of the network's input. Each step has a contract, and `QMicroFrontend::process` has one for the whole of it. For any configuration and any samples it is proved to:
+
+- **give exactly the features** that the definition below gives, and leave exactly its state for the next frame,
+- **always return**, and never panic, if the FFT has a power of two of at least 4 points, its half and the number of bins fit that, and the window isn't longer than it. For other FFT sizes it panics.
+
+This is one frame, up to the log features:
+
+```
+FrontFrame config fft bins bits frame sums noise sums' noise' logs =
+    let windowed = windowed_frame config.window.now config.window_shift frame in
+    let samples = scaled_frame_16 fft windowed in
+    let spectrum = tabulated (kiss_real config.twiddles.now config.super_twiddles.now bits samples) bins in
+    let energy = energies config.energy_start config.energy_end 0 spectrum (replicate bins 0) in
+    (sums' ≡ renewed (bank_channel config.filter_bank energy) config.filter_bank.num_channels sums)
+        × ((magnitudes : List ℕ) × ScaledRoots sums' (auto_scale windowed) magnitudes
+            × (noise' ≡ noises_from config.noise_reduction 0 magnitudes noise magnitudes)
+            × (logs ≡ map (log_feature config.log_output_scale config.log_correction_bits)
+                (over (λ c n. pcan_channel config.pcan_gain_table.now config.pcan_snr_shift n c) (cleaned_from config.noise_reduction 0 magnitudes noise magnitudes) noise')))
+```
+
+`noise` and `noise'` are the noise estimates before and after the frame. `process` then maps each log feature to int8 with `feature_8`.
+
+- **The FFT** is a port of kissfft, in 16-bit numbers. `QSignalRfft16::apply` is proved to give in each bin what kissfft's recursion gives: stages of four, and one of two at the bottom if the number of bits is odd, with each rounding and each sum that wraps. The code has no recursion. It loads the samples in the order of their reversed digits, base 4, and works upward in place.
+- **The filter bank** gives a channel the sum of its own entry's bins, with the falling weights, and of the next entry's, with the rising ones. A channel past `num_channels` keeps what it had.
+- **Entries that point outside** a table or the spectrum count as 0. In C++ they would be read past the end.
+- **Overflow is part of the definition.** Some steps can wrap for unusual settings. The contract says where, so it holds for every setting.
+
+The definition was also written out in Python, and compared with the released tinymind-rs 0.6.2, over 1,824 frames in runs of six, with FFTs of 4 to 512 points, and about a third of them with settings drawn at random from wide ranges. All features and noise estimates agreed. That is a test, not a proof. The definition takes the log table from the code, so a wrong entry would be wrong in both.
+
+Forty-seven breaks were refused. Among them are a butterfly with a swapped sign or the wrong twiddle factor, a stage left out, a block of a stage left out, the two ends of the split exchanged, odd and even channels confused in the noise estimate, a sum that isn't handed on to the next channel, an energy or a sample left over from the frame before, and a root that is scaled back by a bit too few. Two more were accepted, and rightly: a threshold moved to where both of its formulas give 64, and a log taken of 1, which is 0 anyway.
+
+Not proved: that the features are those of TensorFlow Lite Micro, as tinymind-rs's documentation says, since its code isn't part of this. Nor is it proved how close the FFT is to the exact transform or the log to the true one, or that the tables hold the right values. The proofs are in [`Signals.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Signals.antt), [`Spectra.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Spectra.antt) and [`Frames.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Frames.antt).
+
 ## Finding objects on a grid
 
 A FOMO network ("Faster Objects, More Objects") tells a small camera what is where. It gives each cell of a coarse grid a score for each class, class 0 being the background. `QFomoDecoder` in `int8/fomo.rs` turns those scores into a list of objects: it finds the groups of touching cells of one class, and reports the class, the best score, the size and the center of each. For every grid of up to 255 × 255 cells, 2 to 255 classes, any threshold and any least size, `decode` is proved to:
@@ -1430,6 +1465,38 @@ The code doesn't search by recursion. It keeps the cells it still has to look at
 Fifty breaks were refused, and so were 15 false contracts. Among the breaks are a neighbor that runs over into the next row, a cell that isn't cleared, a stack that leaves gaps, a tie that goes to the later class, and a detection put before others of its score. The false contracts include a grid of 256 columns, a cell that touches another two rows away, and equal scores in the other order.
 
 Not proved: that these groups are the objects in the picture. That is up to the network.
+
+## Finding anomalies
+
+`int8/anomaly.rs` tells how unusual a list of int8 features is. It has three models that give a score, a trainer that learns the first of them on the device, and the error of an autoencoder. Each is proved to give, to the last bit, what a short definition gives.
+
+| Type | Proved result |
+|---|---|
+| `QKMeansAnomaly` | The least of the scaled squared distances to the centers, with or without a weight per feature, and at most 2³¹ − 1. Centers without an inverse radius don't count |
+| `QDiagGaussianAnomaly` | The least over the components of the weighted squared distance to the mean, to nearest, plus the bias |
+| `QGaussianAnomaly` | The same with a full covariance: the rows of a triangular matrix times the features, each less its offset, squared, up to 2⁵⁴, and added up |
+| `QReconstructionError` | The sum of the squared differences of input and output, each brought to one scale first, or 2⁶⁴ − 1 if it is larger. Its score is the root of the mean, rounded down, up to 65,535 |
+
+For example, this is the whole of the last model's definition, but for the sum over a row:
+
+```
+gaussian_score xs (triangle ∷ triangles) (offset ∷ offsets) (shift ∷ shifts) (bias ∷ biases) =
+    lesser (pos (halved_to_nearest (whitened xs 0 triangle offset) shift) +ℤ bias) (gaussian_score xs triangles offsets shifts biases)
+```
+
+- **They always return and never panic**, for any features and any model, with up to 65,536 features, or 255 for the full covariance. Those are the sizes that compile under rustc.
+- **Shortcuts that change nothing.** The full covariance can be scored one row or two rows at a time, and its squares can be made from 32-bit halves. All four ways are proved to give the same score.
+- **For more than 2³² values**, the autoencoder's score halves the sum and the count until the count fits 32 bits. The contract says so, and that the score is exact for fewer.
+
+The trainer, `QKMeansAnomalyTrainer`, learns the first model from a stream of samples:
+
+- **`learn`** takes the first samples as centers, one each. After that it moves the nearest center, the first one on a tie, toward the sample by their difference over the number of samples it has had, up to a limit, to nearest with halves away from zero. No other center moves. From a center's ninth sample on, it also adds up each feature's squared residual.
+- **`calibrate`** freezes the centers, rounds them to int8, and sets the feature weights at its first call. Then it adds each sample's distance to the nearest center, and sets that center's inverse radius from the mean so far.
+- **The sums never overflow.** The trainer stops adding after a fixed number of samples, and the proof shows that up to there no 64-bit sum wraps. That is proved from one call to the next, so for a stream of any length.
+
+Thirty-one breaks were refused, and so were three false contracts. Among the breaks are a tie that goes to the later center, a radius that is rounded down, a center that is cut to 8 bits and not rounded, the last entry of a triangle's row left out, one row's offset used for two, a square capped one bit too early, a residual counted from the eighth sample on, and a count that goes past its limit. The false contracts include sums that hold for 2³² samples.
+
+Not proved: that the scores find what is unusual, or that the models fit their data. Nor is it proved how close the scores come to those on real numbers. The proofs are in [`Anomalies.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Anomalies.antt).
 
 ## Attention
 
