@@ -1,0 +1,612 @@
+-- From real scales to integer multipliers, for int8/calibration.rs: every step up to the one rounding is exact.
+
+from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.tinymind.specs use adder_for, clipped, edge_bin, gate_ratio, selective_gate, selective_multiplier, signed_multiplier_of, twice_larger, multiplier_from, multiplier_of, requantizer_for, split_float, whole_in
+from Rattle.tinymind.types use int8-ssm-SsmCoefficients
+from RattleGenerated.Prelude use eqb, refl, ◌≡◌
+from RattleIeee.Arithmetic use div, mul, ratio_round_half_up, ties_away, to_whole, toward_positive
+from RattleIeee.Convert use of_int, to_signed
+from RattleIeee.Float use Float, binary64, canonicalize, down, fin, inf, nan, up
+from RattleIeee.Bits use of_bits, of_fields, to_bits
+from Rattle.core.specs.Numbers.F64.Plain use is_finite, is_infinite
+from Rattle.core.specs.Traits.Cmp use clamped as clamped_by, float_cmp, greatest, int_cmp
+from Rattle.core.specs.Sequences.Array use Steps as ArraySteps, indices
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from native.List use get_elem?, get_or, length, replicate, set, take, take-nil
+from std.Option use some
+from std.List use List, map, [], ◌∷◌
+from RattleIeee.Round use count_trailing_zeros, minus, odd, round, size
+from RattleIntegers.Proofs.Integer use integers
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, to_bits-lt
+from native.Bool use leb
+from RattleLanguage.Syntax use i8, i16, i32, i64, u64
+from RattleTyping.Scalars {0} use converted, int_sort, truncating
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, floor_div, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or-zero, test_bit, test_bit_def
+from RattleSep.Proofs.Ieee.Digits use as_minus, down-minus, minus_val, size-le, size-lt, size_exact, zeros_divide
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign, round_exact, round_whole
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleSep.Proofs.Ieee.Numbers use eqb_refl, is_false, is_true, lt_of_pow-lt, pow-add, pow-lt, pow_mono, pow_pos, shl_lt
+from RattleIeee.Arithmetic use unlike
+from RattleSep.Proofs.Ieee.Class use fits, fits→Proper, Proper→fits, zero_exp
+from RattleSep.Proofs.Floats use same_value
+from RattleIeee.Compare use eq as eq_fl, le, lt
+from RattleIeee.Float use is_nan
+from RattleTriples.Tests use T
+from std.Logic use inl, inr, ◌⊎◌
+from native.Nat use mul-div_cancel, mul-pos
+from Rattle.tinymind.crate.proofs.Boxes use div_is, mul_on, or_set, rounded_twice
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use Format
+from RattleIntegers.Integer use ltb_ℤ
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Rounding a fraction doesn't depend on how it is written
+
+scaled_div : (a c k : ℕ) → 0 < k → a * k / (c * k) ≡ a / c
+scaled_div a c k more = native.Nat.mul-div-mul_right a c more
+
+pub half_up_same : (a c n d : ℕ) → 0 < c → 0 < d → a * d ≡ n * c → ratio_round_half_up a c ≡ ratio_round_half_up n d
+half_up_same a c n d C D same =
+    sym (scaled_div (2 * a + c) (2 * c) d D)
+        ∙ ap (λ (p : ℕ). p / (2 * c * d)) {x = (2 * a + c) * d} {y = (2 * n + d) * c} (omega only same)
+        ∙ ap (λ (p : ℕ). (2 * n + d) * c / p) {x = 2 * c * d} {y = 2 * d * c} omega
+        ∙ scaled_div (2 * n + d) (2 * d) c C
+
+-- The nearest whole number of a value up to 2^53 is exact.
+pub whole_near : (x : Float) (s : Bool) (a c : ℕ) → 0 < c → HasValue x s a c → ratio_round_half_up a c ≤ 2 ^ 53
+    → HasValue (to_whole ties_away binary64 x) s (ratio_round_half_up a c) 1
+whole_near (nan _ _ _) _ _ _ _ never _ = absurd never
+whole_near (inf _) _ _ _ _ never _ = absurd never
+whole_near (fin false m e) s a c C (sign , value) few =
+    let q = half_up_same (m * up e) (down e) a c (down_pos e) C value in
+    subst (λ (q : ℕ). HasValue (round binary64 false q 1) s (ratio_round_half_up a c) 1) (sym q)
+        (subst (λ s. HasValue (round binary64 false (ratio_round_half_up a c) 1) s (ratio_round_half_up a c) 1) sign (round_whole binary64 false _ few))
+whole_near (fin true m e) s a c C (sign , value) few =
+    let q = half_up_same (m * up e) (down e) a c (down_pos e) C value in
+    subst (λ (q : ℕ). HasValue (round binary64 true q 1) s (ratio_round_half_up a c) 1) (sym q)
+        (subst (λ s. HasValue (round binary64 true (ratio_round_half_up a c) 1) s (ratio_round_half_up a c) 1) sign (round_whole binary64 true _ few))
+
+-- A whole value, cast to 64 bits.
+pub cut_whole : (y : Float) (s : Bool) (q : ℕ) → HasValue y s q 1 → q ≤ 2 ^ 31 → to_signed 63 y ≡ cond s (neg_ℤ (pos q)) (pos q)
+cut_whole (nan _ _ _) _ _ never _ = absurd never
+cut_whole (inf _) _ _ never _ = absurd never
+cut_whole (fin t m e) s q (sign , value) few =
+    let whole : m * up e / down e ≡ q = ap (λ (p : ℕ). p / down e) {x = m * up e} {y = q * down e} (omega only value) ∙ mul-div_cancel q (down_pos e) in
+    ap (λ (p : ℕ). cond t (neg_ℤ (pos (min p (2 ^ 63)))) (pos (min p (2 ^ 63 - 1)))) whole
+        ∙ ap (λ (p : ℕ). cond t (neg_ℤ (pos p)) (pos (min q (2 ^ 63 - 1)))) {x = min q (2 ^ 63)} {y = q} (omega only few)
+        ∙ ap (λ (p : ℕ). cond t (neg_ℤ (pos q)) (pos p)) {x = min q (2 ^ 63 - 1)} {y = q} (omega only few)
+        ∙ ap (λ t. cond t (neg_ℤ (pos q)) (pos q)) sign
+
+-- ---- A significand with 31 binary places
+
+pub plain_value : (x y : Float) (s : Bool) (a c : ℕ) → canonicalize x ≡ y → HasValue y s a c → HasValue x s a c
+plain_value (nan _ _ _) y s a c is it = subst (λ y. HasValue y s a c) (sym is) it
+plain_value (inf _) y s a c is it = subst (λ y. HasValue y s a c) (sym is) it
+plain_value (fin _ _ _) y s a c is it = subst (λ y. HasValue y s a c) (sym is) it
+
+down_neg : (d : ℕ) → down (neg_ℤ (pos d)) ≡ 2 ^ d
+down_neg zero = refl
+down_neg (suc d) = refl
+
+up_neg : (d : ℕ) → up (neg_ℤ (pos d)) ≡ 1
+up_neg zero = refl
+up_neg (suc d) = refl
+
+-- A significand over a power of two, times another, is exact.
+exact_shift : (s : Bool) (n d k : ℕ) → n < 2 ^ 53 → d ≤ 1074 → k ≤ 63 → HasValue (mul binary64 (fin s n (neg_ℤ (pos d))) (fin false 1 (pos k))) s (n * 2 ^ k) (2 ^ d)
+exact_shift s n d k few short small =
+    let num : n * up (neg_ℤ (pos d)) * (1 * 2 ^ k) ≡ n * 2 ^ k = ap (λ (u : ℕ). n * u * (1 * 2 ^ k)) (up_neg d) ∙ omega in
+    let den : down (neg_ℤ (pos d)) * 1 ≡ 2 ^ d = ap (λ (u : ℕ). u * 1) (down_neg d) ∙ omega in
+    let same : n * 2 ^ k * 2 ^ 1074 ≡ n * 2 ^ (k + (1074 - d)) * 2 ^ d =
+        omega only (ap (λ (p : ℕ). n * 2 ^ k * p) (ap (λ (j : ℕ). 2 ^ j) {x = 1074} {y = 1074 - d + d} (omega short) ∙ pow-add 2 (1074 - d) d), ap (λ (p : ℕ). n * p * 2 ^ d) (pow-add 2 k (1074 - d))) in
+    let reach : n * 2 ^ (k + (1074 - d)) < 2 ^ (1074 + 1024) = omega only (shl_lt 53 (k + (1074 - d)) few, pow_mono {i = 53 + (k + (1074 - d))} {j = 1074 + 1024} (omega small)) in
+    let sign : unlike s false ≡ s = elim s as (λ s. unlike s false ≡ s) [ true ↦ refl | false ↦ refl ] in
+    subst (λ t. HasValue (round binary64 t (n * up (neg_ℤ (pos d)) * (1 * 2 ^ k)) (down (neg_ℤ (pos d)) * 1)) s (n * 2 ^ k) (2 ^ d)) (sym sign)
+        (subst (λ (a : ℕ). HasValue (round binary64 s a (down (neg_ℤ (pos d)) * 1)) s (n * 2 ^ k) (2 ^ d)) (sym num)
+            (subst (λ (c : ℕ). HasValue (round binary64 s (n * 2 ^ k) c) s (n * 2 ^ k) (2 ^ d)) (sym den)
+                (round_exact binary64 s (n * 2 ^ k) (2 ^ d) n (k + (1074 - d)) (pow_pos d) few reach same)))
+
+pub near_size : (m : ℕ) → ratio_round_half_up (suc m * 2 ^ 31) (2 ^ size (suc m)) ≤ 2 ^ 31
+near_size m =
+    let d = size (suc m) in
+    let below : suc m < 2 ^ d = size-lt (suc m) in
+    let P = pow_pos d in
+    let top_ : 2 * (suc m * 2 ^ 31) + 2 ^ d < suc (2 ^ 31) * (2 * 2 ^ d) = omega (below, P) in
+    omega ((native.Nat.div-lt_iff_lt-mul {k = 2 * 2 ^ d} (omega P)).1 top_)
+
+pub thirty_one : (s : Bool) (m : ℕ) (e : ℤ) (p r : Float) → T (fits binary64 (fin s (suc m) e))
+    → canonicalize p ≡ mul binary64 (fin s (suc m) (neg_ℤ (pos (size (suc m))))) (of_int binary64 (pos (2 ^ 31)))
+    → canonicalize r ≡ to_whole ties_away binary64 p
+    → to_signed 63 r ≡ cond s (neg_ℤ (pos (ratio_round_half_up (suc m * 2 ^ 31) (2 ^ size (suc m))))) (pos (ratio_round_half_up (suc m * 2 ^ 31) (2 ^ size (suc m))))
+thirty_one s m e p r held is_p is_r =
+    let d = size (suc m) in
+    let few = (fits→Proper binary64 s m e held).1 in
+    let D = pow_pos d in
+    let short : d ≤ 53 = size-le (suc m) 53 few in
+    let product = exact_shift s (suc m) d 31 few (omega short) omega in
+    let made : HasValue p s (suc m * 2 ^ 31) (2 ^ d) = plain_value p _ s _ _ is_p product in
+    let near = whole_near p s (suc m * 2 ^ 31) (2 ^ d) D made (omega (near_size m)) in
+    cut_whole r s _ (plain_value r _ s _ _ is_r near) (near_size m)
+
+-- ---- The two parts of a float
+
+pub split_is : (s : Bool) (n : ℕ) (e : ℤ) → 0 < n → split_float (fin s n e) ≡ (fin s n (neg_ℤ (pos (size n))) , e +ℤ pos (size n))
+split_is s zero e never = absurd (omega never)
+split_is s (suc n) e _ = refl
+
+-- The bits with the exponent of 1/2 in place of their own.
+pub half_bits : (b : ℕ) → b < 2 ^ 64
+    → bit_or (bit_and b (2 ^ 64 - 1 - 2047 * 2 ^ 52 % 2 ^ 64)) (1022 * 2 ^ 52 % 2 ^ 64) ≡ (b / 2 ^ 63 * 2048 + 1022) * 2 ^ 52 + b % 2 ^ 52
+half_bits b small =
+    let it = bit_or (bit_and b (2 ^ 64 - 1 - 2047 * 2 ^ 52 % 2 ^ 64)) (1022 * 2 ^ 52 % 2 ^ 64) in
+    let h = b / 2 ^ 52 in
+    let one_bit : (t : Bool) → bit_or (cond t (2 ^ 11) 0) 1022 ≡ cond t 1 0 * 2048 + 1022 = λ t. elim t as (λ t. bit_or (cond t (2 ^ 11) 0) 1022 ≡ cond t 1 0 * 2048 + 1022) [ true ↦ refl | false ↦ refl ] in
+    let above : it / 2 ^ 52 ≡ cond (test_bit h 11) 1 0 * 2048 + 1022 =
+        bit_or-div-two-pow 52 _ _ ∙ ap (λ (p : ℕ). bit_or p 1022) (bit_and-div-two-pow 52 b _ ∙ bit_and-two-pow 11 h) ∙ one_bit (test_bit h 11) in
+    let sign : cond (test_bit h 11) 1 0 ≡ b / 2 ^ 63 = ap (λ t. cond t 1 0) (test_bit_def h 11) ∙ grind_qf in
+    let below : it % 2 ^ 52 ≡ b % 2 ^ 52 =
+        bit_or-mod-two-pow 52 _ _ ∙ bit_or-zero _ ∙ bit_and-mod-two-pow 52 b _ ∙ bit_and-two-pow-sub-one 52 _ ∙ omega in
+    omega only (above, sign, below)
+
+-- A significand of all 53 digits, `k` places up.
+pub split_odd : (s : Bool) (q k : ℕ) → 2 ^ 52 ≤ q → q < 2 ^ 53 → split_float (odd 53 s q k 1074) ≡ (odd 53 s q 1021 1074 , pos k -ℤ pos 1021)
+split_odd s zero k low_ _ = absurd (omega low_)
+split_odd s (suc q) k low_ high_ =
+    let z = count_trailing_zeros 53 (suc q) in
+    let n = suc q / 2 ^ z in
+    let whole : n * 2 ^ z ≡ suc q = zeros_divide 53 (suc q) in
+    let some : 0 < n = native.Nat.pos_of_ne-zero (λ none_. omega only (whole, ap (λ (n : ℕ). n * 2 ^ z) none_)) in
+    let least_ : 2 ^ z < 2 ^ 53 = omega only (native.Nat.mul-le-mul_right (2 ^ z) some, whole, high_) in
+    let z_small : z < 53 = lt_of_pow-lt z 53 least_ in
+    let split_ : 2 ^ (52 - z) * 2 ^ z ≡ 2 ^ 52 = sym (pow-add 2 (52 - z) z) ∙ ap (λ (j : ℕ). 2 ^ j) {x = 52 - z + z} {y = 52} (omega z_small) in
+    let split_more : 2 ^ suc (52 - z) * 2 ^ z ≡ 2 ^ 53 = sym (pow-add 2 (suc (52 - z)) z) ∙ ap (λ (j : ℕ). 2 ^ j) {x = suc (52 - z) + z} {y = 53} (omega z_small) in
+    let from_ : 2 ^ (52 - z) ≤ n = native.Nat.le_of_mul-le-mul_right {k = 2 ^ z} (omega only (split_, whole, low_)) (pow_pos z) in
+    let to_ : n < 2 ^ suc (52 - z) = native.Nat.lt_of_mul-lt-mul_right (2 ^ z) (omega only (split_more, whole, high_)) in
+    let digits : size n ≡ suc (52 - z) = size_exact n (52 - z) from_ to_ in
+    split_is s n (minus (k + z) 1074) some
+        ∙ ap (λ (d : ℕ). (fin s n (neg_ℤ (pos d)) , minus (k + z) 1074 +ℤ pos d)) digits
+        ∙ ap (λ e. (fin s n e , minus (k + z) 1074 +ℤ pos (suc (52 - z)))) {x = neg_ℤ (pos (suc (52 - z)))} {y = minus (1021 + z) 1074} (grind (integers, z_small))
+        ∙ ap (λ e. (fin s n (minus (1021 + z) 1074) , e)) {x = minus (k + z) 1074 +ℤ pos (suc (52 - z))} {y = pos k -ℤ pos 1021} (grind (integers, z_small))
+
+-- A float whose exponent's field isn't 0.
+pub split_normal : (x : Float) (E : ℕ) → T (fits binary64 x) → is_finite x ≡ true → E ≡ to_bits binary64 x / 2 ^ 52 % 2 ^ 11 → ¬ (E ≡ 0)
+    → split_float x ≡ (of_bits binary64 ((to_bits binary64 x / 2 ^ 63 * 2048 + 1022) * 2 ^ 52 + to_bits binary64 x % 2 ^ 52) , pos E -ℤ pos 1022)
+split_normal x E held finite is not_none = by_field E x (sym (of_bits-to_bits binary64 x held)) finite (to_bits-lt binary64 x held) is not_none
+  where
+    by_field : (E : ℕ) (x : Float) {b : ℕ} → x ≡ of_bits binary64 b → is_finite x ≡ true → b < 2 ^ 64 → E ≡ b / 2 ^ 52 % 2 ^ 11 → ¬ (E ≡ 0)
+        → split_float x ≡ (of_bits binary64 ((b / 2 ^ 63 * 2048 + 1022) * 2 ^ 52 + b % 2 ^ 52) , pos E -ℤ pos 1022)
+    by_field zero _ _ _ _ _ not_none = absurd (not_none refl)
+    by_field (suc k) x {b} spelled finite small is _ =
+        let t = b % 2 ^ 52 in
+        let sign = leb (2 ^ 63) b in
+        let field : b % 2 ^ 63 / 2 ^ 52 ≡ suc k = omega only (is) in
+        let there : of_bits binary64 b ≡ of_fields binary64 sign (suc k) t = ap (λ (e : ℕ). of_fields binary64 sign e t) field in
+        let below : eqb (suc k) 2047 ≡ false = finite_field sign k t (ap is_finite (sym (spelled ∙ there)) ∙ finite) in
+        let own : x ≡ odd 53 sign (2 ^ 52 + t) k 1074 = spelled ∙ there ∙ ap (λ c. cond c (cond (eqb t 0) (inf sign) (nan sign (leb (2 ^ 51) t) (t % 2 ^ 51))) (odd 53 sign (2 ^ 52 + t) k 1074)) below in
+        let c = (b / 2 ^ 63 * 2048 + 1022) * 2 ^ 52 + t in
+        let field2 : c % 2 ^ 63 / 2 ^ 52 ≡ 1022 = omega in
+        let digits2 : c % 2 ^ 52 ≡ t = omega in
+        let sign2 : leb (2 ^ 63) c ≡ sign = grind_qf in
+        let other : of_bits binary64 c ≡ odd 53 sign (2 ^ 52 + t) 1021 1074 =
+            ap (λ (e : ℕ). of_fields binary64 (leb (2 ^ 63) c) e (c % 2 ^ 52)) field2 ∙ ap (λ (t : ℕ). of_fields binary64 (leb (2 ^ 63) c) 1022 t) digits2 ∙ ap (λ s. of_fields binary64 s 1022 t) sign2 in
+        ap split_float own ∙ split_odd sign (2 ^ 52 + t) k omega omega ∙ ap (λ m. (m , pos k -ℤ pos 1021)) (sym other)
+            ∙ ap (λ e. (of_bits binary64 c , e)) {x = pos k -ℤ pos 1021} {y = pos (suc k) -ℤ pos 1022} (grind integers)
+      where
+        finite_field : (s : Bool) (k t : ℕ) → is_finite (of_fields binary64 s (suc k) t) ≡ true → eqb (suc k) 2047 ≡ false
+        finite_field s k t whole = not_top (eqb (suc k) 2047) (eqb t 0) s (leb (2 ^ 51) t) (t % 2 ^ 51) (odd 53 s (2 ^ 52 + t) k 1074) whole
+          where
+            not_top : (c z s q : Bool) (r : ℕ) (y : Float) → is_finite (cond c (cond z (inf s) (nan s q r)) y) ≡ true → c ≡ false
+            not_top false _ _ _ _ _ _ = refl
+            not_top true true _ _ _ _ never = absurd (grind_qf never)
+            not_top true false _ _ _ _ never = absurd (grind_qf never)
+
+pub apart : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+apart a b = omega
+
+-- ---- A subnormal, which has the field 0: 54 places up it is an ordinary number, and nothing is lost
+
+tiny : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary64 (fin s (suc m) e)) → to_bits binary64 (fin s (suc m) e) / 2 ^ 52 % 2 ^ 11 ≡ 0 → suc m * up e < down e
+tiny s m e held is =
+    let b = to_bits binary64 (fin s (suc m) e) in
+    let small = to_bits-lt binary64 (fin s (suc m) e) held in
+    let t = b % 2 ^ 52 in
+    let field : b % 2 ^ 63 / 2 ^ 52 ≡ 0 = omega only (is) in
+    let own : fin s (suc m) e ≡ odd 53 (leb (2 ^ 63) b) t 0 1074 =
+        sym (of_bits-to_bits binary64 (fin s (suc m) e) held) ∙ ap (λ (x : ℕ). of_fields binary64 (leb (2 ^ 63) b) x t) field in
+    let value = (subst (λ x. HasValue x (leb (2 ^ 63) b) (t * 2 ^ 0) (2 ^ 1074)) (sym own) (odd_sign 53 (leb (2 ^ 63) b) t 0 1074)).1 in
+    let below : t < 2 ^ 52 = omega in
+    let D = down_pos e in
+    native.Nat.lt_of_mul-lt-mul_right (2 ^ 1074) (omega only (value, native.Nat.mul-lt-mul_of_pos_right below D))
+
+higher : (e : ℤ) → up (e +ℤ pos 54) * down e ≡ up e * 2 ^ 54 * down (e +ℤ pos 54)
+higher (pos k) = grind_qf (pow-add 2 k 54)
+higher (negsuc k) = elim (apart k 54) [
+      | inl few ↦
+        let there : negsuc k +ℤ pos 54 ≡ pos (53 - k) = grind (integers, few) in
+        let both : 2 ^ (53 - k) * 2 ^ suc k ≡ 2 ^ 54 = sym (pow-add 2 (53 - k) (suc k)) ∙ ap (λ (j : ℕ). 2 ^ j) {x = 53 - k + suc k} {y = 54} (omega few) in
+        subst (λ (e : ℤ). up e * 2 ^ suc k ≡ 1 * 2 ^ 54 * down e) (sym there) (omega only both)
+      | inr many ↦
+        let there : negsuc k +ℤ pos 54 ≡ negsuc (k - 54) = grind (integers, many) in
+        let both : 2 ^ suc (k - 54) * 2 ^ 54 ≡ 2 ^ suc k = sym (pow-add 2 (suc (k - 54)) 54) ∙ ap (λ (j : ℕ). 2 ^ j) {x = suc (k - 54) + 54} {y = suc k} (omega many) in
+        subst (λ (e : ℤ). up e * 2 ^ suc k ≡ 1 * 2 ^ 54 * down e) (sym there) (omega only both) ]
+
+still_fits : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary64 (fin s (suc m) e)) → suc m * up e < down e → T (fits binary64 (fin s (suc m) (e +ℤ pos 54)))
+still_fits s m e held small =
+    let (is_odd , few , deep , _) = fits→Proper binary64 s m e held in
+    Proper→fits binary64 s (suc m) (e +ℤ pos 54) (is_odd , few , deep_still e deep , not_far e small)
+  where
+    deep_still : (e : ℤ) → down e ≤ 2 ^ 1074 → down (e +ℤ pos 54) ≤ 2 ^ 1074
+    deep_still (pos k) _ = pow_pos 1074
+    deep_still (negsuc k) deep = elim (apart k 54) [
+          | inl few ↦ subst (λ (e : ℤ). down e ≤ 2 ^ 1074) {x = pos (53 - k)} {y = negsuc k +ℤ pos 54} (grind (integers, few)) (pow_pos 1074)
+          | inr many ↦ subst (λ (e : ℤ). down e ≤ 2 ^ 1074) {x = negsuc (k - 54)} {y = negsuc k +ℤ pos 54} (grind (integers, many))
+              (omega only (deep, pow_mono {i = suc (k - 54)} {j = suc k} omega)) ]
+    not_far : (e : ℤ) → suc m * up e < down e → suc m * up (e +ℤ pos 54) < 2 ^ 1024 * down (e +ℤ pos 54)
+    not_far e small =
+        let D = down_pos e in
+        let D' = down_pos (e +ℤ pos 54) in
+        let same = higher e in
+        let left_ : suc m * up (e +ℤ pos 54) * down e ≡ suc m * up e * (2 ^ 54 * down (e +ℤ pos 54)) = omega only (ap (suc m *◌) same) in
+        let less : suc m * up e * (2 ^ 54 * down (e +ℤ pos 54)) < down e * (2 ^ 54 * down (e +ℤ pos 54)) = native.Nat.mul-lt-mul_of_pos_right small (mul-pos (pow_pos 54) D') in
+        let more = native.Nat.lt_of_mul-lt-mul_right (down e) {m = suc m * up (e +ℤ pos 54)} {n = 2 ^ 54 * down (e +ℤ pos 54)} (omega only (left_, less)) in
+        omega only (more, native.Nat.mul-le-mul_right (down (e +ℤ pos 54)) (pow_mono {i = 54} {j = 1024} omega))
+
+pub split_tiny : (x p : Float) → T (fits binary64 x) → T (fits binary64 p) → is_finite x ≡ true → eq_fl x (of_int binary64 (pos 0)) ≡ false → to_bits binary64 x / 2 ^ 52 % 2 ^ 11 ≡ 0
+    → canonicalize p ≡ mul binary64 x (of_int binary64 (pos (2 ^ 54))) → split_float x ≡ ((split_float p).0 , (split_float p).1 -ℤ pos 54)
+split_tiny (nan _ _ _) _ _ _ never _ _ _ = absurd (grind_qf never)
+split_tiny (inf _) _ _ _ never _ _ _ = absurd (grind_qf never)
+split_tiny (fin _ zero _) _ _ _ _ never _ _ = absurd (grind_qf never)
+split_tiny (fin s (suc m) e) p held fp _ _ is is_p =
+    let small = tiny s m e held is in
+    let (_ , few , deep , _) = fits→Proper binary64 s m e held in
+    let there = still_fits s m e held small in
+    let up_there = higher e in
+    let D = down_pos e in
+    let D' = down_pos (e +ℤ pos 54) in
+    let made : HasValue p s (suc m * up e * 2 ^ 54) (down e) = plain_value p _ s _ _ is_p (exact_54 s m e few deep small) in
+    let same : HasValue p s (suc m * up (e +ℤ pos 54)) (down (e +ℤ pos 54)) = moved p s _ (down e) _ (down (e +ℤ pos 54)) D (omega only (ap (suc m *◌) up_there)) made in
+    let is_it : p ≡ fin s (suc m) (e +ℤ pos 54) = same_value binary64 p s (suc m) (e +ℤ pos 54) fp there same in
+    let d = pos (size (suc m)) in
+    ap (λ e. (fin s (suc m) (neg_ℤ d) , e)) {x = e +ℤ d} {y = e +ℤ pos 54 +ℤ d -ℤ pos 54} (grind integers)
+        ∙ ap (λ p. ((split_float p).0 , (split_float p).1 -ℤ pos 54)) (sym is_it)
+  where
+    moved : (x : Float) (s : Bool) (a c n d : ℕ) → 0 < c → n * c ≡ a * d → HasValue x s a c → HasValue x s n d
+    moved (nan _ _ _) _ _ _ _ _ _ _ never = never
+    moved (inf _) _ _ _ _ _ _ _ never = never
+    moved (fin _ m e) _ a c n d C same (sign , value) = (sign , native.Nat.eq_of_mul-eq-mul_right c C (m * up e * d) (n * down e) (omega only (ap (◌* d) value, ap (◌* down e) same)))
+    exact_54 : (s : Bool) (m : ℕ) (e : ℤ) → suc m < 2 ^ 53 → down e ≤ 2 ^ 1074 → suc m * up e < down e
+        → HasValue (mul binary64 (fin s (suc m) e) (of_int binary64 (pos (2 ^ 54)))) s (suc m * up e * 2 ^ 54) (down e)
+    exact_54 s m (pos k) _ _ small = absurd (omega only (small, native.Nat.mul-le-mul_right {m = 1} {n = suc m} (2 ^ k) omega, pow_pos k))
+    exact_54 s m (negsuc k) few deep small =
+        let shallow : suc k ≤ 1074 = elim (apart 1074 (suc k)) [ inl far ↦ absurd (omega only (deep, pow-lt far)) | inr it ↦ it ] in
+        subst (λ (a : ℕ). HasValue (mul binary64 (fin s (suc m) (negsuc k)) (fin false 1 (pos 54))) s a (2 ^ suc k)) {x = suc m * 2 ^ 54} {y = suc m * 1 * 2 ^ 54} omega
+            (exact_shift s (suc m) (suc k) 54 few shallow omega)
+
+pub field_value : (h : ℕ) (r : ℤ) → r ≡ (converted truncating (int_sort u64) (int_sort i32) (bit_and h 2047)).result → r ≡ pos (h % 2 ^ 11)
+field_value h r is =
+    is ∙ ap (λ (n : ℕ). (converted truncating (int_sort u64) (int_sort i32) n).result) (bit_and-two-pow-sub-one 11 h) ∙ kept_small (h % 2 ^ 11) omega
+  where
+    kept_small : (n : ℕ) → n < 2 ^ 11 → (converted truncating (int_sort u64) (int_sort i32) n).result ≡ pos n
+    kept_small n small = grind (integers, small)
+
+-- ---- The multiplier and the shift, from the rounded significand
+
+parts_are : (s : Bool) (near : ℕ) (power q half_q exponent word last : ℤ) (v : ℤ × ℤ) → near ≤ 2 ^ 31 → q ≡ cond s (neg_ℤ (pos near)) (pos near)
+    → ((q ≡ pos (2 ^ 31)) × (half_q ≡ floor_div q 2) × (exponent ≡ power +ℤ pos 1)) ⊎ ((¬ (q ≡ pos (2 ^ 31))) × (half_q ≡ q) × (exponent ≡ power))
+    → word ≡ (converted truncating (int_sort i64) (int_sort i32) half_q).result → last ≡ greatest int_cmp (neg_ℤ exponent) (negsuc 30)
+    → ((pos 31 <ℤ neg_ℤ exponent) × (v ≡ (pos 0 , pos 0))) ⊎ ((neg_ℤ exponent ≤ℤ pos 31) × (v ≡ (word , last)))
+    → v ≡ multiplier_from s near power
+parts_are true near power q half_q exponent word last v few is_q step is_word is_last out = grind (integers, few, is_q, step, is_word, is_last, out)
+parts_are false near power q half_q exponent word last v few is_q step is_word is_last out = grind (integers, few, is_q, step, is_word, is_last, out)
+
+pub multiplier_is : (x p r : Float) (q half_q exponent word last : ℤ) (v : ℤ × ℤ) → T (fits binary64 x) → eq_fl x (of_int binary64 (pos 0)) ≡ false → is_nan x ≡ false → is_infinite x ≡ false
+    → canonicalize p ≡ mul binary64 (split_float x).0 (of_int binary64 (pos (2 ^ 31))) → canonicalize r ≡ to_whole ties_away binary64 p → q ≡ to_signed 63 r
+    → ((q ≡ pos (2 ^ 31)) × (half_q ≡ floor_div q 2) × (exponent ≡ (split_float x).1 +ℤ pos 1)) ⊎ ((¬ (q ≡ pos (2 ^ 31))) × (half_q ≡ q) × (exponent ≡ (split_float x).1))
+    → word ≡ (converted truncating (int_sort i64) (int_sort i32) half_q).result → last ≡ greatest int_cmp (neg_ℤ exponent) (negsuc 30)
+    → ((pos 31 <ℤ neg_ℤ exponent) × (v ≡ (pos 0 , pos 0))) ⊎ ((neg_ℤ exponent ≤ℤ pos 31) × (v ≡ (word , last)))
+    → v ≡ multiplier_of x
+multiplier_is (nan _ _ _) _ _ _ _ _ _ _ _ _ _ never _ _ _ _ _ _ _ _ = absurd (grind_qf never)
+multiplier_is (inf _) _ _ _ _ _ _ _ _ _ _ _ never _ _ _ _ _ _ _ = absurd (grind_qf never)
+multiplier_is (fin _ zero _) _ _ _ _ _ _ _ _ _ never _ _ _ _ _ _ _ _ _ = absurd (grind_qf never)
+multiplier_is (fin s (suc m) e) p r q half_q exponent word last v held _ _ _ is_p is_r is_q step is_word is_last out =
+    parts_are s (ratio_round_half_up (suc m * 2 ^ 31) (2 ^ size (suc m))) (e +ℤ pos (size (suc m))) q half_q exponent word last v (near_size m)
+        (is_q ∙ thirty_one s m e p r held is_p is_r) step is_word is_last out
+
+-- ---- The settings made from it: none looks at a NaN's bits
+
+pub multiplier_plain : (x : Float) → multiplier_of x ≡ multiplier_of (canonicalize x)
+multiplier_plain (nan _ _ _) = refl
+multiplier_plain (inf _) = refl
+multiplier_plain (fin _ _ _) = refl
+
+pub whole_plain : (lowest highest : ℤ) (x : Float) → whole_in lowest highest x ≡ whole_in lowest highest (canonicalize x)
+whole_plain _ _ (nan _ _ _) = refl
+whole_plain _ _ (inf _) = refl
+whole_plain _ _ (fin _ _ _) = refl
+
+pub multiplier_by : (made : ℤ × ℤ) (x ratio : Float) → made ≡ multiplier_of x → canonicalize x ≡ ratio → made ≡ multiplier_of ratio
+multiplier_by made x ratio is same = is ∙ multiplier_plain x ∙ ap multiplier_of same
+
+pub whole_by : (lowest highest n : ℤ) (x y : Float) → n ≡ whole_in lowest highest x → canonicalize x ≡ y → n ≡ whole_in lowest highest y
+whole_by lowest highest n x y is same = is ∙ whole_plain lowest highest x ∙ ap (whole_in lowest highest) same
+
+-- A number from the narrow format, or one that is already rounded.
+pub lifted : (f : Format) (x c : Float) → canonicalize c ≡ rounded f x → canonicalize c ≡ canonicalize (rounded f x)
+lifted f x c is = is ∙ sym (rounded_twice f x)
+
+pub requantizer_made : (made : ℤ × ℤ) (ratio : Float) (zero_point qmin qmax z a b : ℤ) → made ≡ multiplier_of ratio
+    → z ≡ clipped (negsuc 127) (pos 127) zero_point → a ≡ clipped (negsuc 127) (pos 127) qmin → b ≡ clipped (negsuc 127) (pos 127) qmax
+    → record { multiplier = made.0; shift = made.1; zero_point = z; qmin = a; qmax = b } ≡ requantizer_for ratio zero_point qmin qmax
+requantizer_made made ratio zero_point qmin qmax z a b is iz ia ib = grind only (is, iz, ia, ib)
+
+pub scale_set : (c : Bool) (q : ℤ) (x y : Float) → c ≡ false → pos 0 <ℤ q → cond (c || not (ltb_ℤ (pos 0) q)) x y ≡ y
+scale_set c q x y none_ some_ = grind (integers, none_, some_)
+
+pub adder_made : (x y o : Float × ℤ) (qmin qmax : ℤ) (first second last : ℤ × ℤ) (za zb z a b : ℤ)
+    → first ≡ multiplier_of (div binary64 (rounded binary64 x.0) (twice_larger x.0 y.0)) → second ≡ multiplier_of (div binary64 (rounded binary64 y.0) (twice_larger x.0 y.0))
+    → last ≡ multiplier_of (div binary64 (twice_larger x.0 y.0) (mul binary64 (of_int binary64 (pos (2 ^ 20))) (rounded binary64 o.0)))
+    → za ≡ clipped (negsuc 127) (pos 127) x.1 → zb ≡ clipped (negsuc 127) (pos 127) y.1 → z ≡ clipped (negsuc 127) (pos 127) o.1
+    → a ≡ clipped (negsuc 127) (pos 127) qmin → b ≡ clipped (negsuc 127) (pos 127) qmax
+    → record {
+        input_a_zero_point = za; input_b_zero_point = zb; left_shift = pos 20; input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
+        output_requantizer = record { multiplier = last.0; shift = last.1; zero_point = z; qmin = a; qmax = b } } ≡ adder_for x y o qmin qmax
+adder_made x y o qmin qmax first second last za zb z a b i1 i2 i3 ia ib iz il ih = grind only (i1, i2, i3, ia, ib, iz, il, ih)
+
+pub neither : {b c : Bool} → b ≡ false → c ≡ false → (b || c) ≡ false
+neither ib ic = grind only (ib, ic)
+
+eq_plain : (x y : Float) → eq_fl (canonicalize x) (canonicalize y) ≡ eq_fl x y
+eq_plain (nan _ _ _) y = refl
+eq_plain (inf s) (nan _ _ _) = refl
+eq_plain (inf s) (inf t) = refl
+eq_plain (inf s) (fin t n d) = refl
+eq_plain (fin s m e) (nan _ _ _) = refl
+eq_plain (fin s m e) (inf t) = refl
+eq_plain (fin s m e) (fin t n d) = refl
+
+pub eq_on : (x y a b : Float) → canonicalize x ≡ canonicalize a → canonicalize y ≡ canonicalize b → eq_fl x y ≡ eq_fl a b
+eq_on x y a b sx sy = sym (eq_plain x y) ∙ ap (λ v. eq_fl v (canonicalize y)) sx ∙ ap (λ v. eq_fl (canonicalize a) v) sy ∙ eq_plain a b
+
+pub whole_number_plain : (x : Float) → to_whole ties_away binary64 x ≡ to_whole ties_away binary64 (canonicalize x)
+whole_number_plain (nan _ _ _) = refl
+whole_number_plain (inf _) = refl
+whole_number_plain (fin _ _ _) = refl
+
+-- What passes both bounds of an int8 is held between them.
+between : (y : Float) → le y (of_int binary64 (negsuc 127)) ≡ false → le (of_int binary64 (pos 127)) y ≡ false → (negsuc 127 ≤ℤ to_signed 31 y) × (to_signed 31 y ≤ℤ pos 127)
+between (nan _ _ _) _ _ = (grind integers , grind integers)
+between (inf true) never _ = absurd (grind_qf never)
+between (inf false) _ never = absurd (grind_qf never)
+between (fin false m e) _ below =
+    let D = down_pos e in
+    let few : m * up e < 127 * down e = grind_qf below in
+    let small : m * up e / down e < 127 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    low_side (m * up e / down e) small
+  where
+    low_side : (q : ℕ) → q < 127 → (negsuc 127 ≤ℤ pos (min q (2 ^ 31 - 1))) × (pos (min q (2 ^ 31 - 1)) ≤ℤ pos 127)
+    low_side q small = (grind (integers, small) , grind (integers, small))
+between (fin true m e) above _ =
+    let D = down_pos e in
+    let few : m * up e < 129 * down e = grind_qf (above, D) in
+    let small : m * up e / down e < 129 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    high_side (m * up e / down e) small
+  where
+    high_side : (q : ℕ) → q < 129 → (negsuc 127 ≤ℤ neg_ℤ (pos (min q (2 ^ 31)))) × (neg_ℤ (pos (min q (2 ^ 31))) ≤ℤ pos 127)
+    high_side q small = (grind (integers, small) , grind (integers, small))
+
+in_byte : (x : Float) → (negsuc 127 ≤ℤ whole_in (negsuc 127) (pos 127) x) × (whole_in (negsuc 127) (pos 127) x ≤ℤ pos 127)
+in_byte x =
+    let near = cond (is_nan x) (of_int binary64 (pos 0)) (to_whole ties_away binary64 x) in
+    chosen (le near (of_int binary64 (negsuc 127))) (le (of_int binary64 (pos 127)) near) (to_signed 31 near) (between near)
+  where
+    chosen : (b c : Bool) (n : ℤ) → (b ≡ false → c ≡ false → (negsuc 127 ≤ℤ n) × (n ≤ℤ pos 127))
+        → (negsuc 127 ≤ℤ cond b (negsuc 127) (cond c (pos 127) n)) × (cond b (negsuc 127) (cond c (pos 127) n) ≤ℤ pos 127)
+    chosen true _ _ _ = (grind integers , grind integers)
+    chosen false true _ _ = (grind integers , grind integers)
+    chosen false false n held = held refl refl
+
+pub kept_byte : (n : ℤ) (x : Float) → n ≡ whole_in (negsuc 127) (pos 127) x → (converted truncating (int_sort i32) (int_sort i8) n).result ≡ whole_in (negsuc 127) (pos 127) x
+kept_byte n x is =
+    let (low , high) = in_byte x in
+    let within : (m : ℤ) → n ≡ m → negsuc 127 ≤ℤ m → m ≤ℤ pos 127 → (converted truncating (int_sort i32) (int_sort i8) n).result ≡ m = λ m same low high. grind (integers, same, low, high) in
+    within (whole_in (negsuc 127) (pos 127) x) is low high
+
+abbrev pub AllGood : {A : Type 0} (Good : A → Type 0) → List A → Type 0
+AllGood Good [] = Unit {0}
+AllGood Good (item ∷ items) = Good item × AllGood Good items
+
+-- What `map` makes of an array, when each call gives `f` of an item that passes `Good` and leaves the state as it was.
+pub mapped_is {ℓ} : {S A B : Type 0} (gives : S → A → B → S → Type ℓ) (state : S) (f : A → B) (Good : A → Type 0) (items : List A) (made : List B)
+    → ((item : A) (one : B) (next : S) → Good item → gives state item one next → (one ≡ f item) × (next ≡ state))
+    → AllGood Good items → ArraySteps gives state items made → made ≡ map f items
+mapped_is gives state f Good [] [] each good steps = refl
+mapped_is gives state f Good [] (one ∷ made) each good steps = absurd (steps.lower)
+mapped_is gives state f Good (item ∷ items) [] each good steps = absurd (steps.lower)
+mapped_is gives state f Good (item ∷ items) (one ∷ made) each (first , good) (next , step , steps) =
+    let done = each item one next first step in
+    let rest = mapped_is gives state f Good items made each good (subst (λ s. ArraySteps gives s items made) done.1 steps) in
+    ap (λ one. one ∷ made) done.0 ∙ ap (λ made. f item ∷ made) rest
+
+-- One more scale is written, and those left still hold 1.
+pub next_scale {ℓ} : (scale : List Float → Float) (one x y : Float) (row : List Float) (old new olds news : List Float) (rows rest : List (List Float)) (Whole : Type ℓ)
+    → old ≡ x ∷ olds → new ≡ y ∷ news → rows ≡ row ∷ rest → old ≡ replicate (length rows) one → (map canonicalize new ≡ map scale rows → Whole) → (x ≡ one → canonicalize y ≡ scale row)
+    → (olds ≡ replicate (length rest) one) × (map canonicalize news ≡ map scale rest → Whole)
+unfolding replicate
+next_scale scale one x y row old new olds news rows rest Whole is_old is_new is_rows fresh whole made =
+    let all : x ∷ olds ≡ one ∷ replicate (length rest) one = sym is_old ∙ fresh ∙ ap (λ (rows : List (List Float)). replicate (length rows) one) is_rows in
+    let first : x ≡ one = ap (head_or one) all in
+    (ap (tail_or []) all , λ others. whole (ap (map canonicalize) is_new ∙ ap (λ y. y ∷ map canonicalize news) (made first) ∙ ap (λ ys. scale row ∷ ys) others ∙ sym (ap (map scale) is_rows)))
+  where
+    head_or : Float → List Float → Float
+    head_or other [] = other
+    head_or _ (x ∷ _) = x
+    tail_or : List Float → List Float → List Float
+    tail_or other [] = other
+    tail_or _ (_ ∷ xs) = xs
+
+pub scale_not : (c : Bool) (q : ℤ) (x y : Float) → (c ≡ true) ⊎ (q ≤ℤ pos 0) → cond (c || not (ltb_ℤ (pos 0) q)) x y ≡ x
+scale_not c q x y (inl is) = grind only (is)
+scale_not true q x y (inr few) = refl
+scale_not false q x y (inr few) = grind (integers, few)
+
+pub good_from : {A : Type 0} (Good : A → Type 0) (items : List A) → ((index : ℕ) (item : A) → get_elem? items index ≡ some item → Good item) → AllGood Good items
+good_from Good [] each = tt
+good_from Good (item ∷ items) each = (each zero item refl , good_from Good items (λ index item there. each (suc index) item there))
+
+-- ---- Settings for whole layers
+
+-- The first `count` places of a list hold what `f` gives for the scales there.
+abbrev pub HoldsUpTo : (f : Float → ℤ) (count : ℕ) (scales : List Float) (made : List ℤ) → Type 0
+HoldsUpTo f count scales made = (k : ℕ) → k < count → get_or made k (pos 0) ≡ f (get_or scales k (fin false 0 (pos 0)))
+
+pub held_next : (f : Float → ℤ) (at up_ : ℕ) (scales : List Float) (made next : List ℤ) (v : ℤ) → up_ ≡ at + 1 → at < length made → next ≡ set made at v → v ≡ f (get_or scales at (fin false 0 (pos 0)))
+    → HoldsUpTo f at scales made → HoldsUpTo f up_ scales next
+held_next f at up_ scales made next v is_up there is_next is_v held k below =
+    elim (apart k at) [
+      | inl before ↦ ap (λ l. get_or l k (pos 0)) is_next ∙ or_set made at v k (pos 0) there ∙ ap (λ c. cond c v (get_or made k (pos 0))) (is_false _ (grind only (before))) ∙ held k before
+      | inr late ↦
+        let here : k ≡ at = omega (below, late, is_up) in
+        ap (λ l. get_or l k (pos 0)) is_next ∙ or_set made at v k (pos 0) there ∙ ap (λ (k : ℕ). cond (eqb k at) v (get_or made k (pos 0))) here ∙ ap (λ c. cond c v (get_or made at (pos 0))) (is_true _ (eqb_refl at)) ∙ is_v
+            ∙ ap (λ (k : ℕ). f (get_or scales k (fin false 0 (pos 0)))) (sym here) ]
+
+pub gates_held : (f : Float → ℤ) (scales : List Float) (made : List ℤ) → length made ≡ length scales → HoldsUpTo f (length scales) scales made → made ≡ map f scales
+gates_held f [] [] long held = refl
+gates_held f [] (_ ∷ _) long held = absurd (omega long)
+gates_held f (_ ∷ _) [] long held = absurd (omega long)
+gates_held f (x ∷ scales) (y ∷ made) long held =
+    ap (λ y. y ∷ made) (held 0 omega) ∙ ap (λ ys. f x ∷ ys) (gates_held f scales made (omega long) (λ k below. held (suc k) (omega below)))
+
+-- What passes both bounds of an int16 is held between_16 them.
+between_16 : (y : Float) → le y (of_int binary64 (negsuc 32767)) ≡ false → le (of_int binary64 (pos 32767)) y ≡ false → (negsuc 32767 ≤ℤ to_signed 31 y) × (to_signed 31 y ≤ℤ pos 32767)
+between_16 (nan _ _ _) _ _ = (grind integers , grind integers)
+between_16 (inf true) never _ = absurd (grind_qf never)
+between_16 (inf false) _ never = absurd (grind_qf never)
+between_16 (fin false m e) _ below =
+    let D = down_pos e in
+    let few : m * up e < 32767 * down e = grind_qf below in
+    let small : m * up e / down e < 32767 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    low_side (m * up e / down e) small
+  where
+    low_side : (q : ℕ) → q < 32767 → (negsuc 32767 ≤ℤ pos (min q (2 ^ 31 - 1))) × (pos (min q (2 ^ 31 - 1)) ≤ℤ pos 32767)
+    low_side q small = (grind (integers, small) , grind (integers, small))
+between_16 (fin true m e) above _ =
+    let D = down_pos e in
+    let few : m * up e < 32769 * down e = grind_qf (above, D) in
+    let small : m * up e / down e < 32769 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    high_side (m * up e / down e) small
+  where
+    high_side : (q : ℕ) → q < 32769 → (negsuc 32767 ≤ℤ neg_ℤ (pos (min q (2 ^ 31)))) × (neg_ℤ (pos (min q (2 ^ 31))) ≤ℤ pos 32767)
+    high_side q small = (grind (integers, small) , grind (integers, small))
+
+in_word : (x : Float) → (negsuc 32767 ≤ℤ whole_in (negsuc 32767) (pos 32767) x) × (whole_in (negsuc 32767) (pos 32767) x ≤ℤ pos 32767)
+in_word x =
+    let near = cond (is_nan x) (of_int binary64 (pos 0)) (to_whole ties_away binary64 x) in
+    chosen (le near (of_int binary64 (negsuc 32767))) (le (of_int binary64 (pos 32767)) near) (to_signed 31 near) (between_16 near)
+  where
+    chosen : (b c : Bool) (n : ℤ) → (b ≡ false → c ≡ false → (negsuc 32767 ≤ℤ n) × (n ≤ℤ pos 32767))
+        → (negsuc 32767 ≤ℤ cond b (negsuc 32767) (cond c (pos 32767) n)) × (cond b (negsuc 32767) (cond c (pos 32767) n) ≤ℤ pos 32767)
+    chosen true _ _ _ = (grind integers , grind integers)
+    chosen false true _ _ = (grind integers , grind integers)
+    chosen false false n held = held refl refl
+
+pub kept_word : (n : ℤ) (x : Float) → n ≡ whole_in (negsuc 32767) (pos 32767) x → (converted truncating (int_sort i32) (int_sort i16) n).result ≡ whole_in (negsuc 32767) (pos 32767) x
+kept_word n x is =
+    let (low , high) = in_word x in
+    let within : (m : ℤ) → n ≡ m → negsuc 32767 ≤ℤ m → m ≤ℤ pos 32767 → (converted truncating (int_sort i32) (int_sort i16) n).result ≡ m = λ m same low high. grind (integers, same, low, high) in
+    within (whole_in (negsuc 32767) (pos 32767) x) is low high
+
+
+pub gate_made : (scale lut weight l s w p d : Float) (made : ℤ × ℤ) → T (fits binary64 l) → T (fits binary64 s) → T (fits binary64 w) → T (fits binary64 p)
+    → canonicalize l ≡ rounded binary64 lut → canonicalize s ≡ rounded binary64 scale → canonicalize w ≡ rounded binary64 weight
+    → canonicalize p ≡ mul binary64 (rounded binary64 s) (rounded binary64 w) → canonicalize d ≡ div binary64 (rounded binary64 p) (rounded binary64 l) → made ≡ multiplier_of d
+    → made ≡ multiplier_of (gate_ratio scale lut weight)
+gate_made scale lut weight l s w p d made fl fs fw fp il is iw ip id im =
+    let product = mul_on binary64 s w (rounded binary64 scale) (rounded binary64 weight) fs fw (lifted binary64 scale s is) (lifted binary64 weight w iw) p ip in
+    multiplier_by made d (gate_ratio scale lut weight) im (div_is binary64 p l (mul binary64 (rounded binary64 scale) (rounded binary64 weight)) (rounded binary64 lut) fp fl product (lifted binary64 lut l il) d id)
+
+pub signed_plain : (x : Float) → signed_multiplier_of x ≡ signed_multiplier_of (canonicalize x)
+signed_plain (nan _ _ _) = refl
+signed_plain (inf _) = refl
+signed_plain (fin _ _ _) = refl
+
+-- One more place of an output slice is written, as far as both lists go.
+pub taken_next {ℓ} : {B : Type 0} (f : B → ℤ) (x y : ℤ) (b : B) (old new olds news : List ℤ) (others rest : List B) (Whole : Type ℓ)
+    → old ≡ x ∷ olds → new ≡ y ∷ news → others ≡ b ∷ rest → y ≡ f b → (take (length others) new ≡ map f (take (length old) others) → Whole)
+    → take (length rest) news ≡ map f (take (length olds) rest) → Whole
+taken_next f x y b old new olds news others rest Whole is_old is_new is_others made whole left_ =
+    whole (ap (λ (others : List _). take (length others) new) is_others ∙ ap (take (suc (length rest))) is_new ∙ ap (λ y. y ∷ take (length rest) news) made ∙ ap (λ ys. f b ∷ ys) left_
+        ∙ sym (ap (λ (old : List ℤ). map f (take (length old) others)) is_old ∙ ap (λ others. map f (take (suc (length olds)) others)) is_others))
+
+pub taken_none : {B : Type 0} (f : B → ℤ) (old new : List ℤ) (others : List B) → ((old ≡ []) × (new ≡ [])) ⊎ (others ≡ []) → take (length others) new ≡ map f (take (length old) others)
+taken_none f old new others (inl (is_old , is_new)) = ap (take (length others)) is_new ∙ take-nil (length others) ∙ sym (ap (λ (old : List ℤ). map f (take (length old) others)) is_old)
+taken_none f old new others (inr is) = ap (λ (others : List _). take (length others) new) is ∙ sym (ap (λ others. map f (take (length old) others)) is ∙ ap (map f) (take-nil (length old)))
+
+pub no_items : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
+no_items [] _ = refl
+no_items (_ ∷ _) never = absurd (omega never)
+
+pub signed_by : (made : ℤ × ℤ) (x ratio : Float) → made ≡ signed_multiplier_of x → canonicalize x ≡ ratio → made ≡ signed_multiplier_of ratio
+signed_by made x ratio is same = is ∙ signed_plain x ∙ ap signed_multiplier_of same
+
+-- One more channel of a selective gate.
+pub selective_next {ℓ} : (scale w b : Float) (bias : Float → ℤ) (made : ℤ × ℤ) (o : ℤ) (weights ws biases bs : List Float) (mn ms sn ss on os : List ℤ) (Whole : Type ℓ)
+    → weights ≡ w ∷ ws → biases ≡ b ∷ bs → mn ≡ made.0 ∷ ms → sn ≡ made.1 ∷ ss → on ≡ o ∷ os → made ≡ selective_multiplier scale w → o ≡ bias b
+    → (record { multiplier = mn; shift = sn } ≡ selective_gate scale weights → on ≡ map bias biases → Whole)
+    → record { multiplier = ms; shift = ss } ≡ selective_gate scale ws → os ≡ map bias bs → Whole
+selective_next scale w b bias made o weights ws biases bs mn ms sn ss on os Whole iw ib im is io made_is o_is whole gates outs =
+    let first : mn ≡ map (λ w. (selective_multiplier scale w).0) weights = im ∙ ap (λ (p : ℤ × ℤ). p.0 ∷ ms) made_is ∙ ap (λ (c : int8-ssm-SsmCoefficients). (selective_multiplier scale w).0 ∷ c.multiplier) gates ∙ sym (ap (map (λ w. (selective_multiplier scale w).0)) iw) in
+    let second : sn ≡ map (λ w. (selective_multiplier scale w).1) weights = is ∙ ap (λ (p : ℤ × ℤ). p.1 ∷ ss) made_is ∙ ap (λ (c : int8-ssm-SsmCoefficients). (selective_multiplier scale w).1 ∷ c.shift) gates ∙ sym (ap (map (λ w. (selective_multiplier scale w).1)) iw) in
+    whole (ap (λ m. record { multiplier = m; shift = sn }) first ∙ ap (λ s. record { multiplier = map (λ w. (selective_multiplier scale w).0) weights; shift = s }) second)
+        (io ∙ ap (λ o. o ∷ os) o_is ∙ ap (λ os. bias b ∷ os) outs ∙ sym (ap (map bias) ib))
+
+-- What an array's builder makes, seen through `view`.
+pub mapped_as {ℓ} : {S A B C : Type 0} (gives : S → A → B → S → Type ℓ) (state : S) (view : B → C) (f : A → C) (Good : A → Type 0) (items : List A) (made : List B)
+    → ArraySteps gives state items made → AllGood Good items
+    → ((item : A) (one : B) (next : S) → Good item → gives state item one next → (view one ≡ f item) × (next ≡ state)) → map view made ≡ map f items
+mapped_as gives state view f Good [] [] steps good each = refl
+mapped_as gives state view f Good [] (one ∷ made) steps good each = absurd (steps.lower)
+mapped_as gives state view f Good (item ∷ items) [] steps good each = absurd (steps.lower)
+mapped_as gives state view f Good (item ∷ items) (one ∷ made) (next , step , steps) (first , good) each =
+    let done = each item one next first step in
+    let rest = mapped_as gives state view f Good items made (subst (λ s. ArraySteps gives s items made) done.1 steps) good each in
+    ap (λ one. one ∷ map view made) done.0 ∙ ap (λ made. f item ∷ made) rest
+
+pub all_below : (start count most : ℕ) → start + count ≤ most → AllGood (λ k. k < most) (indices start count)
+all_below start zero most _ = tt
+all_below start (suc count) most room = (omega room , all_below (suc start) count most (omega room))
+
+abbrev pub held_bin : (limit bin : Float) → ℕ
+held_bin limit bin =
+    let nothing = of_int binary64 (pos 0) in
+    let held = cond (lt bin nothing) nothing bin in
+    float_as_unsigned 16 (cond (lt limit held) limit held)
+
+pub held_plain : (limit bin : Float) → held_bin limit bin ≡ held_bin limit (canonicalize bin)
+held_plain (nan _ _ _) (nan _ _ _) = refl
+held_plain (inf _) (nan _ _ _) = refl
+held_plain (fin _ _ _) (nan _ _ _) = refl
+held_plain limit (inf _) = refl
+held_plain limit (fin _ _ _) = refl
+
+pub upward_plain : (x : Float) → to_whole toward_positive binary64 x ≡ to_whole toward_positive binary64 (canonicalize x)
+upward_plain (nan _ _ _) = refl
+upward_plain (inf _) = refl
+upward_plain (fin _ _ _) = refl
+
+pub small_index : (k : ℕ) → k < 256 → (converted truncating (int_sort u64) (int_sort i32) k).result ≡ pos k
+small_index k small = grind (integers, small)
+
+pub shorter : {A B : Type 0} (xs : List A) (ys : List B) (x : A) (y : B) (xt : List A) (yt : List B) → length xs ≡ length ys → xs ≡ x ∷ xt → ys ≡ y ∷ yt → length xt ≡ length yt
+shorter xs ys x y xt yt long ix iy = omega only (long, ap length ix, ap length iy)
+
+pub int4_plain : (x : Float) → to_signed 7 (clamped_by float_cmp x (of_int binary64 (negsuc 6)) (of_int binary64 (pos 7))) ≡ to_signed 7 (clamped_by float_cmp (canonicalize x) (of_int binary64 (negsuc 6)) (of_int binary64 (pos 7)))
+int4_plain (nan _ _ _) = refl
+int4_plain (inf _) = refl
+int4_plain (fin _ _ _) = refl
+
+-- One more item is written through a `&mut`, where both lists have the same length.
+pub both_next {ℓ} : {A B : Type 0} (f : B → A) (y : A) (b : B) (new news : List A) (others rest : List B) (Whole : Type ℓ)
+    → new ≡ y ∷ news → others ≡ b ∷ rest → y ≡ f b → (new ≡ map f others → Whole) → news ≡ map f rest → Whole
+both_next f y b new news others rest Whole is_new is_others made whole left_ = whole (is_new ∙ ap (λ y. y ∷ news) made ∙ ap (λ ys. f b ∷ ys) left_ ∙ sym (ap (map f) is_others))

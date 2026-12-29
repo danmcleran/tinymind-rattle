@@ -1,10 +1,15 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDetectionParams, int8-detection-QDetections, int8-detection-QDetectionScratch
-from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, sqrt as sqrt_fl, sub as sub_fl
+from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, ratio_round_half_up, sqrt as sqrt_fl, sub as sub_fl, ties_away, to_whole, toward_positive
+from RattleIeee.Round use size as digits_of
+from Rattle.core.specs.Numbers.F64 use abs as abs_fl
 from RattleIeee.Bits use of_bits, to_bits
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.core.specs.Traits.Cmp use clamped as clamped_by, float_cmp
 from RattleIeee.Compare use eq as eq_fl, le as le_fl, lt as lt_fl
 from RattleIeee.Convert use of_int, rounded as rounded_fl, to_signed
-from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize as plain_fl, fin, inf, is_nan
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize as plain_fl, fin, inf, is_nan, nan, neg as neg_fl
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
 from Rattle.tinymind.types use optimizer-AdamFloat, optimizer-RmsPropFloat
 from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QCompactTreeNode, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
@@ -24,7 +29,8 @@ from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, unsigned, wrapped
 from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.tinymind.types use int8-add-QAdd, int8-calibration-RangeObserver, int8-calibration-GruParams, int8-calibration-GruScales, int8-calibration-LstmParams, int8-calibration-LstmScales
 from RattleGenerated.Prelude use inl, inr, refl
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
 from native.Bool use eqb, leb
@@ -2214,6 +2220,222 @@ StepsBy {A} Above Adds Steps clip old new =
     (gradient step : A) × ClippedTo Above clip old.gradient gradient
         × Steps gradient old.delta_weight old.previous_delta_weight new.delta_weight new.previous_delta_weight step
         × Adds old.weight step new.weight × (new.gradient ≡ old.gradient)
+
+-- ---- Calibration: from real scales to integer settings
+
+-- A float as a number of at least 1/2 and below 1, times a power of two. An infinity, a NaN and 0 stay as they are.
+abbrev pub split_float : (x : Float) → Float × ℤ
+split_float (nan s q p) = (nan s q p , pos 0)
+split_float (inf s) = (inf s , pos 0)
+split_float (fin s zero e) = (fin s zero e , pos 0)
+split_float (fin s (suc m) e) = (fin s (suc m) (neg_ℤ (pos (digits_of (suc m)))) , e +ℤ pos (digits_of (suc m)))
+
+-- The nearest whole number, one half away from zero, held between two bounds. A NaN counts as 0.
+abbrev pub whole_in : (lowest highest : ℤ) (x : Float) → ℤ
+whole_in lowest highest x =
+    let near = cond (is_nan x) (of_int binary64 (pos 0)) (to_whole ties_away binary64 x) in
+    cond (le_fl near (of_int binary64 lowest)) lowest (cond (le_fl (of_int binary64 highest) near) highest (to_signed 31 near))
+
+abbrev pub whole_in_word : (x : Float) → ℤ
+whole_in_word = whole_in (negsuc 2147483647) (pos 2147483647)
+
+-- The multiplier and the shift for a ratio: `multiplier / 2 ^ (31 + shift)` is the ratio, with the multiplier rounded to
+-- the nearest whole number. A positive ratio that rounds up to 2^31 is written with 2^30 instead.
+abbrev pub multiplier_from : (negative : Bool) (near : ℕ) (power : ℤ) → ℤ × ℤ
+multiplier_from negative near power =
+    let full = not negative && eqb near (2 ^ 31) in
+    let shift = neg_ℤ (cond full (power +ℤ pos 1) power) in
+    cond (ltb_ℤ (pos 31) shift) (pos 0 , pos 0)
+        (cond negative (neg_ℤ (pos near)) (pos (cond full (2 ^ 30) near)) , cond (ltb_ℤ shift (negsuc 30)) (negsuc 30) shift)
+
+abbrev pub multiplier_of : (ratio : Float) → ℤ × ℤ
+multiplier_of (nan _ _ _) = (pos 0 , pos 0)
+multiplier_of (inf s) = (cond s (negsuc 2147483646) (pos 2147483647) , negsuc 30)
+multiplier_of (fin s zero e) = (pos 0 , pos 0)
+multiplier_of (fin s (suc m) e) =
+    let digits = digits_of (suc m) in
+    multiplier_from s (ratio_round_half_up (suc m * 2 ^ 31) (2 ^ digits)) (e +ℤ pos digits)
+
+-- The same for a ratio of either sign, by its size.
+abbrev pub signed_multiplier_of : (ratio : Float) → ℤ × ℤ
+signed_multiplier_of ratio =
+    let below = lt_fl ratio (of_int binary64 (pos 0)) in
+    let made = multiplier_of (cond below (neg_fl ratio) ratio) in
+    (cond below (neg_ℤ made.0) made.0 , made.1)
+
+abbrev pub scale_ratio : (input weight output : Float) → Float
+scale_ratio input weight output = div_fl binary64 (mul_fl binary64 (rounded_fl binary64 input) (rounded_fl binary64 weight)) (rounded_fl binary64 output)
+
+abbrev pub requantizer_for : (ratio : Float) (zero_point qmin qmax : ℤ) → int8-Requantizer
+requantizer_for ratio zero_point qmin qmax =
+    let made = multiplier_of ratio in
+    record {
+      multiplier = made.0; shift = made.1; zero_point = clipped (negsuc 127) (pos 127) zero_point;
+      qmin = clipped (negsuc 127) (pos 127) qmin; qmax = clipped (negsuc 127) (pos 127) qmax }
+
+-- Both inputs of an addition are brought to twice the larger of their scales, with 20 bits more.
+abbrev pub twice_larger : (a b : Float) → Float
+twice_larger a b = mul_fl binary64 (of_int binary64 (pos 2)) (rounded_fl binary64 (cond (lt_fl b a) a b))
+
+abbrev pub adder_for : (a b out : Float × ℤ) (qmin qmax : ℤ) → int8-add-QAdd
+adder_for a b out qmin qmax =
+    let twice = twice_larger a.0 b.0 in
+    let first = multiplier_of (div_fl binary64 (rounded_fl binary64 a.0) twice) in
+    let second = multiplier_of (div_fl binary64 (rounded_fl binary64 b.0) twice) in
+    record {
+      input_a_zero_point = clipped (negsuc 127) (pos 127) a.1; input_b_zero_point = clipped (negsuc 127) (pos 127) b.1; left_shift = pos 20;
+      input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
+      output_requantizer = requantizer_for (div_fl binary64 twice (mul_fl binary64 (of_int binary64 (pos (2 ^ 20))) (rounded_fl binary64 out.0))) out.1 qmin qmax }
+
+-- A value without its sign, as the code takes it: a NaN and -0 keep theirs.
+abbrev pub size_float : (x : Float) → Float
+size_float x = cond (lt_fl x (of_int binary32 (pos 0))) (neg_fl x) x
+
+abbrev pub larger_size : (x y : Float) → Float
+larger_size x y = cond (lt_fl (size_float y) (size_float x)) (size_float x) (size_float y)
+
+-- The largest size in a list, from 0 up. A NaN is passed over.
+abbrev pub largest_from : (largest : Float) (items : List Float) → Float
+largest_from largest [] = largest
+largest_from largest (x ∷ items) = largest_from (cond (lt_fl largest (size_float x)) (size_float x) largest) items
+
+abbrev pub largest_size : (items : List Float) → Float
+largest_size = largest_from (of_int binary32 (pos 0))
+
+-- The scale that maps `largest` to `qmax`, or 1 if there is nothing to map.
+abbrev pub symmetric_scale : (qmax : ℤ) (largest : Float) → Float
+symmetric_scale qmax largest =
+    cond (eq_fl largest (of_int binary32 (pos 0)) || not (ltb_ℤ (pos 0) qmax)) (of_int binary32 (pos 1)) (div_fl binary32 largest (of_int binary32 qmax))
+
+abbrev pub fresh_range : int8-calibration-RangeObserver
+fresh_range = record { min_value = of_int binary32 (pos 0); max_value = of_int binary32 (pos 0); has_data = false }
+
+abbrev pub widened : (seen : int8-calibration-RangeObserver) (x : Float) → int8-calibration-RangeObserver
+widened seen x = cond seen.has_data
+    (record { min_value = cond (lt_fl x seen.min_value) x seen.min_value; max_value = cond (lt_fl seen.max_value x) x seen.max_value; has_data = true })
+    (record { min_value = x; max_value = x; has_data = true })
+
+abbrev pub widened_by : (seen : int8-calibration-RangeObserver) (items : List Float) → int8-calibration-RangeObserver
+widened_by seen [] = seen
+widened_by seen (x ∷ items) = widened_by (widened seen x) items
+
+-- The scale and the zero point that map a range, widened to hold 0, to `qmin` up to `qmax`.
+abbrev pub IsAsymmetric : (low high : Float) (qmin qmax : ℤ) (scale : Float) (zero_point : ℤ) → Type 0
+IsAsymmetric low high qmin qmax scale zero_point =
+    let nothing = of_int binary32 (pos 0) in
+    let bottom = cond (lt_fl nothing low) nothing low in
+    let top_ = cond (lt_fl high nothing) nothing high in
+    let steps = of_int binary32 (qmax -ℤ qmin) in
+    let step = div_fl binary32 (sub_fl binary32 top_ bottom) steps in
+    let none_ = eq_fl top_ bottom || eq_fl steps nothing in
+    (plain_fl scale ≡ cond none_ (of_int binary32 (pos 1)) step)
+        × (zero_point ≡ cond none_ qmin (whole_in qmin qmax (sub_fl binary64 (of_int binary64 qmin) (div_fl binary64 (rounded_fl binary64 bottom) (rounded_fl binary64 step)))))
+
+-- A real number as an int8 code: divided by the scale, rounded, moved by the zero point and held to both ranges.
+abbrev pub code_of : (scale : Float) (zero_point qmin qmax : ℤ) (x : Float) → ℤ
+code_of scale zero_point qmin qmax x =
+    clipped (negsuc 127) (pos 127) (whole_in qmin qmax
+        (add_fl binary64 (to_whole ties_away binary64 (div_fl binary64 (rounded_fl binary64 x) (rounded_fl binary64 scale))) (of_int binary64 zero_point)))
+
+abbrev pub epsilon_code : (epsilon scale : Float) → ℤ
+epsilon_code epsilon scale =
+    let square = mul_fl binary64 (rounded_fl binary64 scale) (rounded_fl binary64 scale) in
+    cond (le_fl square (of_int binary64 (pos 0))) (pos 1) (whole_in (pos 1) (pos 2147483647) (div_fl binary64 (rounded_fl binary64 epsilon) square))
+
+-- ---- Calibration of whole layers
+
+-- A gate's weights, one scale for each gate: the products of a tensor and its weights, over the tables' input scale.
+abbrev pub gate_ratio : (scale lut weight : Float) → Float
+gate_ratio scale lut weight = div_fl binary64 (mul_fl binary64 (rounded_fl binary64 scale) (rounded_fl binary64 weight)) (rounded_fl binary64 lut)
+
+abbrev pub gate_multipliers : (scale lut : Float) (weights : List Float) → List ℤ
+gate_multipliers scale lut = map (λ weight. (multiplier_of (gate_ratio scale lut weight)).0)
+
+abbrev pub gate_shifts : (scale lut : Float) (weights : List Float) → List ℤ
+gate_shifts scale lut = map (λ weight. (multiplier_of (gate_ratio scale lut weight)).1)
+
+-- One step of the sigmoid table's output is 1/256, and of the tanh table's 1/128.
+abbrev pub sigmoid_step : Float
+sigmoid_step = fin false 1 (negsuc 7)
+
+abbrev pub tanh_step : Float
+tanh_step = fin false 1 (negsuc 6)
+
+abbrev pub over_scale : (x scale : Float) → Float
+over_scale x scale = div_fl binary64 x (rounded_fl binary64 scale)
+
+abbrev pub lstm_params : (scales : int8-calibration-LstmScales) → int8-calibration-LstmParams
+lstm_params it =
+    let both = mul_fl binary64 sigmoid_step tanh_step in
+    let forget = multiplier_of (over_scale (mul_fl binary64 sigmoid_step (rounded_fl binary64 it.cell_scale)) it.cell_scale) in
+    let update = multiplier_of (over_scale both it.cell_scale) in
+    let to_tanh = multiplier_of (over_scale (rounded_fl binary64 it.cell_scale) it.lut_input_scale) in
+    let output = multiplier_of (over_scale both it.hidden_scale) in
+    record {
+      input_to_lut_multiplier = gate_multipliers it.input_scale it.lut_input_scale it.input_weight_scales;
+      input_to_lut_shift = gate_shifts it.input_scale it.lut_input_scale it.input_weight_scales;
+      recurrent_to_lut_multiplier = gate_multipliers it.hidden_scale it.lut_input_scale it.recurrent_weight_scales;
+      recurrent_to_lut_shift = gate_shifts it.hidden_scale it.lut_input_scale it.recurrent_weight_scales;
+      f_times_c_multiplier = forget.0; f_times_c_shift = forget.1; i_times_g_multiplier = update.0; i_times_g_shift = update.1;
+      cell_to_tanh_multiplier = to_tanh.0; cell_to_tanh_shift = to_tanh.1; output_multiplier = output.0; output_shift = output.1 }
+
+abbrev pub gru_params : (scales : int8-calibration-GruScales) → int8-calibration-GruParams
+gru_params it =
+    let gate = multiplier_of sigmoid_step in
+    let fresh = multiplier_of (over_scale (mul_fl binary64 sigmoid_step tanh_step) it.hidden_scale) in
+    record {
+      input_to_lut_multiplier = gate_multipliers it.input_scale it.lut_input_scale it.input_weight_scales;
+      input_to_lut_shift = gate_shifts it.input_scale it.lut_input_scale it.input_weight_scales;
+      recurrent_to_lut_multiplier = gate_multipliers it.hidden_scale it.lut_input_scale it.recurrent_weight_scales;
+      recurrent_to_lut_shift = gate_shifts it.hidden_scale it.lut_input_scale it.recurrent_weight_scales;
+      r_times_h_multiplier = gate.0; r_times_h_shift = gate.1; one_minus_z_times_n_multiplier = fresh.0; one_minus_z_times_n_shift = fresh.1;
+      z_times_h_multiplier = gate.0; z_times_h_shift = gate.1 }
+
+-- A selective gate: weights as signed multipliers and biases as whole numbers, both 2^15 to the unit.
+abbrev pub q15_unit : Float
+q15_unit = of_int binary64 (pos 32768)
+
+abbrev pub selective_multiplier : (scale weight : Float) → ℤ × ℤ
+selective_multiplier scale weight = signed_multiplier_of (mul_fl binary64 (mul_fl binary64 (rounded_fl binary64 weight) (rounded_fl binary64 scale)) q15_unit)
+
+abbrev pub selective_gate : (scale : Float) (weights : List Float) → int8-ssm-SsmCoefficients
+selective_gate scale weights =
+    record { multiplier = map (λ w. (selective_multiplier scale w).0) weights; shift = map (λ w. (selective_multiplier scale w).1) weights }
+
+-- A box's centre for each int8 code, from -128 up.
+abbrev pub centre_entry : (box centre : Float) (zero_point : ℤ) (index : ℕ) → Float
+centre_entry box centre zero_point index =
+    div_fl binary64 (rounded_fl binary64 (mul_fl binary32 box (of_int binary32 (pos index -ℤ pos 128 -ℤ zero_point)))) (rounded_fl binary64 centre)
+
+abbrev pub centre_table : (box centre : Float) (zero_point : ℤ) → List Float
+centre_table box centre zero_point = map (centre_entry box centre zero_point) (indices 0 256)
+
+-- The first bin at or above a frequency, held to 0 up to `bins / 2 + 1`.
+abbrev pub edge_bin : (bins : ℕ) (rate hz : Float) → ℕ
+edge_bin bins rate hz =
+    let nothing = of_int binary64 (pos 0) in
+    let most = of_int binary64 (pos (bins / 2 + 1)) in
+    let bin = to_whole toward_positive binary64 (div_fl binary64 (mul_fl binary64 hz (of_int binary64 (pos bins))) rate) in
+    let held = cond (lt_fl bin nothing) nothing bin in
+    float_as_unsigned 16 (cond (lt_fl most held) most held)
+
+-- A row of weights in 4 bits: the largest size becomes 7.
+abbrev pub largest_abs_from : (largest : Float) (items : List Float) → Float
+largest_abs_from largest [] = largest
+largest_abs_from largest (x ∷ items) = largest_abs_from (cond (lt_fl largest (abs_fl x)) (abs_fl x) largest) items
+
+abbrev pub int4_scale : (row : List Float) → Float
+int4_scale row =
+    let largest = largest_abs_from (of_int binary32 (pos 0)) row in
+    cond (lt_fl (of_int binary32 (pos 0)) largest) (div_fl binary32 largest (of_int binary32 (pos 7))) (of_int binary32 (pos 1))
+
+-- A weight over its row's scale, to the nearest whole number from -7 to 7.
+abbrev pub int4_code : (scale weight : Float) → ℤ
+int4_code scale weight =
+    to_signed 7 (clamped_by float_cmp (to_whole ties_away binary64 (div_fl binary64 (rounded_fl binary64 weight) (rounded_fl binary64 scale))) (of_int binary64 (negsuc 6)) (of_int binary64 (pos 7)))
+
+abbrev pub int4_codes : (row : List Float) → List ℤ
+int4_codes row = map (int4_code (int4_scale row)) row
 
 -- ---- The adaptive optimizers for floats
 

@@ -1,6 +1,13 @@
 -- The loops' invariants and measures.
 from RattleGenerated.Prelude use usize_bits
 from Rattle.tinymind.specs use IsImage, deviation, limited_mean, limited_variance, samples
+from Rattle.tinymind.crate.given use int8-calibration-gate_rescales-given, int8-calibration-quantize_int4_per_channel-given, int8-calibration-build_selective_gate_params-given, int8-calibration-quantize_layer_norm_gamma-given, int8-calibration-quantize_layer_norm_beta-given
+from Rattle.tinymind.crate.proofs.Calibrating use HoldsUpTo
+from Rattle.tinymind.specs use float_div, float_mul, gate_ratio, int4_code, int4_codes, int4_scale, largest_abs_from, multiplier_of, selective_gate, whole_in, whole_in_word, q15_unit
+from Rattle.tinymind.specs use largest_from, largest_size, symmetric_scale, widened_by
+from RattleIeee.Convert use of_int, rounded as rounded_fl
+from RattleIeee.Float use Float, binary32, binary64, canonicalize
+from Rattle.tinymind.crate.given use int8-calibration-impl-RangeObserver-observe_all-given, int8-calibration-per_channel_symmetric_scales-given
 from Rattle.tinymind.specs use calibrated, layer_statistics, tracked
 from Rattle.tinymind.crate.given use int8-weight_blob-blob_from_bytes-given, int8-uncertainty-entropy_q16-given, int8-uncertainty-normalize_masses-given, int8-uncertainty-jensen_shannon_q16-given, int8-uncertainty-cosine_drift_q16-given, int8-uncertainty-impl-QTemporalUncertainty-C-F-T-observe-given, int8-uncertainty-impl-QTemporalUncertainty-C-F-T-logit_q12-given
 from Rattle.tinymind.crate.proofs.Masses use FirstSoFar
@@ -5019,4 +5026,84 @@ tree-impl-QCompactTree-u16-T-u16-L-NODES-LEAVES-FEATURES-is_valid g = record {
   loop-i! = λ now.
       (j : ℕ) (node : tree-QCompactTreeNode ℕ g.T.Value ℕ) → j < now.i! → At now.self!.now.nodes.now j node
           → (node.feature < g.FEATURES) × ChildInside 32768 g.NODES g.LEAVES j node.left × ChildInside 32768 g.NODES g.LEAVES j node.right;
+}
+
+-- What is left to see widens the range to what the whole list does.
+abbrev pub int8-calibration-impl-RangeObserver-observe_all {𝓁} : int8-calibration-impl-RangeObserver-observe_all-given {𝓁, _}
+int8-calibration-impl-RangeObserver-observe_all = record {
+  loop-x = λ now. widened_by now.self.old now.x-iterator ≡ widened_by now.args.self.old now.args.xs.now;
+}
+
+abbrev pub int8-calibration-per_channel_symmetric_scales {𝓁} : (g : _) → int8-calibration-per_channel_symmetric_scales-given {𝓁, _} g
+int8-calibration-per_channel_symmetric_scales g = record {
+  loop-scale = λ now.
+      let cells = now.scale-iterator.left.rest in
+      let rows = now.scale-iterator.right in
+      let scale = λ (channel : List Float). symmetric_scale now.args.qmax (largest_size channel) in
+      (cells.old ≡ replicate (length rows) (of_int binary32 (pos 1)))
+        × (map canonicalize cells.new ≡ map scale rows → map canonicalize now.scales ≡ map scale now.args.weights.now);
+  loop-v = λ now. largest_from now.absmax now.v-iterator ≡ largest_size now.channel.now;
+}
+
+-- The places before `g` hold their gates' multipliers and shifts.
+abbrev pub int8-calibration-gate_rescales {𝓁} : (g : _) → int8-calibration-gate_rescales-given {𝓁, _} g
+int8-calibration-gate_rescales g = record {
+  loop-g = λ now.
+      let first : Float → ℤ × ℤ = λ w. multiplier_of (gate_ratio now.args.input_scale now.args.lut_input_scale w) in
+      let second : Float → ℤ × ℤ = λ w. multiplier_of (gate_ratio now.args.hidden_scale now.args.lut_input_scale w) in
+      HoldsUpTo (λ w. (first w).0) now.g now.args.input_weight_scales.now now.out.0 × HoldsUpTo (λ w. (first w).1) now.g now.args.input_weight_scales.now now.out.1
+        × HoldsUpTo (λ w. (second w).0) now.g now.args.recurrent_weight_scales.now now.out.2 × HoldsUpTo (λ w. (second w).1) now.g now.args.recurrent_weight_scales.now now.out.3;
+}
+
+abbrev pub int8-calibration-quantize_int4_per_channel {𝓁} : (g : _) → int8-calibration-quantize_int4_per_channel-given {𝓁, _} g
+int8-calibration-quantize_int4_per_channel g = record {
+  loop-row = λ now.
+      let codes = now.row-iterator.left.left.rest in
+      let scales = now.row-iterator.left.right.rest in
+      let rows = now.row-iterator.right in
+      (length codes.old ≡ length rows) × (length scales.old ≡ length rows) × (length now.scales ≡ length now.args.weights.now → length scales.new ≡ length rows)
+        × (map canonicalize scales.new ≡ map int4_scale rows → map canonicalize now.scales ≡ map int4_scale now.args.weights.now)
+        × (codes.new ≡ map int4_codes rows → now.codes ≡ map int4_codes now.args.weights.now);
+  loop-v = λ now. largest_abs_from now.largest now.v-iterator ≡ largest_abs_from (of_int binary32 (pos 0)) now.w.now;
+  loop-q = λ now.
+      let cells = now.q-iterator.left.rest in
+      let code = int4_code (int4_scale now.w.now) in
+      (canonicalize now.scale.old ≡ int4_scale now.w.now) × (length cells.old ≡ length now.q-iterator.right)
+        × (cells.new ≡ map code now.q-iterator.right → now.q-iterator-initial.left.rest.new ≡ int4_codes now.w.now);
+}
+
+abbrev pub int8-calibration-build_selective_gate_params {𝓁} : (g : _) → int8-calibration-build_selective_gate_params-given {𝓁, _} g
+int8-calibration-build_selective_gate_params g = record {
+  loop-w = λ now.
+      let bias : Float → ℤ = λ b. whole_in_word (float_mul binary64 (rounded_fl binary64 b) q15_unit) in
+      let weights = now.w-iterator.left.left.left in
+      let biases = now.w-iterator.left.left.right in
+      let multipliers = now.w-iterator.left.right.left.rest in
+      let shifts = now.w-iterator.left.right.right.rest in
+      let out = now.w-iterator.right.rest in
+      let first = now.w-iterator-initial in
+      (length biases ≡ length weights) × (length multipliers.old ≡ length weights) × (length shifts.old ≡ length weights) × (length out.old ≡ length weights)
+        × (length first.left.right.left.rest.new ≡ length now.args.wg.now → length multipliers.new ≡ length weights)
+        × (length first.left.right.right.rest.new ≡ length now.args.wg.now → length shifts.new ≡ length weights) × (length first.right.rest.new ≡ length now.args.wg.now → length out.new ≡ length weights)
+        × (record { multiplier = multipliers.new; shift = shifts.new } ≡ selective_gate now.args.x_scale weights → out.new ≡ map bias biases
+            → (record { multiplier = first.left.right.left.rest.new; shift = first.left.right.right.rest.new } ≡ selective_gate now.args.x_scale now.args.wg.now)
+              × (first.right.rest.new ≡ map bias now.args.bg.now));
+}
+
+abbrev pub int8-calibration-quantize_layer_norm_gamma {𝓁} : int8-calibration-quantize_layer_norm_gamma-given {𝓁, _}
+int8-calibration-quantize_layer_norm_gamma = record {
+  loop-o = λ now.
+      let made : Float → ℤ = λ g. whole_in (negsuc 32767) (pos 32767) (float_mul binary64 (rounded_fl binary64 g) (of_int binary64 (pos 16384))) in
+      let cells = now.o-iterator.left.rest in
+      let first = now.o-iterator-initial.left.rest in
+      take (length now.o-iterator.right) cells.new ≡ map made (take (length cells.old) now.o-iterator.right) → take (length now.args.gamma.now) first.new ≡ map made (take (length first.old) now.args.gamma.now);
+}
+
+abbrev pub int8-calibration-quantize_layer_norm_beta {𝓁} : int8-calibration-quantize_layer_norm_beta-given {𝓁, _}
+int8-calibration-quantize_layer_norm_beta = record {
+  loop-o = λ now.
+      let made : Float → ℤ = λ b. whole_in_word (float_div binary64 (rounded_fl binary64 b) (rounded_fl binary64 now.args.output_scale)) in
+      let cells = now.o-iterator.left.rest in
+      let first = now.o-iterator-initial.left.rest in
+      take (length now.o-iterator.right) cells.new ≡ map made (take (length cells.old) now.o-iterator.right) → take (length now.args.beta.now) first.new ≡ map made (take (length first.old) now.args.beta.now);
 }

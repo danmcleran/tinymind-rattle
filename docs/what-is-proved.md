@@ -1711,6 +1711,29 @@ Forty breaks were refused, and so were thirteen false contracts. Among the break
 
 The limits are those of self-attention: up to 2⁴⁷ rows and columns, and nothing about how close the layers come to attention on real numbers. The contracts don't say that these functions never panic. tinymind-rs refuses a dimension of 0, or more than 65,793 inputs to a projection, when it is compiled. In the copy here those checks are ordinary assertions, which would panic. As in [the recurrent cells](#the-int8-lstm-and-gru-cells), what is said of `forward`'s output asks that the output array have as many rows after the call as before, which always holds for a Rust array.
 
+## From real scales to integer settings
+
+An int8 layer computes with integers only. Its multipliers, shifts and codes are made beforehand from real numbers, by the builders in `int8/calibration.rs`. 32 of the 74 functions in that file and its int16 counterpart now have contracts. None of them needs a logarithm, a power or a cosine. Each says which operations give the result, in which order, and with which rounding.
+
+At the bottom is **`quantize_multiplier`**, which writes a ratio as an integer and a shift, so that `multiplier / 2^(31 + shift)` is near the ratio. For every `f64`, the multiplier is the ratio's mantissa times 2³¹, rounded once to the nearest integer. A ratio too small for a shift of 31 gives 0, one that is too large gets a shift of -31, and an infinity the largest multiplier. The code takes the float apart by its bits, also the subnormal ones. The proof goes from there to the number that the bits stand for.
+
+What stands on it:
+
+- **`build_requantizer`, `build_rescaler`, `build_mul_requantizer` and `build_add`** give the settings of a layer from its scales. The products and quotients are taken in `f64`, and the zero points and limits are held to the `int8` range.
+- **`RangeObserver`** keeps the smallest and the largest value that it has seen, starting from the first one.
+- **`affine_params_symmetric`, `affine_params_asymmetric` and `per_channel_symmetric_scales`** turn a range into a scale and a zero point, and **`quantize`** and **`dequantize`** use them for one value.
+- **`build_lstm_params`, `build_gru_params` and `quantize_gate_biases`** give the settings of the int8 LSTM and GRU cells, for each gate from its own weight scale.
+- **`build_selective_gate_params`** gives those of the state-space layer's input gate, with multipliers of either sign.
+- **`quantize_int4_per_channel`** gives each row its scale, the largest weight over 7, or 1 for a row of zeros, and each weight its code from -7 to 7.
+- **`quantize_layer_norm_gamma`, `quantize_layer_norm_beta`, `quantize_layer_norm_epsilon` and `build_layer_norm_output_params`** give the settings of the layer norm. The first two fill as much of the output as both slices cover.
+- **`build_band_edges_from_hz`** gives the first FFT bin at or above each frequency, and **`build_detection_center_table`** the box centre for each code.
+
+The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt). Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
+
+Twenty-eight breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, and a smallest epsilon of 0. Eight more were refused only because they changed the names that the proof uses, which shows nothing.
+
+Not proved: how far a scale or a setting is from the exact real number, or that a layer with these settings is close to the one with real weights. The builders of tables that use `exp`, `ln`, `powf`, `sin` or `cos`, those of the anomaly scores and batch norm, and all of `int16x8/calibration.rs` have no contracts yet.
+
 ## Training int8 layers
 
 With `int8/train.rs`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. All of it now has contracts, for any size and every valid Q format, wrapping or saturating. For the dense, the pointwise, the standard and the depthwise convolution layers, `QDense`, `QPointwiseConv2D`, `QConv2D`, their per-channel forms and `QDepthwiseConv2D`, these are the three steps:
@@ -2203,7 +2226,7 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
-Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) got theirs [later](#general-and-transposed-convolution).
+Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`). Some of the builders have [contracts](#from-real-scales-to-integer-settings) by now. All are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) got theirs [later](#general-and-transposed-convolution).
 
 ## The move to tinymind-rs 0.6.1
 
@@ -2235,7 +2258,7 @@ A proof shows that the code does what its contract says. Whether the contract as
 
 For the changed code, 34 breaks were refused, and so were 12 false contracts. Among the breaks are the old limit on the multiplier, the short way taken for multipliers that are too large for it, a shift that stops at 30, a negative multiplier or a positive `diff_min` that counts after all, and a result that stops at 126. The false contracts include the old ones: the sigmoid with the limit of 0.6.1, and the cut to 8 bits. Two more tries were refused but don't count here: one because a fact that the proof names had gone, the other because its outputs may be the same.
 
-The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`), which have no contracts here.
+The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`). Some of those have [contracts](#from-real-scales-to-integer-settings) by now.
 
 ## The move to tinymind-rs 0.6.3
 
@@ -2258,13 +2281,14 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,320 functions in this copy of tinymind-rs 0.6.3, 1,186 have a contract that says something about their result, or 90%. They hold 91% of the lines. Of the 593 public functions, it is 531.
+Of the 1,320 functions in this copy of tinymind-rs 0.6.3, 1,218 have a contract that says something about their result, or 92%. They hold 94% of the lines. Of the 593 public functions, it is 556.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,186 of 1,320 (90%) |
+| All | 1,218 of 1,320 (92%) |
 | Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,186 of 1,246 (95%) |
-| Without those and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
+| The builders alone | 32 of 74 (43%) |
+| Without the builders and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type: the contract of `round_product`, for one, speaks only of Q formats, so the version for floats counts as having none.
 
@@ -2272,7 +2296,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in those builders, and in the versions of the activations and of the int8 training for `f32` and `f64`.
+What has none is mostly in the rest of those builders, and in the versions of the activations and of the int8 training for `f32` and `f64`.
 
 ## What is trusted
 
@@ -2280,5 +2304,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The builders of settings, the activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
+- **More contracts.** The builders of tables, those for int16, the activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

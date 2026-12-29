@@ -1,0 +1,373 @@
+--- a/int8/calibration.rt
++++ b/int8/calibration.rt
+@@ -24,21 +24,24 @@
+ //! the C++ ones on the same platform: `exp` and `tanh` come from the system math
+ //! library in both.
+ 
++ghost { from RattleIeee.Convert use of_int, rounded };
++ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
++ghost { from RattleIntegers.Integer use negsuc, pos, ◌-ℤ◌ };
++ghost { from std.List use map };
++ghost { from native.List use length, take };
++
+ use super::bridge::{AffineToQValueIntParams, QValueToAffineIntParams, limited_to_i8};
+ use super::{
+     LUT_SIZE, QAdd, QBatchNormChannelParams, QReconstructionError, QSoftmax, ReconstructionValue,
+     Requantizer, SsmCoefficients,
+ };
+-#[cfg(doc)]
+-use super::{
+-    QBandEnergies, QDiagGaussianAnomaly, QFft1D, QGaussianAnomaly, QGruCell, QLayerNorm1D,
+-    QLogMelSpectrogram, QLstmCell, QMfcc, QPositionalEncoding1D, bands_from_edges,
+-};
+ use crate::qformat::QFormat;
+ 
+ /// C `frexp`: `x = mantissa * 2^exponent` with `|mantissa|` in `[0.5, 1)`.
+ /// Zero, infinities and NaN come back unchanged with exponent 0.
+-fn frexp(x: f64) -> (f64, i32) {
++fn frexp(x: f64) -> (f64, i32)
++    ensures { result ≡ specs.split_float x }
++{
+     if x == 0.0 || !x.is_finite() {
+         return (x, 0);
+     }
+@@ -56,7 +59,9 @@
+ /// `x` rounded to the nearest integer, ties away from zero as C `lround`, and
+ /// limited to `lowest..=highest`; a NaN gives 0, limited the same way (C++
+ /// `detail::roundToRange`).
+-fn round_to_range(x: f64, lowest: i32, highest: i32) -> i32 {
++fn round_to_range(x: f64, lowest: i32, highest: i32) -> i32
++    ensures { result ≡ specs.whole_in lowest highest x }
++{
+     let r = if x.is_nan() { 0.0 } else { x.round() };
+     if r <= f64::from(lowest) {
+         lowest
+@@ -68,12 +73,16 @@
+ }
+ 
+ /// [`round_to_range`] over all of `i32` (C++ `detail::roundToInt32`).
+-fn round_to_i32(x: f64) -> i32 {
++fn round_to_i32(x: f64) -> i32
++    ensures { result ≡ specs.whole_in_word x }
++{
+     round_to_range(x, i32::MIN, i32::MAX)
+ }
+ 
+ /// `q - zero_point` as an `f32`, for a zero point anywhere in `i32`.
+-fn offset_from(q: i32, zero_point: i32) -> f32 {
++fn offset_from(q: i32, zero_point: i32) -> f32
++    ensures { canonicalize result ≡ of_int binary32 (q -ℤ zero_point) }
++{
+     (i64::from(q) - i64::from(zero_point)) as f32
+ }
+ 
+@@ -86,7 +95,9 @@
+ /// a ratio of 2^31 or more gets shift -31, which already saturates every
+ /// non-zero accumulator. An infinite ratio gets the largest multiplier, with its
+ /// sign, and that shift; a NaN gives `(0, 0)`.
+-pub fn quantize_multiplier(ratio: f64) -> (i32, i32) {
++pub fn quantize_multiplier(ratio: f64) -> (i32, i32)
++    ensures { result ≡ specs.multiplier_of ratio }
++{
+     if ratio == 0.0 || ratio.is_nan() {
+         return (0, 0);
+     }
+@@ -119,7 +130,9 @@
+     output_zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) -> Requantizer {
++) -> Requantizer
++    ensures { result ≡ specs.requantizer_for (specs.scale_ratio input_scale weight_scale output_scale) output_zero_point qmin qmax }
++{
+     let ratio = (f64::from(input_scale) * f64::from(weight_scale)) / f64::from(output_scale);
+     let (multiplier, shift) = quantize_multiplier(ratio);
+     Requantizer {
+@@ -141,7 +154,9 @@
+     output_zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) -> Requantizer {
++) -> Requantizer
++    ensures { result ≡ specs.requantizer_for (specs.scale_ratio input_scale (of_int binary32 (pos 1)) output_scale) output_zero_point qmin qmax }
++{
+     build_requantizer(
+         input_scale,
+         1.0,
+@@ -163,7 +178,9 @@
+     output_zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) -> Requantizer {
++) -> Requantizer
++    ensures { result ≡ specs.requantizer_for (specs.scale_ratio input_a_scale input_b_scale output_scale) output_zero_point qmin qmax }
++{
+     build_requantizer(
+         input_a_scale,
+         input_b_scale,
+@@ -186,7 +203,9 @@
+     output: (f32, i32),
+     qmin: i32,
+     qmax: i32,
+-) -> QAdd {
++) -> QAdd
++    ensures { result ≡ specs.adder_for input_a input_b output qmin qmax }
++{
+     const LEFT_SHIFT: i32 = 20;
+     let (a_scale, b_scale) = (input_a.0, input_b.0);
+     // The C++ comparison, so equal or NaN scales take the same branch.
+@@ -219,7 +238,9 @@
+ /// Symmetric affine parameters `(scale, 0)` covering `[fmin, fmax]`: the scale
+ /// maps the larger magnitude to `qmax` (C++ `computeAffineParamsSymmetric`).
+ /// A range of zeros, or a `qmax` of 0 or below, gives scale 1.0.
+-pub fn affine_params_symmetric(fmin: f32, fmax: f32, qmax: i32) -> (f32, i32) {
++pub fn affine_params_symmetric(fmin: f32, fmax: f32, qmax: i32) -> (f32, i32)
++    ensures { (canonicalize result.0 ≡ specs.symmetric_scale qmax (specs.larger_size fmin fmax)) × (result.1 ≡ pos 0) }
++{
+     // Comparisons as the C++ writes them, so a NaN takes the same branch.
+     let abs_min = if fmin < 0.0 { -fmin } else { fmin };
+     let abs_max = if fmax < 0.0 { -fmax } else { fmax };
+@@ -245,12 +266,16 @@
+ 
+ impl RangeObserver {
+     /// An observer with nothing observed.
+-    pub fn new() -> Self {
++    pub fn new() -> Self
++        ensures { result ≡ specs.fresh_range }
++    {
+         Self::default()
+     }
+ 
+     /// Widen the range to include `x`. The first value sets both ends.
+-    pub fn observe(&mut self, x: f32) {
++    pub fn observe(&mut self, x: f32)
++        ensures { self.new ≡ specs.widened self.old x }
++    {
+         if !self.has_data {
+             self.min_value = x;
+             self.max_value = x;
+@@ -266,7 +291,9 @@
+     }
+ 
+     /// [`observe`](Self::observe) each value in order.
+-    pub fn observe_all(&mut self, xs: &[f32]) {
++    pub fn observe_all(&mut self, xs: &[f32])
++        ensures { self.new ≡ specs.widened_by self.old xs.now }
++    {
+         for &x in xs {
+             self.observe(x);
+         }
+@@ -276,7 +303,9 @@
+ /// Asymmetric per-tensor affine parameters `(scale, zero_point)` that map the
+ /// real range `[fmin, fmax]`, widened to include 0, onto `[qmin, qmax]` (C++
+ /// `computeAffineParamsAsymmetric`). An empty range gives `(1.0, qmin)`.
+-pub fn affine_params_asymmetric(fmin: f32, fmax: f32, qmin: i32, qmax: i32) -> (f32, i32) {
++pub fn affine_params_asymmetric(fmin: f32, fmax: f32, qmin: i32, qmax: i32) -> (f32, i32)
++    ensures { specs.IsAsymmetric fmin fmax qmin qmax result.0 result.1 }
++{
+     // `if`s rather than min/max, which treat NaN differently from the C++.
+     let fmin = if fmin > 0.0 { 0.0 } else { fmin };
+     let fmax = if fmax < 0.0 { 0.0 } else { fmax };
+@@ -296,7 +325,9 @@
+ pub fn per_channel_symmetric_scales<const C: usize, const N: usize>(
+     weights: &[[f32; N]; C],
+     qmax: i32,
+-) -> [f32; C] {
++) -> [f32; C]
++    ensures { map canonicalize result ≡ map (λ channel. specs.symmetric_scale qmax (specs.largest_size channel)) weights.now }
++{
+     let mut scales = [1.0f32; C];
+     for (scale, channel) in scales.iter_mut().zip(weights) {
+         // Comparisons as the C++ writes them, so a NaN is skipped the same way.
+@@ -317,20 +348,26 @@
+ /// Quantize a real value to int8: `round(x / scale) + zero_point`, ties away
+ /// from zero (as TFLite), saturated to `[qmin, qmax]` and to `i8` (C++
+ /// `quantize<int8_t>`). A NaN gives 0, saturated the same way.
+-pub fn quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8 {
++pub fn quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8
++    ensures { result ≡ specs.code_of scale zero_point qmin qmax x }
++{
+     let q = (f64::from(x) / f64::from(scale)).round() + f64::from(zero_point);
+     limited_to_i8(round_to_range(q, qmin, qmax))
+ }
+ 
+ /// The real value an int8 stands for: `scale * (q - zero_point)` (C++
+ /// `dequantize<int8_t>`).
+-pub fn dequantize(q: i8, scale: f32, zero_point: i32) -> f32 {
++pub fn dequantize(q: i8, scale: f32, zero_point: i32) -> f32
++    ensures { canonicalize result ≡ specs.float_mul binary32 scale (of_int binary32 (q -ℤ zero_point)) }
++{
+     scale * offset_from(i32::from(q), zero_point)
+ }
+ 
+ /// Round to nearest, ties away from zero, and saturate to int8 (C++
+ /// `qSaturateRoundToInt8`).
+-fn saturate_round_to_i8(v: f32) -> i8 {
++fn saturate_round_to_i8(v: f32) -> i8
++    ensures { result ≡ specs.whole_in (negsuc 127) (pos 127) (rounded binary64 v) }
++{
+     round_to_range(f64::from(v), -128, 127) as i8
+ }
+ 
+@@ -489,7 +526,14 @@
+     lut_input_scale: f32,
+     input_weight_scales: &[f32; G],
+     recurrent_weight_scales: &[f32; G],
+-) -> ([i32; G], [i32; G], [i32; G], [i32; G]) {
++) -> ([i32; G], [i32; G], [i32; G], [i32; G]) 
++    ensures {
++        (result.0 ≡ specs.gate_multipliers input_scale lut_input_scale input_weight_scales.now)
++        × (result.1 ≡ specs.gate_shifts input_scale lut_input_scale input_weight_scales.now)
++        × (result.2 ≡ specs.gate_multipliers hidden_scale lut_input_scale recurrent_weight_scales.now)
++        × (result.3 ≡ specs.gate_shifts hidden_scale lut_input_scale recurrent_weight_scales.now)
++    }
++{
+     let mut out = ([0; G], [0; G], [0; G], [0; G]);
+     let lut = f64::from(lut_input_scale);
+     for g in 0..G {
+@@ -572,7 +616,9 @@
+ /// }
+ /// println!("h = {:?}", h.map(|v| f32::from(v) * scales.hidden_scale));
+ /// ```
+-pub fn build_lstm_params(scales: &LstmScales) -> LstmParams {
++pub fn build_lstm_params(scales: &LstmScales) -> LstmParams 
++    ensures { result ≡ specs.lstm_params scales.now }
++{
+     let (in_m, in_s, rec_m, rec_s) = gate_rescales(
+         scales.input_scale,
+         scales.hidden_scale,
+@@ -649,7 +695,9 @@
+ 
+ /// Build a [`QGruCell`]'s multipliers and shifts from its float scales (C++
+ /// `buildQGRUParams`). Use the LUTs and biases as for [`build_lstm_params`].
+-pub fn build_gru_params(scales: &GruScales) -> GruParams {
++pub fn build_gru_params(scales: &GruScales) -> GruParams 
++    ensures { result ≡ specs.gru_params scales.now }
++{
+     let (in_m, in_s, rec_m, rec_s) = gate_rescales(
+         scales.input_scale,
+         scales.hidden_scale,
+@@ -686,7 +734,9 @@
+ pub fn quantize_gate_biases<const G: usize, const HID: usize>(
+     biases: &[[f32; HID]; G],
+     lut_input_scale: f32,
+-) -> [[i32; HID]; G] {
++) -> [[i32; HID]; G]
++    ensures { result ≡ map (map (λ b. specs.whole_in_word (specs.float_div binary64 (rounded binary64 b) (rounded binary64 lut_input_scale)))) biases.now }
++{
+     biases.map(|gate| gate.map(|b| round_to_i32(f64::from(b) / f64::from(lut_input_scale))))
+ }
+ 
+@@ -860,7 +910,9 @@
+ 
+ impl<const BANDS: usize, const CAP: usize> MelFilterbank<BANDS, CAP> {
+     /// The weights the bands use, for [`QLogMelSpectrogram::weights`].
+-    pub fn weights(&self) -> &[u16] {
++    pub fn weights(&self) -> &[u16]
++        ensures { result.now ≡ take self.now.len self.now.weight_storage }
++    {
+         self.weight_storage
+             .get(..self.len)
+             .unwrap_or(&self.weight_storage)
+@@ -961,7 +1013,9 @@
+ pub fn build_band_edges_from_hz<const N: usize, const EDGES: usize>(
+     sample_rate: f64,
+     edges_hz: &[f64; EDGES],
+-) -> [u16; EDGES] {
++) -> [u16; EDGES]
++    ensures { result ≡ map (specs.edge_bin N sample_rate) edges_hz.now }
++{
+     let limit = (N / 2 + 1) as f64;
+     edges_hz.map(|hz| {
+         let bin = (hz * N as f64 / sample_rate).ceil();
+@@ -1256,7 +1310,9 @@
+ /// ```
+ pub fn quantize_int4_per_channel<const C: usize, const N: usize>(
+     weights: &[[f32; N]; C],
+-) -> ([[i8; N]; C], [f32; C]) {
++) -> ([[i8; N]; C], [f32; C])
++    ensures { (map canonicalize result.1 ≡ map specs.int4_scale weights.now) × (result.0 ≡ map specs.int4_codes weights.now) }
++{
+     let mut codes = [[0i8; N]; C];
+     let mut scales = [0f32; C];
+     for ((row, scale), w) in codes.iter_mut().zip(scales.iter_mut()).zip(weights) {
+@@ -1309,7 +1365,9 @@
+     box_scale: f32,
+     box_zero_point: i32,
+     center_scale: f32,
+-) -> [f64; 256] {
++) -> [f64; 256]
++    ensures { map canonicalize result ≡ specs.centre_table box_scale center_scale box_zero_point }
++{
+     core::array::from_fn(|k| {
+         let value = box_scale * offset_from(k as i32 - 128, box_zero_point);
+         f64::from(value) / f64::from(center_scale)
+@@ -1336,7 +1394,9 @@
+ /// [`quantize_multiplier`] for a ratio of either sign: the magnitude's pair
+ /// with the multiplier negated for a negative ratio (C++
+ /// `signedQuantizeMultiplier`).
+-fn signed_quantize_multiplier(ratio: f64) -> (i32, i32) {
++fn signed_quantize_multiplier(ratio: f64) -> (i32, i32)
++    ensures { result ≡ specs.signed_multiplier_of ratio }
++{
+     let magnitude = if ratio < 0.0 { -ratio } else { ratio };
+     let (m, shift) = quantize_multiplier(magnitude);
+     // quantize_multiplier's multiplier is 0 or at least 2^30: no overflow.
+@@ -1420,7 +1480,12 @@
+     wg: &[f32; C],
+     bg: &[f32; C],
+     x_scale: f32,
+-) -> (SsmCoefficients<C>, [i32; C]) {
++) -> (SsmCoefficients<C>, [i32; C])
++    ensures {
++        (result.0 ≡ specs.selective_gate x_scale wg.now)
++        × (result.1 ≡ map (λ b. specs.whole_in_word (specs.float_mul binary64 (rounded binary64 b) specs.q15_unit)) bg.now)
++    }
++{
+     const Q15: f64 = 32768.0;
+     let mut gate = SsmCoefficients {
+         multiplier: [0; C],
+@@ -1442,7 +1507,9 @@
+ /// Quantize a [`QLayerNorm1D`] `gamma` to Q1.14 (C++ `quantizeLayerNormGamma`):
+ /// `round(gamma * 2^14)`, saturated to `i16`. Fills as many entries as both
+ /// slices hold.
+-pub fn quantize_layer_norm_gamma(gamma: &[f32], out: &mut [i16]) {
++pub fn quantize_layer_norm_gamma(gamma: &[f32], out: &mut [i16]) 
++    ensures { take (length gamma.now) out.new ≡ map (λ g. specs.whole_in (negsuc 32767) (pos 32767) (specs.float_mul binary64 (rounded binary64 g) (of_int binary64 (pos 16384)))) (take (length out.old) gamma.now) }
++{
+     for (o, &g) in out.iter_mut().zip(gamma) {
+         *o = round_to_range(f64::from(g) * f64::from(1 << 14), -32768, 32767) as i16;
+     }
+@@ -1451,7 +1518,9 @@
+ /// Quantize a [`QLayerNorm1D`] `beta` to output codes (C++
+ /// `quantizeLayerNormBeta`): `round(beta / output_scale)`. Fills as many
+ /// entries as both slices hold.
+-pub fn quantize_layer_norm_beta(beta: &[f32], output_scale: f32, out: &mut [i32]) {
++pub fn quantize_layer_norm_beta(beta: &[f32], output_scale: f32, out: &mut [i32]) 
++    ensures { take (length beta.now) out.new ≡ map (λ b. specs.whole_in_word (specs.float_div binary64 (rounded binary64 b) (rounded binary64 output_scale))) (take (length out.old) beta.now) }
++{
+     for (o, &b) in out.iter_mut().zip(beta) {
+         *o = round_to_i32(f64::from(b) / f64::from(output_scale));
+     }
+@@ -1461,7 +1530,9 @@
+ /// `buildQLayerNormOutputParams`): [`quantize_multiplier`] of
+ /// `1 / (2^28 * output_scale)`, which undoes the Q?.28 of the normalized value
+ /// times `gamma`.
+-pub fn build_layer_norm_output_params(output_scale: f32) -> (i32, i32) {
++pub fn build_layer_norm_output_params(output_scale: f32) -> (i32, i32)
++    ensures { result ≡ specs.multiplier_of (specs.float_div binary64 (of_int binary64 (pos 1)) (specs.float_mul binary64 (of_int binary64 (pos (2 ^ 28))) (rounded binary64 output_scale))) }
++{
+     quantize_multiplier(1.0 / (f64::from(1u32 << 28) * f64::from(output_scale)))
+ }
+ 
+@@ -1469,7 +1540,9 @@
+ /// `round(epsilon / input_scale^2)`, at least 1 (also for a scale whose
+ /// square is not positive), so a constant row never divides by zero, and at
+ /// most `i32::MAX`.
+-pub fn quantize_layer_norm_epsilon(epsilon: f32, input_scale: f32) -> i32 {
++pub fn quantize_layer_norm_epsilon(epsilon: f32, input_scale: f32) -> i32
++    ensures { result ≡ specs.epsilon_code epsilon input_scale }
++{
+     let s2 = f64::from(input_scale) * f64::from(input_scale);
+     if s2 <= 0.0 {
+         return 1;

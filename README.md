@@ -317,6 +317,9 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   several heads, softmax, and the causal form of linear and softmax) give exactly
   what short definitions give, with each rounding and clamp. So do the two
   cross-attention layers, linear and softmax.
+- **Many builders of int8 settings are proved:** from real scales to multipliers,
+  shifts, zero points and codes, for 32 functions of `int8/calibration.rs`. Each
+  result comes from the operations that a short definition names, each rounded once.
 - **Training int8 layers is proved.** For the dense layer and for the pointwise,
   standard and depthwise convolutions, of any size and in every Q format, the
   deltas handed back, the bias steps and the weight steps are the exact sums,
