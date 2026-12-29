@@ -24,10 +24,10 @@ Dan asks for that change.
 2. Check whether the C++ has it too.
 3. Record it in `upstream/README.md`. Only real fixes go there, not rewrites that
    just help a proof.
-4. Show Dan a draft issue: file and line, repro, wrong and right results, proposed
-   fix, and a checklist (C++ fix, Rust port, release, proofs re-synced, docs). It
-   belongs in the repo where the fix starts, which is tinymind if the C++ has the
-   bug. Open it once he agrees.
+4. Open an issue without asking first: file and line, repro, wrong and right results,
+   proposed fix, and a checklist (C++ fix, Rust port, release, proofs re-synced,
+   docs). It belongs in the repo where the fix starts, which is tinymind if the C++
+   has the bug. Look for an existing issue before, and tell Dan after.
 5. Message the session that owns the fix, with the issue's link.
 
 Never weaken a contract to get past a bug.
