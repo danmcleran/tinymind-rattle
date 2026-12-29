@@ -426,6 +426,8 @@ A model that sees a stream can also compare its answer with the ones just before
 
 One clause of `observe` has a condition. Where the caller gives no confidence, the doubt comes from the probabilities, and the contract covers it if their masses add up to less than 2⁴⁷. Going past that takes more than 2³¹ classes.
 
+**Above 65,536 classes the flips are wrong.** The class of an earlier pass is kept in 16 bits and compared with the whole index, so a class above 65,535 never counts as the same. The contract holds, since it says that the class is stored modulo 2¹⁶, but it describes a wrong result. tinymind (C++) had the same fault, and [refuses so many classes](https://github.com/danmcleran/tinymind/pull/458) in its next release.
+
 Nineteen breaks were refused, among them a sum that isn't rounded, a lag that is one off, a ring of three passes, a tie that goes to the last class, a flip counted where there is none, and an estimate that goes up on an equal score. So were two false contracts: a drift of at most a half, and the doubt without its condition.
 
 Not proved: how close the tables come to the true logarithm and logistic function, or that the scores tell a wrong answer from a right one.
