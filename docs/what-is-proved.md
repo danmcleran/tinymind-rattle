@@ -424,9 +424,9 @@ A model that sees a stream can also compare its answer with the ones just before
 | `QTemporalUncertainty::observe` | Give the predicted class, which is the first most probable one, and the four scores: disagreement, flips and drift as means over the lags that are held, and the confidence term. Store the pass in the place of the oldest, and change no setting |
 | `QTemporalUncertainty::score` | Give the logistic function of the weighted scores plus the bias, as a number from 0 to 255 |
 
-One clause of `observe` has a condition. Where the caller gives no confidence, the doubt comes from the probabilities, and the contract covers it if their masses add up to less than 2⁴⁷. Going past that takes more than 2³¹ classes.
+One clause of `observe` has a condition. Where the caller gives no confidence, the doubt comes from the probabilities, and the contract covers it if their masses add up to less than 2⁴⁷. Going past that takes more than 2³¹ classes, and the crate refuses more than 65,536.
 
-**Above 65,536 classes the flips are wrong.** The class of an earlier pass is kept in 16 bits and compared with the whole index, so a class above 65,535 never counts as the same. The contract holds, since it says that the class is stored modulo 2¹⁶, but it describes a wrong result. tinymind (C++) had the same fault, and [refuses so many classes](https://github.com/danmcleran/tinymind/pull/458) in its next release.
+**There are at most 65,536 classes.** The class of an earlier pass is kept in 16 bits and compared with the whole index. Up to 0.6.3 any number compiled, and a class above 65,535 never counted as the same. Now `new` refuses more, and it is proved that 16 bits then hold every class, so the class that is stored is the one that was predicted.
 
 Nineteen breaks were refused, among them a sum that isn't rounded, a lag that is one off, a ring of three passes, a tie that goes to the last class, a flip counted where there is none, and an estimate that goes up on an equal score. So were two false contracts: a drift of at most a half, and the doubt without its condition.
 
@@ -1111,7 +1111,7 @@ The other half of `int8/bridge.rs` goes through `f32`, and `qformat.rs` has a wa
 real_from_raw    = raw as f32 * 2^-FRAC
 raw_from_real    = saturated bits (rounded_real (x * 2^FRAC))
 affine_from_real = clipped -128 127 (clipped qmin qmax (saturated 32 (rounded_real (x * (1 / scale)) + zero_point)))
-rounded_real x   = x + 0.5 without its fraction, or x - 0.5 for a negative x
+rounded_real x   = to_signed 31 (to_whole ties_away binary32 x)
 ```
 
 - **`qvalue_to_float`, `float_to_qvalue`, `affine_dequantize`, `affine_quantize`**, and the two that join a pair of them, `qvalue_to_affine` and `affine_to_qvalue`, give these for every input, infinities and NaN included. So do the six buffer forms, at each place that both buffers have.
@@ -1119,17 +1119,39 @@ rounded_real x   = x + 0.5 without its fraction, or x - 0.5 for a negative x
 - **`read_f32`** gives the float whose bits are the four bytes at its place in a weight file, and 0 past the end.
 - **`teacher_forcing_ratio`** is what is left of the schedule over all of it, and 0 at its end.
 
-Four theorems in [`Singles.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Singles.antt) say what that means in real numbers:
+`rounded_real` is the nearest whole number, with ties away from zero, held to the range of an `i32`. That is what the comments in the code say, and a [section below](#rounding-an-f32-to-the-nearest-whole-number) tells how it is proved.
+
+Four theorems in [`Singles.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Singles.antt) and [`Nearest.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Nearest.antt) say what that means in real numbers:
 
 - **`double_exact`, `double_back`**: `to_f64` is exact for every format, and `from_f64_trunc` gives the same raw word back.
 - **`single_exact`**: `qvalue_to_float` is exact for a raw word of at most 24 bits, so for every 16-bit format.
-- **`single_back`**: `float_to_qvalue` gives the same raw word back if it is below 2^23 in size, so again for every 16-bit format.
+- **`single_back`**: `float_to_qvalue` gives the same raw word back if it has at most 24 bits, so again for every 16-bit format.
 
-**The last bound can't be higher, because the rounding is wrong above it.** The comments say that `rounded_real` rounds half away from zero, but `x + 0.5` is itself rounded to an `f32`. The raw word 8,388,609 in Q16.16 is exact as an `f32`, and comes back as 8,388,610. The same happens to each odd word from 2^23 to 2^24, and 0.49999997, the largest `f32` below one half, gives 1. Two more theorems, `single_off` and `below_half`, state one case of each. A program that tried every `f32` below 2^30 found no others. tinymind (C++) does the same ([#459](https://github.com/danmcleran/tinymind/issues/459)). The contracts describe the code as it is.
+The last bound can't be higher: the next odd word, 16,777,217, needs 25 bits, which an `f32` doesn't have. The theorem `single_off` states that case.
 
-Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two false theorems, that the odd word comes back unchanged and that 0.49999997 rounds to 0.
+Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two theorems that were false for the code of 0.6.3: that the word 8,388,609 comes back unchanged, and that 0.49999997 rounds to 0. Both are true now.
 
 Not proved: that these functions never panic, and that a longer target keeps its other values, as above.
+
+### Rounding an f32 to the nearest whole number
+
+Adding one half and dropping the fraction looks like rounding to nearest, but the sum is itself rounded to an `f32`, and that can go wrong. Up to 0.6.3 the code did this, and it gave 1 for 0.49999997, the largest `f32` below one half, and moved each odd whole number from 2^23 to 2^24 by one. The proofs [turned that up](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md). The code now adds that largest `f32` below one half, which is 1/2 - 2^-25, in place of one half:
+
+```rust
+const BELOW_HALF: f32 = 0.5 - f32::EPSILON / 4.0;
+if x >= 0.0 { (x + BELOW_HALF) as i32 } else { (x - BELOW_HALF) as i32 }
+```
+
+It isn't obvious that this is right. For 0.5 the exact sum is 1 - 2^-25, just below 1, and only the rounding of the sum lifts it to 1. The theorem `added_half` in [`Nearest.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Nearest.antt) says that it is right for every `f32`, infinities and NaN included. For *x* of at least 0, let *n* be the whole number nearest to it. The proof shows that the rounded sum lies from *n* up to, but not including, *n* + 1:
+
+- **A whole *x*** is itself an `f32` that is less than one half away from the exact sum, so the rounded sum can't be further away than that.
+- **An *x* just above *n***, for *n* of at least 1, can't be carried up to *n* + 1. *x* + 1/2 is an `f32` too in that case, and is still below *n* + 1.
+- **An *x* below *n*** is at least *n* - 1/2. If it is exactly that, the sum misses *n* by 2^-25. The `f32` values there are at least 2^-23 apart from 1 on, so the nearest one is *n*. For *n* = 1 it is a tie, which goes to 1.
+- **An *x* below one half** gives a sum that is closer to the largest `f32` below 1 than to 1.
+
+Three breaks were refused: plain one half again, the `f32` before the right one, and a negative *x* that isn't moved down.
+
+The int8 training code rounds its `f32` and `f64` deltas in the same way, with the same fix. That place has no contract yet.
 
 ## Depthwise convolution for int16
 
@@ -1547,9 +1569,8 @@ A detector of the SSD kind proposes thousands of boxes around fixed places, its 
 
 ```
 ensures reports {
-    REGULAR ≡ false ⊎ NB * NCB ≤ 4294967296
-        → let found = specs.detections self.now.params box_encodings.now (NCB - NC) class_scores.now REGULAR NC (min DPC NB) MAX in
-          (out.new.count ≡ length found) × specs.Reports self.now.params box_encodings.now found out.new
+    let found = specs.detections self.now.params box_encodings.now (NCB - NC) class_scores.now REGULAR NC (min DPC NB) MAX in
+        (out.new.count ≡ length found) × specs.Reports self.now.params box_encodings.now found out.new
 }
 ensures rest_is_zero { (out.new.count ≤ MAX) × specs.RestIsZero MAX out.new }
 ```
@@ -1571,7 +1592,7 @@ The definition says nothing of how the code gets there, and so the proof shows t
 - **The suppression counts how many boxes are left**, to stop early.
 - **The ranking of the regular form** is kept in two arrays by insertion. One of them holds the anchor and the class as a single 32-bit number.
 
-That number is the reason for the condition. With more than 2³² pairs of an anchor and a column, two of them would share a number. The compile-time checks of tinymind-rs allow such sizes, but the scores alone would fill 4 GB. The C++ does the same.
+With more than 2³² pairs of an anchor and a column, two of them would share a number. The size check now refuses that, and the contract doesn't need a condition any more. Up to 0.6.3 it had one.
 
 `boxes_always_valid` tells beforehand whether any encoding can give an empty box. Of it, only one part is proved: if it says yes, the overlap limit is above 0 and at most 1. That it is right about the boxes would need a proof about floating-point rounding, and that is left out.
 
@@ -1784,7 +1805,7 @@ tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without th
 
 Each forward pass is proved to give what one definition says, `NetworkGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). A neuron's output is the activation of its bias's weight times one, plus the sum of each input times its weight, which starts from zero and is added up in order. The output layer's inputs are the hidden layer's outputs. The definition fixes the order of the operations, because in fixed point a different order can give a different result.
 
-**One is the format's own.** In a format without integer bits, such as Q1.15, 1 can't be represented and wraps to -1. There the bias is added with the wrong sign, in the code and so in the definition: with weights of 0.5, a bias of 0.25 and the input 0.5, a network with one hidden neuron gives -0.125 where 0.375 is right. The contracts hold, but they don't show this. It holds for each network here that multiplies a bias by one. tinymind (C++) gives the same result ([#457](https://github.com/danmcleran/tinymind/issues/457)).
+**There has to be a 1.** In a format without integer bits, such as Q1.15, 1 can't be represented. Up to 0.6.3 it wrapped to -1 there, and each network that multiplies a bias by one added it with the wrong sign, in the code and so in the definition here. Now `one` is proved to be exactly 1, and such a format is refused for these networks ([#457](https://github.com/danmcleran/tinymind/issues/457)).
 
 - `InferencePerceptron::feed_forward` gives those outputs for its weights.
 - `MultilayerPerceptron::feed_forward` stores them, and leaves every weight as it was. `learned_values` reads them. `evaluate`, which stores nothing, returns them too.
@@ -1967,7 +1988,7 @@ The code doesn't work connection by connection. It clips every gradient first, t
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
 
-A new network starts with the settings that the documentation says. For this network, the stacks and the recurrent ones, the learning rate is 2⁻², the momentum 2⁻¹ and the acceleration 2⁻⁴, there are no bounds for gradients, and the optimizer is the one that was given. In a Q format, `pow2_neg` is proved to give exactly that power of two, or 0 if it is below the format's resolution. The inputs that a new stack remembers are zero. Which weights the generator draws isn't proved. Eight breaks were refused, among them a rate of 2⁻¹, bounds that are set from the start, and a power that is one place off. So was a false contract, that a power below the resolution is one raw unit.
+A new network starts with the settings that the documentation says. For this network, the stacks and the recurrent ones, the learning rate is 2⁻², the momentum 2⁻¹ and the acceleration 2⁻⁴, there are no bounds for gradients, and the optimizer is the one that was given. In a Q format, `pow2_neg` is proved to give exactly that power of two, or 0 if it is below the format's resolution. In a format that has no 1, such as Q1.15, 2⁰ is the largest value. The inputs that a new stack remembers are zero. Which weights the generator draws isn't proved. Eight breaks were refused, among them a rate of 2⁻¹, bounds that are set from the start, and a power that is one place off. So was a false contract, that a power below the resolution is one raw unit.
 
 `calculate_error` is proved too, for this network, the stacks and the recurrent ones. In a Q format it gives:
 
@@ -2078,7 +2099,7 @@ Which actions are valid is up to the environment, so the contract only says that
 
 The setters of the rate and the discount store a value that isn't below 0 or above 1, and change nothing for any other. A new learner starts at 0, so a rate that was refused leaves 0. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
 
-In a format without integer bits, such as Q1.15, 1 can't be represented and wraps to -1. No value is both at least 0 and at most -1, so there every rate is refused and the learner never learns. tinymind (C++) does the same ([#455](https://github.com/danmcleran/tinymind/issues/455)). The contract holds there too, since it is about the format's own 1.
+A format without integer bits, such as Q1.15, has no 1 to compare with, and is refused. Up to 0.6.3 its 1 wrapped to -1, so every rate was refused there and the learner never learned ([#455](https://github.com/danmcleran/tinymind/issues/455)).
 
 Not proved: how often each action is picked at random, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
 
@@ -2292,9 +2313,23 @@ For the changed code, 32 breaks were refused, and so were eight false contracts.
 
 Two of the false contracts were accepted at first. The clause that they changed, `total_if`, says that a function ends, and in Rattle an overflow counts as an end. So the contracts here said less than was meant. Each of them now has a clause about panics too, and with it both were refused. The other files had both clauses already.
 
+## The move past tinymind-rs 0.6.3
+
+This copy is ahead of the last release. It is at commit [`69ca8537`](https://github.com/danmcleran/tinymind-rs/commit/69ca8537), five commits after 0.6.3, which fixes what the proofs of 0.6.3 and the other two projects had turned up. Every contract that changed here got stronger.
+
+| Function | For 0.6.3 | For `69ca8537` |
+|---|---|---|
+| [`round_float_to_int`](#rounding-an-f32-to-the-nearest-whole-number) | One half added and the fraction dropped, which is wrong for some values | The nearest whole number, for every `f32` |
+| `one` | 1 in the format, wrapped to -1 where there is no 1 | Exactly 1. A format without one is refused |
+| `pow2_neg` | 2⁰ wraps to -1 in a format without a 1 | It is the largest value there |
+| [`QTemporalUncertainty::observe`](#uncertainty-over-time) | Stores the class modulo 2¹⁶ | Stores the class. More than 65,536 are refused |
+| [`QDetectionPostProcess::forward`](#finding-objects-with-boxes) | Right with at most 2³² class scores in the regular form | Right for every size that it accepts |
+
+For the changed code, 11 breaks were refused. Three are for the [rounding](#rounding-an-f32-to-the-nearest-whole-number). The others are a size check that lets through twice as many classes, for both kinds of indices, or twice as many scores, a check that lets a format without a 1 pass, the least value in place of the largest for 2⁰, the largest value for every power, a target of one half for the class, and a class that is kept in 8 bits.
+
 ## How much is covered
 
-Of the 1,320 functions in this copy of tinymind-rs 0.6.3, 1,246 have a contract that says something about their result, or 94%. They hold 96% of the lines. Of the 593 public functions, it is 580.
+Of the 1,320 functions in this copy of tinymind-rs, 1,246 have a contract that says something about their result, or 94%. They hold 96% of the lines. Of the 593 public functions, it is 580.
 
 | | Functions with a contract |
 |---|---|

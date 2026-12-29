@@ -18,7 +18,7 @@
  use core::ops::{Add, AddAssign, Div, Mul, Sub};
  
  /// A signed fixed-point value stored in `S` (`i16` or `i32`) with `FRAC`
-@@ -154,20 +165,69 @@
+@@ -163,21 +174,70 @@
      + Mul<Output = Self>
      + Div<Output = Self>
  {
@@ -49,11 +49,12 @@
 -    fn zero() -> Self;
 +    fn zero() -> Self
 +        ensures { is_zero result };
-     /// 1.0
+     /// 1.0. Using it does not compile in a Q format that cannot represent 1.0
+     /// (Q1.15, Q1.31).
 -    fn one() -> Self;
 +    fn one() -> Self
 +        ensures { is_one result };
-     /// `2^-n`
+     /// `2^-n`. For `n = 0` in a Q format that cannot represent 1.0, the largest value.
 -    fn pow2_neg(n: u32) -> Self;
 +    fn pow2_neg(n: u32) -> Self
 +        ensures { is_power n result };
@@ -93,7 +94,7 @@
          self * rhs
      }
      /// `self * rhs` rounded to nearest, ties away from zero (C++
-@@ -176,7 +236,9 @@
+@@ -186,7 +246,9 @@
      /// all drift one way. The default is `self * rhs`, right for floating
      /// point; the Q formats round their product to nearest instead of
      /// flooring it.
@@ -104,7 +105,7 @@
          self * rhs
      }
  
-@@ -190,7 +252,9 @@
+@@ -200,7 +262,9 @@
  
      /// `sum_i (a[i] - b[i])^2`.
      #[doc(hidden)]
@@ -115,7 +116,7 @@
          let mut sum = Self::zero();
          for (&x, &y) in a.iter().zip(b) {
              let difference = x - y;
-@@ -200,11 +264,13 @@
+@@ -210,11 +274,13 @@
      }
      /// `sum_i |a[i] - b[i]|`.
      #[doc(hidden)]
@@ -131,7 +132,7 @@
                  Self::zero() - difference
              } else {
                  difference
-@@ -214,18 +280,33 @@
+@@ -224,18 +290,33 @@
      }
      /// The sum as a value: the format's largest one if it does not fit.
      #[doc(hidden)]
@@ -168,7 +169,7 @@
          let mut error = Self::zero();
          for (&target, &output) in targets.iter().zip(outputs) {
              let delta = target - output;
-@@ -240,7 +321,9 @@
+@@ -250,7 +331,9 @@
      /// (C++ `LimitedDifference`). For an error that training follows: wrapped,
      /// it has the wrong sign, and the weights move away from the target.
      #[doc(hidden)]
@@ -179,7 +180,7 @@
          self - rhs
      }
  
-@@ -250,15 +333,37 @@
+@@ -260,15 +343,37 @@
      // has to fit the format. Comparing two such sums with `>` compares the
      // half in use, as above.
  
@@ -223,7 +224,7 @@
              sum += a * b;
          }
          (0, sum)
-@@ -266,19 +371,33 @@
+@@ -276,19 +381,33 @@
      /// A [`dot_sum`](Self::dot_sum) as a value, or the nearest one the format
      /// has.
      #[doc(hidden)]
@@ -260,7 +261,7 @@
          self + rate.mul_round_nearest(gradient)
      }
  }
-@@ -312,8 +431,17 @@
+@@ -322,8 +441,17 @@
  /// exactly; `div_int` divides by the integer converted to the float type, as
  /// the C++ `value /= n` does.
  macro_rules! impl_fixed_float {
@@ -279,7 +280,7 @@
              fn zero() -> Self {
                  0.0
              }
-@@ -332,20 +460,41 @@
+@@ -342,20 +470,41 @@
              fn div_int(self, n: i32) -> Self {
                  self / (n as $t)
              }
@@ -324,7 +325,7 @@
  }
  
  /// Generates everything that depends on the storage type: `$s` is the storage,
-@@ -353,14 +502,18 @@
+@@ -363,14 +512,18 @@
  /// `DivisionResultFullWidthValueType` for it (twice the width), `$uwide` its
  /// unsigned counterpart.
  macro_rules! impl_qvalue {
@@ -345,7 +346,7 @@
                  assert!(
                  FRAC >= 1 && FRAC < <$s>::BITS,
                  "QValue needs at least 1 fractional bit and fewer than the storage width"
-@@ -370,22 +523,32 @@
+@@ -380,11 +533,15 @@
              /// Number of fractional bits (`FRAC`).
              pub const FRACTIONAL_BITS: u32 = FRAC;
              /// Number of integer bits, including the sign bit (storage width - `FRAC`).
@@ -362,14 +363,19 @@
 +            {
                  Self::from_raw(0)
              }
-             /// 1.0. When `FRAC` is one less than the storage width (Q1.15, Q1.31)
-             /// there are no integer bits besides the sign, 1.0 is not
-             /// representable, and this wraps to -1.0 (the storage type's minimum).
+             /// 1.0. Using it does not compile when `FRAC` is one less than the
+@@ -393,7 +550,9 @@
+             /// optimizers and [`QLearner`](crate::qlearn::QLearner) use it, so
+             /// they do not compile in such a format either (C++
+             /// `Constants<ValueType>::one()`).
 -            pub const fn one() -> Self {
 +            pub const fn one() -> Self
-+                ensures { result.field-0 ≡ wrapped $bits (pos (2 ^ FRAC)) }
++                ensures { result.field-0 ≡ pos (2 ^ FRAC) }
 +            {
-                 Self::from_int(1)
+                 {
+                 assert!(
+                     FRAC + 1 < <$s>::BITS,
+@@ -404,7 +563,11 @@
              }
  
              /// Build from raw LSBs (C++ `QValue(FullWidthFieldType)` / `setValue(raw)`).
@@ -382,7 +388,7 @@
                  let () = Self::format_ok();
                  Self(raw)
              }
-@@ -394,7 +557,9 @@
+@@ -413,7 +576,9 @@
              /// is truncated to `FIXED_BITS`, as the C++ `fromParts` does, which is the
              /// same as shifting left and letting the high bits fall off: in Q8.8, 200
              /// becomes -56.
@@ -393,10 +399,10 @@
                  let () = Self::format_ok();
                  Self(((n as u32) << FRAC) as $s)
              }
-@@ -405,7 +570,9 @@
+@@ -424,7 +589,9 @@
              /// is [`ZERO`](Self::ZERO): the value truncated to the format, as
-             /// TruncatePolicy rounds every other result. `pow2_neg(0)` is
-             /// [`ONE`](Self::ONE), with the same caveat for formats without integer bits.
+             /// TruncatePolicy rounds every other result. `pow2_neg(0)` is 1.0, or
+             /// the largest value in a format that cannot represent 1.0 (Q1.15, Q1.31).
 -            pub const fn pow2_neg(n: u32) -> Self {
 +            pub const fn pow2_neg(n: u32) -> Self
 +                ensures { result.field-0 ≡ specs.power_down $bits FRAC n }
@@ -404,7 +410,7 @@
                  if n > FRAC {
                      return Self::from_raw(0);
                  }
-@@ -413,12 +580,17 @@
+@@ -435,12 +602,17 @@
              }
  
              /// Raw LSBs (C++ `getValue()`).
@@ -424,7 +430,7 @@
                  let () = Self::format_ok();
                  f64::from(self.0) / f64::from(1u32 << FRAC)
              }
-@@ -426,7 +598,9 @@
+@@ -448,7 +620,9 @@
              /// Truncating conversion from `f64` (C++
              /// `ValueConverter<double, QValue>`). Out-of-range input saturates,
              /// and a NaN gives 0.
@@ -435,7 +441,7 @@
                  Self::from_raw((x * f64::from(1u32 << FRAC)) as $s)
              }
  
-@@ -435,7 +609,11 @@
+@@ -457,7 +631,11 @@
              /// wrap to the storage width as `*`. SGD uses it for the momentum
              /// and acceleration terms: floored, `0.5 * (-1 LSB)` stays -1 LSB,
              /// so a delta weight no gradient refreshes would never decay.
@@ -448,7 +454,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
                  // Toward zero without a branch: a negative product gets
-@@ -451,7 +629,11 @@
+@@ -473,7 +651,11 @@
              /// for the step `learning rate * gradient`: floored, a step smaller
              /// than one LSB is 0 when positive but a whole -1 LSB when
              /// negative, so weights with small gradients drift down.
@@ -461,7 +467,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
                  // Half away from zero without a branch: adding half and then
-@@ -467,14 +649,23 @@
+@@ -489,14 +671,23 @@
  
              /// Multiply by a whole number (C++ `QValue * int`, `operator*=(int)`):
              /// exact in `i64`, then wrapped to the storage width.
@@ -487,7 +493,7 @@
                  if n == 0 {
                      return Self::div_by_zero(self.0);
                  }
-@@ -485,7 +676,11 @@
+@@ -507,7 +698,11 @@
              /// `(self - rhs)^2` in raw units, exact until the format's rounding
              /// drops the extra fractional bits (C++ `PrototypeArithmetic::square`
              /// of `magnitude`).
@@ -500,7 +506,7 @@
                  let () = Self::format_ok();
                  let magnitude = <$uwide>::from(self.0.abs_diff(rhs.0));
                  // A magnitude has the storage width, so its square fits.
-@@ -503,7 +698,12 @@
+@@ -525,7 +720,12 @@
              /// The sum of [`squared_difference`](Self::squared_difference)
              /// over `N` pairs, or `u64::MAX` if it does not fit (C++
              /// `PrototypeArithmetic::squaredDistance`).
@@ -514,7 +520,7 @@
                  let largest = u64::from(<$uwide>::MAX >> FRAC);
                  let mut sum = 0u64;
                  for (x, y) in pairs {
-@@ -522,7 +722,12 @@
+@@ -544,7 +744,12 @@
              /// The sum of the magnitudes of the differences, in raw units (C++
              /// `PrototypeArithmetic::absoluteDistance`). It would take 2^32
              /// pairs to leave a u64.
@@ -528,7 +534,7 @@
                  let mut sum = 0u64;
                  for (x, y) in pairs {
                      sum = sum.saturating_add(u64::from(x.0.abs_diff(y.0)));
-@@ -532,14 +737,21 @@
+@@ -554,14 +759,21 @@
  
              /// The largest value not above `sum` raw units (C++
              /// `PrototypeArithmetic::narrow`).
@@ -552,7 +558,7 @@
                  let distance = u32::from(self.0.abs_diff(to.0));
                  let step = distance.checked_div(u32::from(count)).unwrap_or(0) as $s;
                  Self(if to.0 > self.0 {
-@@ -552,7 +764,9 @@
+@@ -574,7 +786,9 @@
              /// C++ `ZeroToleranceCalculator`: true when `|raw| < 1 << (FRAC - 7)` for
              /// formats with more than 7 fractional bits (512 LSBs for Q16.16, 2 for
              /// Q8.8), else `|raw| < 2`.
@@ -563,7 +569,7 @@
                  let () = Self::format_ok();
                  let shift = if FRAC > 7 { FRAC - 7 } else { 1 };
                  let tolerance = (1 as $s) << shift;
-@@ -562,10 +776,14 @@
+@@ -584,10 +798,14 @@
              /// The sum of `Scalar::dot_sum`: exact, or for a sum that could
              /// leave `i64` held at its ends after every product.
              #[inline(always)]
@@ -580,7 +586,7 @@
                  // A rounded product is at most 2^(2 * storage bits - 2 - FRAC),
                  // and so is `start`. The wide type has twice the storage bits,
                  // so 2^(1 + FRAC) - 1 of them fit it, and 2^32 times as many
-@@ -577,21 +795,23 @@
+@@ -599,21 +817,23 @@
                      // 64-bit shift per product, and N low parts below
                      // 2^(32 - FRAC) fit 32 bits.
                      let (mut high, mut low) = (0i64, 0u32);
@@ -608,7 +614,7 @@
                          sum = sum.saturating_add(i64::from(p >> FRAC));
                      }
                      sum
-@@ -600,7 +820,10 @@
+@@ -622,7 +842,10 @@
  
              /// The nearest value the format has.
              #[inline(always)]
@@ -620,7 +626,7 @@
                  // One comparison for a value that fits.
                  let narrow = raw as $s;
                  if i64::from(narrow) == raw {
-@@ -615,7 +838,11 @@
+@@ -637,7 +860,11 @@
              /// `self * rhs` in LSBs, rounded as `*` rounds it but not wrapped: it
              /// may be past the format.
              #[inline(always)]
@@ -633,7 +639,7 @@
                  let () = Self::format_ok();
                  let half: $wide = if $round_up { 1 << (FRAC - 1) } else { 0 };
                  let product = <$wide>::from(self.0) * <$wide>::from(rhs.0);
-@@ -625,14 +852,22 @@
+@@ -647,14 +874,22 @@
              /// `self * rhs`, rounded as `*` rounds it and then limited to the
              /// format instead of wrapped.
              #[inline(always)]
@@ -658,7 +664,7 @@
                  let () = Self::format_ok();
                  let product = <$wide>::from(rate.0) * <$wide>::from(gradient.0);
                  // -1 for a negative product: ties go away from zero. For a zero
-@@ -646,7 +881,12 @@
+@@ -668,7 +903,12 @@
  
              /// The bound a quotient by zero saturates to: max for a positive dividend,
              /// min for a negative one, 0 for 0 (C++ `WrapPolicy` division case).
@@ -672,7 +678,7 @@
                  if dividend > 0 {
                      Self(<$s>::MAX)
                  } else if dividend < 0 {
-@@ -655,33 +895,59 @@
+@@ -677,33 +917,59 @@
                      Self(0)
                  }
              }
@@ -749,7 +755,7 @@
                  let () = Self::format_ok();
                  // Widen, truncate (arithmetic shift right floors toward -inf), then
                  // wrap back to the storage width.
-@@ -692,11 +958,16 @@
+@@ -714,11 +980,16 @@
                  let half: $wide = if $round_up { 1 << (FRAC - 1) } else { 0 };
                  Self(((product + half) >> FRAC) as $s)
              }
@@ -770,7 +776,7 @@
                  let () = Self::format_ok();
                  if rhs.0 == 0 {
                      return Self::div_by_zero(self.0);
-@@ -708,37 +979,123 @@
+@@ -730,37 +1001,123 @@
              }
          }
  
@@ -905,16 +911,16 @@
 +            {
                  Saturating($name::<$s, FRAC>::zero())
              }
-             /// 1.0, the inner format's [`ONE`]($name::ONE) (which wraps for
-             /// Q1.15 and Q1.31, as the C++ constant does under either policy).
+             /// 1.0, the inner format's [`ONE`]($name::ONE), which does not
+             /// compile in Q1.15 and Q1.31.
 -            pub const fn one() -> Self {
 +            pub const fn one() -> Self
-+                ensures { result.field-0.field-0 ≡ wrapped $bits (pos (2 ^ FRAC)) }
++                ensures { result.field-0.field-0 ≡ pos (2 ^ FRAC) }
 +            {
                  Saturating($name::<$s, FRAC>::one())
              }
  
-@@ -746,7 +1103,11 @@
+@@ -768,7 +1125,11 @@
              /// `2^FRAC`, as the C++ multiplication does before its rounding
              /// policy shifts it. The scaled bounds fit the wide type: at most
              /// `2^(2 * storage bits - 2)` in magnitude.
@@ -927,7 +933,7 @@
                  let scale = (1 as $wide) << FRAC;
                  let lo = (<$s>::MIN as $wide) * scale;
                  let hi = (<$s>::MAX as $wide) * scale;
-@@ -760,7 +1121,10 @@
+@@ -782,7 +1143,10 @@
              }
  
              /// An exact value clamped to the storage type.
@@ -939,7 +945,7 @@
                  let v = if v < <$s>::MIN as i64 {
                      <$s>::MIN
                  } else if v > <$s>::MAX as i64 {
-@@ -772,14 +1136,22 @@
+@@ -794,14 +1158,22 @@
              }
  
              /// The exact product of the raw words, clamped.
@@ -964,7 +970,7 @@
                  Self::clamp_to_storage(self.0.0 as i64 * n as i64)
              }
  
-@@ -787,7 +1159,13 @@
+@@ -809,7 +1181,13 @@
              /// `QValue::operator/=(int)`), then clamp (only `MIN / -1` can
              /// overflow). A zero divisor gives the bound for the dividend's
              /// sign, 0 for 0.
@@ -979,7 +985,7 @@
                  if n == 0 {
                      return Saturating($name::<$s, FRAC>::div_by_zero(self.0.0));
                  }
-@@ -796,7 +1174,11 @@
+@@ -818,7 +1196,11 @@
  
              /// `self * rhs` with the clamped product rounded toward zero (C++
              /// `multiplyRoundTowardZero` under `MinMaxSaturatePolicy`).
@@ -992,7 +998,7 @@
                  let product = self.clamped_product(rhs);
                  // As in the wrapping form; the clamped product is no larger.
                  let bias = (product >> (<$wide>::BITS - 1)) & ((1 << FRAC) - 1);
-@@ -806,7 +1188,11 @@
+@@ -828,7 +1210,11 @@
              /// `self * rhs` with the clamped product rounded to nearest, ties
              /// away from zero (C++ `multiplyRoundNearest` under
              /// `MinMaxSaturatePolicy`).
@@ -1005,7 +1011,7 @@
                  let product = self.clamped_product(rhs);
                  let sign = product >> (<$wide>::BITS - 1);
                  Saturating($name::<$s, FRAC>(
-@@ -817,12 +1203,14 @@
+@@ -839,12 +1225,14 @@
  
          impl<const FRAC: u32> Add for Saturating<$name<$s, FRAC>> {
              type Output = Self;
@@ -1021,7 +1027,7 @@
              fn add_assign(&mut self, rhs: Self) {
                  *self = *self + rhs;
              }
-@@ -830,33 +1218,25 @@
+@@ -852,33 +1240,25 @@
  
          impl<const FRAC: u32> Sub for Saturating<$name<$s, FRAC>> {
              type Output = Self;
@@ -1061,7 +1067,7 @@
              }
          }
  
-@@ -864,12 +1244,51 @@
+@@ -886,12 +1266,51 @@
          /// without the policy, and the root of a non-negative value never
          /// exceeds the format's maximum except in Q1.15 and Q1.31.
          impl<const FRAC: u32> Sqrt for Saturating<$name<$s, FRAC>> {
@@ -1075,7 +1081,7 @@
  
          impl<const FRAC: u32> Scalar for Saturating<$name<$s, FRAC>> {
 +            ghost is_zero = { λ it. it.field-0.field-0 ≡ pos 0 };
-+            ghost is_one = { λ it. it.field-0.field-0 ≡ wrapped $bits (pos (2 ^ FRAC)) };
++            ghost is_one = { λ it. it.field-0.field-0 ≡ pos (2 ^ FRAC) };
 +            ghost is_power = { λ n it. it.field-0.field-0 ≡ specs.power_down $bits FRAC n };
 +            ghost compares_to_zero = { λ it answer. answer ≡ true ↔ it.field-0.field-0 ≤ℤ pos 0 };
 +            ghost is_above = { λ a b answer. answer ≡ true ↔ b.field-0.field-0 <ℤ a.field-0.field-0 };
@@ -1114,7 +1120,7 @@
              fn zero() -> Self {
                  Self::zero()
              }
-@@ -908,10 +1327,21 @@
+@@ -930,10 +1349,21 @@
              }
              // The C++ `LimitedDot` and `LimitedStep` do not use the format's
              // saturation either: they limit once, at the end.
@@ -1138,7 +1144,7 @@
                  let pairs = pairs.map(|(a, b)| (a.0, b.0));
                  ($name::<$s, FRAC>::dot::<N>(start.0, pairs), Self::zero())
              }
-@@ -924,7 +1354,11 @@
+@@ -946,7 +1376,11 @@
              fn limited_step(self, rate: Self, gradient: Self) -> Self {
                  Saturating(self.0.step_limited(rate.0, gradient.0))
              }
@@ -1151,12 +1157,12 @@
              fn mean_squared_error<const N: usize>(
                  targets: &[Self; N],
                  outputs: &[Self; N],
-@@ -935,6 +1369,43 @@
+@@ -957,6 +1391,43 @@
          }
  
          impl<const FRAC: u32> Scalar for $name<$s, FRAC> {
 +            ghost is_zero = { λ it. it.field-0 ≡ pos 0 };
-+            ghost is_one = { λ it. it.field-0 ≡ wrapped $bits (pos (2 ^ FRAC)) };
++            ghost is_one = { λ it. it.field-0 ≡ pos (2 ^ FRAC) };
 +            ghost is_power = { λ n it. it.field-0 ≡ specs.power_down $bits FRAC n };
 +            ghost compares_to_zero = { λ it answer. answer ≡ true ↔ it.field-0 ≤ℤ pos 0 };
 +            ghost is_above = { λ a b answer. answer ≡ true ↔ b.field-0 <ℤ a.field-0 };
@@ -1195,7 +1201,7 @@
              fn zero() -> Self {
                  Self::zero()
              }
-@@ -977,10 +1448,20 @@
+@@ -999,10 +1470,20 @@
              fn limited_difference(self, rhs: Self) -> Self {
                  Self(self.0.saturating_sub(rhs.0))
              }
@@ -1218,7 +1224,7 @@
                  (Self::dot::<N>(start, pairs), Self::zero())
              }
              fn from_dot_sum(sum: (i64, Self)) -> Self {
-@@ -1012,27 +1493,57 @@
+@@ -1034,27 +1515,57 @@
      pub trait QFormatRaw: Copy {
          /// Fractional bits.
          const FRAC: u32;
@@ -1285,7 +1291,7 @@
                  Self::from_raw(raw as $s)
              }
          }
-@@ -1040,12 +1551,30 @@
+@@ -1062,12 +1573,30 @@
  
          impl<const FRAC: u32> sealed::QFormatRaw for Saturating<$name<$s, FRAC>> {
              const FRAC: u32 = FRAC;
@@ -1319,7 +1325,7 @@
                  Saturating($name::<$s, FRAC>::from_raw(raw as $s))
              }
          }
-@@ -1053,14 +1582,14 @@
+@@ -1075,14 +1604,14 @@
      };
  }
  
