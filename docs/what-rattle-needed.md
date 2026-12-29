@@ -165,6 +165,10 @@ The patch of `int8/layernorm.rs` puts the output first in two zips, and adds up 
 
 In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If a closure that holds a `&mut` is never called, the proof isn't told that what it borrows stays as it was.
 
+In `is_valid` of the packed tree, `child_ok` stood inside the function. A macro writes it, and in Rattle a macro can't write a contract inside a body, so `child_ok` is a function of its own here. Q-learning's check of a rate calls `above`, as described above, where the original has `<`.
+
+`NeuralNetwork::predicted_class` called `argmax` on the `as_ref()` of the last layer's sums. The library's `AsRef` has no contract, so here the private trait of the stacks has a method `predicted_class` that calls `argmax` on the array itself.
+
 The packed tree reads its tag from a function, `leaf_tag()`, that returns the same number as the constant `LEAF_TAG`, since a trait's constant can't have a contract.
 
 None of these rewrites is meant to change a result. Nothing proves that. The evidence is that the same tests pass, among them, for every layer whose code was rewritten but `QSlice` and the detector, one that compares it with tinymind (C++) or is a unit test of its own. `QSlice` has its contract, and no test here, and the detector's test runs under rustc only. tinymind-rs doesn't need the rewrites. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).

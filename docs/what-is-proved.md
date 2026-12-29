@@ -44,6 +44,8 @@ These operations on tinymind's fixed-point Q values are proved to compute the ri
 | `Saturating::mul_int(n)` | The exact product, clamped |
 | `div_int(n)` | The exact quotient, rounded toward zero, then wrapped, or clamped on `Saturating`. Dividing by zero gives the largest value for a positive dividend, the smallest for a negative one, and 0 for 0 |
 
+Three smaller ones have a contract about their result, but not that they never panic: `pow2_neg`, described [below](#training-the-feed-forward-network), `fixed_bits`, the storage width less the fractional bits, and `is_within_zero_tolerance`, which is `true` exactly if the raw value is closer to 0 than 2^(FRAC - 7), or than 2 if there are 8 fractional bits or fewer. For the last two, three breaks and a false contract were refused.
+
 Those on `Saturating` hold for either type inside it. All hold in `i32` and `i16`, and for any number of fractional bits: Rattle proves a generic function once, for every `FRAC`, so Q16.16 and Q8.8 are two cases of many.
 
 The contract of `div_int` covers all of its cases:
@@ -808,6 +810,10 @@ PackedWalk (suc most) next ref result =
 The contract doesn't say that a packed tree gives what the tree it was made from gives.
 
 Four breaks were refused: a tie that goes right, the children swapped, a leaf that is one place off, and a node before its parent that is let through.
+
+`is_valid` checks a packed tree before it is used. For all four pairs of feature and reference type, it is proved to return `true` exactly if the root is node 0 or a leaf that exists, and every node splits on an input that exists and has two children that do, each a leaf or a later node.
+
+For it, nine more breaks were refused, and so was a false contract. Among the breaks are a leaf or a feature that is one place too far, a node that is its own child, a right child or a last node that isn't checked, and the leaf tag of the other reference type.
 
 ## Bilinear resizing
 
@@ -1839,9 +1845,9 @@ One change was accepted, and rightly: an `argmax` that also compares the first v
 
 ### The predicted class
 
-`predicted_class` picks a class with a feed-forward, an Elman, an LSTM or a GRU network. It is proved to give what `argmax` picks from the output layer's sums, before the activation. That matters in fixed point: the table of the sigmoid is flat beyond ±6, so two confident outputs can be equal where their sums are not. `output_pre_activations`, which gives the sums, is proved for all four networks too. The definition is the one that `feed_forward` meets.
+`predicted_class` picks a class with a feed-forward, an Elman, an LSTM or a GRU network, or with a stack of one to eight layers. It is proved to give what `argmax` picks from the output layer's sums, before the activation. That matters in fixed point: the table of the sigmoid is flat beyond ±6, so two confident outputs can be equal where their sums are not. `output_pre_activations`, which gives the sums, is proved for all of these networks too. The definition is the one that `feed_forward` meets.
 
-Five breaks were refused, among them picking from the activations instead, in each of the four networks.
+Seven breaks were refused, among them picking from the activations instead, in each of the networks.
 
 ### The prototype head
 
@@ -1894,6 +1900,8 @@ The slopes are proved as well, in terms of the output `y` as the code computes t
 The code doesn't work connection by connection. It clips every gradient first, then decays every weight, then goes through the updates output by output, one column of the weights at a time. A comment there says that this gives the same result as doing all three for each weight. The proof shows that it does. It is in [`Training.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Training.antt), and the definitions, from `OutputDelta` to `Trained`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt).
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
+
+A new network starts with the settings that the documentation says. For this network, the stacks and the recurrent ones, the learning rate is 2⁻², the momentum 2⁻¹ and the acceleration 2⁻⁴, there are no bounds for gradients, and the optimizer is the one that was given. In a Q format, `pow2_neg` is proved to give exactly that power of two, or 0 if it is below the format's resolution. The inputs that a new stack remembers are zero. Which weights the generator draws isn't proved. Eight breaks were refused, among them a rate of 2⁻¹, bounds that are set from the start, and a power that is one place off. So was a false contract, that a power below the resolution is one raw unit.
 
 `calculate_error` is proved too, for this network, the stacks and the recurrent ones. In a Q format it gives:
 
@@ -1976,9 +1984,13 @@ Seven breaks were refused, among them an old value that isn't faded, the best va
 
 Which actions are valid is up to the environment, so the contract only says that the list it gave is the one that was used.
 
-`take_action` returns only an action from the list that the environment gave, whether it was picked at random or as the best one. With a percentage of 0 it never explores, so an action is random only if all the best ones tie. A percentage above 100 is refused. The setters of the rate and the discount either store the new value or change nothing. Two breaks were refused, a percentage of 101 and a random action that is its place in the list.
+`take_action` returns only an action from the list that the environment gave, whether it was picked at random or as the best one. With a percentage of 0 it never explores, so an action is random only if all the best ones tie. A percentage above 100 is refused. Two breaks were refused, a percentage of 101 and a random action that is its place in the list.
 
-Not proved: which rates and discounts are refused, how often each action is picked at random, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
+The setters of the rate and the discount store a value that isn't below 0 or above 1, and change nothing for any other. A new learner starts at 0, so a rate that was refused leaves 0. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
+
+In a format without integer bits, such as Q1.15, 1 can't be represented and wraps to -1. No value is both at least 0 and at most -1, so there every rate is refused and the learner never learns. tinymind (C++) does the same ([#455](https://github.com/danmcleran/tinymind/issues/455)). The contract holds there too, since it is about the format's own 1.
+
+Not proved: how often each action is picked at random, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
 
 ## The recurrent network and its inference copy
 
@@ -2192,15 +2204,15 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,312 functions of tinymind-rs 0.6.3, 1,117 have a contract that says something about their result, or 85%. They hold 89% of the lines. Of the 593 public functions, it is 506.
+Of the 1,313 functions in this copy of tinymind-rs 0.6.3, 1,174 have a contract that says something about their result, or 89%. They hold 91% of the lines. Of the 593 public functions, it is 514.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,117 of 1,312 (85%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,117 of 1,238 (90%) |
-| Without those and what else computes with `f32` or `f64` | 1,100 of 1,197 (92%) |
+| All | 1,174 of 1,313 (89%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,174 of 1,239 (95%) |
+| Without those and what else computes with `f32` or `f64` | 1,157 of 1,198 (97%) |
 
-The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. Until December 29, 2026 it missed the contracts of the library's own traits, such as `Add` and `Default`. That was 42 functions, so 1,159 of 1,312 (88%) had one before the last additions, not 1,117. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
 What has none is mostly in those builders and the ones in `int8/bridge.rs`, and in the optimizers for `f32` and `f64`.
 

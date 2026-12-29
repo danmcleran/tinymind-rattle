@@ -1,6 +1,12 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. **None is open.** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. **[One is open](#open).** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
+
+## Open
+
+- **`QLearner` ignores every rate in a format without integer bits**, such as Q1.15 or Q1.31. Its setters keep a learning rate or a discount only if it is from 0 to 1 (`is_in_unit_interval` in `src/qlearn.rs`). In such a format 1 can't be represented and wraps to -1, so no value passes. With `QValue<i16, 15>`, asking for 0.5 leaves a rate of 0, and the learner never learns. That was run on 0.6.3. No example uses Q-learning in such a format. tinymind (C++) has the same check and gives the same result, so the fix starts there: [#455](https://github.com/danmcleran/tinymind/issues/455), which proposes to refuse such a format at compile time.
+
+  This turned up while the check got its contract. The contract holds as the code is, since it speaks of the format's own 1, wrapped or not.
 
 ## Settled
 

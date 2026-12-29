@@ -192,7 +192,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every
   window.
 - **Packed trees are proved.** `QCompactTree::predict` ends at the leaf that the
-  splits lead to, and gives 0 for a malformed tree.
+  splits lead to, and gives 0 for a malformed tree. `is_valid` accepts exactly
+  the trees whose inputs, leaves and later nodes exist.
 - **Bilinear resizing is proved.** `QResizeBilinear2D`, for images of any size
   that it accepts, gives the exact mix of the four pixels around each place,
   rounded.
@@ -279,7 +280,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   the gradient cut off at its two bounds.
 - **The predicted class is proved.** `predicted_class` gives the
   first largest of the output layer's sums, taken before the activation, for the
-  feed-forward, Elman, LSTM and GRU networks.
+  feed-forward, Elman, LSTM and GRU networks and for stacks of up to eight layers.
 - **The prototype head is proved.** `PrototypeHead::predict` gives the learned
   class whose prototype is nearest, the first one on a tie, also where a distance
   doesn't fit the format, and `learn` moves one prototype toward the input by the

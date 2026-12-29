@@ -6,7 +6,7 @@ from RattleIeee.Compare use eq as eq_fl, le as le_fl, lt as lt_fl
 from RattleIeee.Convert use of_int, rounded as rounded_fl
 from RattleIeee.Float use Float, binary32, binary64, canonicalize as plain_fl, inf, is_nan
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
-from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
+from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QCompactTreeNode, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.tinymind.types use int8-fomo-QFomoDetection, int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
@@ -380,6 +380,19 @@ abbrev pub Turns : {I T R : Type 0} (Gives : I → ℤ → Type 0) (Gives' : T �
 Turns Gives Gives' Refers inputs threshold left right feature child =
     (item : _) × (a : ℤ) × (b : ℤ) × At inputs feature item × Gives item a × Gives' threshold b
         × Refers (cond (leb_ℤ a b) left right) child
+
+-- ---- Packed trees that lead nowhere outside of themselves
+
+-- A child of the node at `parent`: a leaf that exists, or a later node that does.
+abbrev pub ChildInside : (tag nodes leaves parent child : ℕ) → Type 0
+ChildInside tag nodes leaves parent child = ((tag ≤ child) × (child - tag < leaves)) ⊎ ((child < tag) × (parent < child) × (child < nodes))
+
+-- The root is a leaf that exists or node 0, and each split is on an input that exists and has two such children.
+abbrev pub PackedInside : {T : Type 0} (tag features nodes leaves root : ℕ) (table : List (tree-QCompactTreeNode ℕ T ℕ)) → Type 0
+PackedInside {T} tag features nodes leaves root table =
+    (((tag ≤ root) × (root - tag < leaves)) ⊎ ((root < tag) × (root ≡ 0) × (0 < nodes)))
+        × ((parent : ℕ) (node : tree-QCompactTreeNode ℕ T ℕ) → At table parent node
+            → (node.feature < features) × ChildInside tag nodes leaves parent node.left × ChildInside tag nodes leaves parent node.right)
 
 -- ---- Rows that are copied
 
@@ -4451,3 +4464,25 @@ ThresholdInRange params = (lt_fl (of_int binary32 (pos 0)) params.iou_threshold 
 -- The `f32` whose bits are the next number. Infinity and a NaN stay.
 abbrev pub next_single : Float → Float
 next_single x = cond (is_nan x) x (cond (eq_fl x (inf false)) x (of_bits binary32 (to_bits binary32 x + 1)))
+
+-- ---- Small steps of the formats and of Q-learning
+
+-- 2 to the power of minus `n` as a raw value with `frac` fractional bits: 0 if it is below the format's resolution.
+abbrev pub power_down : (bits frac n : ℕ) → ℤ
+power_down bits frac n = cond (leb n frac) (wrapped bits (pos (2 ^ (frac - n)))) (pos 0)
+
+-- Closer to 0 than 2 to the power of -7, or than two raw units if the format has fewer than 9 fractional bits.
+abbrev pub IsSmall : (frac : ℕ) (raw : ℤ) → Type 0
+IsSmall frac raw = magnitude raw < 2 ^ max (frac - 7) 1
+
+mod _ {A : Type 0} (IsZero IsOne : A → Type 0) (Above : A → A → Bool → Type 0) where
+    -- Whether `value` is neither below 0 nor above 1.
+    abbrev pub InUnit : (value : A) (answer : Bool) → Type 0
+    InUnit value answer =
+        (nought : A) × IsZero nought × ((Above nought value true × (answer ≡ false))
+            ⊎ (Above nought value false × ((one : A) × (over : Bool) × IsOne one × Above value one over × (answer ≡ cond over false true))))
+
+    -- What is kept of a rate that was asked for: the rate if it is from 0 to 1, or else 0.
+    abbrev pub UnitOrZero : (asked kept : A) → Type 0
+    UnitOrZero asked kept =
+        (fits : Bool) × InUnit asked fits × (((fits ≡ true) × (kept ≡ asked)) ⊎ ((fits ≡ false) × IsZero kept))

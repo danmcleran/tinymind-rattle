@@ -55,7 +55,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **Pooling is proved** | `QMaxPool2D` and `QAvgPool2D`, with and without padding, and `QGlobalAvgPool2D`, of any size, give the maximum or the rounded mean of every window. Padding never counts. |
 | **The matrix product is proved** | `QBatchMatMul`, for matrices of any size, stored transposed or not, gives the exact sum of products at every place, rescaled. |
 | **Ensembles of trees are proved** | `QGbdt::forward` gives each class its base score and the leaves of its trees, and `predict` the first class with the greatest score. |
-| **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. |
+| **Packed trees are proved** | `QCompactTree::predict` ends at the leaf that the splits lead to, and gives 0 for a malformed tree, which can't make it run in circles. `is_valid` accepts exactly the trees whose inputs, leaves and later nodes exist. |
 | **Bilinear resizing is proved** | `QResizeBilinear2D`, for images of any size that it accepts, gives the exact mix of the four pixels around each place, rounded. Nothing overflows, and the cast to `i8` never cuts anything off. |
 | **The int16 convolutions are proved** | `int16x8::QConv2D` and `QConv2DPerChannel`, for every size, stride and padding that they accept. The path that runs two pixels and two filters at a time gives the same results as the plain one. |
 | **The int16 depthwise layer is proved** | For every size, stride and padding that it accepts, on both of its paths. Where it sums in 32 bits, the sum is exact. |
@@ -80,7 +80,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **The networks' error is proved** | `calculate_error` gives the mean of the squared differences, rounded down, or the format's greatest value if it doesn't fit, for all the networks that train. |
 | **The dense head is proved, training included** | For any size, `DenseHead`'s `forward` gives each bias plus its weights times the inputs, limited to the format once at the end, `predict` the first largest of the exact sums, even where they don't fit the format, and `train` moves every weight and bias as the documentation says, by the deltas of the head as it was. |
 | **`argmax` and `clip_gradient` are proved** | In every Q format, `argmax` gives the place of the largest value, the first one on a tie, and `clip_gradient` the gradient cut off at its two bounds. |
-| **The predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks. |
+| **The predicted class is proved** | `predicted_class` gives the first largest of the output layer's sums, taken before the activation, for the feed-forward, Elman, LSTM and GRU networks and for stacks of up to eight layers. |
 | **The prototype head is proved** | `PrototypeHead::predict` gives the learned class whose prototype is nearest, the first one on a tie, also where a distance doesn't fit the format. `learn` moves one prototype toward the input by the difference over the count, never past it or away from it, and changes nothing else. |
 | **Training the feed-forward network is proved** | For any size, one call of `MultilayerPerceptron::train` gives every neuron the delta and every weight the gradient that back-propagation defines, then clips, decays and moves each weight once, by the optimizer's rule. |
 | **Training the recurrent networks is proved** | The same for `ElmanNetwork`, `LstmNetwork` and `GruNetwork`, of any size: `train` gives every neuron, cell and gate the delta that the written equations say, every weight its gradient, and then updates each weight once. |
@@ -109,7 +109,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,117 of the crate's 1,312 functions, or 85%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,174 of the copy's 1,313 functions, or 89%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 
