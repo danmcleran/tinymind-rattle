@@ -1300,7 +1300,7 @@ reversed (suc bits) n = n % 2 * 2 ^ bits + reversed bits (n / 2)
 
 Entry `k` of the result is entry `reversed bits k` of the input, in the real and the imaginary part. The proof shows that the carry gives the next reversed number, that reversing twice gives the number back, and so that each pair is exchanged once. The rest of the FFT is in [the next section](#the-fft).
 
-**The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, reading a table of Q values gives 0, and writing leaves any table as it was. For a table of floats the contract doesn't say what is read there. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, promises nothing.
+**The Q table.** `QTable::q_value` gives what the table has for a state and an action, if it has them, and `set_q_value` changes that value and nothing else. If the state or the action is out of range, reading a table of Q values gives 0, and writing leaves any table as it was. For a table of floats the contract doesn't say what is read there. The contracts are written on the trait `QValues`, which `QTable` implements. The other implementation, `QNetwork`, [promises less](#q-values-from-a-network).
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
@@ -2056,7 +2056,7 @@ A macro writes the code for each depth, and the proofs for each depth are made f
 
 Thirty-seven breaks were refused, and so were five false contracts. Among the breaks are a slope left out, a sum sent back that starts at one, a layer fed the wrong outputs, gradients taken after the update, an optimizer step begun twice or too late, hidden layers that don't decay or are updated twice, and two rates swapped.
 
-Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class`, and the methods that make a network or draw its weights, have no contract. `set_weights` is [proved](#setting-the-weights).
+Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. Of the methods that draw a stack's weights, only this is proved: they leave the neurons' outputs and deltas alone. Which weights they draw is open. `set_weights` is [proved](#setting-the-weights).
 
 ### Setting the weights
 
@@ -2107,7 +2107,7 @@ Not proved: how far rounding takes the result from the exact one, or that no ste
 
 `best_action` picks what Q-learning does in a state. It gives the first action with the largest Q value. If all of them tie, it gives none, and its caller takes a random one. An only action is given without a look at its value.
 
-The theorem holds in all eight kinds of Q format, for any number of actions. It asks that each action has one Q value, as the contract of `QTable` says for a state and actions that are in the table. `QNetwork` promises nothing about its values, so there the contract says only how the values that were read are compared.
+The theorem holds in all eight kinds of Q format, for any number of actions. It asks that each action has one Q value, as the contract of `QTable` says for a state and actions that are in the table. `QNetwork` [promises less](#q-values-from-a-network), so there the contract says only how the values that were read are compared.
 
 Nine breaks were refused, among them the least value, the last one on a tie, a tie that is never seen or seen where a value is lower, and a largest value that isn't kept.
 
@@ -2131,7 +2131,19 @@ The setters of the rate and the discount store a value that isn't below 0 or abo
 
 A format without integer bits, such as Q1.15, has no 1 to compare with, and is refused. Up to 0.6.3 its 1 wrapped to -1, so every rate was refused there and the learner never learned ([#455](https://github.com/danmcleran/tinymind/issues/455)).
 
-Not proved: how often each action is picked at random, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
+Not proved: how often each action is picked at random, that the values converge, or what a `QNetwork` learns.
+
+### Q values from a network
+
+`QNetwork` keeps no table. It asks one network for the Q values, trains it when a value is stored, and has a second one, the target, for looking ahead. Three things are proved:
+
+- **`q_value`** gives the online network's output for the action, by the same definition as [the network's own](#the-trainable-network-and-its-inference-copy), or 0 for an action that it doesn't have.
+- **`future_q_value`** gives the same of the target network, and changes nothing.
+- **`set_q_value`** either leaves all weights, the count and the target alone, or counts one training step more. When the count reaches the interval, it goes back to 0 and the target gets exactly the online network's new weights. Until then the target stays as it is. An action out of range never trains.
+
+The function that turns a state into inputs is a pointer in a field, and Rattle can't state what such a function gives. So the contracts say that there are inputs for which the network gives this value, but not that they are the ones for this state.
+
+Eight breaks of these and of `initialize` were refused. Six of them for a reason that counts, among them a value read for the wrong action, a target that is refreshed one step late or never, and a count that doesn't go back to 0. The other two read from the wrong network. They were refused only because they changed the names that the proof uses, which shows nothing.
 
 ## The recurrent network and its inference copy
 
@@ -2359,14 +2371,14 @@ For the changed code, 11 breaks were refused. Three are for the [rounding](#roun
 
 ## How much is covered
 
-Of the 1,336 functions in this copy of tinymind-rs, 1,321 have a contract that says something about their result, or 99%. They hold 99% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
+Of the 1,336 functions in this copy of tinymind-rs, 1,326 have a contract that says something about their result, or 99%. They hold 99.6% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,321 of 1,336 (99%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,231 of 1,246 (99%) |
+| All | 1,326 of 1,336 (99%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,236 of 1,246 (99%) |
 | The builders alone | 90 of 90 |
-| Without the builders and what else computes with `f32` or `f64` | 1,166 of 1,181 (99%) |
+| Without the builders and what else computes with `f32` or `f64` | 1,171 of 1,181 (99%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types: `update_weights`, for one, has one that speaks only of Q formats.
 
@@ -2374,7 +2386,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-The 15 that have none: six that print a value and two that compare networks, three of the Q-learner with a neural network, two that draw the first weights of a network, and two that only check sizes when the crate is compiled.
+The ten that have none: six that print a value, two that compare networks, and two that only check sizes when the crate is compiled.
 
 ## What is trusted
 
@@ -2382,5 +2394,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The Q-learner with a neural network and the methods that draw weights have none, and int8 training with `f32` or `f64` deltas has one only for its arithmetic.
+- **Contracts that say more.** Int8 training with `f32` or `f64` deltas has them only for its arithmetic, and those of the methods that draw weights say little.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

@@ -1,6 +1,6 @@
 --- a/qlearn.rt
 +++ b/qlearn.rt
-@@ -82,6 +82,11 @@
+@@ -82,6 +82,12 @@
  //! chasing its own updates. It is a drop-in replacement for the table: pass
  //! it to [`QLearner::with_q_values`].
  
@@ -8,11 +8,12 @@
 +ghost { from std.List use List, [] };
 +ghost { from std.Bool use cond };
 +ghost { from RattleGenerated.Prelude use leb, ltb, ◌⊎◌ };
++ghost { from Prim.Native.Nat use suc };
 +
  use crate::activation::Activation;
  use crate::neuralnet::{InferencePerceptron, MultilayerPerceptron};
  use crate::optimizer::{Optimizer, Sgd};
-@@ -91,10 +96,13 @@
+@@ -91,10 +97,13 @@
  /// `getValidActionsForState` an example environment defines, and its random
  /// number policy's `randInt`).
  pub trait Environment<const ACTIONS: usize> {
@@ -27,7 +28,7 @@
  
      /// A uniformly distributed integer in `min..=max`, for exploration. The
      /// learner asks for `random_int(0, 99)` to decide whether to explore and
-@@ -105,13 +113,20 @@
+@@ -105,13 +114,20 @@
  /// Where a [`QLearner`] keeps its Q values: tinymind (C++)'s Q value policy.
  /// [`QTable`] is the tabular one.
  pub trait QValues<V> {
@@ -51,7 +52,7 @@
  }
  
  /// A Q table, `values[state][action]` (tinymind (C++)'s `QValueTablePolicy`).
-@@ -125,19 +140,25 @@
+@@ -125,19 +141,25 @@
  
  impl<V: Scalar, const STATES: usize, const ACTIONS: usize> QTable<V, STATES, ACTIONS> {
      /// A table of zeros, the C++ initial Q value.
@@ -79,7 +80,7 @@
      fn default() -> Self {
          Self::new()
      }
-@@ -146,6 +167,14 @@
+@@ -146,6 +168,14 @@
  impl<V: Scalar, const STATES: usize, const ACTIONS: usize> QValues<V>
      for QTable<V, STATES, ACTIONS>
  {
@@ -94,7 +95,7 @@
      fn q_value(&self, state: usize, action: usize) -> V {
          self.values
              .get(state)
-@@ -228,7 +257,11 @@
+@@ -228,7 +258,11 @@
          network: MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt>,
          inputs: fn(usize) -> [V; IN],
          target_update_interval: usize,
@@ -107,7 +108,7 @@
          let target = network.to_inference();
          Self {
              network,
-@@ -240,17 +273,24 @@
+@@ -240,17 +274,24 @@
      }
  
      /// The online network.
@@ -135,7 +136,36 @@
          &self.target
      }
  }
-@@ -338,7 +378,16 @@
+@@ -263,6 +304,28 @@
+     O: Activation<V>,
+     Opt: Optimizer<V>,
+ {
++    // A function pointer in a field promises nothing in Rattle, so these say
++    // that there is an input vector, and not that it encodes the state.
++    ghost shows = {
++        λ q state action value. V-Scalar.is_one q.network.input_bias.output → V-Scalar.is_one q.network.hidden_bias.output
++            → specs.NetworkShows V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates HID IN (specs.layer_weights q.network.input) (specs.weights_from q.network.input_bias) (specs.layer_weights q.network.hidden) (specs.weights_from q.network.hidden_bias) action value
++    };
++    ghost foresees = {
++        λ q state action value after. (after ≡ q) × specs.NetworkShows V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates HID IN
++            q.target.input_weights q.target.input_bias_weights q.target.hidden_weights q.target.hidden_bias_weights action value
++    };
++    ghost stores = {
++        λ q state action value after. (after.inputs ≡ q.inputs) × (after.target_update_interval ≡ q.target_update_interval)
++            × (((after.iterations ≡ q.iterations) × (after.target ≡ q.target)
++                    × (specs.layer_weights after.network.input ≡ specs.layer_weights q.network.input) × (after.network.input_bias ≡ q.network.input_bias)
++                    × (specs.layer_weights after.network.hidden ≡ specs.layer_weights q.network.hidden) × (after.network.hidden_bias ≡ q.network.hidden_bias))
++                ⊎ ((action < ACTIONS)
++                    × (suc q.iterations < q.target_update_interval → (after.iterations ≡ suc q.iterations) × (after.target ≡ q.target))
++                    × (q.target_update_interval ≤ suc q.iterations → (after.iterations ≡ 0)
++                        × (after.target.input_weights ≡ specs.layer_weights after.network.input) × (after.target.input_bias_weights ≡ specs.weights_from after.network.input_bias)
++                        × (after.target.hidden_weights ≡ specs.layer_weights after.network.hidden) × (after.target.hidden_bias_weights ≡ specs.weights_from after.network.hidden_bias))))
++    };
++
+     /// The online network's output for `action` (0 for an action out of
+     /// range).
+     fn q_value(&self, state: usize, action: usize) -> V {
+@@ -338,7 +401,16 @@
          learning_rate: V,
          discount_factor: V,
          random_action_decision_point: usize,
@@ -153,7 +183,7 @@
          Self::with_q_values(
              environment,
              QTable::new(),
-@@ -359,7 +408,16 @@
+@@ -359,7 +431,16 @@
          learning_rate: V,
          discount_factor: V,
          random_action_decision_point: usize,
@@ -171,7 +201,7 @@
          // The C++ static_asserts.
          {
              assert!(STATES > 1, "a QLearner needs at least two states");
-@@ -380,80 +438,111 @@
+@@ -380,80 +461,111 @@
      }
  
      /// The environment.
@@ -297,7 +327,7 @@
          if state < STATES {
              self.state = Some(state);
          }
-@@ -461,14 +550,21 @@
+@@ -461,14 +573,21 @@
  
      /// Forgets the current state (the C++ invalid state), as at the start of
      /// an episode.
@@ -321,7 +351,7 @@
          let action = self.choose_action(state);
          self.set_state(state);
          action
-@@ -478,9 +574,26 @@
+@@ -478,9 +597,26 @@
      /// `experience.state` (unless the learning rate is 0 or the state is out of
      /// range), whatever the learner's current state, and moves to
      /// `experience.new_state`.
@@ -350,7 +380,7 @@
              let one_minus_learning_rate = V::one() - learning_rate;
              let discount_factor = self.discount_factor;
              let old_q_value = self.q_values.q_value(experience.state, experience.action);
-@@ -497,7 +610,17 @@
+@@ -497,7 +633,17 @@
      /// [`best_action`](Self::best_action) picks (the first valid one when all
      /// tie, since each is then the maximum); 0 when none is valid. Never draws
      /// from the generator.
@@ -369,7 +399,7 @@
          let mut buffer = [0; ACTIONS];
          let count = self.environment.valid_actions(state, &mut buffer);
          let valid = buffer.get(..count).unwrap_or(&buffer);
-@@ -508,7 +631,13 @@
+@@ -508,7 +654,13 @@
          self.q_values.future_q_value(state, action)
      }
  
@@ -384,7 +414,7 @@
          let mut buffer = [0; ACTIONS];
          let count = self.environment.valid_actions(state, &mut buffer);
          let valid = buffer.get(..count).unwrap_or(&buffer);
-@@ -522,7 +651,11 @@
+@@ -522,7 +674,11 @@
          }
      }
  
@@ -397,7 +427,7 @@
          match self.random_action_decision_point {
              0 => false,
              100 => true,
-@@ -532,7 +665,10 @@
+@@ -532,7 +688,10 @@
          }
      }
  
@@ -409,7 +439,7 @@
          match valid {
              [] => None,
              [action] => Some(*action),
-@@ -544,7 +680,9 @@
+@@ -544,7 +703,9 @@
      }
  
      /// tinymind (C++)'s `ArgMaxPolicy::selectBestActionForState`.
@@ -420,7 +450,7 @@
          match valid {
              [] => None,
              [action] => Some(*action),
-@@ -553,9 +691,9 @@
+@@ -553,9 +714,9 @@
                      self.q_values.q_value(state, *a0),
                      self.q_values.q_value(state, *a1),
                  );
@@ -432,7 +462,7 @@
                      Some(*a1)
                  } else {
                      // A tie is no preference, as below.
-@@ -573,10 +711,10 @@
+@@ -573,10 +734,10 @@
                  let mut all_tied = true;
                  for &action in rest {
                      let q_value = self.q_values.q_value(state, action);
@@ -445,7 +475,7 @@
                          best_q_value = q_value;
                          best_action = action;
                      }
-@@ -590,6 +728,8 @@
+@@ -590,6 +751,8 @@
  /// tinymind (C++)'s `isInUnitInterval`: `!(v < 0) && !(1 < v)`, so a float NaN
  /// passes, as in the C++.
  #[allow(clippy::neg_cmp_op_on_partial_ord)]
