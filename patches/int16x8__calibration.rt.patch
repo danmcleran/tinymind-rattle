@@ -1,0 +1,135 @@
+--- a/int16x8/calibration.rt
++++ b/int16x8/calibration.rt
+@@ -9,6 +9,10 @@
+ //! embed the results as constants. The float arithmetic follows the C++ step
+ //! for step, so the tables match the C++ ones on the same platform.
+ 
++ghost { from RattleIeee.Float use Float, canonicalize };
++ghost { from RattleIntegers.Integer use pos, ◌≤ℤ◌ };
++ghost { from std.List use map };
++
+ use super::{LUT_SIZE, QAdd, QSoftmax, Requantizer, Requantizer32};
+ use crate::int8::calibration::quantize_multiplier;
+ 
+@@ -30,7 +34,9 @@
+     output_zero_point: i16,
+     qmin: i16,
+     qmax: i16,
+-) -> Requantizer {
++) -> Requantizer
++    ensures { result ≡ specs.requantizer_16_for (specs.scale_ratio input_scale weight_scale output_scale) output_zero_point qmin qmax }
++{
+     let ratio = (f64::from(input_scale) * f64::from(weight_scale)) / f64::from(output_scale);
+     let (multiplier, shift) = quantize_multiplier(ratio);
+     Requantizer {
+@@ -52,7 +58,9 @@
+     output: (f32, i16),
+     qmin: i16,
+     qmax: i16,
+-) -> QAdd {
++) -> QAdd
++    ensures { result ≡ specs.adder_16_for input_a input_b output qmin qmax }
++{
+     const LEFT_SHIFT: i32 = 15;
+     let (a_scale, b_scale) = (input_a.0, input_b.0);
+     // The C++ comparison, so equal or NaN scales take the same branch.
+@@ -88,12 +96,14 @@
+ /// function at the knot `-32768 + 128 i`, less half the linear
+ /// interpolation's error at the interval's midpoint, as TFLite's
+ /// `LUTPopulateInt16` does, but with the samples exactly on the knots.
+-pub fn build_lut(
++pub fn build_lut<F: Fn(f64) -> f64>(
+     input_scale: f64,
+     input_zero_point: i32,
+     output_scale: f64,
+-    transform: impl Fn(f64) -> f64,
+-) -> [i16; LUT_SIZE] {
++    transform: F,
++) -> [i16; LUT_SIZE]
++    ensures { (curve : Float → Float) → ((x v made : Float) → canonicalize x ≡ canonicalize v → F-Fn.post transform x made → canonicalize made ≡ canonicalize (curve v)) → result ≡ map (specs.knot_entry input_scale input_zero_point output_scale curve) (specs.up_to 513) }
++{
+     const STEPS: i32 = 512;
+     let inv = 1.0 / output_scale;
+     let knot = |i: i32| input_scale * (f64::from(-32768 + 128 * i) - f64::from(input_zero_point));
+@@ -118,7 +128,9 @@
+     input_scale: f64,
+     input_zero_point: i32,
+     output_scale: f64,
+-) -> [i16; LUT_SIZE] {
++) -> [i16; LUT_SIZE]
++    ensures { result ≡ map (specs.knot_entry input_scale input_zero_point output_scale specs.sigmoid_64) (specs.up_to 513) }
++{
+     build_lut(input_scale, input_zero_point, output_scale, |x| {
+         1.0 / (1.0 + (-x).exp())
+     })
+@@ -130,7 +142,9 @@
+     input_scale: f64,
+     input_zero_point: i32,
+     output_scale: f64,
+-) -> [i16; LUT_SIZE] {
++) -> [i16; LUT_SIZE]
++    ensures { result ≡ map (specs.knot_entry input_scale input_zero_point output_scale specs.tanh_fl) (specs.up_to 513) }
++{
+     build_lut(input_scale, input_zero_point, output_scale, f64::tanh)
+ }
+ 
+@@ -257,7 +271,9 @@
+ 
+ /// TFLite's `CheckedLog2`: `log2(x)` rounded, and whether `x` is within
+ /// 1e-3 of that power of two in the log domain, in `f32` as there.
+-fn checked_log2(x: f32) -> (bool, i32) {
++fn checked_log2(x: f32) -> (bool, i32)
++    ensures { result ≡ specs.near_power x }
++{
+     let x_log2 = x.ln() * (1.0 / 2.0f32.ln());
+     let rounded = x_log2.round();
+     // The logarithm of 0 or of an infinity is no `i32` (of a NaN it is 0).
+@@ -272,10 +288,13 @@
+ /// `0..=max_pot_shift` keeps the exact multiplier `3 << shift`; any other
+ /// gets the multiplier that takes the scale to `1 / (3 * 4096)`, doubled
+ /// until it exceeds `32767 / 2` and limited to `i32` (0 for a NaN).
+-fn sigmoid_int16_params(input_scale: f32, max_pot_shift: i32) -> (i32, i32) {
++fn sigmoid_int16_params(input_scale: f32, max_pot_shift: i32) -> (i32, i32)
++    ensures { max_pot_shift ≤ℤ pos 1 → result ≡ specs.curve_settings max_pot_shift input_scale }
++{
+     let (pot, log2_rounded) = checked_log2(input_scale);
+     let pot_shift = (15 - 3) + log2_rounded;
+-    if pot && (0..=max_pot_shift).contains(&pot_shift) {
++    // Upstream has `(0..=max_pot_shift).contains(&pot_shift)`, whose contract isn't in reach.
++    if pot && 0 <= pot_shift && pot_shift <= max_pot_shift {
+         return (3 << pot_shift, 0);
+     }
+     let mut m = f64::from(input_scale) * 4096.0 * 3.0;
+@@ -298,7 +317,9 @@
+ /// assert_eq!(build_sigmoid_int16_params(1.0 / 4096.0), (3, 0)); // exact
+ /// assert_eq!(build_sigmoid_int16_params(1.0 / 2048.0), (24576, 12));
+ /// ```
+-pub fn build_sigmoid_int16_params(input_scale: f32) -> (i32, i32) {
++pub fn build_sigmoid_int16_params(input_scale: f32) -> (i32, i32)
++    ensures { result ≡ specs.curve_settings (pos 0) input_scale }
++{
+     sigmoid_int16_params(input_scale, 0)
+ }
+ 
+@@ -311,7 +332,9 @@
+ ///
+ /// assert_eq!(build_tanh_int16_params(1.0 / 2048.0), (6, 0)); // exact for TANH
+ /// ```
+-pub fn build_tanh_int16_params(input_scale: f32) -> (i32, i32) {
++pub fn build_tanh_int16_params(input_scale: f32) -> (i32, i32)
++    ensures { result ≡ specs.curve_settings (pos 1) input_scale }
++{
+     sigmoid_int16_params(input_scale, 1)
+ }
+ 
+@@ -320,7 +343,9 @@
+ /// `buildQSoftmaxInt16Params`): `input_scale * beta / (10 / 65535)`. Pass the
+ /// `f32` scale and beta widened to `f64`, as TFLite does, to get its
+ /// multiplier exactly.
+-pub fn build_softmax(input_scale: f64, beta: f64) -> QSoftmax {
++pub fn build_softmax(input_scale: f64, beta: f64) -> QSoftmax
++    ensures { result ≡ specs.softmax_16_settings input_scale beta }
++{
+     let (input_multiplier, input_shift) =
+         quantize_multiplier(input_scale * beta / (10.0 / 65535.0));
+     QSoftmax {

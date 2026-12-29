@@ -110,7 +110,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,218 of the copy's 1,320 functions, or 92%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,246 of the copy's 1,320 functions, or 94%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 

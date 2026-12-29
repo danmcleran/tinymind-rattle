@@ -1,6 +1,15 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDetectionParams, int8-detection-QDetections, int8-detection-QDetectionScratch
-from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, ratio_round_half_up, sqrt as sqrt_fl, sub as sub_fl, ties_away, to_whole, toward_positive
+from Rattle.core.specs.Numbers.Elementary.Models.Exp use exp64, tanh
+from Rattle.core.specs.Numbers.Elementary.Models.Log use ln64, log10
+from Rattle.core.specs.Numbers.Elementary.Models.Trig use cos, sin
+from RattleIeee.Float use canonical_nan
+from Rattle.core.specs.Numbers.Elementary.Models.Power use powf
+from Rattle.core.specs.Numbers.Elementary.Models.Power use powi64
+from Rattle.tinymind.types use int8-QSoftmax, int16x8-QAdd, int16x8-QSoftmax, int16x8-Requantizer, int8-batchnorm-QBatchNormChannelParams
+from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, ratio_round_half_up, sqrt as sqrt_fl, sub as sub_fl, ties_away, to_whole, toward_negative, toward_positive
+from Rattle.core.specs.Numbers.F64.Plain use is_finite, least as least_fl
+from Rattle.tinymind.types use int8-anomaly-QReconstructionError
 from RattleIeee.Round use size as digits_of
 from Rattle.core.specs.Numbers.F64 use abs as abs_fl
 from RattleIeee.Bits use of_bits, to_bits
@@ -2436,6 +2445,249 @@ int4_code scale weight =
 
 abbrev pub int4_codes : (row : List Float) → List ℤ
 int4_codes row = map (int4_code (int4_scale row)) row
+
+-- ---- Calibration with roots, logarithms and powers
+
+-- `exp` and its like, as Rattle's library computes them. It is proved there that each result is the exact value
+-- rounded, but for numbers within a small part of a step of a tie. A NaN gives a NaN.
+abbrev pub of_number : (f : Float → Float) (x : Float) → Float
+of_number f x = cond (is_nan x) canonical_nan (f x)
+
+abbrev pub exp_fl : Float → Float
+exp_fl = of_number exp64
+
+abbrev pub tanh_fl : Float → Float
+tanh_fl = of_number tanh
+
+abbrev pub ln_fl : Float → Float
+ln_fl = of_number ln64
+
+abbrev pub log10_fl : Float → Float
+log10_fl = of_number log10
+
+abbrev pub cos_fl : Float → Float
+cos_fl = of_number cos
+
+abbrev pub sin_fl : Float → Float
+sin_fl = of_number sin
+
+abbrev pub power_of_ten : Float → Float
+power_of_ten = of_number (powf (of_int binary64 (pos 10)))
+
+abbrev pub up_to : ℕ → List ℕ
+up_to = indices 0
+
+abbrev pub nothing_32 : Float
+nothing_32 = of_int binary32 (pos 0)
+
+abbrev pub mel_of : (hz : Float) → Float
+mel_of hz = mul_fl binary64 (of_int binary64 (pos 2595)) (log10_fl (add_fl binary64 (of_int binary64 (pos 1)) (div_fl binary64 hz (of_int binary64 (pos 700)))))
+
+abbrev pub hz_of : (mel : Float) → Float
+hz_of mel = mul_fl binary64 (of_int binary64 (pos 700)) (sub_fl binary64 (power_of_ten (div_fl binary64 mel (of_int binary64 (pos 2595)))) (of_int binary64 (pos 1)))
+
+abbrev pub inverse_root : (n : ℕ) → Float
+inverse_root n = div_fl binary64 (of_int binary64 (pos 1)) (sqrt_fl binary64 (of_int binary64 (pos n)))
+
+-- A batch norm's channel: its scale, and the settings that apply it to an int8 tensor.
+abbrev pub norm_scale : (gamma variance epsilon : Float) → Float
+norm_scale gamma variance epsilon = div_fl binary32 gamma (sqrt_fl binary32 (add_fl binary32 variance epsilon))
+
+abbrev pub norm_channel : (epsilon input output gamma beta mean variance : Float) → int8-batchnorm-QBatchNormChannelParams
+norm_channel epsilon input output gamma beta mean variance =
+    let scale = norm_scale gamma variance epsilon in
+    let made = multiplier_of (scale_ratio scale input output) in
+    record {
+      multiplier = made.0; shift = made.1;
+      bias_addend = whole_in_word (div_fl binary64 (rounded_fl binary64 (sub_fl binary32 beta (mul_fl binary32 scale mean))) (rounded_fl binary64 output)) }
+
+abbrev pub to_q_settings : (frac : ℕ) (scale : Float) (zero_point : ℤ) → int8-bridge-AffineToQValueIntParams
+to_q_settings frac scale zero_point =
+    let made = multiplier_of (mul_fl binary64 (rounded_fl binary64 scale) (of_int binary64 (pos (2 ^ frac)))) in
+    record { multiplier = made.0; shift = made.1; zero_point = zero_point }
+
+abbrev pub from_q_settings : (frac : ℕ) (scale : Float) (zero_point qmin qmax : ℤ) → int8-bridge-QValueToAffineIntParams
+from_q_settings frac scale zero_point qmin qmax =
+    let made = multiplier_of (div_fl binary64 (of_int binary64 (pos 1)) (mul_fl binary64 (rounded_fl binary64 scale) (of_int binary64 (pos (2 ^ frac))))) in
+    record { multiplier = made.0; shift = made.1; zero_point = zero_point; qmin = qmin; qmax = qmax }
+
+-- Half a box's size for each int8 code, from -128 up.
+abbrev pub half_size_entry : (box size : Float) (zero_point : ℤ) (index : ℕ) → Float
+half_size_entry box size zero_point index = mul_fl binary64 (fin false 1 (negsuc 0)) (exp_fl (centre_entry box size zero_point index))
+
+-- `exp` of a score's distance below the largest, 2^30 to the unit.
+abbrev pub exp_entry : (scale : Float) (index : ℕ) → ℤ
+exp_entry scale index =
+    let grown = mul_fl binary64 (exp_fl (mul_fl binary64 (of_int binary64 (pos index -ℤ pos 255)) (rounded_fl binary64 scale))) (of_int binary64 (pos (2 ^ 30))) in
+    to_signed 31 (to_whole ties_away binary64 (clamped_by float_cmp grown (of_int binary64 (pos 0)) (of_int binary64 (pos 2147483647))))
+
+-- ---- Tables of cosines
+
+abbrev pub half_fl : Float
+half_fl = fin false 1 (negsuc 0)
+
+-- The float nearest to pi.
+abbrev pub pi_fl : Float
+pi_fl = fin false 884279719003555 (negsuc 47)
+
+-- Half a cosine wave below a half, 2^15 to the unit.
+abbrev pub hann_entry : (period index : ℕ) → ℤ
+hann_entry period index =
+    let phase = div_fl binary64 (mul_fl binary64 (mul_fl binary64 (of_int binary64 (pos 2)) pi_fl) (of_int binary64 (pos index))) (of_int binary64 (pos period)) in
+    let height = sub_fl binary64 half_fl (mul_fl binary64 half_fl (cos_fl phase)) in
+    to_signed 15 (least_fl (to_whole ties_away binary64 (mul_fl binary64 height (of_int binary64 (pos 32768)))) (of_int binary64 (pos 32767)))
+
+abbrev pub fifteen_bits : (x : Float) → ℤ
+fifteen_bits x = to_signed 15 (clamped_by float_cmp (to_whole ties_away binary64 (mul_fl binary64 x (of_int binary64 (pos 32768)))) (of_int binary64 (negsuc 32767)) (of_int binary64 (pos 32767)))
+
+-- A cosine transform's entry, scaled so that each row has the length 1.
+abbrev pub dct_entry : (bands row band : ℕ) → ℤ
+dct_entry bands row band =
+    let m = of_int binary64 (pos bands) in
+    let scale = sqrt_fl binary64 (div_fl binary64 (cond (eqb row 0) (of_int binary64 (pos 1)) (of_int binary64 (pos 2))) m) in
+    let phase = mul_fl binary64 (mul_fl binary64 (div_fl binary64 pi_fl m) (add_fl binary64 (of_int binary64 (pos band)) half_fl)) (of_int binary64 (pos row)) in
+    fifteen_bits (mul_fl binary64 scale (cos_fl phase))
+
+-- A turn's cosine and sine, 32767 to the unit, with a half rounded up.
+abbrev pub turn_word : (x : Float) → ℤ
+turn_word x = to_signed 15 (to_whole toward_negative binary64 (add_fl binary64 half_fl (mul_fl binary64 (of_int binary64 (pos 32767)) x)))
+
+abbrev pub turn_pair : (phase : Float) → List ℤ
+turn_pair phase = turn_word (cos_fl phase) ∷ turn_word (sin_fl phase) ∷ []
+
+abbrev pub whole_turn_phase : (points index : ℕ) → Float
+whole_turn_phase points index = div_fl binary64 (mul_fl binary64 (mul_fl binary64 (of_int binary64 (negsuc 1)) pi_fl) (of_int binary64 (pos index))) (of_int binary64 (pos points))
+
+abbrev pub half_turn_phase : (points index : ℕ) → Float
+half_turn_phase points index = mul_fl binary64 (neg_fl pi_fl) (add_fl binary64 (div_fl binary64 (of_int binary64 (pos (index + 1))) (of_int binary64 (pos points))) half_fl)
+
+-- ---- The mel scale's triangles
+
+abbrev pub mel_weight : (points : ℕ) (rate : Float) (bands : ℕ) (low high : Float) (band bin : ℕ) → Float
+mel_weight points rate bands low high band bin =
+    let first = mel_of low in
+    let step = div_fl binary64 (sub_fl binary64 (mel_of high) first) (of_int binary64 (pos (bands + 1))) in
+    let corner = (λ (k : ℕ). hz_of (add_fl binary64 first (mul_fl binary64 step (of_int binary64 (pos k))))) in
+    let lower = corner band in
+    let centre = corner (band + 1) in
+    let upper = corner (band + 2) in
+    let hz = div_fl binary64 (mul_fl binary64 (of_int binary64 (pos bin)) rate) (of_int binary64 (pos points)) in
+    let rising = div_fl binary64 (sub_fl binary64 hz lower) (sub_fl binary64 centre lower) in
+    let falling = div_fl binary64 (sub_fl binary64 upper hz) (sub_fl binary64 upper centre) in
+    let height = cond (lt_fl rising falling) rising falling in
+    cond (lt_fl (of_int binary64 (pos 0)) height) height (of_int binary64 (pos 0))
+
+-- ---- An autoencoder's error
+
+abbrev pub is_scale : (x : Float) → Bool
+is_scale x = lt_fl (of_int binary32 (pos 0)) x && is_finite x
+
+abbrev pub reconstruction_settings : {T : Type 0} (input output : Float) (input_zero_point output_zero_point : T) → Option (int8-anomaly-QReconstructionError T)
+reconstruction_settings input output input_zero_point output_zero_point =
+    let ratio = div_fl binary64 (mul_fl binary64 (of_int binary64 (pos 1048576)) (rounded_fl binary64 input)) (rounded_fl binary64 output) in
+    let steps = to_whole toward_negative binary64 (add_fl binary64 ratio half_fl) in
+    let fine = le_fl (of_int binary64 (pos 1)) steps && le_fl steps (of_int binary64 (pos 8388608)) in
+    cond (is_scale input && is_scale output && fine)
+        (some (record { multiplier = to_signed 31 steps; input_zero_point = input_zero_point; output_zero_point = output_zero_point })) none
+
+-- ---- The int16 sigmoid's and tanh's multiplier
+
+abbrev pub ln_32 : Float → Float
+ln_32 = of_number (λ x. rounded_fl binary32 (ln64 x))
+
+-- The power of two nearest to a scale, and whether the scale is within a thousandth of it, by its logarithm.
+abbrev pub near_power : (x : Float) → Bool × ℤ
+near_power x =
+    let log = mul_fl binary32 (ln_32 x) (div_fl binary32 (of_int binary32 (pos 1)) (ln_32 (of_int binary32 (pos 2)))) in
+    let near = to_whole ties_away binary32 log in
+    (lt_fl (abs_fl (sub_fl binary32 log near)) (fin false 8589935 (negsuc 32)) , to_signed 31 (clamped_by float_cmp near (of_int binary32 (negsuc 999)) (of_int binary32 (pos 1000))))
+
+-- Doubled until it is above 32767 / 2, but at most `steps` times.
+abbrev pub doubled_up : (steps : ℕ) (x : Float) (shift : ℤ) → Float × ℤ
+doubled_up zero x shift = (x , shift)
+doubled_up (suc steps) x shift =
+    cond (le_fl x (div_fl binary64 (of_int binary64 (pos 32767)) (of_int binary64 (pos 2)))) (doubled_up steps (mul_fl binary64 x (of_int binary64 (pos 2))) (shift +ℤ pos 1)) (x , shift)
+
+abbrev pub curve_settings : (most : ℤ) (scale : Float) → ℤ × ℤ
+curve_settings most scale =
+    let power = near_power scale in
+    let up_ = pos 12 +ℤ power.1 in
+    let made = doubled_up 31 (mul_fl binary64 (mul_fl binary64 (rounded_fl binary64 scale) (of_int binary64 (pos 4096))) (of_int binary64 (pos 3))) (pos 0) in
+    cond (power.0 && (leb_ℤ (pos 0) up_ && leb_ℤ up_ most)) (pos 3 *ℤ pos (2 ^ magnitude up_) , pos 0) (to_signed 31 made.0 , made.1)
+
+-- ---- Tables of a curve
+
+abbrev pub sigmoid_32 : Float → Float
+sigmoid_32 x = div_fl binary32 (of_int binary32 (pos 1)) (add_fl binary32 (of_int binary32 (pos 1)) (of_number (λ y. rounded_fl binary32 (exp64 y)) (neg_fl x)))
+
+abbrev pub tanh_32 : Float → Float
+tanh_32 = of_number (λ x. rounded_fl binary32 (tanh x))
+
+abbrev pub sigmoid_64 : Float → Float
+sigmoid_64 x = div_fl binary64 (of_int binary64 (pos 1)) (add_fl binary64 (of_int binary64 (pos 1)) (exp_fl (neg_fl x)))
+
+-- The entry for the int8 input k - 128.
+abbrev pub curve_entry : (input : Float) (input_zero_point : ℤ) (output : Float) (output_zero_point : ℤ) (curve : Float → Float) (k : ℕ) → ℤ
+curve_entry input input_zero_point output output_zero_point curve k =
+    let x = mul_fl binary32 input (of_int binary32 ((pos k -ℤ pos 128) -ℤ input_zero_point)) in
+    whole_in (negsuc 127) (pos 127) (rounded_fl binary64 (add_fl binary32 (of_int binary32 output_zero_point) (div_fl binary32 (curve x) output)))
+
+-- The input that knot k of an int16 table stands for.
+abbrev pub knot_at : (input : Float) (zero_point : ℤ) (k : ℕ) → Float
+knot_at input zero_point k = mul_fl binary64 input (sub_fl binary64 (of_int binary64 (pos (128 * k) -ℤ pos 32768)) (of_int binary64 zero_point))
+
+abbrev pub away : Float → Float
+away = to_whole ties_away binary64
+
+-- The curve at knot k, less half of what a straight line to the next knot is off by midway. The last knot has no next one.
+abbrev pub knot_value : (input : Float) (zero_point : ℤ) (output : Float) (curve : Float → Float) (k : ℕ) → Float
+knot_value input zero_point output curve k =
+    let two = of_int binary64 (pos 2) in
+    let at : Float → Float = λ x. mul_fl binary64 (curve x) (div_fl binary64 (of_int binary64 (pos 1)) output) in
+    let here = knot_at input zero_point k in
+    let next = knot_at input zero_point (k + 1) in
+    let sample = away (at here) in
+    let between = away (div_fl binary64 (add_fl binary64 (at next) sample) two) in
+    let middle = away (at (div_fl binary64 (add_fl binary64 here next) two)) in
+    cond (ltb k 512) (sub_fl binary64 sample (away (div_fl binary64 (sub_fl binary64 between middle) two))) sample
+
+abbrev pub knot_entry : (input : Float) (zero_point : ℤ) (output : Float) (curve : Float → Float) (k : ℕ) → ℤ
+knot_entry input zero_point output curve k =
+    to_signed 15 (clamped_by float_cmp (knot_value input zero_point output curve k) (of_int binary64 (negsuc 32767)) (of_int binary64 (pos 32767)))
+
+-- ---- The int8 softmax
+
+abbrev pub softmax_settings : (scale beta : Float) → int8-QSoftmax
+softmax_settings scale beta =
+    let largest = of_int binary64 (pos 2147483647) in
+    let real = mul_fl binary64 (mul_fl binary64 beta scale) (of_int binary64 (pos (2 ^ 26))) in
+    let made = multiplier_of (cond (lt_fl largest real) largest real) in
+    let kept = cond (ltb_ℤ (pos 0) made.1) (pos 0 , pos 0) made in
+    let left_ = neg_ℤ kept.1 in
+    let most = div_fl binary64 (mul_fl binary64 (of_int binary64 (pos 31)) (of_int binary64 (pos (2 ^ 26)))) (powi64 (of_int binary64 (pos 2)) left_) in
+    record { input_multiplier = kept.0; input_left_shift = left_; diff_min = saturated 32 (neg_ℤ (to_signed 31 (to_whole toward_negative binary64 most))) }
+
+-- ---- Calibration for int16
+
+abbrev pub requantizer_16_for : (ratio : Float) (zero_point qmin qmax : ℤ) → int16x8-Requantizer
+requantizer_16_for ratio zero_point qmin qmax =
+    let made = multiplier_of ratio in record { multiplier = made.0; shift = made.1; zero_point = zero_point; qmin = qmin; qmax = qmax }
+
+abbrev pub adder_16_for : (a b out : Float × ℤ) (qmin qmax : ℤ) → int16x8-QAdd
+adder_16_for a b out qmin qmax =
+    let twice = twice_larger a.0 b.0 in
+    let first = multiplier_of (div_fl binary64 (rounded_fl binary64 a.0) twice) in
+    let second = multiplier_of (div_fl binary64 (rounded_fl binary64 b.0) twice) in
+    let last = multiplier_of (div_fl binary64 twice (mul_fl binary64 (of_int binary64 (pos (2 ^ 15))) (rounded_fl binary64 out.0))) in
+    record {
+      input_a_zero_point = a.1; input_b_zero_point = b.1; left_shift = pos 15;
+      input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
+      output_requantizer = record { multiplier = last.0; shift = last.1; zero_point = out.1; qmin = qmin; qmax = qmax } }
+
+abbrev pub softmax_16_settings : (scale beta : Float) → int16x8-QSoftmax
+softmax_16_settings scale beta =
+    let made = multiplier_of (div_fl binary64 (mul_fl binary64 scale beta) (div_fl binary64 (of_int binary64 (pos 10)) (of_int binary64 (pos 65535)))) in
+    record { input_multiplier = made.0; input_shift = made.1 }
 
 -- ---- The adaptive optimizers for floats
 
