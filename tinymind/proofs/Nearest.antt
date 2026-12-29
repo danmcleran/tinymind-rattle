@@ -24,7 +24,8 @@ from reals.Rational.RatLaws use ℚ_algebra
 use reals.Solver.Order as Ord
 from RattleIeee.Arithmetic use ratio_round_half_up, ties_away, to_whole
 from RattleIeee.Round use odd, units
-from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos, ℤ
+from RattleIeee.Float use canonicalize, neg as minus_fl
+from RattleIntegers.Integer use ltb_ℤ, magnitude, neg_ℤ, negsuc, pos, ℤ
 from RattleSep.Proofs.Ieee.Fits use down_pos
 from reals.Solver.Ring use cond_ind
 from RattleFloats.Proofs.Rounding use fl-neg
@@ -438,6 +439,136 @@ added_half (nan _ _ _) _ = refl
 added_half (inf false) _ = refl
 added_half (inf true) _ = refl
 added_half (fin s m e) fit = finite_half s m e fit
+
+-- ---- Held to 2^30 in size
+abbrev pub most_whole : Float
+most_whole = of_int binary32 (pos 1073741824)
+
+abbrev pub held_whole : ℤ → ℤ
+held_whole n =
+    let raised : ℤ = cond (ltb_ℤ n (negsuc 1073741823)) (negsuc 1073741823) n in
+    cond (ltb_ℤ (pos 1073741824) raised) (pos 1073741824) raised
+
+-- What the code takes: the limit from the limit on, and else the sum without its fraction, which is formed from
+-- the size of the number.
+abbrev pub taken_whole : (x : Float) → ℤ
+taken_whole x =
+    cond (le most_whole x) (pos 1073741824) (cond (le x (minus_fl most_whole)) (negsuc 1073741823)
+        (cond (le (of_int binary32 (pos 0)) x) (to_signed 31 (add binary32 x almost_half)) (neg_ℤ (to_signed 31 (sub binary32 almost_half x)))))
+
+most_value : val most_whole ≡ nat (2 ^ 30)
+unfolding val
+most_value = refl
+
+least_value : val (minus_fl most_whole) ≡ neg (nat (2 ^ 30))
+unfolding val
+least_value = ap neg most_value
+
+whether : (b : Bool) → (T b) ⊎ (¬ (T b))
+whether true = inl tt
+whether false = inr (λ h. h)
+
+taken_yes : (b : Bool) (x y : ℤ) → T b → cond b x y ≡ x
+taken_yes true x y _ = refl
+taken_yes false x y never = absurd never
+
+taken_no : (b : Bool) (x y : ℤ) → ¬ (T b) → cond b x y ≡ y
+taken_no true x y h = absurd (h tt)
+taken_no false x y _ = refl
+
+held_most : (n : ℕ) → N.◌≤◌ (2 ^ 30) n → held_whole (limit false n) ≡ pos 1073741824
+held_most n many = grind (many)
+
+held_least : (n : ℕ) → N.◌≤◌ (2 ^ 30) n → held_whole (limit true n) ≡ negsuc 1073741823
+held_least n many = grind (many)
+
+held_same : (s : Bool) (n : ℕ) → N.◌≤◌ n (2 ^ 30) → held_whole (limit s n) ≡ limit s n
+held_same false n few = grind (few)
+held_same true n few = grind (few)
+
+turned : (n : ℕ) → N.◌≤◌ n (2 ^ 30) → neg_ℤ (limit false n) ≡ limit true n
+turned n few = grind (few)
+
+finite_held : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary32 (fin s m e)) → taken_whole (fin s m e) ≡ held_whole (to_signed 31 (to_whole ties_away binary32 (fin s m e)))
+finite_held s m e fit =
+    let x = fin s m e in
+    let a = N.◌*◌ m (up e) in
+    let q = a // down e in
+    let n = ratio_round_half_up a (down e) in
+    let low_ : 𝟘 ≤ q = QL.//_nonneg a (down e) in
+    let v = value_is s m e in
+    let held = plain_held s q (subst (Held binary32) v (fl-val binary32 x fit tt)) in
+    let (most, least_) = half_up a (down e) (down_pos e) in
+    let (under, (over, whole)) = kept q n held low_ most least_ in
+    let right : to_signed 31 (to_whole ties_away binary32 x) ≡ limit s n = ap (to_signed 31) (whole_form s m e) ∙ rounds_to s n whole in
+    let high = le_iff most_whole x tt tt in
+    let deep = le_iff x (minus_fl most_whole) tt tt in
+    let order = le_iff (of_int binary32 (pos 0)) x tt tt in
+    let many : nat (2 ^ 30) ≤ q → N.◌≤◌ (2 ^ 30) n = λ large. omega (λ (fewer : N.◌≤◌ (suc n) (2 ^ 30)). least_ (lin (QL.nat_mono _ _ fewer & next_nat n & large & QL.//_nonneg 1 2) (reify atom) unfold follows in tt)) in
+    elim (whether (le most_whole x)) [
+      | inl is_ ↦
+          let large : nat (2 ^ 30) ≤ signed s q = subst₂ ◌≤◌ most_value v (high.0 is_) in
+          let plus = above s q low_ large in
+          taken_yes _ _ _ is_ ∙ sym (ap held_whole (right ∙ ap (λ t. limit t n) plus) ∙ held_most n (many (subst (λ t. nat (2 ^ 30) ≤ signed t q) plus large)))
+      | inr not_ ↦ taken_no _ _ _ not_ ∙ elim (whether (le x (minus_fl most_whole))) [
+          | inl is_ ↦
+              let large : signed s q ≤ neg (nat (2 ^ 30)) = subst₂ ◌≤◌ v least_value (deep.0 is_) in
+              let minus = below s q low_ large in
+              taken_yes _ _ _ is_ ∙ sym (ap held_whole (right ∙ ap (λ t. limit t n) minus) ∙ held_least n (many (lin (subst (λ t. signed t q ≤ neg (nat (2 ^ 30))) minus large) (reify atom) unfold follows in tt)))
+          | inr nor ↦
+              let small : ¬ (nat (2 ^ 30) ≤ q) = between s q (λ h. not_ (high.1 (subst₂ ◌≤◌ (sym most_value) (sym v) h))) (λ h. nor (deep.1 (subst₂ ◌≤◌ (sym v) (sym least_value) h))) in
+              let few : N.◌≤◌ n (2 ^ 30) = omega (λ (past : N.◌≤◌ (suc (2 ^ 30)) n). small (lin (QL.nat_mono _ _ past & next_nat (2 ^ 30) & most) (reify atom) unfold follows in tt)) in
+              let back = sym (ap held_whole right ∙ held_same s n few) in
+              taken_no _ _ _ nor ∙ elim (whether (le (of_int binary32 (pos 0)) x)) [
+                  | inl is_ ↦ taken_yes _ _ _ is_ ∙ sym (taken_yes _ _ (to_signed 31 (sub binary32 x almost_half)) is_) ∙ finite_half s m e fit ∙ right ∙ back
+                  | inr under_ ↦
+                      let minus = negative_part s q low_ (λ up_. under_ (order.1 (subst₂ ◌≤◌ (sym (val-zero false (pos 0))) (sym v) up_))) in
+                      let is : val almost_half - val x ≡ signed false (q + almost) = ap₂ ◌-◌ almost_value.1 (v ∙ ap (λ t. signed t q) minus) ∙ ring (reify atom) unfold alike in tt in
+                      let near : q + almost ≤ nat n + 𝟙 = lin (least_ & almost_is & part_pos 25) (reify atom) unfold follows in tt in
+                      let some : 𝟘 ≤ q + almost = lin (low_ & QL.//_nonneg 16777215 (2 ^ 25)) (reify atom) unfold follows in tt in
+                      taken_no _ _ _ under_ ∙ ap neg_ℤ (settled false _ (q + almost) n (subst (Made binary32 _) is (sub_made binary32 almost_half x tt tt)) some near under over) ∙ turned n few ∙ sym (ap (λ t. limit t n) minus) ∙ back
+              ]
+        ]
+    ]
+  where
+    above : (s : Bool) (q : ℚ) → 𝟘 ≤ q → nat (2 ^ 30) ≤ signed s q → s ≡ false
+    above false q _ _ = refl
+    above true q low_ h = absurd (one_not (lin (low_ & h & QL.nat_mono 1 (2 ^ 30) omega) (reify atom) unfold follows in tt))
+    below : (s : Bool) (q : ℚ) → 𝟘 ≤ q → signed s q ≤ neg (nat (2 ^ 30)) → s ≡ true
+    below true q _ _ = refl
+    below false q low_ h = absurd (one_not (lin (low_ & h & QL.nat_mono 1 (2 ^ 30) omega) (reify atom) unfold follows in tt))
+    between : (s : Bool) (q : ℚ) → ¬ (nat (2 ^ 30) ≤ signed s q) → ¬ (signed s q ≤ neg (nat (2 ^ 30))) → ¬ (nat (2 ^ 30) ≤ q)
+    between false q h _ = h
+    between true q _ h = λ large. h (lin large (reify atom) unfold follows in tt)
+
+pub held_half : (x : Float) → T (fits binary32 x) → taken_whole x ≡ held_whole (to_signed 31 (to_whole ties_away binary32 x))
+held_half (nan _ _ _) _ = refl
+held_half (inf false) _ = refl
+held_half (inf true) _ = refl
+held_half (fin s m e) fit = finite_held s m e fit
+
+-- For the product that the code forms, which may be another NaN than the one meant.
+pub product_taken : (x v : Float) → T (fits binary32 x) → canonicalize x ≡ v → taken_whole x ≡ held_whole (to_signed 31 (to_whole ties_away binary32 v))
+product_taken x v fit is = held_half x fit ∙ ap held_whole (plain_whole x ∙ ap (λ y. to_signed 31 (to_whole ties_away binary32 y)) is)
+  where
+    plain_whole : (x : Float) → to_signed 31 (to_whole ties_away binary32 x) ≡ to_signed 31 (to_whole ties_away binary32 (canonicalize x))
+    plain_whole (nan _ _ _) = refl
+    plain_whole (inf _) = refl
+    plain_whole (fin _ _ _) = refl
+
+-- Which way the code goes.
+pub taken_high : (x : Float) → le most_whole x ≡ true → pos 1073741824 ≡ taken_whole x
+taken_high x is = sym (ap (λ (b : Bool). cond b (pos 1073741824) (cond (le x (minus_fl most_whole)) (negsuc 1073741823)
+    (cond (le (of_int binary32 (pos 0)) x) (to_signed 31 (add binary32 x almost_half)) (neg_ℤ (to_signed 31 (sub binary32 almost_half x)))))) is)
+
+pub taken_low : (x : Float) → le most_whole x ≡ false → le x (minus_fl most_whole) ≡ true → negsuc 1073741823 ≡ taken_whole x
+taken_low x lower is = sym (ap₂ (λ (a b : Bool). cond a (pos 1073741824) (cond b (negsuc 1073741823)
+    (cond (le (of_int binary32 (pos 0)) x) (to_signed 31 (add binary32 x almost_half)) (neg_ℤ (to_signed 31 (sub binary32 almost_half x)))))) lower is)
+
+pub taken_rest : (x : Float) → le most_whole x ≡ false → le x (minus_fl most_whole) ≡ false
+    → cond (le (of_int binary32 (pos 0)) x) (to_signed 31 (add binary32 x almost_half)) (neg_ℤ (to_signed 31 (sub binary32 almost_half x))) ≡ taken_whole x
+taken_rest x lower higher = sym (ap₂ (λ (a b : Bool). cond a (pos 1073741824) (cond b (negsuc 1073741823)
+    (cond (le (of_int binary32 (pos 0)) x) (to_signed 31 (add binary32 x almost_half)) (neg_ℤ (to_signed 31 (sub binary32 almost_half x)))))) lower higher)
 
 -- A float whose value is a whole number of at most 24 bits gives that number.
 pub gives_back : (y : Float) (z : ℤ) (q : ℚ) → HasVal y q → q ≡ whole z → N.◌≤◌ (magnitude z) (2 ^ 24)

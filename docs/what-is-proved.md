@@ -1151,7 +1151,7 @@ It isn't obvious that this is right. For 0.5 the exact sum is 1 - 2^-25, just be
 
 Three breaks were refused: plain one half again, the `f32` before the right one, and a negative *x* that isn't moved down.
 
-The int8 training code rounds its `f32` and `f64` deltas in the same way, with the same fix. That place has no contract yet.
+The same holds for `f64`, with the largest `f64` below one half. That proof is in [`Nearest64.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Nearest64.antt). The int8 training code [rounds its float deltas](#float-deltas) in this way.
 
 ## Depthwise convolution for int16
 
@@ -1811,7 +1811,21 @@ For the dense and pointwise layers and the parts that all layers share, 46 break
 
 For the convolutions with a kernel, the depthwise layer and the pools, another 55 breaks were refused, and another eight false contracts. Among the breaks are kernel axes or strides that are swapped, the bottom padding in place of the top, a loop that reads the first filter only, the fast arithmetic whether it fits or not, a check that overlooks the old deltas, an average over one tap too many, and a max pool that gives its delta to every input up to the output's value. The false contracts include one that reads the padding as 0 in place of the zero point, and one that divides an average by the whole window at the plane's edge.
 
-Not proved: that these are the derivatives of a loss, or that training makes a network any better. For `f32` and `f64`, only the masks have a contract that says anything.
+### Float deltas
+
+The deltas may also be `f32` or `f64`. The arithmetic that the steps are made of has contracts for them too: a delta times an integer, a sum of deltas, a delta that goes back through a weight, and an empty sum. Each says which operations give the result, in which order, each rounded once.
+
+`round_product` is the one with something to prove. It turns a step into a parameter's own units, by rounding the product of two floats to the nearest whole number, ties away from zero, held to 2^30 in size. The code compares with both limits, adds the largest float below one half, and takes the size of a negative number first. The contract says only this, for every pair of `f32` or `f64` values:
+
+```
+float_nearest f x = clipped (negsuc 1073741823) (pos 1073741824) (to_signed 31 (to_whole ties_away f x))
+```
+
+So an infinite product gives the limit, and a NaN gives 0. The proof, `held_half`, builds on the one about [rounding](#rounding-an-f32-to-the-nearest-whole-number).
+
+Twelve breaks were refused. Ten of them for a reason that counts, among them a plain one half, the next smaller float, a limit that is one lower, a negative step that turns positive, and a product that is taken in another order. The other two were refused only because they changed the names that the proof uses, which shows nothing.
+
+Not proved: that the deltas are the derivatives of a loss, or that training makes a network any better. For `f32` and `f64`, the contracts of `input_deltas`, `update_biases` and `update_weights` as a whole say nothing. Only the arithmetic in them has contracts, and the masks.
 
 ## The trainable network and its inference copy
 
@@ -1861,6 +1875,8 @@ Fifteen breaks were refused, among them a table that starts at -5, knots 1/4 apa
 
 Besides contracts, two things in the copy differ from tinymind-rs here. The number of fractional bits, a constant of a private trait, is a function, because a trait's constant can't be used in a contract. And `linear_interpolation` compares two inputs by their raw values rather than with `==`, about which Rattle assumes nothing in generic code. The formats derive `==`, so it does the same.
 
+For `f32` and `f64` there are no tables. There, `Tanh` is proved to give the [`tanh`](#from-real-scales-to-integer-settings) of Rattle's library, `Sigmoid` to give 1 / (1 + exp(-x)) in that order, with each operation rounded once, and both slopes to be formed from the output as the C++ does. Four breaks of these were refused: `exp` in place of `tanh`, a sigmoid of -x, and two wrong slopes.
+
 Not proved: that the tables hold the right values of tanh and the sigmoid, or how close the interpolation comes to them.
 
 ### Relu
@@ -1904,7 +1920,7 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 
 Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
 
-Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, the contract says nothing about the values. The rest of the head is in the next section.
+Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
 
 ### The dense head
 
@@ -2343,22 +2359,22 @@ For the changed code, 11 breaks were refused. Three are for the [rounding](#roun
 
 ## How much is covered
 
-Of the 1,336 functions in this copy of tinymind-rs, 1,276 have a contract that says something about their result, or 96%. They hold 98% of the lines. Of the 593 public functions, it is 592. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
+Of the 1,336 functions in this copy of tinymind-rs, 1,321 have a contract that says something about their result, or 99%. They hold 99% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,276 of 1,336 (96%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,186 of 1,246 (95%) |
+| All | 1,321 of 1,336 (99%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,231 of 1,246 (99%) |
 | The builders alone | 90 of 90 |
-| Without the builders and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
+| Without the builders and what else computes with `f32` or `f64` | 1,166 of 1,181 (99%) |
 
-The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type: the contract of `round_product`, for one, speaks only of Q formats, so the version for floats counts as having none.
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types: `update_weights`, for one, has one that speaks only of Q formats.
 
-The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% was right.
+The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% was right. A third correction, on the same day, added 22 that it had missed, all with a trait's contract: those of the tensor types, and those that a macro writes for the networks of one to eight layers. The 96% that this page gave before was 97%.
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in the versions of the activations and of the int8 training for `f32` and `f64`.
+The 15 that have none: six that print a value and two that compare networks, three of the Q-learner with a neural network, two that draw the first weights of a network, and two that only check sizes when the crate is compiled.
 
 ## What is trusted
 
@@ -2366,5 +2382,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
+- **More contracts.** The Q-learner with a neural network and the methods that draw weights have none, and int8 training with `f32` or `f64` deltas has one only for its arithmetic.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

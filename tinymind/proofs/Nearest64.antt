@@ -1,0 +1,569 @@
+-- Rounding to the nearest whole number, with ties away from zero, by adding the largest float below one half
+-- and dropping the fraction: that is exact for every float, though the sum is itself rounded.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use native.Nat as NatL
+from native.Rat.Dec use leb→le
+from RattleFloats.Ieee use Float, add, binary64, down, fin, fits, inf, le, nan, of_int, round, sub, to_signed, up
+from RattleFloats.Proofs.Exact use //_same, Multiple, Multiple-add
+from RattleFloats.Proofs.Fractions use //_le_iff, //_pos, add-//, nat-mul-//, sub-//
+from RattleFloats.Proofs.Held use Held, Held-of_Multiple, Multiple-nat, Multiple_above, Multiple_of_larger, binade, fl_nearest, full, half
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Proofs.Rounding use fl-fl, fl_mono, step-add, step_pos
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use ltb, pow_mono, pow_pos
+from RattleFloats.Proofs.FloatOps use InRange, Made, add_made, val-zero, le_iff, round_gives, sub_made
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, signed, step, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from Rattle.tinymind.specs use almost_half_64
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from RattleIeee.Arithmetic use ratio_round_half_up, ties_away, to_whole
+from RattleIeee.Round use odd, units
+from RattleIeee.Float use canonicalize, neg as minus_fl
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, negsuc, pos, ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from reals.Solver.Ring use cond_ind
+from RattleFloats.Proofs.Rounding use fl-neg
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Support.Numbers use T
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub part : ℕ → ℚ
+part k = 1 // (2 ^ k)
+
+part_pos : (k : ℕ) → 𝟘 < part k
+part_pos k = //_pos 1 (2 ^ k) omega (pow_pos k)
+
+part_whole : (k : ℕ) → nat (2 ^ k) * part k ≡ 𝟙
+part_whole k = nat-mul-// (2 ^ k) 1 (2 ^ k) ∙ //_same _ _ 1 1 (pow_pos k) omega omega
+
+-- The largest `f64` below one half.
+abbrev pub almost : ℚ
+almost = 9007199254740991 // (2 ^ 54)
+
+abbrev pub tiny : ℚ
+tiny = 1 // (2 ^ 54)
+
+almost_is : almost + tiny ≡ 1 // 2
+almost_is = sym (add-// 9007199254740991 1 (2 ^ 54)) ∙ //_same 9007199254740992 (2 ^ 54) 1 2 (pow_pos 54) omega refl
+
+abbrev pub below_one : ℚ
+below_one = 9007199254740991 // (2 ^ 53)
+
+below_one_is : below_one + nat 2 * tiny ≡ 𝟙
+below_one_is = ap (λ z. below_one + z) (nat-mul-// 2 1 (2 ^ 54)) ∙ ap (λ z. below_one + z) (//_same 2 (2 ^ 54) 1 (2 ^ 53) (pow_pos 54) (pow_pos 53) refl) ∙ sym (add-// 9007199254740991 1 (2 ^ 53)) ∙ //_same 9007199254740992 (2 ^ 53) 1 1 (pow_pos 53) omega refl
+
+-- ---- Below one half, the result is below 1
+unders : (v : ℚ) → 𝟘 ≤ v → v < 1 // 2 → Held binary64 below_one → fl binary64 (v + almost) < 𝟙
+unders v low_ high held = elim (QL.≤_dec (v + almost) below_one) [
+  | inl under ↦
+      let h = subst (λ z. fl binary64 (v + almost) ≤ z) held (fl_mono binary64 _ _ under) in
+      let t = part_pos 54 in
+      λ no. t (lin (no & h & below_one_is) (reify atom) unfold follows in tt)
+  | inr over ↦
+      let near = fl_nearest binary64 (v + almost) below_one held in
+      let size : abs (below_one - (v + almost)) ≤ v + almost - below_one = Ord.abs-≤ ℚ_algebra _ _ (lin over (reify atom) unfold follows in tt) (lin over (reify atom) unfold follows in tt) in
+      let up_ = Ord.≤-abs ℚ_algebra (fl binary64 (v + almost) - (v + almost)) in
+      λ no. high (lin (no & near & size & up_ & almost_is & below_one_is) (reify atom) unfold follows in tt)
+]
+
+-- ---- A whole number stays as it is, and so does anything up to it
+steady : (v : ℚ) (n : ℕ) → Held binary64 v → v ≤ nat n → fl binary64 (v + almost) < nat n + 𝟙
+steady v n held most =
+    let near = fl_nearest binary64 (v + almost) v held in
+    let size : abs (v - (v + almost)) ≤ almost = Ord.abs-≤ ℚ_algebra _ _ (lin (QL.//_nonneg 9007199254740991 (2 ^ 54)) (reify atom) unfold follows in tt) (lin (QL.//_nonneg 9007199254740991 (2 ^ 54)) (reify atom) unfold follows in tt) in
+    let up_ = Ord.≤-abs ℚ_algebra (fl binary64 (v + almost) - (v + almost)) in
+    let t = part_pos 54 in
+    λ no. t (lin (no & near & size & up_ & almost_is & most) (reify atom) unfold follows in tt)
+
+steady_low : (v : ℚ) → Held binary64 v → v ≤ fl binary64 (v + almost)
+steady_low v held = subst (λ z. z ≤ fl binary64 (v + almost)) held (fl_mono binary64 _ _ (lin (QL.//_nonneg 9007199254740991 (2 ^ 54)) (reify atom) unfold follows in tt))
+
+-- ---- Counting steps
+next_nat : (n : ℕ) → nat (suc n) ≡ nat n + 𝟙
+next_nat n = ap nat {x = suc n} {y = N.◌+◌ n 1} omega ∙ QL.nat-add n 1
+
+counted : (x s : ℚ) (p q : ℕ) → 𝟘 < s → 𝟘 ≤ x → x ≡ (nat p - nat q) * s → (d : ℕ) × (x ≡ nat d * s)
+counted x s p q some low_ is =
+    let cases : (N.◌≤◌ q p) ⊎ (N.◌≤◌ (suc p) q) = omega in
+    elim cases [
+      | inl fine ↦ (N.◌-◌ p q , is ∙ ap (λ z. z * s) (sym (lin (QL.nat-add (N.◌-◌ p q) q & ap nat {x = N.◌+◌ (N.◌-◌ p q) q} {y = p} omega) (reify atom) unfold follows in tt)))
+      | inr less ↦ absurd (some (
+          let more = QL.nat_mono _ _ less in
+          lin (more ✕ some & low_ & is & multiple s (next_nat p)) (reify atom) unfold follows in tt))
+    ]
+
+steps_of : (k : ℕ) (v : ℚ) → Held binary64 v → 𝟘 ≤ v → half binary64 * step binary64 k ≤ v → (d : ℕ) × (v ≡ nat d * step binary64 k)
+steps_of k v held low_ large =
+    let (p, q, is) = Multiple_above binary64 k v held (QL.≤_trans _ _ _ large (Ord.≤-abs ℚ_algebra v)) in
+    counted v _ p q (step_pos binary64 k) low_ is
+
+unit_step : step binary64 1074 ≡ 𝟙
+unit_step = //_same (2 ^ 1074) (2 ^ 1074) 1 1 (pow_pos 1074) omega refl
+
+half_step : step binary64 1073 ≡ 1 // 2
+half_step = //_same (2 ^ 1073) (2 ^ 1074) 1 2 (pow_pos 1074) omega refl
+
+fine_step : step binary64 1021 ≡ nat 2 * tiny
+fine_step = //_same (2 ^ 1021) (2 ^ 1074) (N.◌*◌ 2 1) (2 ^ 54) (pow_pos 1074) (pow_pos 54) refl ∙ sym (nat-mul-// 2 1 (2 ^ 54))
+
+next_step : step binary64 1022 ≡ nat 4 * tiny
+next_step = //_same (2 ^ 1022) (2 ^ 1074) (N.◌*◌ 4 1) (2 ^ 54) (pow_pos 1074) (pow_pos 54) refl ∙ sym (nat-mul-// 4 1 (2 ^ 54))
+
+tinies : nat 18014398509481984 * tiny ≡ 𝟙
+tinies = nat-mul-// 18014398509481984 1 (2 ^ 54) ∙ //_same _ _ 1 1 (pow_pos 54) omega refl
+
+below_held : Held binary64 below_one
+below_held = Held-of_Multiple binary64 1021 below_one (9007199254740991 , 0 , lin (below_one_is & tinies & multiple (nat 9007199254740991) fine_step) (reify atom) unfold follows in tt)
+    (Ord.abs-≤ ℚ_algebra _ _ (lin (below_one_is & part_pos 54 & tinies & multiple (nat 9007199254740992) fine_step) (reify atom) unfold follows in tt)
+        (lin (below_one_is & part_pos 54 & tinies & multiple (nat 9007199254740992) fine_step) (reify atom) unfold follows in tt))
+
+-- ---- One whole number less the least part
+made_one : val (round binary64 false 18014398509481983 (2 ^ 54)) ≡ 𝟙
+unfolding val
+made_one = refl
+
+one_less : fl binary64 (𝟙 - tiny) ≡ 𝟙
+one_less =
+    let q : 18014398509481983 // (2 ^ 54) ≡ 𝟙 - tiny = sub-// 18014398509481984 1 (2 ^ 54) omega ∙ ap (λ z. z - tiny) (//_same (2 ^ 54) (2 ^ 54) 1 1 (pow_pos 54) omega refl) in
+    let low_ : neg (largest binary64) ≤ 18014398509481983 // (2 ^ 54) = lin (QL.//_nonneg 18014398509481983 (2 ^ 54) & QL.//_nonneg (N.◌-◌ (2 ^ 1024) (2 ^ 971)) 1) (reify atom) unfold follows in tt in
+    let high : 18014398509481983 // (2 ^ 54) ≤ largest binary64 = (//_le_iff 18014398509481983 (2 ^ 54) (N.◌-◌ (2 ^ 1024) (2 ^ 971)) 1 (pow_pos 54) omega).1 (leb→le _ _ tt) in
+    let (_, v) = round_gives binary64 false 18014398509481983 (2 ^ 54) (pow_pos 54) (inl (low_ , high)) in
+    ap (fl binary64) (sym q) ∙ sym v ∙ made_one
+
+less : (n : ℕ) → N.◌≤◌ 1 n → Held binary64 (nat n) → nat n ≤ fl binary64 (nat n - tiny)
+less n some held =
+    let cases : (n ≡ 1) ⊎ (N.◌≤◌ 2 n) = omega in
+    elim cases [
+      | inl one ↦ subst (λ (k : ℕ). nat k ≤ fl binary64 (nat k - tiny)) (sym one) (subst (λ z. 𝟙 ≤ z) (sym one_less) (Ord.≤_refl ℚ_algebra _))
+      | inr two ↦
+          let t = part_pos 54 in
+          let r = fl binary64 (nat n - tiny) in
+          let far : 𝟙 ≤ nat n - tiny = lin (QL.nat_mono _ _ two & tinies & t) (reify atom) unfold follows in tt in
+          let one_held : Held binary64 𝟙 = fl-nat binary64 1 omega in
+          let above : 𝟙 ≤ r = subst (λ z. z ≤ r) one_held (fl_mono binary64 _ _ far) in
+          let (d, is) = steps_of 1022 r (fl-fl binary64 _) (lin above (reify atom) unfold follows in tt) (lin (above & multiple (nat (2 ^ 52)) next_step & tinies) (reify atom) unfold follows in tt) in
+          let near = fl_nearest binary64 (nat n - tiny) (nat n) held in
+          let size : abs (nat n - (nat n - tiny)) ≤ tiny = Ord.abs-≤ ℚ_algebra _ _ (lin t (reify atom) unfold follows in tt) (lin t (reify atom) unfold follows in tt) in
+          let down_ = Ord.neg-≤-abs ℚ_algebra (r - (nat n - tiny)) in
+          let cases : (N.◌≤◌ (N.◌*◌ n 4503599627370496) d) ⊎ (N.◌≤◌ (suc d) (N.◌*◌ n 4503599627370496)) = omega in
+          elim cases [
+            | inl enough_ ↦ lin ((QL.nat_mono _ _ enough_) ✕ t & QL.nat-mul n 4503599627370496 & multiple tiny (QL.nat-mul n 4503599627370496) & is & multiple (nat d) next_step & multiple (nat n) tinies) (reify atom) unfold follows in tt
+            | inr short_ ↦ absurd (t (lin ((QL.nat_mono _ _ short_) ✕ t & multiple tiny (QL.nat-mul n 4503599627370496) & multiple tiny (next_nat d) & is & multiple (nat d) next_step & multiple (nat n) tinies & near & size & down_) (reify atom) unfold follows in tt))
+          ]
+    ]
+
+-- ---- With one half added, from below
+from_half : (m : ℕ) (v : ℚ) → Held binary64 v → Held binary64 (nat (suc m)) → nat (suc m) ≤ v + 1 // 2 → nat (suc m) ≤ fl binary64 (v + almost)
+from_half m v held whole most =
+    let t = part_pos 54 in
+    let n = suc m in
+    let least_ : 1 // 2 ≤ v = lin (most & next_nat m & QL.//_nonneg m 1) (reify atom) unfold follows in tt in
+    let (d, is) = steps_of 1021 v held (lin least_ (reify atom) unfold follows in tt) (lin (least_ & multiple (nat (2 ^ 52)) fine_step & tinies) (reify atom) unfold follows in tt) in
+    let cases : (N.◌+◌ d 4503599627370496 ≡ N.◌*◌ n 9007199254740992) ⊎ ((N.◌≤◌ (suc (N.◌*◌ n 9007199254740992)) (N.◌+◌ d 4503599627370496)) ⊎ (N.◌≤◌ (suc (N.◌+◌ d 4503599627370496)) (N.◌*◌ n 9007199254740992))) = omega in
+    let product = multiple tiny (QL.nat-mul n 9007199254740992) in
+    let total = multiple tiny (QL.nat-add d 4503599627370496) in
+    elim cases [
+      | inl same ↦
+          let at : v + almost ≡ nat n - tiny = lin (multiple tiny (ap nat same) & product & total & is & multiple (nat d) fine_step & multiple (nat n) tinies & tinies & almost_is) (reify atom) unfold follows in tt in
+          subst (λ z. nat n ≤ fl binary64 z) (sym at) (less n omega whole)
+      | inr others ↦ elim others [
+          | inl more ↦
+              let over : nat n ≤ v + almost = lin ((QL.nat_mono _ _ more) ✕ t & multiple tiny (next_nat (N.◌*◌ n 9007199254740992)) & product & total & is & multiple (nat d) fine_step & multiple (nat n) tinies & tinies & almost_is & t) (reify atom) unfold follows in tt in
+              subst (λ z. z ≤ fl binary64 (v + almost)) whole (fl_mono binary64 _ _ over)
+          | inr fewer ↦ absurd (t (lin ((QL.nat_mono _ _ fewer) ✕ t & multiple tiny (next_nat (N.◌+◌ d 4503599627370496)) & product & total & is & multiple (nat d) fine_step & multiple (nat n) tinies & tinies & most) (reify atom) unfold follows in tt))
+        ]
+    ]
+
+-- ---- From above
+half_held : (n : ℕ) (v : ℚ) → Held binary64 v → N.◌≤◌ 1 n → v < nat (2 ^ 52) → nat n < v → v < nat n + 1 // 2 → Held binary64 (v + 1 // 2)
+half_held n v held some small over under =
+    let t = part_pos 54 in
+    let one_ : 𝟙 ≤ nat n = QL.nat_mono _ _ some in
+    let low_ : 𝟘 ≤ v = lin (one_ & over) (reify atom) unfold follows in tt in
+    let size : abs v ≡ v = Ord.abs_of_nonneg ℚ_algebra v low_ in
+    let (k, both) = binade binary64 v in
+    let short = both.0 in
+    let large = both.1 in
+    let short_ : v < nat (2 ^ 53) * step binary64 k = subst (λ z. z < nat (2 ^ 53) * step binary64 k) size short in
+    let not_whole : ¬ (N.◌≤◌ 1074 k) = λ much. elim large [
+          | inl none ↦ omega (much , none)
+          | inr l ↦
+              let l_ : nat (2 ^ 52) * step binary64 k ≤ v = subst (λ z. nat (2 ^ 52) * step binary64 k ≤ z) size l in
+              let j = N.◌-◌ k 1074 in
+              let s : step binary64 k ≡ nat (2 ^ j) = ap (step binary64) {x = k} {y = N.◌+◌ j 1074} omega ∙ step-add binary64 j 1074 ∙ lin (multiple (nat (2 ^ j)) unit_step) (reify atom) unfold follows in tt in
+              small (lin (l_ & multiple (nat (2 ^ 52)) s & QL.nat_mono 1 (2 ^ j) (omega (pow_pos j)) ✕ QL.//_nonneg (2 ^ 52) 1) (reify atom) unfold follows in tt)
+        ] in
+    let not_fine : ¬ (N.◌<◌ k 1021) = λ few.
+          let j = N.◌-◌ 1021 k in
+          let s : step binary64 1021 ≡ nat (2 ^ j) * step binary64 k = ap (step binary64) {x = 1021} {y = N.◌+◌ j k} omega ∙ step-add binary64 j k in
+          let raised : N.◌≤◌ (2 ^ 1) (2 ^ j) = pow_mono {i = 1} omega in
+          let two = QL.nat_mono 2 (2 ^ j) (omega raised) in
+          short_ (lin (two ✕ step_pos binary64 k & s & fine_step & multiple (nat (2 ^ 53)) s & multiple (nat (2 ^ 53)) fine_step & tinies & one_ & over) (reify atom) unfold follows in tt) in
+    let j = N.◌-◌ 1073 k in
+    let half_ : nat (2 ^ j) * step binary64 k ≡ 1 // 2 = sym (step-add binary64 j k) ∙ ap (step binary64) {x = N.◌+◌ j k} {y = 1073} (omega (not_whole)) ∙ half_step in
+    let many = Multiple-add binary64 k v (1 // 2) (Multiple_of_larger binary64 k v v (short , large) held (Ord.≤_refl ℚ_algebra _)) (subst (Multiple binary64 k) half_ (Multiple-nat binary64 k (2 ^ j))) in
+    let i = N.◌-◌ k 1021 in
+    let top : nat (2 ^ 53) * step binary64 k ≡ nat (2 ^ i) = sym (step-add binary64 53 k) ∙ ap (step binary64) {x = N.◌+◌ 53 k} {y = N.◌+◌ i 1074} (omega not_fine) ∙ step-add binary64 i 1074 ∙ lin (multiple (nat (2 ^ i)) unit_step) (reify atom) unfold follows in tt in
+    let next : N.◌≤◌ (suc n) (2 ^ i) =
+          let cases : (N.◌≤◌ (suc n) (2 ^ i)) ⊎ (N.◌≤◌ (2 ^ i) n) = omega in
+          elim cases [ inl done_ ↦ done_ | inr past ↦ absurd (short_ (lin (QL.nat_mono _ _ past & top & over) (reify atom) unfold follows in tt)) ] in
+    let bound : abs (v + 1 // 2) ≤ full binary64 * step binary64 k =
+          subst (λ z. z ≤ full binary64 * step binary64 k) (sym (Ord.abs_of_nonneg ℚ_algebra (v + 1 // 2) (lin low_ (reify atom) unfold follows in tt)))
+            (lin (under & QL.nat_mono _ _ next & next_nat n & top) (reify atom) unfold follows in tt) in
+    Held-of_Multiple binary64 k _ many bound
+
+-- With `n` the whole number nearest to `v`, ties away from zero, the sum that the code takes lies from `n` up to
+-- the next whole number.
+kept : (v : ℚ) (n : ℕ) → Held binary64 v → 𝟘 ≤ v → nat n ≤ v + 1 // 2 → v + 1 // 2 < nat n + 𝟙
+    → (nat n ≤ fl binary64 (v + almost)) × ((fl binary64 (v + almost) < nat n + 𝟙) × Held binary64 (nat n))
+kept v n held low_ most least_ = elim (QL.≤_dec (nat (2 ^ 52)) v) [
+  | inl large ↦
+      let (d, is_) = steps_of 1074 v held low_ (lin (large & multiple (nat (2 ^ 52)) unit_step) (reify atom) unfold follows in tt) in
+      let is : v ≡ nat d = lin (is_ & multiple (nat d) unit_step) (reify atom) unfold follows in tt in
+      let up_ : N.◌<◌ n (suc d) = omega (λ (over : N.◌≤◌ (suc d) n). tight (lin (QL.nat_mono _ _ over & next_nat d & is & most) (reify atom) unfold follows in tt)) in
+      let down_ : N.◌<◌ d (suc n) = omega (λ (over : N.◌≤◌ (suc n) d). least_ (lin (QL.nat_mono _ _ over & next_nat n & is) (reify atom) unfold follows in tt)) in
+      let same : v ≡ nat n = is ∙ ap nat {x = d} {y = n} omega in
+      (subst (λ z. z ≤ fl binary64 (v + almost)) same (steady_low v held) , (steady v n held (lin same (reify atom) unfold follows in tt) , subst (Held binary64) same held))
+  | inr small ↦
+      let few : N.◌≤◌ n (2 ^ 53) = omega (λ (over : N.◌≤◌ (suc (2 ^ 53)) n). small (lin (QL.nat_mono _ _ over & most) (reify atom) unfold follows in tt)) in
+      let whole = fl-nat binary64 n few in
+      (from_below n whole most , (from_above n small whole most least_ , whole))
+]
+  where
+    tight : ¬ (𝟙 ≤ 1 // 2)
+    tight h = lin h (reify atom) unfold follows in tt
+    from_below : (n : ℕ) → Held binary64 (nat n) → nat n ≤ v + 1 // 2 → nat n ≤ fl binary64 (v + almost)
+    from_below zero whole most = QL.≤_trans _ _ _ low_ (steady_low v held)
+    from_below (suc m) whole most = from_half m v held whole most
+    from_above : (n : ℕ) → v < nat (2 ^ 52) → Held binary64 (nat n) → nat n ≤ v + 1 // 2 → v + 1 // 2 < nat n + 𝟙 → fl binary64 (v + almost) < nat n + 𝟙
+    from_above zero small whole most least_ = λ no. unders v low_ (λ h. least_ (lin h (reify atom) unfold follows in tt)) below_held (lin no (reify atom) unfold follows in tt)
+    from_above (suc m) small whole most least_ = elim (QL.≤_dec v (nat (suc m))) [
+      | inl under ↦ steady v (suc m) held under
+      | inr over ↦
+          let t = part_pos 54 in
+          let there = half_held (suc m) v held omega small over (λ h. least_ (lin h (reify atom) unfold follows in tt)) in
+          let bound = subst (λ z. fl binary64 (v + almost) ≤ z) there (fl_mono binary64 (v + almost) (v + 1 // 2) (lin (almost_is & t) (reify atom) unfold follows in tt)) in
+          λ no. least_ (lin (no & bound) (reify atom) unfold follows in tt)
+    ]
+
+-- ---- As floats
+one_not : ¬ (𝟙 ≤ 𝟘)
+one_not h = lin h (reify atom) unfold follows in tt
+
+abbrev pub limit : Bool → ℕ → ℤ
+limit s n = cond s (neg_ℤ (pos (N.min n (2 ^ 31)))) (pos (N.min n (N.◌-◌ (2 ^ 31) 1)))
+
+nothing : (s : Bool) → limit s 0 ≡ pos 0
+nothing false = refl
+nothing true = refl
+
+floor_is : (a c n : ℕ) → N.◌<◌ 0 c → nat n ≤ a // c → a // c < nat n + 𝟙 → N.◌/◌ a c ≡ n
+floor_is a c n C low_ high_ =
+    let least_ : N.◌≤◌ n (N.◌/◌ a c) = (NatL.le-div_iff_mul-le C).1 (omega ((//_le_iff n 1 a c omega C).0 low_)) in
+    let most_ : ¬ (N.◌≤◌ (suc n) (N.◌/◌ a c)) = λ over. high_ (lin ((//_le_iff (suc n) 1 a c omega C).1 (omega ((NatL.le-div_iff_mul-le C).0 over)) & next_nat n) (reify atom) unfold follows in tt) in
+    omega (least_, most_)
+
+-- A value whose sign may be either is 0.
+cut : (s : Bool) (x : Float) (q : ℚ) (n : ℕ) → HasVal x (signed s q) → nat n ≤ q → q < nat n + 𝟙 → to_signed 31 x ≡ limit s n
+unfolding val
+cut false (fin false m e) q n (_, is) low_ high_ =
+    ap (λ (k : ℕ). pos (N.min k (N.◌-◌ (2 ^ 31) 1))) (floor_is _ (down e) n (down_pos e) (subst (λ z. nat n ≤ z) (sym is) low_) (subst (λ z. z < nat n + 𝟙) (sym is) high_))
+cut true (fin true m e) q n (_, is) low_ high_ =
+    let same : N.◌*◌ m (up e) // down e ≡ q = lin is (reify atom) unfold follows in tt in
+    ap (λ (k : ℕ). neg_ℤ (pos (N.min k (2 ^ 31)))) (floor_is _ (down e) n (down_pos e) (subst (λ z. nat n ≤ z) (sym same) low_) (subst (λ z. z < nat n + 𝟙) (sym same) high_))
+cut false (fin true m e) q n (_, is) low_ high_ =
+    let a = QL.//_nonneg (N.◌*◌ m (up e)) (down e) in
+    let none : n ≡ 0 = omega (QL.nat_reflects n 0 (lin (is & a & low_) (reify atom) unfold follows in tt)) in
+    ap (λ (k : ℕ). neg_ℤ (pos (N.min k (2 ^ 31)))) (floor_is _ (down e) 0 (down_pos e) (lin a (reify atom) unfold follows in tt) (λ no. absurd (one_not (lin (no & is & low_ & QL.//_nonneg n 1) (reify atom) unfold follows in tt)))) ∙ sym (ap (limit false) none)
+cut true (fin false m e) q n (_, is) low_ high_ =
+    let a = QL.//_nonneg (N.◌*◌ m (up e)) (down e) in
+    let none : n ≡ 0 = omega (QL.nat_reflects n 0 (lin (is & a & low_) (reify atom) unfold follows in tt)) in
+    ap (λ (k : ℕ). pos (N.min k (N.◌-◌ (2 ^ 31) 1))) (floor_is _ (down e) 0 (down_pos e) (lin a (reify atom) unfold follows in tt) (λ no. absurd (one_not (lin (no & is & low_ & QL.//_nonneg n 1) (reify atom) unfold follows in tt)))) ∙ sym (ap (limit true) none)
+cut _ (inf _) _ _ (never, _) _ _ = absurd never
+cut _ (nan _ _ _) _ _ (never, _) _ _ = absurd never
+
+odd_finite : (d : ℕ) (s : Bool) (q k l : ℕ) → IsFinite (odd d s q k l)
+odd_finite d s zero k l = tt
+odd_finite d s (suc q) k l = tt
+
+round_shape : (s : Bool) (a c : ℕ) → IsFinite (round binary64 s a c) ⊎ (round binary64 s a c ≡ inf s)
+round_shape s a c = units_shape _ _
+  where
+    units_shape : (q k : ℕ) → IsFinite (units binary64 s q k) ⊎ (units binary64 s q k ≡ inf s)
+    units_shape q k = cond_ind (λ r. IsFinite r ⊎ (r ≡ inf s)) (ltb (N.◌*◌ q (2 ^ k)) (2 ^ 2098)) (odd 54 s q k 1074) (inf s) (λ _. inl (odd_finite 54 s q k 1074)) (λ _. inr refl)
+
+not_finite : (s : Bool) → IsFinite (inf s) → ⊥
+not_finite s h = h
+
+-- The whole number of a rounded value, within the `i32` range.
+settled : (s : Bool) (r : Float) (q : ℚ) (n : ℕ) → Made binary64 r (signed s q) → 𝟘 ≤ q → q ≤ nat n + 𝟙 → nat n ≤ fl binary64 q → fl binary64 q < nat n + 𝟙 → to_signed 31 r ≡ limit s n
+settled s r q n (t , a , c , C , is , e) low_ most under over =
+    let gives : InRange binary64 (signed s q) ⊎ IsFinite r → HasVal r (fl binary64 (signed s q)) = subst₂ (λ z w. InRange binary64 w ⊎ IsFinite z → HasVal z (fl binary64 w)) (sym is) (sym e) (round_gives binary64 t a c C) in
+    let fine = λ (h : InRange binary64 (signed s q) ⊎ IsFinite r). cut s r (fl binary64 q) n (subst (HasVal r) (fl_signed s q) (gives h)) under over in
+    elim (round_shape t a c) [
+      | inl finite ↦ fine (inr (subst IsFinite (sym is) finite))
+      | inr infinite ↦ (
+          let cases : (N.◌<◌ n (2 ^ 31)) ⊎ (N.◌≤◌ (2 ^ 31) n) = omega in
+          elim cases [
+            | inl few ↦ fine (inl (within s (QL.≤_trans _ _ _ most (lin (QL.nat_mono _ _ few & next_nat n) (reify atom) unfold follows in tt))))
+            | inr many ↦
+                let some : ¬ (q ≤ 𝟘) = λ none. one_not (lin (QL.nat_mono 1 n (omega many) & under & subst (λ z. fl binary64 q ≤ z) (fl-nat binary64 0 omega) (fl_mono binary64 q 𝟘 none)) (reify atom) unfold follows in tt) in
+                ap (to_signed 31) (is ∙ infinite) ∙ saturates s t some many e
+          ])
+    ]
+  where
+    fl_signed : (s : Bool) (q : ℚ) → fl binary64 (signed s q) ≡ signed s (fl binary64 q)
+    fl_signed false q = refl
+    fl_signed true q = fl-neg binary64 q
+
+    large_ : nat (2 ^ 31) ≤ largest binary64
+    large_ = QL.nat_mono _ _ (leb→le _ _ tt)
+
+    within : (s : Bool) → q ≤ nat (2 ^ 31) → InRange binary64 (signed s q)
+    within false h = (lin (low_ & h & large_) (reify atom) unfold follows in tt , lin (h & large_) (reify atom) unfold follows in tt)
+    within true h = (lin (h & large_) (reify atom) unfold follows in tt , lin (low_ & h & large_) (reify atom) unfold follows in tt)
+
+    saturates : (s t : Bool) → ¬ (q ≤ 𝟘) → N.◌≤◌ (2 ^ 31) n → signed s q ≡ signed t (a // c) → to_signed 31 (inf t) ≡ limit s n
+    saturates false false some many e = ap pos (sym (NatL.min-eq_right {n = N.◌-◌ (2 ^ 31) 1} {m = n} (omega many)))
+    saturates true true some many e = ap (λ (k : ℕ). neg_ℤ (pos k)) (sym (NatL.min-eq_right {n = 2 ^ 31} {m = n} many))
+    saturates false true some many e = absurd (some (lin (e & QL.//_nonneg a c) (reify atom) unfold follows in tt))
+    saturates true false some many e = absurd (some (lin (e & QL.//_nonneg a c) (reify atom) unfold follows in tt))
+
+-- ---- The nearest whole number
+half_up : (a c : ℕ) → N.◌<◌ 0 c → (nat (ratio_round_half_up a c) ≤ a // c + 1 // 2) × (a // c + 1 // 2 < nat (ratio_round_half_up a c) + 𝟙)
+half_up a c C =
+    let n = ratio_round_half_up a c in
+    let D : N.◌<◌ 0 (N.◌*◌ 2 c) = omega in
+    let sum : a // c + 1 // 2 ≡ N.◌+◌ (N.◌*◌ 2 a) c // (N.◌*◌ 2 c) = ap (λ z. z + 1 // 2) (//_same a c (N.◌*◌ 2 a) (N.◌*◌ 2 c) C D (doubled a c)) ∙ ap (λ z. N.◌*◌ 2 a // (N.◌*◌ 2 c) + z) (//_same 1 2 c (N.◌*◌ 2 c) omega D omega) ∙ sym (add-// (N.◌*◌ 2 a) c (N.◌*◌ 2 c)) in
+    let low_ = (//_le_iff n 1 (N.◌+◌ (N.◌*◌ 2 a) c) (N.◌*◌ 2 c) omega D).1 (omega ((NatL.le-div_iff_mul-le D).0 (NatL.le_refl n))) in
+    (subst (λ z. nat n ≤ z) (sym sum) low_ ,
+        λ over. NatL.lt_irrefl n ((NatL.le-div_iff_mul-le D).1 (omega ((//_le_iff (suc n) 1 (N.◌+◌ (N.◌*◌ 2 a) c) (N.◌*◌ 2 c) omega D).0 (subst₂ ◌≤◌ (sym (next_nat n)) sum over)))))
+  where
+    doubled : (a c : ℕ) → N.◌*◌ a (N.◌*◌ 2 c) ≡ N.◌*◌ (N.◌*◌ 2 a) c
+    doubled a c = sym (NatL.mul_assoc a 2 c) ∙ ap (λ (k : ℕ). N.◌*◌ k c) (NatL.mul_comm a 2)
+
+almost_value : HasVal almost_half_64 almost
+unfolding val
+almost_value = (tt , //_same _ _ _ _ (pow_pos 54) (pow_pos 54) refl)
+
+value_is : (s : Bool) (m : ℕ) (e : ℤ) → val (fin s m e) ≡ signed s (N.◌*◌ m (up e) // down e)
+unfolding val
+value_is s m e = refl
+
+plain_held : (s : Bool) (q : ℚ) → Held binary64 (signed s q) → Held binary64 q
+plain_held false q h = h
+plain_held true q h = lin (h & fl-neg binary64 q) (reify atom) unfold follows in tt
+
+positive_part : (s : Bool) (q : ℚ) → 𝟘 ≤ q → 𝟘 ≤ signed s q → (s ≡ false) ⊎ (q ≡ 𝟘)
+positive_part false q _ _ = inl refl
+positive_part true q low_ h = inr (QL.≤_antisymm _ _ (lin h (reify atom) unfold follows in tt) low_)
+
+negative_part : (s : Bool) (q : ℚ) → 𝟘 ≤ q → ¬ (𝟘 ≤ signed s q) → s ≡ true
+negative_part false q low_ h = absurd (h low_)
+negative_part true q _ _ = refl
+
+whole_form : (s : Bool) (m : ℕ) (e : ℤ) → to_whole ties_away binary64 (fin s m e) ≡ round binary64 s (ratio_round_half_up (N.◌*◌ m (up e)) (down e)) 1
+whole_form false m e = refl
+whole_form true m e = refl
+
+rounds_to : (s : Bool) (n : ℕ) → Held binary64 (nat n) → to_signed 31 (round binary64 s n 1) ≡ limit s n
+rounds_to s n whole = settled s _ (nat n) n (s , n , 1 , omega , refl , refl) (QL.//_nonneg n 1) (lin tt (reify atom) unfold follows in tt)
+    (lin whole (reify atom) unfold follows in tt) (λ no. one_not (lin (no & whole) (reify atom) unfold follows in tt))
+
+finite_half : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary64 (fin s m e)) →
+    cond (le (of_int binary64 (pos 0)) (fin s m e)) (to_signed 31 (add binary64 (fin s m e) almost_half_64)) (to_signed 31 (sub binary64 (fin s m e) almost_half_64))
+        ≡ to_signed 31 (to_whole ties_away binary64 (fin s m e))
+finite_half s m e fit =
+    let x = fin s m e in
+    let a = N.◌*◌ m (up e) in
+    let q = a // down e in
+    let n = ratio_round_half_up a (down e) in
+    let C = down_pos e in
+    let low_ : 𝟘 ≤ q = QL.//_nonneg a (down e) in
+    let v = value_is s m e in
+    let held = plain_held s q (subst (Held binary64) v (fl-val binary64 x fit tt)) in
+    let (most, least_) = half_up a (down e) C in
+    let (under, (over, whole)) = kept q n held low_ most least_ in
+    let near : q + almost ≤ nat n + 𝟙 = lin (least_ & almost_is & part_pos 54) (reify atom) unfold follows in tt in
+    let some : 𝟘 ≤ q + almost = lin (low_ & QL.//_nonneg 9007199254740991 (2 ^ 54)) (reify atom) unfold follows in tt in
+    let right : to_signed 31 (to_whole ties_away binary64 x) ≡ limit s n = ap (to_signed 31) (whole_form s m e) ∙ rounds_to s n whole in
+    let zero_value : val (of_int binary64 (pos 0)) ≡ 𝟘 = nil in
+    let order = le_iff (of_int binary64 (pos 0)) x tt tt in
+    elim (truth (le (of_int binary64 (pos 0)) x)) [
+      | inl is_ ↦
+          let up_ : 𝟘 ≤ signed s q = subst₂ ◌≤◌ zero_value v (order.0 is_) in
+          let made = add_made binary64 x almost_half_64 tt tt in
+          pick _ _ _ is_ ∙ (elim (positive_part s q low_ up_) [
+              | inl plus ↦
+                  let is : val x + val almost_half_64 ≡ signed s (q + almost) = ap₂ ◌+◌ v almost_value.1 ∙ ap (λ t. signed t q + almost) plus ∙ sym (ap (λ t. signed t (q + almost)) plus) in
+                  settled s _ (q + almost) n (subst (Made binary64 _) is made) some near under over
+              | inr none ↦
+                  let is : val x + val almost_half_64 ≡ signed false (q + almost) = ap₂ ◌+◌ (v ∙ ap (signed s) none ∙ unsigned s) almost_value.1 ∙ ap (λ z. z + almost) (sym none) in
+                  let nought : n ≡ 0 = omega (λ (one_more : N.◌≤◌ 1 n). one_not (lin (QL.nat_mono _ _ one_more & most & none) (reify atom) unfold follows in tt)) in
+                  settled false _ (q + almost) n (subst (Made binary64 _) is made) some near under over ∙ ap (limit false) nought ∙ nothing false ∙ sym (nothing s) ∙ sym (ap (limit s) nought)
+          ]) ∙ sym right
+      | inr not_ ↦
+          let minus = negative_part s q low_ (λ up_. not_ (order.1 (subst₂ ◌≤◌ (sym zero_value) (sym v) up_))) in
+          let is : val x - val almost_half_64 ≡ signed s (q + almost) = ap₂ ◌-◌ (v ∙ ap (λ t. signed t q) minus) almost_value.1 ∙ opposite q almost ∙ sym (ap (λ t. signed t (q + almost)) minus) in
+          drop _ _ _ not_ ∙ settled s _ (q + almost) n (subst (Made binary64 _) is (sub_made binary64 x almost_half_64 tt tt)) some near under over ∙ sym right
+    ]
+  where
+    truth : (b : Bool) → (T b) ⊎ (¬ (T b))
+    truth true = inl tt
+    truth false = inr (λ h. h)
+    pick : (b : Bool) (x y : ℤ) → T b → cond b x y ≡ x
+    pick true x y _ = refl
+    pick false x y never = absurd never
+    drop : (b : Bool) (x y : ℤ) → ¬ (T b) → cond b x y ≡ y
+    drop true x y h = absurd (h tt)
+    drop false x y _ = refl
+    nil : val (of_int binary64 (pos 0)) ≡ 𝟘
+    nil = val-zero false (pos 0)
+    unsigned : (s : Bool) → signed s 𝟘 ≡ 𝟘
+    unsigned false = refl
+    unsigned true = lin tt (reify atom) unfold follows in tt
+    opposite : (a b : ℚ) → neg a - b ≡ neg (a + b)
+    opposite a b = ring (reify atom) unfold alike in tt
+
+pub added_half_64 : (x : Float) → T (fits binary64 x) →
+    cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (to_signed 31 (sub binary64 x almost_half_64)) ≡ to_signed 31 (to_whole ties_away binary64 x)
+added_half_64 (nan _ _ _) _ = refl
+added_half_64 (inf false) _ = refl
+added_half_64 (inf true) _ = refl
+added_half_64 (fin s m e) fit = finite_half s m e fit
+
+-- ---- Held to 2^30 in size
+abbrev pub most_whole : Float
+most_whole = of_int binary64 (pos 1073741824)
+
+abbrev pub held_whole : ℤ → ℤ
+held_whole n =
+    let raised : ℤ = cond (ltb_ℤ n (negsuc 1073741823)) (negsuc 1073741823) n in
+    cond (ltb_ℤ (pos 1073741824) raised) (pos 1073741824) raised
+
+-- What the code takes: the limit from the limit on, and else the sum without its fraction, which is formed from
+-- the size of the number.
+abbrev pub taken_whole_64 : (x : Float) → ℤ
+taken_whole_64 x =
+    cond (le most_whole x) (pos 1073741824) (cond (le x (minus_fl most_whole)) (negsuc 1073741823)
+        (cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (neg_ℤ (to_signed 31 (sub binary64 almost_half_64 x)))))
+
+most_value : val most_whole ≡ nat (2 ^ 30)
+unfolding val
+most_value = refl
+
+least_value : val (minus_fl most_whole) ≡ neg (nat (2 ^ 30))
+unfolding val
+least_value = ap neg most_value
+
+whether : (b : Bool) → (T b) ⊎ (¬ (T b))
+whether true = inl tt
+whether false = inr (λ h. h)
+
+taken_yes : (b : Bool) (x y : ℤ) → T b → cond b x y ≡ x
+taken_yes true x y _ = refl
+taken_yes false x y never = absurd never
+
+taken_no : (b : Bool) (x y : ℤ) → ¬ (T b) → cond b x y ≡ y
+taken_no true x y h = absurd (h tt)
+taken_no false x y _ = refl
+
+held_most : (n : ℕ) → N.◌≤◌ (2 ^ 30) n → held_whole (limit false n) ≡ pos 1073741824
+held_most n many = grind (many)
+
+held_least : (n : ℕ) → N.◌≤◌ (2 ^ 30) n → held_whole (limit true n) ≡ negsuc 1073741823
+held_least n many = grind (many)
+
+held_same : (s : Bool) (n : ℕ) → N.◌≤◌ n (2 ^ 30) → held_whole (limit s n) ≡ limit s n
+held_same false n few = grind (few)
+held_same true n few = grind (few)
+
+turned : (n : ℕ) → N.◌≤◌ n (2 ^ 30) → neg_ℤ (limit false n) ≡ limit true n
+turned n few = grind (few)
+
+finite_held : (s : Bool) (m : ℕ) (e : ℤ) → T (fits binary64 (fin s m e)) → taken_whole_64 (fin s m e) ≡ held_whole (to_signed 31 (to_whole ties_away binary64 (fin s m e)))
+finite_held s m e fit =
+    let x = fin s m e in
+    let a = N.◌*◌ m (up e) in
+    let q = a // down e in
+    let n = ratio_round_half_up a (down e) in
+    let low_ : 𝟘 ≤ q = QL.//_nonneg a (down e) in
+    let v = value_is s m e in
+    let held = plain_held s q (subst (Held binary64) v (fl-val binary64 x fit tt)) in
+    let (most, least_) = half_up a (down e) (down_pos e) in
+    let (under, (over, whole)) = kept q n held low_ most least_ in
+    let right : to_signed 31 (to_whole ties_away binary64 x) ≡ limit s n = ap (to_signed 31) (whole_form s m e) ∙ rounds_to s n whole in
+    let high = le_iff most_whole x tt tt in
+    let deep = le_iff x (minus_fl most_whole) tt tt in
+    let order = le_iff (of_int binary64 (pos 0)) x tt tt in
+    let many : nat (2 ^ 30) ≤ q → N.◌≤◌ (2 ^ 30) n = λ large. omega (λ (fewer : N.◌≤◌ (suc n) (2 ^ 30)). least_ (lin (QL.nat_mono _ _ fewer & next_nat n & large & QL.//_nonneg 1 2) (reify atom) unfold follows in tt)) in
+    elim (whether (le most_whole x)) [
+      | inl is_ ↦
+          let large : nat (2 ^ 30) ≤ signed s q = subst₂ ◌≤◌ most_value v (high.0 is_) in
+          let plus = above s q low_ large in
+          taken_yes _ _ _ is_ ∙ sym (ap held_whole (right ∙ ap (λ t. limit t n) plus) ∙ held_most n (many (subst (λ t. nat (2 ^ 30) ≤ signed t q) plus large)))
+      | inr not_ ↦ taken_no _ _ _ not_ ∙ elim (whether (le x (minus_fl most_whole))) [
+          | inl is_ ↦
+              let large : signed s q ≤ neg (nat (2 ^ 30)) = subst₂ ◌≤◌ v least_value (deep.0 is_) in
+              let minus = below s q low_ large in
+              taken_yes _ _ _ is_ ∙ sym (ap held_whole (right ∙ ap (λ t. limit t n) minus) ∙ held_least n (many (lin (subst (λ t. signed t q ≤ neg (nat (2 ^ 30))) minus large) (reify atom) unfold follows in tt)))
+          | inr nor ↦
+              let small : ¬ (nat (2 ^ 30) ≤ q) = between s q (λ h. not_ (high.1 (subst₂ ◌≤◌ (sym most_value) (sym v) h))) (λ h. nor (deep.1 (subst₂ ◌≤◌ (sym v) (sym least_value) h))) in
+              let few : N.◌≤◌ n (2 ^ 30) = omega (λ (past : N.◌≤◌ (suc (2 ^ 30)) n). small (lin (QL.nat_mono _ _ past & next_nat (2 ^ 30) & most) (reify atom) unfold follows in tt)) in
+              let back = sym (ap held_whole right ∙ held_same s n few) in
+              taken_no _ _ _ nor ∙ elim (whether (le (of_int binary64 (pos 0)) x)) [
+                  | inl is_ ↦ taken_yes _ _ _ is_ ∙ sym (taken_yes _ _ (to_signed 31 (sub binary64 x almost_half_64)) is_) ∙ finite_half s m e fit ∙ right ∙ back
+                  | inr under_ ↦
+                      let minus = negative_part s q low_ (λ up_. under_ (order.1 (subst₂ ◌≤◌ (sym (val-zero false (pos 0))) (sym v) up_))) in
+                      let is : val almost_half_64 - val x ≡ signed false (q + almost) = ap₂ ◌-◌ almost_value.1 (v ∙ ap (λ t. signed t q) minus) ∙ ring (reify atom) unfold alike in tt in
+                      let near : q + almost ≤ nat n + 𝟙 = lin (least_ & almost_is & part_pos 54) (reify atom) unfold follows in tt in
+                      let some : 𝟘 ≤ q + almost = lin (low_ & QL.//_nonneg 9007199254740991 (2 ^ 54)) (reify atom) unfold follows in tt in
+                      taken_no _ _ _ under_ ∙ ap neg_ℤ (settled false _ (q + almost) n (subst (Made binary64 _) is (sub_made binary64 almost_half_64 x tt tt)) some near under over) ∙ turned n few ∙ sym (ap (λ t. limit t n) minus) ∙ back
+              ]
+        ]
+    ]
+  where
+    above : (s : Bool) (q : ℚ) → 𝟘 ≤ q → nat (2 ^ 30) ≤ signed s q → s ≡ false
+    above false q _ _ = refl
+    above true q low_ h = absurd (one_not (lin (low_ & h & QL.nat_mono 1 (2 ^ 30) omega) (reify atom) unfold follows in tt))
+    below : (s : Bool) (q : ℚ) → 𝟘 ≤ q → signed s q ≤ neg (nat (2 ^ 30)) → s ≡ true
+    below true q _ _ = refl
+    below false q low_ h = absurd (one_not (lin (low_ & h & QL.nat_mono 1 (2 ^ 30) omega) (reify atom) unfold follows in tt))
+    between : (s : Bool) (q : ℚ) → ¬ (nat (2 ^ 30) ≤ signed s q) → ¬ (signed s q ≤ neg (nat (2 ^ 30))) → ¬ (nat (2 ^ 30) ≤ q)
+    between false q h _ = h
+    between true q _ h = λ large. h (lin large (reify atom) unfold follows in tt)
+
+pub held_half_64 : (x : Float) → T (fits binary64 x) → taken_whole_64 x ≡ held_whole (to_signed 31 (to_whole ties_away binary64 x))
+held_half_64 (nan _ _ _) _ = refl
+held_half_64 (inf false) _ = refl
+held_half_64 (inf true) _ = refl
+held_half_64 (fin s m e) fit = finite_held s m e fit
+
+-- For the product that the code forms, which may be another NaN than the one meant.
+pub product_taken_64 : (x v : Float) → T (fits binary64 x) → canonicalize x ≡ v → taken_whole_64 x ≡ held_whole (to_signed 31 (to_whole ties_away binary64 v))
+product_taken_64 x v fit is = held_half_64 x fit ∙ ap held_whole (plain_whole x ∙ ap (λ y. to_signed 31 (to_whole ties_away binary64 y)) is)
+  where
+    plain_whole : (x : Float) → to_signed 31 (to_whole ties_away binary64 x) ≡ to_signed 31 (to_whole ties_away binary64 (canonicalize x))
+    plain_whole (nan _ _ _) = refl
+    plain_whole (inf _) = refl
+    plain_whole (fin _ _ _) = refl
+
+-- Which way the code goes.
+pub taken_high_64 : (x : Float) → le most_whole x ≡ true → pos 1073741824 ≡ taken_whole_64 x
+taken_high_64 x is = sym (ap (λ (b : Bool). cond b (pos 1073741824) (cond (le x (minus_fl most_whole)) (negsuc 1073741823)
+    (cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (neg_ℤ (to_signed 31 (sub binary64 almost_half_64 x)))))) is)
+
+pub taken_low_64 : (x : Float) → le most_whole x ≡ false → le x (minus_fl most_whole) ≡ true → negsuc 1073741823 ≡ taken_whole_64 x
+taken_low_64 x lower is = sym (ap₂ (λ (a b : Bool). cond a (pos 1073741824) (cond b (negsuc 1073741823)
+    (cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (neg_ℤ (to_signed 31 (sub binary64 almost_half_64 x)))))) lower is)
+
+pub taken_rest_64 : (x : Float) → le most_whole x ≡ false → le x (minus_fl most_whole) ≡ false
+    → cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (neg_ℤ (to_signed 31 (sub binary64 almost_half_64 x))) ≡ taken_whole_64 x
+taken_rest_64 x lower higher = sym (ap₂ (λ (a b : Bool). cond a (pos 1073741824) (cond b (negsuc 1073741823)
+    (cond (le (of_int binary64 (pos 0)) x) (to_signed 31 (add binary64 x almost_half_64)) (neg_ℤ (to_signed 31 (sub binary64 almost_half_64 x)))))) lower higher)

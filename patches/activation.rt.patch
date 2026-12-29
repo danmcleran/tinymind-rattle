@@ -1,13 +1,14 @@
 --- a/activation.rt
 +++ b/activation.rt
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  #![dialect(Rust)]
 +ghost { from Rattle.core.specs.Numbers.Int use quotient, saturated, wrapped };
 +ghost { from std.List use map };
++ghost { from RattleIeee.Float use canonicalize };
  //! Activation policies, ported from tinymind (C++) `cpp/activationFunctions.hpp`,
  //! `cpp/lookupTable.hpp` and `cpp/interpolate.hpp`.
  //!
-@@ -22,11 +24,16 @@
+@@ -22,11 +25,16 @@
  
  /// A neuron activation function and its derivative.
  pub trait Activation<V> {
@@ -26,7 +27,7 @@
  }
  
  /// Rectified linear unit, `max(0, x)` (C++ `ReluActivationPolicy`).
-@@ -45,18 +52,28 @@
+@@ -45,18 +53,28 @@
  pub struct Sigmoid;
  
  impl<V: Scalar> Activation<V> for Relu {
@@ -57,7 +58,7 @@
      fn activate(x: V) -> V {
          x
      }
-@@ -69,8 +86,11 @@
+@@ -69,8 +87,11 @@
  
  /// `Tanh` and `Sigmoid` for one format, given its two tables.
  macro_rules! impl_table_activations {
@@ -70,7 +71,7 @@
              fn activate(x: $v) -> $v {
                  lookup(x, &$tanh)
              }
-@@ -81,6 +101,9 @@
+@@ -81,6 +102,9 @@
          }
  
          impl Activation<$v> for Sigmoid {
@@ -80,7 +81,7 @@
              fn activate(x: $v) -> $v {
                  lookup(x, &$sigmoid)
              }
-@@ -92,19 +115,18 @@
+@@ -92,22 +116,24 @@
      };
  }
  
@@ -104,16 +105,33 @@
  /// derivatives taken from the output, `1 - y * y` and `y * (1 - y)`.
 -#[cfg(any(feature = "std", feature = "libm"))]
  macro_rules! impl_float_activations {
-     ($t:ty, $tanh:path, $exp:path) => {
+-    ($t:ty, $tanh:path, $exp:path) => {
++    ($t:ty, $tanh:path, $exp:path, $format:path, $tanh_is:path, $exp_is:path) => {
          impl Activation<$t> for Tanh {
-@@ -129,19 +151,8 @@
++            ghost activates = { λ x result. canonicalize result ≡ canonicalize ($tanh_is x) };
++            ghost derives = { λ y result. canonicalize result ≡ specs.float_tanh_slope $format y };
++
+             fn activate(x: $t) -> $t {
+                 $tanh(x)
+             }
+@@ -118,6 +144,9 @@
+         }
+ 
+         impl Activation<$t> for Sigmoid {
++            ghost activates = { λ x result. canonicalize result ≡ specs.float_sigmoid $format $exp_is x };
++            ghost derives = { λ y result. canonicalize result ≡ specs.float_sigmoid_slope $format y };
++
+             fn activate(x: $t) -> $t {
+                 1.0 / (1.0 + $exp(-x))
+             }
+@@ -129,19 +158,8 @@
      };
  }
  
 -#[cfg(feature = "std")]
- impl_float_activations!(f32, f32::tanh, f32::exp);
+-impl_float_activations!(f32, f32::tanh, f32::exp);
 -#[cfg(feature = "std")]
- impl_float_activations!(f64, f64::tanh, f64::exp);
+-impl_float_activations!(f64, f64::tanh, f64::exp);
 -#[cfg(all(feature = "libm", not(feature = "std")))]
 -impl_float_activations!(f32, libm::tanhf, libm::expf);
 -#[cfg(all(feature = "libm", not(feature = "std")))]
@@ -123,10 +141,12 @@
 -// because cargo unifies features: say so, or cargo warns that it is unused.
 -#[cfg(all(feature = "libm", feature = "std"))]
 -use libm as _;
++impl_float_activations!(f32, f32::tanh, f32::exp, specs::single, specs::tanh_32, specs::exp_32);
++impl_float_activations!(f64, f64::tanh, f64::exp, specs::double, specs::tanh_fl, specs::exp_fl);
  
  /// Table domain is [-6, 6] with knots 1/8 apart (`cpp/activation.hpp`).
  const MIN_X_TABLE_VALUE: i32 = -6;
-@@ -153,13 +164,32 @@
+@@ -153,13 +171,32 @@
  /// to `i32` (exact for both storage types; every intermediate stays far inside
  /// `i32`), and the reverse for values known to fit.
  pub(crate) trait TableFormat: Scalar {
@@ -163,7 +183,7 @@
      fn raw_i32(self) -> i32 {
          self.raw()
      }
-@@ -169,7 +199,15 @@
+@@ -169,7 +206,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValue<i16, FRAC> {
@@ -180,7 +200,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.raw())
      }
-@@ -179,7 +217,15 @@
+@@ -179,7 +224,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValueRoundUp<i32, FRAC> {
@@ -197,7 +217,7 @@
      fn raw_i32(self) -> i32 {
          self.raw()
      }
-@@ -189,7 +235,15 @@
+@@ -189,7 +242,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for QValueRoundUp<i16, FRAC> {
@@ -214,7 +234,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.raw())
      }
-@@ -199,7 +253,15 @@
+@@ -199,7 +260,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for Saturating<QValue<i32, FRAC>> {
@@ -231,7 +251,7 @@
      fn raw_i32(self) -> i32 {
          self.0.raw()
      }
-@@ -209,7 +271,15 @@
+@@ -209,7 +278,15 @@
  }
  
  impl<const FRAC: u32> TableFormat for Saturating<QValue<i16, FRAC>> {
@@ -248,7 +268,7 @@
      fn raw_i32(self) -> i32 {
          i32::from(self.0.raw())
      }
-@@ -224,12 +294,20 @@
+@@ -224,12 +301,20 @@
  pub(crate) fn lookup<V: TableFormat, T: Copy + Into<u32>>(
      x: V,
      table: &[T; NUMBER_OF_ACTIVATION_TABLE_VALUES],
@@ -273,7 +293,7 @@
      let v = x.raw_i32();
  
      if v <= min_x {
-@@ -265,8 +343,17 @@
+@@ -265,8 +350,17 @@
  
  /// C++ `linearInterpolation`: `y0 + (y1 - y0) * ((x - x0) / (x1 - x0))`, in
  /// fixed point, with the same operation order (it matters for truncation).
