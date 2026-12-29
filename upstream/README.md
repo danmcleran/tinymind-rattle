@@ -1,6 +1,6 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. **[Three are open](#open).** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. **[Four are open](#open).** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
 
 ## Open
 
