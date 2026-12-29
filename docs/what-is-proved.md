@@ -2234,17 +2234,21 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,315 functions in this copy of tinymind-rs 0.6.3, 1,194 have a contract that says something about their result, or 91%. They hold 92% of the lines. Of the 593 public functions, it is 530.
+Of the 1,315 functions in this copy of tinymind-rs 0.6.3, 1,167 have a contract that says something about their result, or 89%. They hold 91% of the lines. Of the 593 public functions, it is 530.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,194 of 1,315 (91%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,194 of 1,241 (96%) |
-| Without those and what else computes with `f32` or `f64` | 1,159 of 1,200 (97%) |
+| All | 1,167 of 1,315 (89%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,167 of 1,241 (94%) |
+| Without those and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
 
-The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. Until December 29, 2026 it missed the contracts of the library's own traits, such as `Add` and `Default`. That was 42 functions, so 1,159 of 1,312 (88%) had one before the additions of that day, not 1,117. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type: the contract of `round_product`, for one, speaks only of Q formats, so the version for floats counts as having none.
 
-What has none is mostly in those builders and in the optimizers for `f32` and `f64`.
+The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% is right.
+
+The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
+
+What has none is mostly in those builders, in the optimizers for `f32` and `f64`, and in the versions of the arithmetic, the activations and the int8 training for those two.
 
 ## What is trusted
 
