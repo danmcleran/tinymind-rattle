@@ -1,11 +1,12 @@
 -- What the contracts that patches/ add to tinymind's code say.
 from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDetectionParams, int8-detection-QDetections, int8-detection-QDetectionScratch
-from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, sub as sub_fl
+from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, sqrt as sqrt_fl, sub as sub_fl
 from RattleIeee.Bits use of_bits, to_bits
 from RattleIeee.Compare use eq as eq_fl, le as le_fl, lt as lt_fl
 from RattleIeee.Convert use of_int, rounded as rounded_fl, to_signed
-from RattleIeee.Float use Float, binary32, binary64, canonicalize as plain_fl, inf, is_nan
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize as plain_fl, fin, inf, is_nan
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
+from Rattle.tinymind.types use optimizer-AdamFloat, optimizer-RmsPropFloat
 from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QCompactTreeNode, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.core.specs.Numbers.Bits use of_little_endian
@@ -2214,6 +2215,62 @@ StepsBy {A} Above Adds Steps clip old new =
         × Steps gradient old.delta_weight old.previous_delta_weight new.delta_weight new.previous_delta_weight step
         × Adds old.weight step new.weight × (new.gradient ≡ old.gradient)
 
+-- ---- The adaptive optimizers for floats
+
+-- Their settings are `f64`, and are rounded to the network's format `f` where they meet its numbers.
+-- `beta` times a mean, plus 1 less `beta` times the gradient.
+abbrev pub float_mean : (f : Format) (beta mean gradient : Float) → Float
+float_mean f beta mean gradient =
+    add_fl f (mul_fl f (rounded_fl f beta) mean) (mul_fl f (rounded_fl f (sub_fl binary64 (of_int binary64 (pos 1)) beta)) gradient)
+
+-- The same for the gradient's square, multiplied from the left.
+abbrev pub float_square_mean : (f : Format) (beta mean gradient : Float) → Float
+float_square_mean f beta mean gradient =
+    add_fl f (mul_fl f (rounded_fl f beta) mean) (mul_fl f (mul_fl f (rounded_fl f (sub_fl binary64 (of_int binary64 (pos 1)) beta)) gradient) gradient)
+
+-- A mean over 1 less the power of its `beta`, once a step has begun.
+abbrev pub float_corrected : (f : Format) (steps : ℕ) (power mean : Float) → Float
+float_corrected f steps power mean = cond (eqb steps 0) mean (div_fl f mean (rounded_fl f (sub_fl binary64 (of_int binary64 (pos 1)) power)))
+
+-- `rate` times `mean`, over the root of `square` plus `epsilon`. The root is taken in `f64`.
+abbrev pub float_step : (f : Format) (rate mean square epsilon : Float) → Float
+float_step f rate mean square epsilon =
+    div_fl f (mul_fl f rate mean) (add_fl f (rounded_fl f (sqrt_fl binary64 (rounded_fl binary64 square))) (rounded_fl f epsilon))
+
+-- Adam at step 0: nothing is taken off the powers yet.
+abbrev pub fresh_adam : (beta1 beta2 epsilon : Float) → optimizer-AdamFloat
+fresh_adam beta1 beta2 epsilon =
+    record { beta1 = beta1; beta2 = beta2; epsilon = epsilon; timestep = 0; beta1_power = of_int binary64 (pos 1); beta2_power = of_int binary64 (pos 1) }
+
+-- Before a step's updates, each power is multiplied by its `beta` once more. The step counter wraps at `size`.
+abbrev pub AdamFloatBegins : (size : ℕ) (old new : optimizer-AdamFloat) → Type 0
+AdamFloatBegins size old new =
+    (new.beta1 ≡ old.beta1) × (new.beta2 ≡ old.beta2) × (new.epsilon ≡ old.epsilon) × (new.timestep ≡ (old.timestep + 1) % size)
+        × (plain_fl new.beta1_power ≡ mul_fl binary64 old.beta1_power old.beta1) × (plain_fl new.beta2_power ≡ mul_fl binary64 old.beta2_power old.beta2)
+
+-- Adam's step for one weight. The two running means are kept where gradient descent keeps the last two changes.
+abbrev pub AdamFloatSteps : (f : Format) (it : optimizer-AdamFloat) (rate gradient : Float) (old new : neuralnet-Connection Float) (step : Float) → Type 0
+AdamFloatSteps f it rate gradient old new step =
+    let mean = float_mean f it.beta1 old.delta_weight gradient in
+    let square = float_square_mean f it.beta2 old.previous_delta_weight gradient in
+    (plain_fl new.delta_weight ≡ mean) × (plain_fl new.previous_delta_weight ≡ square) × (new.weight ≡ old.weight) × (new.gradient ≡ old.gradient)
+        × (plain_fl step ≡ float_step f rate (float_corrected f it.timestep it.beta1_power mean) (float_corrected f it.timestep it.beta2_power square) it.epsilon)
+
+-- RMSprop's step for one weight. The other mean stays as it was.
+abbrev pub RmsPropFloatSteps : (f : Format) (it : optimizer-RmsPropFloat) (rate gradient : Float) (old new : neuralnet-Connection Float) (step : Float) → Type 0
+RmsPropFloatSteps f it rate gradient old new step =
+    let square = float_square_mean f it.decay old.previous_delta_weight gradient in
+    (new.delta_weight ≡ old.delta_weight) × (plain_fl new.previous_delta_weight ≡ square) × (new.weight ≡ old.weight) × (new.gradient ≡ old.gradient)
+        × (plain_fl step ≡ float_step f rate gradient square it.epsilon)
+
+-- The weight moves by the step for its gradient, which is clipped first.
+abbrev pub FloatStepsBy : (f : Format) (Steps : (gradient : Float) (old new : neuralnet-Connection Float) (step : Float) → Type 0)
+    (clip : Option (Float × Float)) (old new : neuralnet-Connection Float) → Type 0
+FloatStepsBy f Steps clip old new =
+    (gradient step : Float) × ClippedTo (λ x y is. is ≡ lt_fl y x) clip old.gradient gradient
+        × Steps gradient old (record new { weight = old.weight }) step
+        × (plain_fl new.weight ≡ add_fl f old.weight step)
+
 -- ---- Attention
 
 -- `f` of each place, counting from `first`.
@@ -4294,6 +4351,38 @@ abbrev pub LayerLoads : {A : Type 0} (layer : network-Dense A ⊤) (from : netwo
 LayerLoads layer from after = after ≡ record layer { weights = laid_over (laid_over put_weight) from.weights layer.weights; bias = laid_over put_weight from.bias_weights layer.bias }
 
 -- ---- Conversions through floats
+
+abbrev pub single : Format
+single = binary32
+
+abbrev pub double : Format
+double = binary64
+
+abbrev pub float_add : (f : Format) (x y : Float) → Float
+float_add = add_fl
+
+abbrev pub float_mul : (f : Format) (x y : Float) → Float
+float_mul = mul_fl
+
+abbrev pub float_div : (f : Format) (x y : Float) → Float
+float_div = div_fl
+
+abbrev pub float_sqrt : (f : Format) (x : Float) → Float
+float_sqrt = sqrt_fl
+
+abbrev pub float_le : (x y : Float) → Bool
+float_le = le_fl
+
+abbrev pub float_lt : (x y : Float) → Bool
+float_lt = lt_fl
+
+abbrev pub float_eq : (x y : Float) → Bool
+float_eq = eq_fl
+
+-- One, halved `n` times in a format. Below the format's smallest number it is 0.
+abbrev pub halvings : (f : Format) (n : ℕ) → Float
+halvings f zero = of_int f (pos 1)
+halvings f (suc n) = mul_fl f (halvings f n) (div_fl f (of_int f (pos 1)) (of_int f (pos 2)))
 
 abbrev pub half_single : Float
 half_single = of_bits binary32 1056964608

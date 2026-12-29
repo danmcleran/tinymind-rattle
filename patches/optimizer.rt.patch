@@ -1,17 +1,19 @@
 --- a/optimizer.rt
 +++ b/optimizer.rt
-@@ -24,6 +24,10 @@
+@@ -24,6 +24,12 @@
  // private is usable from outside; the lint cannot see that.
  #![allow(private_interfaces)]
  
 +ghost { from Rattle.tinymind.types use neuralnet-Connection as neuralnet_Connection };
 +ghost { from std.Option use Option, none };
 +ghost { from RattleIntegers.Integer use pos };
++ghost { from RattleIeee.Bits use of_bits };
++ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
 +
  use crate::neuralnet::{Connection, clip_gradient, update_connection};
  use crate::qformat::{Scalar, Sqrt};
  
-@@ -65,7 +69,9 @@
+@@ -65,7 +71,9 @@
  
  impl<V> Adam<V> {
      /// Adam with these hyperparameters, at step 0.
@@ -22,7 +24,7 @@
          Self {
              beta1,
              beta2,
-@@ -76,12 +82,16 @@
+@@ -76,12 +84,16 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -40,7 +42,7 @@
      /// tinymind (C++)'s Q16.16 defaults: beta1 58982/65536, beta2
      /// 64881/65536, epsilon 2560/65536 (0.039).
      fn default() -> Self {
-@@ -95,6 +105,8 @@
+@@ -95,6 +107,8 @@
  }
  
  impl Default for Adam<crate::Q8_8> {
@@ -49,7 +51,7 @@
      /// tinymind (C++)'s Q8.8 defaults: beta1 230/256, beta2 253/256,
      /// epsilon 160/256 (0.625).
      fn default() -> Self {
-@@ -122,12 +134,16 @@
+@@ -122,12 +136,16 @@
  
  impl<V> RmsProp<V> {
      /// RMSprop with these hyperparameters.
@@ -67,7 +69,7 @@
      /// tinymind (C++)'s Q16.16 defaults: decay 58982/65536, epsilon 1/65536.
      fn default() -> Self {
          use crate::Q16_16;
-@@ -136,6 +152,8 @@
+@@ -136,6 +154,8 @@
  }
  
  impl Default for RmsProp<crate::Q8_8> {
@@ -76,7 +78,7 @@
      /// tinymind (C++)'s Q8.8 defaults: decay 230/256, epsilon 1/256.
      fn default() -> Self {
          use crate::Q8_8;
-@@ -149,25 +167,36 @@
+@@ -149,25 +169,36 @@
      /// What a network needs from its optimizer. Sealed: the crate implements it
      /// for [`Sgd`], [`Adam`] and [`RmsProp`], and the floating-point optimizers.
      pub trait OptimizerImpl<V> {
@@ -117,7 +119,7 @@
              rate
          }
      }
-@@ -182,6 +211,9 @@
+@@ -182,6 +213,9 @@
  impl<V, T: sealed::OptimizerImpl<V>> Optimizer<V> for T {}
  
  impl<V: Scalar> sealed::OptimizerImpl<V> for Sgd {
@@ -127,7 +129,7 @@
      fn begin_step(&mut self) {}
  
      fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>) {
-@@ -202,13 +234,17 @@
+@@ -202,13 +236,17 @@
      connections: &mut [Connection<V>],
      rates: (V, V, V),
      clip: Option<(V, V)>,
@@ -147,7 +149,7 @@
      match clip {
          Some(range) => clip_gradient(gradient, range),
          None => gradient,
-@@ -219,7 +255,13 @@
+@@ -219,7 +257,13 @@
      /// C++ `AdamOptimizer::computeUpdate`, every expression in its order:
      /// updates the moments in the connection's delta-weight slots and returns
      /// `lr * m_hat / (sqrt(v_hat) + epsilon)`.
@@ -162,7 +164,7 @@
          let one = V::one();
          // First moment in the delta-weight slot, second in the previous one.
          let m = self.beta1 * c.delta_weight + (one - self.beta1) * gradient;
-@@ -234,10 +276,10 @@
+@@ -234,10 +278,10 @@
          let (beta1_power, beta2_power) = self.powers.unwrap_or((one, one));
          let beta1_correction = one - beta1_power;
          let beta2_correction = one - beta2_power;
@@ -175,7 +177,7 @@
              v_hat = v / beta2_correction;
          }
          lr * m_hat / (v_hat.sqrt() + self.epsilon)
-@@ -245,6 +287,12 @@
+@@ -245,6 +289,12 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for Adam<V> {
@@ -188,7 +190,7 @@
      fn begin_step(&mut self) {
          self.timestep = self.timestep.wrapping_add(1);
          let (beta1_power, beta2_power) = self.powers.unwrap_or((V::one(), V::one()));
-@@ -260,7 +308,13 @@
+@@ -260,7 +310,13 @@
  impl<V: Scalar + Sqrt> RmsProp<V> {
      /// C++ `RmsPropOptimizer::computeUpdate`: the running mean of squared
      /// gradients in the second-moment slot, and `lr * g / (sqrt(v) + epsilon)`.
@@ -203,7 +205,7 @@
          let v = self.decay * c.previous_delta_weight + (V::one() - self.decay) * gradient * gradient;
          c.previous_delta_weight = v;
          lr * gradient / (v.sqrt() + self.epsilon)
-@@ -268,6 +322,12 @@
+@@ -268,6 +324,12 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for RmsProp<V> {
@@ -216,7 +218,7 @@
      /// C++ counts steps for RMSprop too but never reads the count.
      fn begin_step(&mut self) {}
  
-@@ -286,7 +346,6 @@
+@@ -286,7 +348,6 @@
  /// Implemented for `f32` and `f64` networks; needs the `std` feature (`pow`
  /// and `sqrt` from the platform, bit-identical to the C++ on a glibc host) or
  /// `libm`.
@@ -224,23 +226,31 @@
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct AdamFloat {
      /// Decay of the first moment (C++ default 0.9).
-@@ -300,7 +359,6 @@
+@@ -300,18 +361,20 @@
      beta2_power: f64,
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
  impl Default for AdamFloat {
++    ghost is_default = { λ it. it ≡ specs.fresh_adam (of_bits binary64 4606281698874543309) (of_bits binary64 4607173411600762667) (of_bits binary64 4487126258331716666) };
++
      /// tinymind (C++)'s values: 0.9, 0.999, 1e-8.
      fn default() -> Self {
-@@ -308,7 +366,6 @@
+         Self::new(0.9, 0.999, 1e-8)
      }
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
  impl AdamFloat {
      /// Adam with these hyperparameters, at step 0.
-     pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self {
-@@ -323,7 +380,9 @@
+-    pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self {
++    pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self
++        ensures { result ≡ specs.fresh_adam beta1 beta2 epsilon }
++    {
+         Self {
+             beta1,
+             beta2,
+@@ -323,7 +386,9 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -251,7 +261,7 @@
          self.timestep
      }
  }
-@@ -333,7 +392,6 @@
+@@ -333,7 +398,6 @@
  /// and the square root is taken in `f64`.
  ///
  /// Implemented for `f32` and `f64` networks; needs the `std` feature or `libm`.
@@ -259,15 +269,17 @@
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct RmsPropFloat {
      /// Decay of the running mean of squared gradients (C++ default 0.9).
-@@ -342,7 +400,6 @@
+@@ -342,51 +406,50 @@
      pub epsilon: f64,
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
  impl Default for RmsPropFloat {
++    ghost is_default = { λ it. (it.decay ≡ of_bits binary64 4606281698874543309) × (it.epsilon ≡ of_bits binary64 4487126258331716666) };
++
      /// tinymind (C++)'s values: 0.9, 1e-8.
      fn default() -> Self {
-@@ -350,32 +407,24 @@
+         Self::new(0.9, 1e-8)
      }
  }
  
@@ -285,7 +297,10 @@
  /// `sqrt(x)` in `f64`: the platform's with `std`, the `libm` crate's without.
 -#[cfg(feature = "std")]
  mod float_math {
-     pub(super) fn sqrt(x: f64) -> f64 {
+-    pub(super) fn sqrt(x: f64) -> f64 {
++    pub(super) fn sqrt(x: f64) -> f64
++        ensures { canonicalize result ≡ specs.float_sqrt binary64 x }
++    {
          x.sqrt()
      }
  }
@@ -301,23 +316,65 @@
  /// per float type (a trait so the `f32` and `f64` versions can coexist).
 -#[cfg(any(feature = "std", feature = "libm"))]
  trait FloatUpdate<T> {
++    ghost computes: { Self → T → T → neuralnet_Connection T → neuralnet_Connection T → T → Type 0 };
++
      /// Updates the connection's moments and returns the step to add.
-     fn compute_update_float(&self, c: &mut Connection<T>, gradient: T, lr: T) -> T;
-@@ -383,7 +432,6 @@
+-    fn compute_update_float(&self, c: &mut Connection<T>, gradient: T, lr: T) -> T;
++    fn compute_update_float(&self, c: &mut Connection<T>, gradient: T, lr: T) -> T
++        ensures { computes self.now lr gradient c.old c.new result };
+ }
  
  /// The floating-point optimizers for one float type, every expression in the
  /// C++ order and with its casts.
 -#[cfg(any(feature = "std", feature = "libm"))]
  macro_rules! impl_float_optimizers {
-     ($t:ty) => {
+-    ($t:ty) => {
++    ($t:ty, $format:path) => {
          impl FloatUpdate<$t> for AdamFloat {
-@@ -451,9 +499,7 @@
++            ghost computes = { specs.AdamFloatSteps $format };
++
+             /// C++ `AdamOptimizerFloat::computeUpdate`.
+             fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
+                 let m = (self.beta1 as $t) * c.delta_weight + ((1.0 - self.beta1) as $t) * gradient;
+@@ -406,6 +469,9 @@
+         }
+ 
+         impl sealed::OptimizerImpl<$t> for AdamFloat {
++            ghost begins = { specs.AdamFloatBegins (2 ^ usize_bits) };
++            ghost updates = { λ it rates clip old new. specs.FloatStepsBy $format (specs.AdamFloatSteps $format it rates.0) clip old new };
++
+             fn begin_step(&mut self) {
+                 self.timestep = self.timestep.wrapping_add(1);
+                 self.beta1_power *= self.beta1;
+@@ -424,6 +490,8 @@
+         }
+ 
+         impl FloatUpdate<$t> for RmsPropFloat {
++            ghost computes = { specs.RmsPropFloatSteps $format };
++
+             /// C++ `RmsPropOptimizerFloat::computeUpdate`.
+             fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
+                 let v = (self.decay as $t) * c.previous_delta_weight
+@@ -435,6 +503,9 @@
+         }
+ 
+         impl sealed::OptimizerImpl<$t> for RmsPropFloat {
++            ghost begins = { λ old new. new ≡ old };
++            ghost updates = { λ it rates clip old new. specs.FloatStepsBy $format (specs.RmsPropFloatSteps $format it rates.0) clip old new };
++
+             /// C++ counts steps for RMSprop too but never reads the count.
+             fn begin_step(&mut self) {}
+ 
+@@ -451,10 +522,8 @@
      };
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
- impl_float_optimizers!(f32);
+-impl_float_optimizers!(f32);
 -#[cfg(any(feature = "std", feature = "libm"))]
- impl_float_optimizers!(f64);
+-impl_float_optimizers!(f64);
++impl_float_optimizers!(f32, specs::single);
++impl_float_optimizers!(f64, specs::double);
  
  #[cfg(test)]
+ mod tests {

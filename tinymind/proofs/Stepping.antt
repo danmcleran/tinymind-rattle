@@ -1,0 +1,118 @@
+-- The adaptive optimizers for floats, for optimizer.rs: each operator rounds to the network's format, and no step looks
+-- at a NaN's bits.
+
+from Rattle.tinymind.crate.proofs.Boxes use Alike, add_is, add_on, div_is, div_on, mul_is, mul_on, plain_if, rounded_on, rounded_twice, sub_on
+from Rattle.tinymind.crate.proofs.Bridging use settles
+from Rattle.tinymind.specs use float_corrected, float_mean, float_square_mean, float_step, halvings
+from RattleFloats.Support.Numbers use pow-lt
+from RattleGenerated.Prelude use eqb, inl, inr, refl, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ℕ
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, nan
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use of_int-fits, div-fits
+from RattleSep.Proofs.Ieee.Nan use sqrt_canonical
+from RattleTriples.Tests use T
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌
+from std.Bool use cond, false, true
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub one : Float
+one = of_int binary64 (pos 1)
+
+-- A cast between formats, and one from a format to itself.
+pub cast_on : (f : Format) (x a c : Float) → Alike x a → canonicalize c ≡ rounded f x → Alike c (rounded f a)
+cast_on f x a c same it = rounded_on f x a c same it ∙ sym (rounded_twice f a)
+
+pub kept_cast : (f : Format) (x c : Float) → T (fits f x) → c ≡ x → canonicalize c ≡ rounded f x
+kept_cast f x c fx it = ap canonicalize it ∙ sym (rounded_same f x fx)
+
+-- 1 less a setting, in `f64`, cast to the format.
+rest_on : (f : Format) (beta s c : Float) → T (fits binary64 beta) → canonicalize s ≡ sub binary64 (rounded binary64 one) (rounded binary64 beta)
+    → canonicalize c ≡ rounded f s → Alike c (rounded f (sub binary64 one beta))
+rest_on f beta s c fb is_s is_c = cast_on f s (sub binary64 one beta) c (sub_on binary64 one beta one beta (of_int-fits binary64 (pos 1)) fb refl refl s is_s) is_c
+
+mod _ (f : Format) (beta mean gradient b p s c q r : Float) (fbeta : T (fits binary64 beta)) (fm : T (fits f mean)) (fg : T (fits f gradient))
+    (fb : T (fits f b)) (fp : T (fits f p)) (fc : T (fits f c)) (fq : T (fits f q))
+    (is_b : canonicalize b ≡ rounded f beta) (is_p : canonicalize p ≡ mul f (rounded f b) (rounded f mean))
+    (is_s : canonicalize s ≡ sub binary64 (rounded binary64 one) (rounded binary64 beta)) (is_c : canonicalize c ≡ rounded f s)
+    (is_q : canonicalize q ≡ mul f (rounded f c) (rounded f gradient)) where
+  kept : Alike p (mul f (rounded f beta) mean)
+  kept = mul_on f b mean (rounded f beta) mean fb fm (cast_on f beta beta b refl is_b) refl p is_p
+
+  part : Alike q (mul f (rounded f (sub binary64 one beta)) gradient)
+  part = mul_on f c gradient (rounded f (sub binary64 one beta)) gradient fc fg (rest_on f beta s c fbeta is_s is_c) refl q is_q
+
+  pub mean_is : canonicalize r ≡ add f (rounded f p) (rounded f q) → canonicalize r ≡ float_mean f beta mean gradient
+  mean_is it = add_is f p q (mul f (rounded f beta) mean) (mul f (rounded f (sub binary64 one beta)) gradient) fp fq kept part r it
+
+  pub square_is : (t : Float) → T (fits f t) → canonicalize t ≡ mul f (rounded f q) (rounded f gradient)
+      → canonicalize r ≡ add f (rounded f p) (rounded f t) → canonicalize r ≡ float_square_mean f beta mean gradient
+  square_is t ft is_t it =
+      let whole = mul f (rounded f (sub binary64 one beta)) gradient in
+      add_is f p t (mul f (rounded f beta) mean) (mul f whole gradient) fp ft kept (mul_on f q gradient whole gradient fq fg part refl t is_t) r it
+
+-- A mean over 1 less its power, once a step has begun, and as it is before.
+pub corrected_now : (f : Format) (steps : ℕ) (power mean m s c r h : Float) → 0 < steps → T (fits binary64 power) → T (fits f m) → T (fits f c)
+    → canonicalize m ≡ mean → canonicalize s ≡ sub binary64 (rounded binary64 one) (rounded binary64 power) → canonicalize c ≡ rounded f s
+    → canonicalize r ≡ div f (rounded f m) (rounded f c) → h ≡ r → canonicalize h ≡ float_corrected f steps power mean
+corrected_now f steps power mean m s c r h begun fp fm fc is_m is_s is_c is_r is_h =
+    let over = div f mean (rounded f (sub binary64 one power)) in
+    let more : eqb steps 0 ≡ false = grind only (begun) in
+    ap canonicalize is_h ∙ div_is f m c mean (rounded f (sub binary64 one power)) fm fc (settles m mean is_m) (rest_on f power s c fp is_s is_c) r is_r
+        ∙ ap (λ b. cond b mean over) (sym more)
+
+pub corrected_not : (f : Format) (steps : ℕ) (power mean m h : Float) → steps ≤ 0 → canonicalize m ≡ mean → h ≡ m → canonicalize h ≡ float_corrected f steps power mean
+corrected_not f zero power mean m h _ is_m is_h = ap canonicalize is_h ∙ is_m
+corrected_not f (suc n) _ _ _ _ never _ _ = absurd (omega never)
+
+sqrt_plain : (f : Format) (x : Float) → sqrt f (canonicalize x) ≡ sqrt f x
+sqrt_plain f (nan _ _ _) = refl
+sqrt_plain f (inf _) = refl
+sqrt_plain f (fin _ _ _) = refl
+
+root_on : (x a r : Float) → Alike x a → canonicalize r ≡ sqrt binary64 x → Alike r (sqrt binary64 a)
+root_on x a r same it = it ∙ sym (sqrt_plain binary64 x) ∙ ap (sqrt binary64) same ∙ sqrt_plain binary64 a ∙ sym (plain_if _ (sqrt_canonical binary64 a))
+
+-- The step itself: `w` is the square mean in `f64`, `s` its root, and `c` and `e` the root and `epsilon` in the format.
+pub stepped_is : (f : Format) (rate mean square epsilon m v w s c top e bottom r : Float) → T (fits f rate) → T (fits f m) → T (fits f top) → T (fits f c) → T (fits f e) → T (fits f bottom)
+    → Alike m mean → canonicalize v ≡ square → canonicalize w ≡ rounded binary64 v → canonicalize s ≡ sqrt binary64 w → canonicalize c ≡ rounded f s
+    → canonicalize top ≡ mul f (rounded f rate) (rounded f m) → canonicalize e ≡ rounded f epsilon → canonicalize bottom ≡ add f (rounded f c) (rounded f e)
+    → canonicalize r ≡ div f (rounded f top) (rounded f bottom) → canonicalize r ≡ float_step f rate mean square epsilon
+stepped_is f rate mean square epsilon m v w s c top e bottom r frate fm ftop fc fe fbottom is_m is_v is_w is_s is_c is_top is_e is_bottom is_r =
+    let wide = cast_on binary64 v square w (settles v square is_v) is_w in
+    let root = root_on w (rounded binary64 square) s wide is_s in
+    let near = cast_on f s (sqrt binary64 (rounded binary64 square)) c root is_c in
+    let below = add_on f c e (rounded f (sqrt binary64 (rounded binary64 square))) (rounded f epsilon) fc fe near (cast_on f epsilon epsilon e refl is_e) bottom is_bottom in
+    let above = mul_on f rate m rate mean frate fm refl is_m top is_top in
+    div_is f top bottom (mul f rate mean) (add f (rounded f (sqrt binary64 (rounded binary64 square))) (rounded f epsilon)) ftop fbottom above below r is_r
+
+-- ---- Halving
+
+abbrev pub half : Format → Float
+half f = div f (of_int f (pos 1)) (of_int f (pos 2))
+
+pub halving_next : (f : Format) (x h next : Float) (n : ℕ) → T (fits f x) → T (fits f h) → h ≡ half f → canonicalize x ≡ halvings f n
+    → canonicalize next ≡ mul f (rounded f x) (rounded f h) → canonicalize next ≡ halvings f (n + 1)
+halving_next f x h next n fx fh is_h held is =
+    let more : canonicalize next ≡ halvings f (suc n) = mul_is f x h (halvings f n) (half f) fx fh (settles x _ held) (ap canonicalize is_h) next is in
+    more ∙ ap (halvings f) {x = suc n} {y = n + 1} omega
+
+-- From where a halving changes nothing, none does.
+stays : (f : Format) (k : ℕ) → halvings f (suc k) ≡ halvings f k → (m : ℕ) → halvings f (m + k) ≡ halvings f k
+stays f k it zero = ap (halvings f) {x = 0 + k} {y = k} omega
+stays f k it (suc m) = ap (halvings f) {x = suc m + k} {y = suc (m + k)} omega ∙ ap (λ x. mul f x (half f)) (stays f k it m) ∙ it
+
+pub single_stays : halvings binary32 1101 ≡ halvings binary32 1100
+single_stays = refl
+
+pub double_stays : halvings binary64 1101 ≡ halvings binary64 1100
+double_stays = refl
+
+pub halved_out : (f : Format) → halvings f 1101 ≡ halvings f 1100 → (n : ℕ) → 1100 ≤ n → halvings f 1100 ≡ halvings f n
+halved_out f it n far = sym (stays f 1100 it (n - 1100)) ∙ ap (halvings f) {x = (n - 1100) + 1100} {y = n} omega
+
+pub either : (n : ℕ) → (n ≤ 1100) ⊎ (1100 < n)
+either n = omega

@@ -1798,7 +1798,7 @@ Not proved: that the tables hold the right values of tanh and the sigmoid, or ho
 
 Now the comparison is a method of its own in this repository's copy, `Scalar::at_most_zero`, and each Q format says what it answers: whether the raw value is at most 0. From that, `Relu` is proved to give `max(0, x)` on the raw value, in Q formats of 16 and 32 bits, plain, rounding up or saturating, with any number of fractional bits. The theorems are in [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt).
 
-For `f32` and `f64`, `at_most_zero` says nothing, since Rattle has no contract for comparing floats here.
+For `f32` and `f64`, `at_most_zero` is IEEE 754's `x <= 0`. So `Relu` gives 0 for -0.0 and for anything below, and hands a NaN on.
 
 Six breaks were refused, among them the two branches swapped, 1 in place of 0, and a comparison with 1.
 
@@ -1858,7 +1858,7 @@ Up to tinymind-rs 0.4.12, all of this was computed in the format itself. A logit
 
 Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
 
-Not proved: that training makes the head any better, or that nothing wraps while it trains. `load_weights` and `clear` are proved to set the weights, but nothing is said of what `initialize_weights` draws. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
+Not proved: that training makes the head any better, or that nothing wraps while it trains. `load_weights` and `clear` are proved to set the weights, but nothing is said of what `initialize_weights` draws. For `f32` and `f64` the contracts say in which order things are added and multiplied. What zero, one, the comparisons, `div_int` and the products of a training step give is [proved for those two](#the-same-for-floats), but the contracts for their `+` and `*` in a network are open.
 
 ### The largest value and clipping
 
@@ -1990,7 +1990,31 @@ Every operation is the number type's own, and the definitions, such as `AdamStep
 
 Thirteen breaks were refused, among them a missing correction, one with the other beta's power, a mean that isn't kept, epsilon added under the root, the square multiplied first, which rounds differently, powers that are swapped, and clipping that is ignored.
 
-Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. `AdamFloat` and `RmsPropFloat`, for `f32` and `f64`, have no contract.
+Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. The versions for floats are next.
+
+#### The same for floats
+
+`AdamFloat` and `RmsPropFloat` train networks of `f32` or `f64`. Their settings are `f64` for both, as in tinymind (C++), and are rounded to the network's format where they meet its numbers. The contracts say which operations give each result and in which order, each rounded as IEEE 754 says:
+
+```
+mean        = beta * mean + (1 - beta) * gradient
+square      = beta * square + (1 - beta) * gradient * gradient
+corrected x = x / (1 - power), or x before the first step
+step        = rate * mean / (sqrt square + epsilon)
+```
+
+- **Each `1 - beta` and `1 - power`** is taken in `f64`, and only then rounded to the network's format. So is the square root.
+- **`begin_step`** counts the step and multiplies each power by its beta once more, in `f64`. The count wraps at the size of a `usize`, and after a wrap to 0 one step goes without the correction.
+- **`update_weight`** clips the gradient first, adds the step to the weight, and changes nothing else but the two means.
+- **`new` and `default`** give the settings that the documentation says, down to the last bit of 0.9, 0.999 and 1e-8, and powers of one.
+
+The number type itself has contracts for floats now as well: zero, one, the comparisons, `div_int`, and the products of a step of gradient descent. **`pow2_neg`** stops after 1,100 halvings. It is proved to give what `n` of them would for any `n`, since both formats are at 0 by then.
+
+As in [the conversions](#the-same-through-floating-point), results are compared up to a NaN's bits. The definitions, such as `AdamFloatSteps`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas, which hold for both formats at once, in [`Stepping.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Stepping.antt).
+
+Twenty-one breaks were refused, among them the other beta, the square times the mean instead of the gradient, the two means in each other's place, the root of the uncorrected mean, two steps counted at once, powers that start at 0, a halving that quarters, 100 halvings too few, and a default epsilon ten times too large. Seven more were refused only because they changed the names that the proof uses, which shows nothing.
+
+Not proved: how far rounding takes the result from the exact one, or that no step gives an infinity or a NaN. With an epsilon of 0 and a gradient that was always 0, it is 0 over 0.
 
 ### The best action
 
@@ -2234,21 +2258,21 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,315 functions in this copy of tinymind-rs 0.6.3, 1,167 have a contract that says something about their result, or 89%. They hold 91% of the lines. Of the 593 public functions, it is 530.
+Of the 1,320 functions in this copy of tinymind-rs 0.6.3, 1,186 have a contract that says something about their result, or 90%. They hold 91% of the lines. Of the 593 public functions, it is 531.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,167 of 1,315 (89%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,167 of 1,241 (94%) |
+| All | 1,186 of 1,320 (90%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,186 of 1,246 (95%) |
 | Without those and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type: the contract of `round_product`, for one, speaks only of Q formats, so the version for floats counts as having none.
 
-The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% is right.
+The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% was right.
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in those builders, in the optimizers for `f32` and `f64`, and in the versions of the arithmetic, the activations and the int8 training for those two.
+What has none is mostly in those builders, and in the versions of the activations and of the int8 training for `f32` and `f64`.
 
 ## What is trusted
 
@@ -2256,5 +2280,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The builders of settings, the optimizers for `f32` and `f64`, and the methods that draw weights have none.
+- **More contracts.** The builders of settings, the activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

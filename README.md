@@ -302,7 +302,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   pass, every layer's deltas from the layer after it, every gradient, and one
   update of each weight.
 - **The optimizers' steps are proved:** gradient descent with momentum, Adam and
-  RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
+  RMSprop for fixed-point numbers and for `f32` and `f64`, weight decay, and step
+  decay of the rate.
 - **Q-learning's update is proved**, and so is its choice of an action: the best
   one, or a random one of those that the environment allows.
 - **Reading weight files is proved.** A file is accepted exactly if its header,
