@@ -1,0 +1,337 @@
+-- Boxes of a detector. A NaN has bits that no operation looks at, so results are compared up to them.
+
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, down, fin, inf, nan, up
+from RattleGenerated.Prelude use inl, inr, refl, ◌⊎◌, ◌≡◌
+from RattleIntegers.Integer use pos, ℤ
+from Prim.Native.Nat use ◌*◌
+from std.List use List
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Nan use Canonical, add_canonical, div_canonical, is_nan-round, mul_canonical, sub_canonical
+from RattleTriples.Tests use T
+from Rattle.tinymind.specs use box_area, half_of, middle_of, plain_box, shared_part, wide_entry
+from Rattle.tinymind.types use int8-detection-QDetectionBox
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Sequences.Slice use GetsOr, LendsAt
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Placing use item_set
+from Rattle.tinymind.specs use Cached, decoded_box, zero_box
+from Rattle.tinymind.types use int8-detection-QDetectionParams, int8-detection-QDetectionScratch
+from RattleGenerated.Prelude use eqb, ℕ, ◌<◌, ◌≤◌
+from RattleOwnership.References use MutValue
+from native.List use elements, get_elem?, get_or, length, lengths, set
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- No operation looks at a NaN's bits
+
+pub add_plain : (f : Format) (x y : Float) → add f (canonicalize x) (canonicalize y) ≡ add f x y
+add_plain f (nan _ _ _) y = refl
+add_plain f (inf s) (nan _ _ _) = refl
+add_plain f (inf s) (inf t) = refl
+add_plain f (inf s) (fin _ _ _) = refl
+add_plain f (fin _ _ _) (nan _ _ _) = refl
+add_plain f (fin _ _ _) (inf _) = refl
+add_plain f (fin _ _ _) (fin _ _ _) = refl
+
+pub sub_plain : (f : Format) (x y : Float) → sub f (canonicalize x) (canonicalize y) ≡ sub f x y
+sub_plain f (nan _ _ _) y = refl
+sub_plain f (inf s) (nan _ _ _) = refl
+sub_plain f (inf s) (inf t) = refl
+sub_plain f (inf s) (fin _ _ _) = refl
+sub_plain f (fin _ _ _) (nan _ _ _) = refl
+sub_plain f (fin _ _ _) (inf _) = refl
+sub_plain f (fin _ _ _) (fin _ _ _) = refl
+
+pub mul_plain : (f : Format) (x y : Float) → mul f (canonicalize x) (canonicalize y) ≡ mul f x y
+mul_plain f (nan _ _ _) y = refl
+mul_plain f (inf s) (nan _ _ _) = refl
+mul_plain f (inf s) (inf t) = refl
+mul_plain f (inf s) (fin _ _ _) = refl
+mul_plain f (fin _ _ _) (nan _ _ _) = refl
+mul_plain f (fin _ _ _) (inf _) = refl
+mul_plain f (fin _ _ _) (fin _ _ _) = refl
+
+pub div_plain : (f : Format) (x y : Float) → div f (canonicalize x) (canonicalize y) ≡ div f x y
+div_plain f (nan _ _ _) y = refl
+div_plain f (inf s) (nan _ _ _) = refl
+div_plain f (inf s) (inf t) = refl
+div_plain f (inf s) (fin _ _ _) = refl
+div_plain f (fin _ _ _) (nan _ _ _) = refl
+div_plain f (fin _ _ _) (inf _) = refl
+div_plain f (fin _ _ _) (fin _ _ _) = refl
+
+pub lt_plain : (x y : Float) → lt (canonicalize x) (canonicalize y) ≡ lt x y
+lt_plain (nan _ _ _) y = refl
+lt_plain (inf s) (nan _ _ _) = refl
+lt_plain (inf s) (inf t) = refl
+lt_plain (inf s) (fin _ _ _) = refl
+lt_plain (fin _ _ _) (nan _ _ _) = refl
+lt_plain (fin _ _ _) (inf _) = refl
+lt_plain (fin _ _ _) (fin _ _ _) = refl
+
+pub le_plain : (x y : Float) → le (canonicalize x) (canonicalize y) ≡ le x y
+le_plain (nan _ _ _) y = refl
+le_plain (inf s) (nan _ _ _) = refl
+le_plain (inf s) (inf t) = refl
+le_plain (inf s) (fin _ _ _) = refl
+le_plain (fin _ _ _) (nan _ _ _) = refl
+le_plain (fin _ _ _) (inf _) = refl
+le_plain (fin _ _ _) (fin _ _ _) = refl
+
+pub rounded_plain : (f : Format) (x : Float) → rounded f (canonicalize x) ≡ rounded f x
+rounded_plain f (nan _ _ _) = refl
+rounded_plain f (inf _) = refl
+rounded_plain f (fin _ _ _) = refl
+
+pub plain_if : (x : Float) → Canonical x → canonicalize x ≡ x
+plain_if (nan _ _ _) it = sym (it tt)
+plain_if (inf _) it = refl
+plain_if (fin _ _ _) it = refl
+
+abbrev pub Alike : Float → Float → Type 0
+Alike x y = canonicalize x ≡ canonicalize y
+
+-- ---- An operator of the code, whose operands are rounded to their own format first
+
+pub on_both : (op : Float → Float → Float) → ((x y : Float) → op (canonicalize x) (canonicalize y) ≡ op x y)
+    → (f : Format) (x y a b : Float) → T (fits f x) → T (fits f y) → Alike x a → Alike y b
+    → op (rounded f x) (rounded f y) ≡ op a b
+on_both op plain f x y a b fx fy sx sy =
+    ap (λ v. op v (rounded f y)) (rounded_same f x fx ∙ sx) ∙ ap (λ v. op (canonicalize a) v) (rounded_same f y fy ∙ sy) ∙ plain a b
+
+mod _ (f : Format) (x y a b : Float) (fx : T (fits f x)) (fy : T (fits f y)) (sx : Alike x a) (sy : Alike y b) (r : Float) where
+  pub add_is : canonicalize r ≡ add f (rounded f x) (rounded f y) → canonicalize r ≡ add f a b
+  add_is it = it ∙ on_both (add f) (add_plain f) f x y a b fx fy sx sy
+
+  pub add_on : canonicalize r ≡ add f (rounded f x) (rounded f y) → Alike r (add f a b)
+  add_on it = add_is it ∙ sym (plain_if _ (add_canonical f a b))
+
+  pub sub_is : canonicalize r ≡ sub f (rounded f x) (rounded f y) → canonicalize r ≡ sub f a b
+  sub_is it = it ∙ on_both (sub f) (sub_plain f) f x y a b fx fy sx sy
+
+  pub sub_on : canonicalize r ≡ sub f (rounded f x) (rounded f y) → Alike r (sub f a b)
+  sub_on it = sub_is it ∙ sym (plain_if _ (sub_canonical f a b))
+
+  pub mul_is : canonicalize r ≡ mul f (rounded f x) (rounded f y) → canonicalize r ≡ mul f a b
+  mul_is it = it ∙ on_both (mul f) (mul_plain f) f x y a b fx fy sx sy
+
+  pub mul_on : canonicalize r ≡ mul f (rounded f x) (rounded f y) → Alike r (mul f a b)
+  mul_on it = mul_is it ∙ sym (plain_if _ (mul_canonical f a b))
+
+  pub div_is : canonicalize r ≡ div f (rounded f x) (rounded f y) → canonicalize r ≡ div f a b
+  div_is it = it ∙ on_both (div f) (div_plain f) f x y a b fx fy sx sy
+
+  pub div_on : canonicalize r ≡ div f (rounded f x) (rounded f y) → Alike r (div f a b)
+  div_on it = div_is it ∙ sym (plain_if _ (div_canonical f a b))
+
+pub lt_on : (x y a b : Float) → Alike x a → Alike y b → lt x y ≡ lt a b
+lt_on x y a b sx sy = sym (lt_plain x y) ∙ ap (λ v. lt v (canonicalize y)) sx ∙ ap (λ v. lt (canonicalize a) v) sy ∙ lt_plain a b
+
+pub le_on : (x y a b : Float) → Alike x a → Alike y b → le x y ≡ le a b
+le_on x y a b sx sy = sym (le_plain x y) ∙ ap (λ v. le v (canonicalize y)) sx ∙ ap (λ v. le (canonicalize a) v) sy ∙ le_plain a b
+
+-- What a rounding to another format gives.
+pub rounded_on : (f : Format) (x a r : Float) → Alike x a → canonicalize r ≡ rounded f x → canonicalize r ≡ rounded f a
+rounded_on f x a r same it = it ∙ sym (rounded_plain f x) ∙ ap (rounded f) same ∙ rounded_plain f a
+
+pub settled_by : {A : Type 0} (c : Bool) (x a b : A) → ((c ≡ true) × (x ≡ a)) ⊎ ((c ≡ false) × (x ≡ b)) → x ≡ cond c a b
+settled_by c x a b (inl (is , it)) = grind only (is, it)
+settled_by c x a b (inr (is , it)) = grind only (is, it)
+
+pub made_box : (box : int8-detection-QDetectionBox) (a b c d : Float) → canonicalize box.ymin ≡ a → canonicalize box.xmin ≡ b → canonicalize box.ymax ≡ c → canonicalize box.xmax ≡ d
+    → plain_box box ≡ record { ymin = a; xmin = b; ymax = c; xmax = d }
+made_box box a b c d sa sb sc sd = grind only (sa, sb, sc, sd)
+
+if_yes : {A : Type 0} (c : Bool) (x y : A) → c ≡ true → cond c x y ≡ x
+if_yes c x y is = ap (λ c. cond c x y) is
+
+if_no : {A : Type 0} (c : Bool) (x y : A) → c ≡ false → cond c x y ≡ y
+if_no c x y is = ap (λ c. cond c x y) is
+
+abbrev zero_ : Float
+zero_ = of_int binary32 (pos 0)
+
+mod _ (a b : int8-detection-QDetectionBox) where
+  abbrev pub shared_height : Float
+  shared_height = sub binary32 (cond (lt a.ymax b.ymax) a.ymax b.ymax) (cond (lt b.ymin a.ymin) a.ymin b.ymin)
+
+  abbrev pub shared_width : Float
+  shared_width = sub binary32 (cond (lt a.xmax b.xmax) a.xmax b.xmax) (cond (lt b.xmin a.xmin) a.xmin b.xmin)
+
+  abbrev private_rest : Float
+  private_rest = div binary32 (mul binary32 shared_height shared_width) (sub binary32 (add binary32 (box_area a) (box_area b)) (mul binary32 shared_height shared_width))
+
+  pub shares_first : le (box_area a) zero_ ≡ true → shared_part a b ≡ zero_
+  shares_first is = if_yes (le (box_area a) zero_) _ _ is
+
+  past_first : le (box_area a) zero_ ≡ false → shared_part a b ≡ cond (le (box_area b) zero_) zero_ (cond (lt zero_ shared_height) (cond (lt zero_ shared_width) private_rest zero_) zero_)
+  past_first some_a = if_no (le (box_area a) zero_) _ _ some_a
+
+  past_second : le (box_area a) zero_ ≡ false → le (box_area b) zero_ ≡ false → shared_part a b ≡ cond (lt zero_ shared_height) (cond (lt zero_ shared_width) private_rest zero_) zero_
+  past_second some_a some_b = past_first some_a ∙ if_no (le (box_area b) zero_) _ _ some_b
+
+  pub shares_second : le (box_area a) zero_ ≡ false → le (box_area b) zero_ ≡ true → shared_part a b ≡ zero_
+  shares_second some_a is = past_first some_a ∙ if_yes (le (box_area b) zero_) _ _ is
+
+  pub shares_high : le (box_area a) zero_ ≡ false → le (box_area b) zero_ ≡ false → lt zero_ shared_height ≡ false → shared_part a b ≡ zero_
+  shares_high some_a some_b is = past_second some_a some_b ∙ if_no (lt zero_ shared_height) _ _ is
+
+  pub shares_wide : le (box_area a) zero_ ≡ false → le (box_area b) zero_ ≡ false → lt zero_ shared_height ≡ true → lt zero_ shared_width ≡ false → shared_part a b ≡ zero_
+  shares_wide some_a some_b yes_ is = past_second some_a some_b ∙ if_yes (lt zero_ shared_height) _ _ yes_ ∙ if_no (lt zero_ shared_width) _ _ is
+
+  pub shares_some : le (box_area a) zero_ ≡ false → le (box_area b) zero_ ≡ false → lt zero_ shared_height ≡ true → lt zero_ shared_width ≡ true
+      → shared_part a b ≡ div binary32 (mul binary32 shared_height shared_width) (sub binary32 (add binary32 (box_area a) (box_area b)) (mul binary32 shared_height shared_width))
+  shares_some some_a some_b yes_ is = past_second some_a some_b ∙ if_yes (lt zero_ shared_height) _ _ yes_ ∙ if_yes (lt zero_ shared_width) _ _ is
+
+pub area_plain : (x : Float) (box : int8-detection-QDetectionBox) → canonicalize x ≡ box_area box → Alike x (box_area box)
+area_plain x box is = is ∙ sym (plain_if (box_area box) (mul_canonical binary32 (sub binary32 box.ymax box.ymin) (sub binary32 box.xmax box.xmin)))
+
+-- ---- One axis of a decoded box
+
+rounded_canonical : (f : Format) (x : Float) → Canonical (rounded f x)
+rounded_canonical f (nan _ _ _) _ = refl
+rounded_canonical f (inf _) never = absurd never
+rounded_canonical f (fin s m e) never = absurd (rw (is_nan-round f s (m * up e) (down e)) at never)
+
+pub rounded_twice : (f : Format) (x : Float) → canonicalize (rounded f x) ≡ rounded f x
+rounded_twice f x = plain_if (rounded f x) (rounded_canonical f x)
+
+mod _ (centers : List Float) (v : ℤ) (size : Float) (entry big product r : Float) (fe : T (fits binary64 entry)) (fb : T (fits binary64 big)) (is_entry : entry ≡ wide_entry centers v)
+    (is_big : canonicalize big ≡ rounded binary64 size) (is_product : canonicalize product ≡ mul binary64 (rounded binary64 entry) (rounded binary64 big)) where
+  scaled : Alike product (mul binary64 (wide_entry centers v) (rounded binary64 size))
+  scaled = mul_on binary64 entry big (wide_entry centers v) (rounded binary64 size) fe fb (ap canonicalize is_entry) (is_big ∙ sym (rounded_twice binary64 size)) product is_product
+
+  pub half_on : canonicalize r ≡ rounded binary32 product → Alike r (half_of centers v size)
+  half_on it = rounded_on binary32 product (mul binary64 (wide_entry centers v) (rounded binary64 size)) r scaled it ∙ sym (rounded_twice binary32 (mul binary64 (wide_entry centers v) (rounded binary64 size)))
+
+  pub middle_on : (middle more all : Float) → T (fits binary64 product) → T (fits binary64 more) → canonicalize more ≡ rounded binary64 middle
+      → canonicalize all ≡ add binary64 (rounded binary64 product) (rounded binary64 more) → canonicalize r ≡ rounded binary32 all → Alike r (middle_of centers v size middle)
+  middle_on middle more all fp fm is_more is_all it =
+      let exact = add binary64 (mul binary64 (wide_entry centers v) (rounded binary64 size)) (rounded binary64 middle) in
+      let near = add_on binary64 product more (mul binary64 (wide_entry centers v) (rounded binary64 size)) (rounded binary64 middle) fp fm scaled (is_more ∙ sym (rounded_twice binary64 middle)) all is_all in
+      rounded_on binary32 all exact r near it ∙ sym (rounded_twice binary32 exact)
+
+-- ---- Boxes decoded already
+
+pub or_set : {A : Type 0} (xs : List A) (at : ℕ) (x : A) (i : ℕ) (default : A) → at < length xs → get_or (set xs at x) i default ≡ cond (eqb i at) x (get_or xs i default)
+or_set [] at x i default there = absurd (grind (lengths, there))
+or_set (y ∷ xs) zero x zero default there = grind (elements)
+or_set (y ∷ xs) zero x (suc i) default there = grind (elements)
+or_set (y ∷ xs) (suc at) x zero default there = grind (elements)
+or_set (y ∷ xs) (suc at) x (suc i) default there = grind only (or_set xs at x i default (grind (lengths, there)))
+
+pub cached_next : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (before after : int8-detection-QDetectionScratch) (anchor : ℕ) (b : int8-detection-QDetectionBox) (a : Float)
+    → Cached params codes before → anchor < length before.is_decoded → anchor < length before.decoded → anchor < length before.area
+    → after.is_decoded ≡ set before.is_decoded anchor true → after.decoded ≡ set before.decoded anchor b → after.area ≡ set before.area anchor a
+    → plain_box b ≡ decoded_box params codes anchor → canonicalize a ≡ box_area (decoded_box params codes anchor) → Cached params codes after
+cached_next params codes before after anchor b a held in_flags in_boxes in_areas flags boxes areas box_is area_is i flag =
+    go (eqb i anchor) refl (ap (λ l. get_or l i zero_box) boxes ∙ or_set before.decoded anchor b i zero_box in_boxes)
+        (ap (λ l. get_or l i (of_int binary32 (pos 0))) areas ∙ or_set before.area anchor a i (of_int binary32 (pos 0)) in_areas)
+        (sym (item_set before.is_decoded anchor true i in_flags) ∙ ap (λ l. get_elem? l i) (sym flags) ∙ flag)
+  where
+    go : (c : Bool) → eqb i anchor ≡ c → get_or after.decoded i zero_box ≡ cond c b (get_or before.decoded i zero_box)
+        → get_or after.area i (of_int binary32 (pos 0)) ≡ cond c a (get_or before.area i (of_int binary32 (pos 0)))
+        → cond c (some true) (get_elem? before.is_decoded i) ≡ some true
+        → (plain_box (get_or after.decoded i zero_box) ≡ decoded_box params codes i) × (canonicalize (get_or after.area i (of_int binary32 (pos 0))) ≡ box_area (decoded_box params codes i))
+    go true here_ box_there area_there on =
+        let at : anchor ≡ i = grind only (here_) in
+        (ap plain_box box_there ∙ box_is ∙ ap (decoded_box params codes) at , ap canonicalize area_there ∙ area_is ∙ ap (λ i. box_area (decoded_box params codes i)) at)
+    go false other box_there area_there on =
+        let was = held i on in
+        (ap plain_box box_there ∙ was.0 , ap canonicalize area_there ∙ was.1)
+
+-- What a borrow past the end leaves behind.
+pub lent_past : {A : Type 0} (row : MutValue (List A)) (at : ℕ) (got : Option (MutValue A)) → GetsOr (at < length row.old) (LendsAt row at) (row.new ≡ row.old) got
+    → length row.old ≤ at → row.new ≡ row.old
+lent_past row at (some x) gets past = absurd (omega (gets.0, past))
+lent_past row at none gets past = gets.1
+
+pub lent_none : {A : Type 0} (row : MutValue (List A)) (at : ℕ) (got : Option (MutValue A)) → GetsOr (at < length row.old) (LendsAt row at) (row.new ≡ row.old) got
+    → got ≡ none → length row.old ≤ at
+lent_none row at (some x) gets is = absurd (grind only (is))
+lent_none row at none gets is = grind only (gets.0)
+
+pub lent_some : {A : Type 0} (row : MutValue (List A)) (at : ℕ) (got : Option (MutValue A)) (y : MutValue A) → GetsOr (at < length row.old) (LendsAt row at) (row.new ≡ row.old) got
+    → got ≡ some y → (at < length row.old) × (get_elem? row.old at ≡ some y.old) × (row.new ≡ set row.old at y.new)
+lent_some row at (some x) y gets is =
+    let same : x ≡ y = grind only (is) in
+    subst (λ (y : MutValue _). (at < length row.old) × (get_elem? row.old at ≡ some y.old) × (row.new ≡ set row.old at y.new)) same (gets.0 , gets.1.0 , gets.1.1)
+lent_some row at none y gets is = absurd (grind only (is))
+
+pub decoded_now : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (before : int8-detection-QDetectionScratch) (anchor : ℕ) (done : Bool) (b b' : int8-detection-QDetectionBox) (a a' : Float)
+    → Cached params codes before → get_elem? before.is_decoded anchor ≡ some done → get_elem? before.decoded anchor ≡ some b → get_elem? before.area anchor ≡ some a
+    → ((plain_box b' ≡ decoded_box params codes anchor) × (canonicalize a' ≡ box_area (decoded_box params codes anchor))) ⊎ ((done ≡ true) × (b' ≡ b) × (a' ≡ a))
+    → (plain_box b' ≡ decoded_box params codes anchor) × (canonicalize a' ≡ box_area (decoded_box params codes anchor))
+decoded_now params codes before anchor done b b' a a' held flag box_at area_at (inl new) = new
+decoded_now params codes before anchor done b b' a a' held flag box_at area_at (inr (on , same_b , same_a)) =
+    let was = held anchor (flag ∙ ap some on) in
+    (ap plain_box (same_b ∙ sym ((found before.decoded anchor b box_at).1 zero_box)) ∙ was.0
+        , ap canonicalize (same_a ∙ sym ((found before.area anchor a area_at).1 (of_int binary32 (pos 0)))) ∙ was.1)
+
+area_of_plain : (b : int8-detection-QDetectionBox) → box_area (plain_box b) ≡ box_area b
+area_of_plain b =
+    ap (λ h. mul binary32 h (sub binary32 (canonicalize b.xmax) (canonicalize b.xmin))) (sub_plain binary32 b.ymax b.ymin)
+        ∙ ap (mul binary32 (sub binary32 b.ymax b.ymin)) (sub_plain binary32 b.xmax b.xmin)
+
+pick_plain : (c : Bool) (x y : Float) → cond c (canonicalize x) (canonicalize y) ≡ canonicalize (cond c x y)
+pick_plain true x y = refl
+pick_plain false x y = refl
+
+-- One side of the shared part.
+abbrev side : (low_a high_a low_b high_b : Float) → Float
+side low_a high_a low_b high_b = sub binary32 (cond (lt high_a high_b) high_a high_b) (cond (lt low_b low_a) low_a low_b)
+
+side_plain : (low_a high_a low_b high_b : Float) → side (canonicalize low_a) (canonicalize high_a) (canonicalize low_b) (canonicalize high_b) ≡ side low_a high_a low_b high_b
+side_plain low_a high_a low_b high_b =
+    let high : cond (lt (canonicalize high_a) (canonicalize high_b)) (canonicalize high_a) (canonicalize high_b) ≡ canonicalize (cond (lt high_a high_b) high_a high_b) =
+        ap (λ c. cond c (canonicalize high_a) (canonicalize high_b)) (lt_plain high_a high_b) ∙ pick_plain (lt high_a high_b) high_a high_b in
+    let low : cond (lt (canonicalize low_b) (canonicalize low_a)) (canonicalize low_a) (canonicalize low_b) ≡ canonicalize (cond (lt low_b low_a) low_a low_b) =
+        ap (λ c. cond c (canonicalize low_a) (canonicalize low_b)) (lt_plain low_b low_a) ∙ pick_plain (lt low_b low_a) low_a low_b in
+    ap (λ h. sub binary32 h (cond (lt (canonicalize low_b) (canonicalize low_a)) (canonicalize low_a) (canonicalize low_b))) high
+        ∙ ap (sub binary32 (canonicalize (cond (lt high_a high_b) high_a high_b))) low ∙ sub_plain binary32 (cond (lt high_a high_b) high_a high_b) (cond (lt low_b low_a) low_a low_b)
+
+abbrev whole_part : (area_a area_b dy dx : Float) → Float
+whole_part area_a area_b dy dx =
+    let zero_ = of_int binary32 (pos 0) in
+    let both = mul binary32 dy dx in
+    cond (le area_a zero_) zero_
+        (cond (le area_b zero_) zero_
+            (cond (lt zero_ dy) (cond (lt zero_ dx) (div binary32 both (sub binary32 (add binary32 area_a area_b) both)) zero_) zero_))
+
+shared_of_plain : (a b : int8-detection-QDetectionBox) → shared_part (plain_box a) (plain_box b) ≡ shared_part a b
+shared_of_plain a b =
+    let dy = side a.ymin a.ymax b.ymin b.ymax in
+    let dx = side a.xmin a.xmax b.xmin b.xmax in
+    let dy' = side (canonicalize a.ymin) (canonicalize a.ymax) (canonicalize b.ymin) (canonicalize b.ymax) in
+    let dx' = side (canonicalize a.xmin) (canonicalize a.xmax) (canonicalize b.xmin) (canonicalize b.xmax) in
+    ap (λ v. whole_part v (box_area (plain_box b)) dy' dx') (area_of_plain a) ∙ ap (λ v. whole_part (box_area a) v dy' dx') (area_of_plain b)
+        ∙ ap (λ v. whole_part (box_area a) (box_area b) v dx') (side_plain a.ymin a.ymax b.ymin b.ymax)
+        ∙ ap (whole_part (box_area a) (box_area b) dy) (side_plain a.xmin a.xmax b.xmin b.xmax)
+
+-- A box and its plain form have the same area, and share the same part with others.
+pub box_area_plain : (b c : int8-detection-QDetectionBox) → plain_box b ≡ c → box_area c ≡ box_area b
+box_area_plain b c is = ap box_area (sym is) ∙ area_of_plain b
+
+pub shared_plain : (a b c d : int8-detection-QDetectionBox) → plain_box a ≡ c → plain_box b ≡ d → shared_part a b ≡ shared_part c d
+shared_plain a b c d is_c is_d = sym (shared_of_plain a b) ∙ ap (λ a. shared_part a (plain_box b)) is_c ∙ ap (shared_part c) is_d
+
+choice_settled : (c : Bool) (x y : Float) → canonicalize x ≡ x → canonicalize y ≡ y → canonicalize (cond c x y) ≡ cond c x y
+choice_settled true x y at_x at_y = at_x
+choice_settled false x y at_x at_y = at_y
+
+pub shared_settled : (a b : int8-detection-QDetectionBox) → canonicalize (shared_part a b) ≡ shared_part a b
+shared_settled a b =
+    let zero_ = of_int binary32 (pos 0) in
+    let dy = side a.ymin a.ymax b.ymin b.ymax in
+    let dx = side a.xmin a.xmax b.xmin b.xmax in
+    let both = mul binary32 dy dx in
+    let rest = sub binary32 (add binary32 (box_area a) (box_area b)) both in
+    choice_settled (le (box_area a) zero_) _ _ refl
+        (choice_settled (le (box_area b) zero_) _ _ refl
+            (choice_settled (lt zero_ dy) _ _ (choice_settled (lt zero_ dx) _ _ (plain_if (div binary32 both rest) (div_canonical binary32 both rest)) refl) refl))

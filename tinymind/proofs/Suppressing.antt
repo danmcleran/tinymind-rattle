@@ -1,0 +1,555 @@
+-- Non-maximum suppression, for int8/detection.rs: a flag for each candidate says whether it is still in the race.
+from Rattle.tinymind.specs use At, apart_from, good_enough, same_level, survivors
+from Rattle.tinymind.crate.proofs.Placing use item_set, item_taken
+from Rattle.tinymind.crate.proofs.Dense use found
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use leb_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.core.specs.Traits.Cmp use least, nat_cmp
+from Rattle.core.specs.Traits.Iterator use Counting, Lending, Lifted, Limits, YieldsFirstMut
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
+from Rattle.tinymind.crate.proofs.Ranking use above, all_places, all_ranked, rank, rank_inside, ranked_at, ranked_back, ranks_apart, same_level_next, starts_above, starts_with, take_whole, taken_long
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.tinymind.specs use from_highest
+from native.List use drop, elements, get_elem?, get_or, length, lengths, replicate, set, set_of_length-le, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Those of `xs` whose flag is set.
+abbrev pub live : (flags : List Bool) (xs : List ℕ) → List ℕ
+live [] xs = []
+live (b ∷ flags) [] = []
+live (b ∷ flags) (x ∷ xs) = cond b (x ∷ live flags xs) (live flags xs)
+
+pub live_all : (flags : List Bool) (xs : List ℕ) → length xs ≤ length flags → ((i : ℕ) → i < length xs → get_elem? flags i ≡ some true) → live flags xs ≡ xs
+live_all [] [] long set_ = refl
+live_all [] (x ∷ xs) long set_ = absurd (grind (lengths, long))
+live_all (b ∷ flags) [] long set_ = refl
+live_all (b ∷ flags) (x ∷ xs) long set_ =
+    let on : b ≡ true = grind (elements, lengths, set_ 0) in
+    let rest = live_all flags xs (grind (lengths, long)) (λ i inside. grind (elements, lengths, set_ (suc i), inside)) in
+    ap (λ b. cond b (x ∷ live flags xs) (live flags xs)) on ∙ ap (λ l. x ∷ l) rest
+
+pub live_nothing : (flags : List Bool) (xs : List ℕ) (n : ℕ) → length xs ≤ n → live (drop n flags) (drop n xs) ≡ []
+live_nothing flags [] n past = none_left (drop n flags) n
+  where
+    none_left : (flags : List Bool) (n : ℕ) → live flags (drop n []) ≡ []
+    none_left [] n = refl
+    none_left (b ∷ flags) n = grind
+live_nothing flags (x ∷ xs) zero past = absurd (grind (lengths, past))
+live_nothing [] (x ∷ xs) (suc n) past = grind
+live_nothing (b ∷ flags) (x ∷ xs) (suc n) past = grind only (live_nothing flags xs n (grind (lengths, past)))
+
+-- One place further.
+pub live_step : (flags : List Bool) (xs : List ℕ) (n x : ℕ) (b : Bool) → get_elem? flags n ≡ some b → At xs n x
+    → live (drop n flags) (drop n xs) ≡ cond b (x ∷ live (drop (suc n) flags) (drop (suc n) xs)) (live (drop (suc n) flags) (drop (suc n) xs))
+live_step [] xs n x b flag is = absurd (grind (elements, flag))
+live_step (c ∷ flags) [] n x b flag is = absurd (grind (elements, is))
+live_step (c ∷ flags) (y ∷ xs) zero x b flag is = grind (elements, flag, is)
+live_step (c ∷ flags) (y ∷ xs) (suc n) x b flag is = grind only (live_step flags xs n x b (grind (elements, flag)) (grind (elements, is)))
+
+-- Taking one out that is behind the first `n`.
+pub live_out : (flags : List Bool) (xs : List ℕ) (n j x : ℕ) → n ≤ j → get_elem? flags j ≡ some true → At xs j x
+    → suc (length (live (drop n (set flags j false)) (drop n xs))) ≡ length (live (drop n flags) (drop n xs))
+live_out [] xs n j x low flag is = absurd (grind (elements, flag))
+live_out (c ∷ flags) [] n j x low flag is = absurd (grind (elements, is))
+live_out (c ∷ flags) (y ∷ xs) zero zero x low flag is = grind (elements, lengths, flag, is)
+live_out (true ∷ flags) (y ∷ xs) zero (suc j) x low flag is = grind (lengths, live_out flags xs 0 j x omega (grind (elements, flag)) (grind (elements, is)))
+live_out (false ∷ flags) (y ∷ xs) zero (suc j) x low flag is = grind (lengths, live_out flags xs 0 j x omega (grind (elements, flag)) (grind (elements, is)))
+live_out (c ∷ flags) (y ∷ xs) (suc n) zero x low flag is = absurd (omega low)
+live_out (c ∷ flags) (y ∷ xs) (suc n) (suc j) x low flag is =
+    live_out flags xs n j x (omega low) (grind (elements, flag)) (grind (elements, is))
+
+pub apart_out : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (flags : List Bool) (xs : List ℕ) (n j x : ℕ) → n ≤ j → At xs j x → overlaps kept x ≡ true
+    → apart_from overlaps kept (live (drop n (set flags j false)) (drop n xs)) ≡ apart_from overlaps kept (live (drop n flags) (drop n xs))
+apart_out overlaps kept [] xs n j x low is over = grind
+apart_out overlaps kept (c ∷ flags) [] n j x low is over = absurd (grind (elements, is))
+apart_out overlaps kept (true ∷ flags) (y ∷ xs) zero zero x low is over =
+    let same : y ≡ x = grind (elements, is) in
+    grind only (same, over)
+apart_out overlaps kept (false ∷ flags) (y ∷ xs) zero zero x low is over = grind
+apart_out overlaps kept (true ∷ flags) (y ∷ xs) zero (suc j) x low is over =
+    grind only (apart_out overlaps kept flags xs 0 j x omega (grind (elements, is)) over)
+apart_out overlaps kept (false ∷ flags) (y ∷ xs) zero (suc j) x low is over =
+    grind only (apart_out overlaps kept flags xs 0 j x omega (grind (elements, is)) over)
+apart_out overlaps kept (c ∷ flags) (y ∷ xs) (suc n) zero x low is over = absurd (omega low)
+apart_out overlaps kept (c ∷ flags) (y ∷ xs) (suc n) (suc j) x low is over =
+    apart_out overlaps kept flags xs n j x (omega low) (grind (elements, is)) over
+
+-- Nothing is left to take out.
+pub apart_done : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (flags : List Bool) (xs : List ℕ) (n : ℕ)
+    → ((j x : ℕ) → n ≤ j → get_elem? flags j ≡ some true → At xs j x → overlaps kept x ≡ false)
+    → apart_from overlaps kept (live (drop n flags) (drop n xs)) ≡ live (drop n flags) (drop n xs)
+apart_done overlaps kept [] xs n far = grind
+apart_done overlaps kept (c ∷ flags) [] zero far = refl
+apart_done overlaps kept (c ∷ flags) [] (suc n) far = grind only (apart_done overlaps kept flags [] n (λ j x low flag is. absurd (grind (elements, is))))
+apart_done overlaps kept (true ∷ flags) (y ∷ xs) zero far =
+    let first : overlaps kept y ≡ false = far 0 y omega (grind (elements)) (grind (elements)) in
+    grind only (first, apart_done overlaps kept flags xs 0 (λ j x low flag is. far (suc j) x omega (grind (elements, flag)) (grind (elements, is))))
+apart_done overlaps kept (false ∷ flags) (y ∷ xs) zero far =
+    apart_done overlaps kept flags xs 0 (λ j x low flag is. far (suc j) x omega (grind (elements, flag)) (grind (elements, is)))
+apart_done overlaps kept (c ∷ flags) (y ∷ xs) (suc n) far =
+    apart_done overlaps kept flags xs n (λ j x low flag is. far (suc j) x (omega low) (grind (elements, flag)) (grind (elements, is)))
+
+pub survivors_none : (overlaps : ℕ → ℕ → Bool) (most : ℕ) → survivors overlaps most [] ≡ []
+survivors_none overlaps zero = refl
+survivors_none overlaps (suc most) = refl
+
+pub append_nothing : (xs : List ℕ) → xs ++ [] ≡ xs
+append_nothing [] = refl
+append_nothing (x ∷ xs) = ap (λ l. x ∷ l) (append_nothing xs)
+
+pub append_in_turn : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+append_in_turn [] ys zs = refl
+append_in_turn (x ∷ xs) ys zs = ap (λ l. x ∷ l) (append_in_turn xs ys zs)
+
+-- Storing behind the first `n` adds one to them.
+pub stored_next : (xs : List ℕ) (n x : ℕ) → n < length xs → take (suc n) (set xs n x) ≡ take n xs ++ x ∷ []
+stored_next [] n x inside = absurd (grind (lengths, inside))
+stored_next (y ∷ xs) zero x inside = grind
+stored_next (y ∷ xs) (suc n) x inside = grind only (stored_next xs n x (grind (lengths, inside)))
+
+pub good_few : (score : ℕ → ℤ) (least : ℤ) (count : ℕ) → length (good_enough score least count) ≤ count
+good_few score least zero = grind (lengths)
+good_few score least (suc k) = go (leb_ℤ least (score k)) (good_few score least k)
+  where
+    longer : (xs : List ℕ) (x : ℕ) → length (xs ++ x ∷ []) ≡ suc (length xs)
+    longer [] x = grind (lengths)
+    longer (y ∷ xs) x = grind (lengths, longer xs x)
+    go : (b : Bool) → length (good_enough score least k) ≤ k → length (cond b (good_enough score least k ++ k ∷ []) (good_enough score least k)) ≤ suc k
+    go true few = grind only (few, longer (good_enough score least k) k)
+    go false few = omega few
+
+pub level_few : (level : ℕ → ℕ) (v : ℕ) (xs : List ℕ) → length (same_level level v xs) ≤ length xs
+level_few level v [] = grind (lengths)
+level_few level v (x ∷ xs) = grind (lengths, level_few level v xs)
+
+-- ---- The candidates
+
+-- They come in order, so no two are the same, and each is one of the anchors looked at.
+last_or_before : (xs : List ℕ) (k i x : ℕ) → At (xs ++ k ∷ []) i x → (At xs i x) ⊎ ((i ≡ length xs) × (x ≡ k))
+last_or_before [] k zero x is = inr (refl , grind (elements, is))
+last_or_before [] k (suc i) x is = absurd (grind (elements, is))
+last_or_before (y ∷ xs) k zero x is = inl (grind (elements, is))
+last_or_before (y ∷ xs) k (suc i) x is = go (last_or_before xs k i x (grind (elements, is)))
+  where
+    go : (At xs i x) ⊎ ((i ≡ length xs) × (x ≡ k)) → (At (y ∷ xs) (suc i) x) ⊎ ((suc i ≡ length (y ∷ xs)) × (x ≡ k))
+    go (inl before) = inl (grind (elements, before))
+    go (inr (at , same)) = inr (grind (lengths, at) , same)
+
+pub good_below : (score : ℕ → ℤ) (least : ℤ) (count i x : ℕ) → At (good_enough score least count) i x → x < count
+good_below score least zero i x is = absurd (grind (elements, is))
+good_below score least (suc k) i x is = go (leb_ℤ least (score k)) (good_below score least k i x) is
+  where
+    go : (b : Bool) → (At (good_enough score least k) i x → x < k) → At (cond b (good_enough score least k ++ k ∷ []) (good_enough score least k)) i x → x < suc k
+    go true before is = elim (last_or_before (good_enough score least k) k i x is) [ inl it ↦ omega (before it) | inr it ↦ omega (it.1) ]
+    go false before is = omega (before is)
+
+pub good_once : (score : ℕ → ℤ) (least : ℤ) (count i j x : ℕ) → At (good_enough score least count) i x → At (good_enough score least count) j x → i ≡ j
+good_once score least zero i j x is_i is_j = absurd (grind (elements, is_i))
+good_once score least (suc k) i j x is_i is_j =
+    go (leb_ℤ least (score k)) (good_once score least k i j x) (good_below score least k i x) (good_below score least k j x) is_i is_j
+  where
+    all : List ℕ
+    all = good_enough score least k
+    go : (b : Bool) → (At all i x → At all j x → i ≡ j) → (At all i x → x < k) → (At all j x → x < k)
+        → At (cond b (all ++ k ∷ []) all) i x → At (cond b (all ++ k ∷ []) all) j x → i ≡ j
+    go false before below_i below_j is_i is_j = before is_i is_j
+    go true before below_i below_j is_i is_j = two (last_or_before all k i x is_i) (last_or_before all k j x is_j)
+      where
+        two : (At all i x) ⊎ ((i ≡ length all) × (x ≡ k)) → (At all j x) ⊎ ((j ≡ length all) × (x ≡ k)) → i ≡ j
+        two (inl a) (inl b) = before a b
+        two (inl a) (inr b) = absurd (omega (below_i a, b.1))
+        two (inr a) (inl b) = absurd (omega (below_j b, a.1))
+        two (inr a) (inr b) = omega (a.0, b.0)
+
+-- ---- What the loops of `suppress` keep
+
+-- The first `num` candidates are the good ones of the first `count` anchors.
+abbrev pub Listed : (score : ℕ → ℤ) (least : ℤ) (count num : ℕ) (candidates : List ℕ) → Type 0
+Listed score least count num candidates =
+    (num ≡ length (good_enough score least count)) × (take num candidates ≡ good_enough score least count)
+        × ((i : ℕ) → i < count → (pos 0 -ℤ pos 128 ≤ℤ score i) × (score i ≤ℤ pos 127))
+
+abbrev pub score_level : (score : ℕ → ℤ) (i : ℕ) → ℕ
+score_level score i = positive_part (score i +ℤ pos 128)
+
+-- How many of the first `k` items stand on each level.
+abbrev pub Tallied : (level : ℕ → ℕ) (xs : List ℕ) (k : ℕ) (counts : List ℕ) → Type 0
+Tallied level xs k counts = (v : ℕ) → v < 256 → At counts v (length (same_level level v (take k xs)))
+
+-- Where the next item of each level goes, and that the first `k` items are where they go.
+abbrev pub Sorted : (level : ℕ → ℕ) (xs : List ℕ) (k : ℕ) (counts order : List ℕ) → Type 0
+Sorted level xs k counts order =
+    ((v : ℕ) → v < 256 → At counts v (above level 256 v xs + length (same_level level v (take k xs))))
+        × ((j x : ℕ) → j < k → At xs j x → At order (rank level 256 xs j x) x)
+
+-- The first `n` flags are set, as far as there are any.
+abbrev pub FirstSet : (n : ℕ) (flags : List Bool) → Type 0
+FirstSet n flags = (m : ℕ) → m < n → m < length flags → get_elem? flags m ≡ some true
+
+-- What was kept so far, and what is left to choose from: the flagged ones from place `i` on.
+abbrev pub Racing : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i num_selected num_active : ℕ) (flags : List Bool) (selected : List ℕ) → Type 0
+Racing overlaps most xs i num_selected num_active flags selected =
+    (num_active ≡ length (live (drop i flags) (drop i xs))) × (num_selected + num_active ≤ length xs) × (num_selected ≤ most)
+        × (survivors overlaps most xs ≡ take num_selected selected ++ survivors overlaps (most - num_selected) (live (drop i flags) (drop i xs)))
+
+-- Those from place `first` to `j` that overlap the kept one are out.
+abbrev pub Chasing : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (xs : List ℕ) (first j num_active : ℕ) (flags_before flags : List Bool) → Type 0
+Chasing overlaps kept xs first j num_active flags_before flags =
+    (apart_from overlaps kept (live (drop first flags) (drop first xs)) ≡ apart_from overlaps kept (live (drop first flags_before) (drop first xs)))
+        × ((m x : ℕ) → first ≤ m → m < j → get_elem? flags m ≡ some true → At xs m x → overlaps kept x ≡ false)
+        × (num_active ≡ length (live (drop first flags) (drop first xs)))
+
+-- ---- One step of each loop
+
+-- What was written through a borrowed item, whether there is one or not.
+pub mut_set : {A : Type 0} (row : MutValue (List A)) (at : ℕ) (value : A) (cell : Option (MutValue A))
+    → GetsOr (at < length row.old) (LendsAt row at) (row.new ≡ row.old) cell
+    → ((y : MutValue A) × (cell ≡ some y) × (y.new ≡ value)) ⊎ (cell ≡ none) → row.new ≡ set row.old at value
+mut_set row at value (some x) gets (inl (y , is , new)) =
+    let same : x ≡ y = grind only (is) in
+    gets.1.1 ∙ ap (set row.old at) (ap (λ (z : MutValue _). z.new) same ∙ new)
+mut_set row at value (some x) gets (inr is) = absurd (grind only (is))
+mut_set row at value none gets way = gets.1 ∙ sym (set_of_length-le row.old at value (grind only (gets.0)))
+
+pub mut_change : {A : Type 0} (f : A → A) (default : A) (row : MutValue (List A)) (at : ℕ) (cell : Option (MutValue A))
+    → GetsOr (at < length row.old) (LendsAt row at) (row.new ≡ row.old) cell
+    → ((y : MutValue A) × (cell ≡ some y) × (y.new ≡ f y.old)) ⊎ (cell ≡ none) → row.new ≡ set row.old at (f (get_or row.old at default))
+mut_change f default row at (some x) gets (inl (y , is , new)) =
+    let same : x ≡ y = grind only (is) in
+    let was : get_or row.old at default ≡ x.old = (found row.old at x.old gets.1.0).1 default in
+    gets.1.1 ∙ ap (set row.old at) (ap (λ (z : MutValue _). z.new) same ∙ new ∙ ap (λ (z : MutValue _). f z.old) (sym same) ∙ ap f (sym was))
+mut_change f default row at (some x) gets (inr is) = absurd (grind only (is))
+mut_change f default row at none gets way = gets.1 ∙ sym (set_of_length-le row.old at _ (grind only (gets.0)))
+
+pub at_place : {A : Type 0} (xs : List A) (k : ℕ) (default : A) → k < length xs → At xs k (get_or xs k default)
+at_place [] k default inside = absurd (grind (lengths, inside))
+at_place (x ∷ xs) zero default inside = grind (elements)
+at_place (x ∷ xs) (suc k) default inside = grind (elements, at_place xs k default (grind (lengths, inside)))
+
+-- An item of the first `n`, read from the whole array.
+pub at_first : (whole xs : List ℕ) (n k : ℕ) → take n whole ≡ xs → k < length xs → n ≡ length xs → At xs k (get_or whole k 0)
+at_first whole xs n k same inside long =
+    let there = at_place xs k 0 inside in
+    let from_whole : get_elem? whole k ≡ get_elem? xs k = grind (item_taken n whole k, ap (λ l. get_elem? l k) same, inside, long) in
+    let read : get_or whole k 0 ≡ get_or xs k 0 = (found whole k _ (from_whole ∙ there)).1 0 in
+    there ∙ ap some (sym read)
+
+pub listed_more : (score : ℕ → ℤ) (least : ℤ) (i i' num num' : ℕ) (candidates after : List ℕ) (made : ℤ) → Listed score least i num candidates
+    → num < length candidates → i < 65536 → i' ≡ suc i → num' ≡ num + 1 → after ≡ set candidates num (i % 65536)
+    → made ≡ score i → least ≤ℤ made → pos 0 -ℤ pos 128 ≤ℤ made → made ≤ℤ pos 127 → Listed score least i' num' after
+listed_more score least i i' num num' candidates after made before inside small next one stored is good low high =
+    let on : leb_ℤ least (score i) ≡ true = grind (integers, is, good) in
+    let grown : good_enough score least i' ≡ good_enough score least i ++ i ∷ [] =
+        ap (good_enough score least) next ∙ ap (λ b. cond b (good_enough score least i ++ i ∷ []) (good_enough score least i)) on in
+    let item : i % 65536 ≡ i = omega small in
+    let count : num' ≡ suc num = omega one in
+    let whole : take num' after ≡ good_enough score least i' =
+        ap (λ l. take num' l) stored ∙ ap (λ n. take n (set candidates num (i % 65536))) count ∙ stored_next candidates num (i % 65536) inside
+            ∙ ap (λ x. take num candidates ++ x ∷ []) item ∙ ap (λ l. l ++ i ∷ []) (before.1) ∙ sym grown in
+    (grind only (one, before.0, ap length grown, longer (good_enough score least i) i) , whole , λ j near. fits j near)
+  where
+    longer : (xs : List ℕ) (x : ℕ) → length (xs ++ x ∷ []) ≡ suc (length xs)
+    longer [] x = grind (lengths)
+    longer (y ∷ xs) x = grind (lengths, longer xs x)
+    fits : (j : ℕ) → j < i' → (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)
+    fits j near = go (eqb j i) refl
+      where
+        go : (b : Bool) → eqb j i ≡ b → (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)
+        go true same =
+            let j_is : i ≡ j = grind only (same) in
+            subst (λ j. (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)) j_is (subst (λ v. (pos 0 -ℤ pos 128 ≤ℤ v) × (v ≤ℤ pos 127)) is (low , high))
+        go false other = before.2 j (grind only (other, near, next))
+
+pub listed_same : (score : ℕ → ℤ) (least : ℤ) (i i' num num' : ℕ) (candidates after : List ℕ) (made : ℤ) → Listed score least i num candidates
+    → i' ≡ suc i → num' ≡ num → after ≡ candidates
+    → made ≡ score i → made <ℤ least → pos 0 -ℤ pos 128 ≤ℤ made → made ≤ℤ pos 127 → Listed score least i' num' after
+listed_same score least i i' num num' candidates after made before next one stored is bad low high =
+    let off : leb_ℤ least (score i) ≡ false = grind (integers, is, bad) in
+    let grown : good_enough score least i' ≡ good_enough score least i =
+        ap (good_enough score least) next ∙ ap (λ b. cond b (good_enough score least i ++ i ∷ []) (good_enough score least i)) off in
+    (one ∙ before.0 ∙ ap length (sym grown) , ap (λ l. take num' l) stored ∙ ap (λ n. take n candidates) one ∙ before.1 ∙ sym grown , λ j near. fits j near)
+  where
+    fits : (j : ℕ) → j < i' → (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)
+    fits j near = go (eqb j i) refl
+      where
+        go : (b : Bool) → eqb j i ≡ b → (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)
+        go true same =
+            let j_is : i ≡ j = grind only (same) in
+            subst (λ j. (pos 0 -ℤ pos 128 ≤ℤ score j) × (score j ≤ℤ pos 127)) j_is (subst (λ v. (pos 0 -ℤ pos 128 ≤ℤ v) × (v ≤ℤ pos 127)) is (low , high))
+        go false other = before.2 j (grind only (other, near, next))
+
+taken_few : (k : ℕ) (xs : List ℕ) → length (take k xs) ≤ length xs
+taken_few zero xs = grind (lengths)
+taken_few (suc k) [] = grind (lengths)
+taken_few (suc k) (x ∷ xs) = grind (lengths, taken_few k xs)
+
+tallied_few : (level : ℕ → ℕ) (v k : ℕ) (xs : List ℕ) → length (same_level level v (take k xs)) ≤ length xs
+tallied_few level v k xs = grind only (level_few level v (take k xs), taken_few k xs)
+
+there_long : (cs : List ℕ) (v c : ℕ) → At cs v c → v < length cs
+there_long cs v c is = (found cs v c is).0
+
+pub tallied_next : (level : ℕ → ℕ) (xs : List ℕ) (k k' x slot : ℕ) (counts after : List ℕ) → Tallied level xs k counts → At xs k x → k' ≡ suc k
+    → slot ≡ level x → level x < 256 → length xs < 65536 → after ≡ set counts slot ((get_or counts slot 0 + 1) % 65536) → Tallied level xs k' after
+tallied_next level xs k k' x slot counts after before is next slot_is low few stored v near =
+    let was = before v near in
+    let here_ : get_or counts slot 0 ≡ length (same_level level slot (take k xs)) = (found counts slot _ (before slot (grind only (slot_is, low)))).1 0 in
+    let step = same_level_next level v xs k x is in
+    let room = tallied_few level v (suc k) xs in
+    let set_ = item_set counts slot ((get_or counts slot 0 + 1) % 65536) v (there_long counts slot _ (before slot (grind only (slot_is, low)))) in
+    ap (λ l. get_elem? l v) stored ∙ set_ ∙ go (eqb v slot) refl was here_ step room
+  where
+    go : (b : Bool) → eqb v slot ≡ b → At counts v (length (same_level level v (take k xs))) → get_or counts slot 0 ≡ length (same_level level slot (take k xs))
+        → length (same_level level v (take (suc k) xs)) ≡ length (same_level level v (take k xs)) + cond (eqb (level x) v) 1 0
+        → length (same_level level v (take (suc k) xs)) ≤ length xs
+        → cond b (some ((get_or counts slot 0 + 1) % 65536)) (get_elem? counts v) ≡ some (length (same_level level v (take k' xs)))
+    go true same was here_ step room =
+        let v_is : v ≡ slot = grind only (same) in
+        let now_ : length (same_level level v (take k xs)) ≡ get_or counts slot 0 = grind only (v_is, here_) in
+        ap some (grind only (v_is, now_, step, room, few, slot_is, next))
+    go false other was here_ step room = was ∙ ap some (grind only (other, step, slot_is, next))
+
+pub sorted_start : (level : ℕ → ℕ) (xs : List ℕ) (k : ℕ) (counts starts order : List ℕ) → Tallied level xs k counts → length counts ≡ 256 → k ≡ length xs → length xs < 65536
+    → ((k x : ℕ) → At xs k x → level x < 256) → starts ≡ starts_with 0 counts → Sorted level xs 0 starts order
+sorted_start level xs k counts starts order tallied long all few low is =
+    (λ v near. ap (λ l. get_elem? l v) is ∙ begins v near , λ j x none_ _. absurd (omega none_))
+  where
+    whole : take k xs ≡ xs
+    whole = ap (λ n. take n xs) all ∙ take_whole level xs
+    each_ : (w : ℕ) → w < length counts → At counts w (length (same_level level w xs))
+    each_ w near = subst (λ l. At counts w (length (same_level level w l))) whole (tallied w (grind only (near, long)))
+    begins : (v : ℕ) → v < 256 → At (starts_with 0 counts) v (above level 256 v xs + length (same_level level v (take 0 xs)))
+    begins v near =
+        let there = starts_above level counts xs v (grind only (near, long)) few (λ k x at. grind only (low k x at, long)) each_ in
+        subst (λ n. At (starts_with 0 counts) v (above level n v xs)) long there ∙ ap some (grind (lengths))
+
+pub sorted_next : (level : ℕ → ℕ) (xs : List ℕ) (k k' x slot : ℕ) (counts counts' order order' : List ℕ) → Sorted level xs k counts order
+    → At xs k x → ((i j x : ℕ) → At xs i x → At xs j x → i ≡ j) → ((k x : ℕ) → At xs k x → level x < 256) → k' ≡ suc k → slot ≡ level x → length xs < 65536
+    → length xs ≤ length order → counts' ≡ set counts slot ((get_or counts slot 0 + 1) % 65536) → order' ≡ set order (get_or counts slot 0) x → Sorted level xs k' counts' order'
+sorted_next level xs k k' x slot counts counts' order order' before is once low next slot_is few room stored placed_ = (starts , places)
+  where
+    slot_low : slot < 256
+    slot_low = grind only (slot_is, low k x is)
+    here_ : get_or counts slot 0 ≡ rank level 256 xs k x
+    here_ = (found counts slot _ (before.0 slot slot_low)).1 0 ∙ ap (λ v. above level 256 v xs + length (same_level level v (take k xs))) slot_is
+    inside : rank level 256 xs k x < length xs
+    inside = rank_inside level 256 xs k x is low
+    starts : (v : ℕ) → v < 256 → At counts' v (above level 256 v xs + length (same_level level v (take k' xs)))
+    starts v near =
+        ap (λ l. get_elem? l v) stored ∙ item_set counts slot ((get_or counts slot 0 + 1) % 65536) v (there_long counts slot _ (before.0 slot slot_low))
+            ∙ go (eqb v slot) refl (before.0 v near) (same_level_next level v xs k x is)
+      where
+        go : (b : Bool) → eqb v slot ≡ b → At counts v (above level 256 v xs + length (same_level level v (take k xs)))
+            → length (same_level level v (take (suc k) xs)) ≡ length (same_level level v (take k xs)) + cond (eqb (level x) v) 1 0
+            → cond b (some ((get_or counts slot 0 + 1) % 65536)) (get_elem? counts v) ≡ some (above level 256 v xs + length (same_level level v (take k' xs)))
+        go true same was step =
+            let v_is : v ≡ level x = grind only (same, slot_is) in
+            let rank_is : above level 256 v xs + length (same_level level v (take k xs)) ≡ rank level 256 xs k x = ap (λ v. above level 256 v xs + length (same_level level v (take k xs))) v_is in
+            ap some (grind only (here_, inside, few, step, rank_is, v_is, next))
+        go false other was step = was ∙ ap some (grind only (other, step, slot_is, next))
+    places : (j y : ℕ) → j < k' → At xs j y → At order' (rank level 256 xs j y) y
+    places j y near at =
+        ap (λ l. get_elem? l (rank level 256 xs j y)) placed_ ∙ item_set order (get_or counts slot 0) x (rank level 256 xs j y) (grind only (here_, inside, room)) ∙ go (eqb j k) refl
+      where
+        go : (b : Bool) → eqb j k ≡ b → cond (eqb (rank level 256 xs j y) (get_or counts slot 0)) (some x) (get_elem? order (rank level 256 xs j y)) ≡ some y
+        go true same =
+            let j_is : j ≡ k = grind only (same) in
+            let y_is : x ≡ y = grind only (is, at, j_is) in
+            let rank_is : rank level 256 xs j y ≡ rank level 256 xs k x = ap (λ j. rank level 256 xs j y) j_is ∙ ap (rank level 256 xs k) (sym y_is) in
+            grind only (rank_is, here_, y_is)
+        go false other =
+            let apart_ : rank level 256 xs j y ≢ rank level 256 xs k x =
+                ranks_apart level 256 xs j k y x at is (low j y at) (low k x is) (λ (same : y ≡ x). absurd (grind only (other, once j k x (subst (At xs j) same at) is))) in
+            let old = before.1 j y (grind only (other, near, next)) at in
+            grind only (apart_, here_, old)
+
+-- The whole order.
+pub sorted_whole : (level : ℕ → ℕ) (xs : List ℕ) (k : ℕ) (counts order : List ℕ) → Sorted level xs k counts order → k ≡ length xs → length xs ≤ length order
+    → ((k x : ℕ) → At xs k x → level x < 256) → take k order ≡ from_highest level 256 xs
+sorted_whole level xs k counts order sorted all room low =
+    all_ranked level 256 xs (take k order) (taken_long level order k (grind only (all, room)) ∙ all ∙ sym (all_places level 256 xs low))
+        (λ j x at. grind (item_taken k order (rank level 256 xs j x), rank_inside level 256 xs j x at low, all, sorted.1 j x (grind only (there_long xs j x at, all)) at))
+
+pub sorted_from : (level : ℕ → ℕ) (xs : List ℕ) (p y : ℕ) → At (from_highest level 256 xs) p y → (k : ℕ) × At xs k y
+sorted_from level xs p y is =
+    let (k , x , at , low , place) = ranked_back level 256 xs p (there_long _ p y is) in
+    (k , same k x at low place)
+  where
+    same : (k x : ℕ) → At xs k x → level x < 256 → p ≡ rank level 256 xs k x → At xs k y
+    same k x at low place =
+        let there = ranked_at level 256 xs k x at low in
+        let y_is : x ≡ y = grind only (is, there, place) in
+        subst (At xs k) y_is at
+
+-- ---- The race
+
+drop_set : (flags : List Bool) (i : ℕ) (b : Bool) → drop (suc i) (set flags i b) ≡ drop (suc i) flags
+drop_set [] i b = refl
+drop_set (c ∷ flags) zero b = refl
+drop_set (c ∷ flags) (suc i) b = grind only (drop_set flags i b)
+
+pub apart_few : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (xs : List ℕ) → length (apart_from overlaps kept xs) ≤ length xs
+apart_few overlaps kept [] = grind (lengths)
+apart_few overlaps kept (x ∷ xs) = grind (lengths, apart_few overlaps kept xs)
+
+-- A flag that is read as `unwrap_or(false)`.
+pub flag_there : (flags : List Bool) (i : ℕ) (b : Bool) → i < length flags → get_or flags i false ≡ b → get_elem? flags i ≡ some b
+flag_there flags i b inside is = at_place flags i false inside ∙ ap some is
+
+pub race_start : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (num : ℕ) (flags : List Bool) (selected : List ℕ) → num ≡ length xs → length xs ≤ length flags
+    → ((m : ℕ) → m < num → get_elem? flags m ≡ some true) → Racing overlaps most xs 0 0 num flags selected
+race_start overlaps most xs num flags selected all room set_ =
+    let whole : live flags xs ≡ xs = live_all flags xs room (λ i near. set_ i (grind only (near, all))) in
+    (all ∙ ap length (sym whole) , omega all , omega , ap (survivors overlaps most) (sym whole) ∙ ap (λ n. survivors overlaps n (live flags xs)) nothing_off)
+  where
+    nothing_off : most ≡ most - 0
+    nothing_off = omega
+
+pub race_skip : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i i' ns na x : ℕ) (flags : List Bool) (selected : List ℕ) → Racing overlaps most xs i ns na flags selected
+    → get_elem? flags i ≡ some false → At xs i x → i' ≡ suc i → Racing overlaps most xs i' ns na flags selected
+race_skip overlaps most xs i i' ns na x flags selected before off is next =
+    let step : live (drop i flags) (drop i xs) ≡ live (drop i' flags) (drop i' xs) =
+        live_step flags xs i x false off is ∙ ap (λ i. live (drop i flags) (drop i xs)) (sym next) in
+    (before.0 ∙ ap length step , before.1 , before.2 , before.3 ∙ ap (λ l. take ns selected ++ survivors overlaps (most - ns) l) step)
+
+pub race_keep : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i i' j ns ns' na na' x : ℕ) (flags flags_before flags' : List Bool) (selected selected' : List ℕ)
+    → Racing overlaps most xs i ns na flags selected → get_elem? flags i ≡ some true → At xs i x → i' ≡ suc i → ns' ≡ ns + 1 → ns < most → ns < length selected
+    → flags_before ≡ set flags i false → selected' ≡ set selected ns x → length xs ≤ j
+    → Chasing overlaps x xs (suc i) j na' flags_before flags' → Racing overlaps most xs i' ns' na' flags' selected'
+race_keep overlaps most xs i i' j ns ns' na na' x flags flags_before flags' selected selected' before on is next one room inside out stored done chase =
+    subst (λ i. Racing overlaps most xs i ns' na' flags' selected') (sym next)
+        (chase.2 , grind only (many, few, count, chase.2, before.0, before.1, ap length left_is, one) , omega (one, room) , all)
+  where
+    rest : List ℕ
+    rest = live (drop (suc i) flags) (drop (suc i) xs)
+    left : List ℕ
+    left = live (drop (suc i) flags') (drop (suc i) xs)
+    first : live (drop i flags) (drop i xs) ≡ x ∷ rest
+    first = live_step flags xs i x true on is
+    many : length (live (drop i flags) (drop i xs)) ≡ suc (length rest)
+    many = ap length first ∙ grind (lengths)
+    same : live (drop (suc i) flags_before) (drop (suc i) xs) ≡ rest
+    same = ap (λ l. live l (drop (suc i) xs)) (ap (drop (suc i)) out ∙ drop_set flags i false)
+    far : apart_from overlaps x left ≡ left
+    far = apart_done overlaps x flags' xs (suc i) (λ m y low flag at. chase.1 m y low (grind only (there_long xs m y at, done)) flag at)
+    left_is : left ≡ apart_from overlaps x rest
+    left_is = sym far ∙ chase.0 ∙ ap (apart_from overlaps x) same
+    few : length (apart_from overlaps x rest) ≤ length rest
+    few = apart_few overlaps x rest
+    count : ns' ≡ suc ns
+    count = omega one
+    fewer : most - ns ≡ suc (most - ns')
+    fewer = omega (one, room)
+    all : survivors overlaps most xs ≡ take ns' selected' ++ survivors overlaps (most - ns') left
+    all =
+        before.3 ∙ ap (λ l. take ns selected ++ survivors overlaps (most - ns) l) first ∙ ap (λ n. take ns selected ++ survivors overlaps n (x ∷ rest)) fewer
+            ∙ sym (append_in_turn (take ns selected) (x ∷ []) (survivors overlaps (most - ns') (apart_from overlaps x rest)))
+            ∙ ap (λ l. (take ns selected ++ x ∷ []) ++ survivors overlaps (most - ns') l) (sym left_is)
+            ∙ ap (λ l. l ++ survivors overlaps (most - ns') left) (sym (ap (λ l. take ns' l) stored ∙ ap (λ n. take n (set selected ns x)) count ∙ stored_next selected ns x inside))
+
+empty_of : (xs : List ℕ) → length xs ≡ 0 → xs ≡ []
+empty_of [] none_ = refl
+empty_of (x ∷ xs) none_ = absurd (grind (lengths, none_))
+
+-- The race is over when the places, the candidates or the anchors run out.
+pub race_over : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i ns na num least_ : ℕ) (flags : List Bool) (selected : List ℕ) → Racing overlaps most xs i ns na flags selected
+    → num ≡ length xs → length xs ≤ length selected → ((num ≤ least_) ⊎ (most ≤ least_)) → (na ≡ 0) ⊎ ((least_ ≤ ns) ⊎ (num ≤ i))
+    → (ns ≡ length (survivors overlaps most xs)) × (take ns selected ≡ survivors overlaps most xs)
+race_over overlaps most xs i ns na num least_ flags selected before all room limit way = (sym (ap length result ∙ long) , sym result)
+  where
+    left : List ℕ
+    left = live (drop i flags) (drop i xs)
+    long : length (take ns selected) ≡ ns
+    long = taken_long (λ x. x) selected ns (grind only (before.1, room))
+    gone : na ≡ 0 → survivors overlaps (most - ns) left ≡ []
+    gone zero_ = ap (survivors overlaps (most - ns)) (empty_of left (sym before.0 ∙ zero_)) ∙ survivors_none overlaps (most - ns)
+    ends : (na ≡ 0) ⊎ ((least_ ≤ ns) ⊎ (num ≤ i)) → survivors overlaps (most - ns) left ≡ []
+    ends (inl zero_) = gone zero_
+    ends (inr (inr past)) = gone (before.0 ∙ ap length (live_nothing flags xs i (grind only (past, all))) ∙ grind (lengths))
+    ends (inr (inl full)) = elim limit [
+        inl fewer ↦ gone (grind only (full, fewer, all, before.1))
+      | inr least_is ↦ ap (λ n. survivors overlaps n left) {y = 0} (grind only (full, least_is)) ]
+    result : survivors overlaps most xs ≡ take ns selected
+    result = before.3 ∙ ap (λ l. take ns selected ++ l) (ends way) ∙ append_nothing (take ns selected)
+
+pub chase_skip : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (xs : List ℕ) (first j j' na na' : ℕ) (flags_before flags flags' : List Bool) → Chasing overlaps kept xs first j na flags_before flags
+    → j' ≡ suc j → na' ≡ na → flags' ≡ flags → ((x : ℕ) → get_elem? flags j ≡ some true → At xs j x → overlaps kept x ≡ false) → Chasing overlaps kept xs first j' na' flags_before flags'
+chase_skip overlaps kept xs first j j' na na' flags_before flags flags' before next count same far =
+    subst (λ flags'. Chasing overlaps kept xs first j' na' flags_before flags') (sym same) (before.0 , fars , count ∙ before.2)
+  where
+    fars : (m x : ℕ) → first ≤ m → m < j' → get_elem? flags m ≡ some true → At xs m x → overlaps kept x ≡ false
+    fars m x low near flag at = go (eqb m j) refl
+      where
+        go : (b : Bool) → eqb m j ≡ b → overlaps kept x ≡ false
+        go true is =
+            let m_is : m ≡ j = grind only (is) in
+            far x (subst (λ m. get_elem? flags m ≡ some true) m_is flag) (subst (λ m. At xs m x) m_is at)
+        go false other = before.1 m x low (grind only (other, near, next)) flag at
+
+pub chase_out : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (xs : List ℕ) (first j j' na na' x : ℕ) (flags_before flags flags' : List Bool) → Chasing overlaps kept xs first j na flags_before flags
+    → j' ≡ suc j → na' ≡ na - 1 → first ≤ j → flags' ≡ set flags j false → get_elem? flags j ≡ some true → At xs j x → overlaps kept x ≡ true → Chasing overlaps kept xs first j' na' flags_before flags'
+chase_out overlaps kept xs first j j' na na' x flags_before flags flags' before next count low same on is over =
+    subst (λ flags'. Chasing overlaps kept xs first j' na' flags_before flags') (sym same)
+        (apart_out overlaps kept flags xs first j x low is over ∙ before.0 , fars , grind only (count, before.2, live_out flags xs first j x low on is))
+  where
+    fars : (m y : ℕ) → first ≤ m → m < j' → get_elem? (set flags j false) m ≡ some true → At xs m y → overlaps kept y ≡ false
+    fars m y low_m near flag at = go (eqb m j) refl
+      where
+        read : get_elem? (set flags j false) m ≡ cond (eqb m j) (some false) (get_elem? flags m)
+        read = item_set flags j false m (found flags j true on).0
+        go : (b : Bool) → eqb m j ≡ b → overlaps kept y ≡ false
+        go true is = absurd (grind only (read, is, flag))
+        go false other = before.1 m y low_m (grind only (other, near, next)) (grind only (read, other, flag)) at
+
+pub levels_low : (score : ℕ → ℤ) (x : ℕ) → (pos 0 -ℤ pos 128 ≤ℤ score x) × (score x ≤ℤ pos 127) → score_level score x < 256
+levels_low score x (low , high) = grind (integers, low, high)
+
+pub item_once : (xs : List ℕ) (j y x : ℕ) → At xs j y → At xs j x → y ≡ x
+item_once xs j y x at_y at_x = grind only (at_y, at_x)
+
+pub race_count : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i ns na x : ℕ) (flags flags_before : List Bool) (selected : List ℕ) → Racing overlaps most xs i ns na flags selected
+    → get_elem? flags i ≡ some true → At xs i x → flags_before ≡ set flags i false → na - 1 ≡ length (live (drop (suc i) flags_before) (drop (suc i) xs))
+race_count overlaps most xs i ns na x flags flags_before selected before on is out =
+    let first = ap length (live_step flags xs i x true on is) in
+    let same = ap (λ l. length (live l (drop (suc i) xs))) (ap (drop (suc i)) out ∙ drop_set flags i false) in
+    grind (lengths, first, same, before.0)
+
+pub smaller_of : (a b r : ℕ) → r ≡ least nat_cmp a b → ((a ≤ r) ⊎ (b ≤ r)) × (r ≤ a) × (r ≤ b)
+smaller_of a b r is = go (leb a b) refl
+  where
+    go : (c : Bool) → leb a b ≡ c → ((a ≤ r) ⊎ (b ≤ r)) × (r ≤ a) × (r ≤ b)
+    go true low = (inl (grind (is, low)) , grind (is, low) , grind (is, low))
+    go false high = (inr (grind (is, high)) , grind (is, high) , grind (is, high))
+
+pub marks_next {ℓ} : (it : Counting (Lending Bool)) (got : Option (MutValue Bool)) (after : Counting (Lending Bool)) (x : MutValue Bool) → Limits (Lifted {ℓ} YieldsFirstMut) it got after
+    → got ≡ some x → x.new ≡ true → FirstSet after.count after.source.rest.new → FirstSet it.count it.source.rest.new
+marks_next it none after x gives is set_ later = absurd (grind only (is))
+marks_next it (some y) after x (inl (_ , never , _)) is set_ later = absurd (grind only (never))
+marks_next it (some y) after x (inr (gives , one)) is set_ later = λ m near inside.
+    subst (λ l. get_elem? l m ≡ some true) (sym gives.lower.1) (go m near (subst (λ l. m < length l) gives.lower.1 inside))
+  where
+    set_y : y.new ≡ true
+    set_y = grind only (is, set_)
+    go : (m : ℕ) → m < it.count → m < length (y.new ∷ after.source.rest.new) → get_elem? (y.new ∷ after.source.rest.new) m ≡ some true
+    go zero near inside = grind (elements, set_y)
+    go (suc m) near inside = grind (elements, later m (omega (near, one)) (grind (lengths, inside)))
+
+pub marks_done {ℓ} : (it : Counting (Lending Bool)) (got : Option (MutValue Bool)) (after : Counting (Lending Bool)) → Limits (Lifted {ℓ} YieldsFirstMut) it got after → got ≡ none
+    → FirstSet it.count it.source.rest.new
+marks_done it (some x) after gives none_ = absurd (grind only (none_))
+marks_done it none after (inl (zero_ , _ , same)) none_ = λ m near inside. absurd (omega (near, zero_))
+marks_done it none after (inr (gives , _)) none_ = λ m near inside. absurd (nothing m (subst (λ l. m < length l) gives.lower.1.0 inside))
+  where
+    nothing : (m : ℕ) → m < length {A = Bool} [] → ⊥
+    nothing m inside = grind (lengths, inside)
+
+pub zeros_at : (n v : ℕ) → v < n → At {A = ℕ} (replicate n 0) v 0
+unfolding replicate
+zeros_at zero v near = absurd (omega near)
+zeros_at (suc n) zero near = grind (elements)
+zeros_at (suc n) (suc v) near = grind (elements, zeros_at n v (omega near))

@@ -1,0 +1,224 @@
+-- A counting sort, for int8/detection.rs: each item goes behind all with a higher level, and behind those with its own level that came before.
+from Rattle.tinymind.specs use At, from_highest, same_level
+from Rattle.tinymind.crate.proofs.Placing use same_everywhere
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use drop, elements, get_elem?, length, lengths, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub total : (cs : List ℕ) → ℕ
+total [] = 0
+total (c ∷ cs) = c + total cs
+
+-- What the counters become when each, from the last to the first, is replaced by the sum of those behind it, and `start`.
+abbrev pub starts_with : (start : ℕ) (cs : List ℕ) → List ℕ
+starts_with start [] = []
+starts_with start (c ∷ cs) = (start + total cs) % 65536 ∷ starts_with start cs
+
+mod _ (level : ℕ → ℕ) where
+  -- How many items of `xs` stand on a level above `v`, of `levels`.
+  abbrev pub above : (levels v : ℕ) (xs : List ℕ) → ℕ
+  above zero v xs = 0
+  above (suc l) v xs = cond (ltb v l) (length (same_level level l xs) + above l v xs) 0
+
+  -- Where the item at `k` goes.
+  abbrev pub rank : (levels : ℕ) (xs : List ℕ) (k x : ℕ) → ℕ
+  rank levels xs k x = above levels (level x) xs + length (same_level level (level x) (take k xs))
+
+  pub same_at : (v : ℕ) (xs : List ℕ) (k x : ℕ) → At xs k x → level x ≡ v → At (same_level level v xs) (length (same_level level v (take k xs))) x
+  same_at v [] k x is on = absurd (grind (elements, is))
+  same_at v (y ∷ xs) zero x is on = grind (elements, lengths, is, on)
+  same_at v (y ∷ xs) (suc k) x is on = grind (elements, lengths, on, same_at v xs k x (grind (elements, is)) on)
+
+  pub same_back : (v : ℕ) (xs : List ℕ) (q : ℕ) → q < length (same_level level v xs)
+      → (k : ℕ) × (x : ℕ) × At xs k x × (level x ≡ v) × (q ≡ length (same_level level v (take k xs)))
+  same_back v [] q inside = absurd (grind (lengths, inside))
+  same_back v (y ∷ xs) q inside = go (eqb (level y) v) refl q inside (same_back v xs)
+    where
+      go : (b : Bool) → eqb (level y) v ≡ b → (q : ℕ) → q < length (same_level level v (y ∷ xs))
+          → ((q : ℕ) → q < length (same_level level v xs) → (k : ℕ) × (x : ℕ) × At xs k x × (level x ≡ v) × (q ≡ length (same_level level v (take k xs))))
+          → (k : ℕ) × (x : ℕ) × At (y ∷ xs) k x × (level x ≡ v) × (q ≡ length (same_level level v (take k (y ∷ xs))))
+      go true on zero inside later = (0 , y , grind (elements) , grind only (on) , grind (lengths))
+      go true on (suc q) inside later =
+          let (k , x , is , same , at) = later q (grind (lengths, inside, on)) in
+          (suc k , x , grind (elements, is) , same , grind (lengths, on, at))
+      go false off q inside later =
+          let (k , x , is , same , at) = later q (grind (lengths, inside, off)) in
+          (suc k , x , grind (elements, is) , same , grind (lengths, off, at))
+
+  pub append_left : (xs ys : List ℕ) (i x : ℕ) → At xs i x → At (xs ++ ys) i x
+  append_left [] ys i x is = absurd (grind (elements, is))
+  append_left (y ∷ xs) ys zero x is = grind (elements, is)
+  append_left (y ∷ xs) ys (suc i) x is = grind (elements, append_left xs ys i x (grind (elements, is)))
+
+  pub append_right : (xs ys : List ℕ) (i x : ℕ) → At ys i x → At (xs ++ ys) (length xs + i) x
+  append_right [] ys i x is = grind (elements, lengths, is)
+  append_right (y ∷ xs) ys i x is = grind (elements, lengths, append_right xs ys i x is)
+
+  -- Each item stands at its rank,
+  pub ranked_at : (levels : ℕ) (xs : List ℕ) (k x : ℕ) → At xs k x → level x < levels → At (from_highest level levels xs) (rank levels xs k x) x
+  ranked_at zero xs k x is low = absurd (omega low)
+  ranked_at (suc l) xs k x is low = go (ltb (level x) l) refl (ranked_at l xs k x is)
+    where
+      go : (b : Bool) → ltb (level x) l ≡ b → (level x < l → At (from_highest level l xs) (rank l xs k x) x) → At (from_highest level (suc l) xs) (rank (suc l) xs k x) x
+      go true under rest =
+          let later = append_right (same_level level l xs) (from_highest level l xs) (rank l xs k x) x (rest (grind only (under))) in
+          subst (λ i. At (from_highest level (suc l) xs) i x) (grind only (under)) later
+      go false top rest =
+          let same : level x ≡ l = grind only (top, low) in
+          let first = append_left (same_level level l xs) (from_highest level l xs) (length (same_level level l (take k xs))) x (same_at l xs k x is same) in
+          subst (λ i. At (from_highest level (suc l) xs) i x) (grind only (top, same)) first
+
+  -- and no place is without one.
+  pub ranked_back : (levels : ℕ) (xs : List ℕ) (p : ℕ) → p < length (from_highest level levels xs)
+      → (k : ℕ) × (x : ℕ) × At xs k x × (level x < levels) × (p ≡ rank levels xs k x)
+  ranked_back zero xs p inside = absurd (grind (lengths, inside))
+  ranked_back (suc l) xs p inside = go (ltb p (length (same_level level l xs))) refl (ranked_back l xs)
+    where
+      go : (b : Bool) → ltb p (length (same_level level l xs)) ≡ b
+          → ((p : ℕ) → p < length (from_highest level l xs) → (k : ℕ) × (x : ℕ) × At xs k x × (level x < l) × (p ≡ rank l xs k x))
+          → (k : ℕ) × (x : ℕ) × At xs k x × (level x < suc l) × (p ≡ rank (suc l) xs k x)
+      go true first rest =
+          let (k , x , is , same , at) = same_back l xs p (grind only (first)) in
+          (k , x , is , omega same , grind only (same, at))
+      go false later rest =
+          let (k , x , is , low , at) = rest (p - length (same_level level l xs)) (grind (lengths, inside, later)) in
+          (k , x , is , omega low , grind only (at, low, later))
+
+  nothing : (ys : List ℕ) (p : ℕ) → length ys ≤ p → get_elem? ys p ≡ none
+  nothing [] p past = grind (elements)
+  nothing (y ∷ ys) zero past = absurd (grind (lengths, past))
+  nothing (y ∷ ys) (suc p) past = grind (elements, nothing ys p (grind (lengths, past)))
+
+  -- What a sorted array holds: each item, once it is stored at its rank.
+  pub all_ranked : (levels : ℕ) (xs order : List ℕ) → length order ≡ length (from_highest level levels xs)
+      → ((k x : ℕ) → At xs k x → At order (rank levels xs k x) x) → order ≡ from_highest level levels xs
+  all_ranked levels xs order long stored = same_everywhere order (from_highest level levels xs) at
+    where
+      at : (p : ℕ) → get_elem? order p ≡ get_elem? (from_highest level levels xs) p
+      at p = go (ltb p (length order)) refl
+        where
+          go : (b : Bool) → ltb p (length order) ≡ b → get_elem? order p ≡ get_elem? (from_highest level levels xs) p
+          go true inside =
+              let (k , x , is , low , place) = ranked_back levels xs p (grind only (inside, long)) in
+              subst (λ p. get_elem? order p ≡ get_elem? (from_highest level levels xs) p) (sym place) (stored k x is ∙ sym (ranked_at levels xs k x is low))
+          go false past = nothing order p (grind only (past)) ∙ sym (nothing (from_highest level levels xs) p (grind only (past, long)))
+
+  length_append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+  length_append [] ys = grind (lengths)
+  length_append (x ∷ xs) ys = grind (lengths, length_append xs ys)
+
+  -- An item more is one place more.
+  one_more : (levels x : ℕ) (xs : List ℕ) → length (from_highest level levels (x ∷ xs)) ≡ cond (ltb (level x) levels) 1 0 + length (from_highest level levels xs)
+  one_more zero x xs = grind (lengths)
+  one_more (suc l) x xs =
+      let left = length_append (same_level level l (x ∷ xs)) (from_highest level l (x ∷ xs)) in
+      let right = length_append (same_level level l xs) (from_highest level l xs) in
+      let first : length (same_level level l (x ∷ xs)) ≡ cond (eqb (level x) l) 1 0 + length (same_level level l xs) = grind (lengths) in
+      grind only (left, right, first, one_more l x xs)
+
+  pub all_places : (levels : ℕ) (xs : List ℕ) → ((k x : ℕ) → At xs k x → level x < levels) → length (from_highest level levels xs) ≡ length xs
+  all_places zero [] low = grind (lengths)
+  all_places (suc l) [] low = grind (lengths, length_append (same_level level l []) (from_highest level l []), all_places l [] (λ k x is. absurd (grind (elements, is))))
+  all_places levels (x ∷ xs) low =
+      grind (lengths, one_more levels x xs, low 0 x (grind (elements)), all_places levels xs (λ k y is. low (suc k) y (grind (elements, is))))
+
+  -- ---- The counters
+
+  total_last : (cs : List ℕ) (n : ℕ) → total (cs ++ n ∷ []) ≡ total cs + n
+  total_last [] n = grind
+  total_last (c ∷ cs) n = grind only (total_last cs n)
+
+  pub starts_last : (start n : ℕ) (cs : List ℕ) → start < 65536
+      → starts_with start (cs ++ n ∷ []) ≡ starts_with ((start + n) % 65536) cs ++ start ∷ []
+  starts_last start n [] small =
+      let same : (start + 0) % 65536 ≡ start = omega small in
+      ap (λ x. x ∷ []) same
+  starts_last start n (c ∷ cs) small =
+      let sum = total_last cs n in
+      let first : (start + total (cs ++ n ∷ [])) % 65536 ≡ ((start + n) % 65536 + total cs) % 65536 = omega (sum) in
+      ap (λ x. x ∷ starts_with start (cs ++ n ∷ [])) first ∙ ap (λ l. ((start + n) % 65536 + total cs) % 65536 ∷ l) (starts_last start n cs small)
+
+  pub starts_long : (start : ℕ) (cs : List ℕ) → length (starts_with start cs) ≡ length cs
+  starts_long start [] = refl
+  starts_long start (c ∷ cs) = grind (lengths, starts_long start cs)
+
+  pub start_at : (start : ℕ) (cs : List ℕ) (v : ℕ) → v < length cs → get_elem? (starts_with start cs) v ≡ some ((start + total (drop (suc v) cs)) % 65536)
+  start_at start [] v inside = absurd (grind (lengths, inside))
+  start_at start (c ∷ cs) zero inside = grind (elements)
+  start_at start (c ∷ cs) (suc v) inside = grind (elements, start_at start cs v (grind (lengths, inside)))
+
+  take_last : (cs : List ℕ) (l c : ℕ) → At cs l c → take (suc l) cs ≡ take l cs ++ c ∷ []
+  take_last [] l c is = absurd (grind (elements, is))
+  take_last (d ∷ cs) zero c is = grind (elements, is)
+  take_last (d ∷ cs) (suc l) c is = grind only (take_last cs l c (grind (elements, is)))
+
+  -- `drop` of a list with one more at the end.
+  drop_last : (v : ℕ) (cs : List ℕ) (c : ℕ) → total (drop v (cs ++ c ∷ [])) ≡ cond (leb v (length cs)) (total (drop v cs) + c) 0
+  drop_last zero cs c = grind only (total_last cs c)
+  drop_last (suc v) [] c = grind only (go v)
+    where
+      go : (v : ℕ) → total (drop v []) ≡ 0
+      go zero = refl
+      go (suc v) = refl
+  drop_last (suc v) (d ∷ cs) c = grind (lengths, drop_last v cs c)
+
+  pub taken_long : (cs : List ℕ) (l : ℕ) → l ≤ length cs → length (take l cs) ≡ l
+  taken_long cs l low = grind (lengths, low)
+
+  above_total : (cs xs : List ℕ) (v l : ℕ) → l ≤ length cs → ((w : ℕ) → w < length cs → At cs w (length (same_level level w xs)))
+      → total (drop (suc v) (take l cs)) ≡ above l v xs
+  above_total cs xs v zero low counts = grind
+  above_total cs xs v (suc l) low counts =
+      let c = length (same_level level l xs) in
+      let long = taken_long cs l (omega low) in
+      ap (λ t. total (drop (suc v) t)) (take_last cs l c (counts l low)) ∙ drop_last (suc v) (take l cs) c
+          ∙ grind only (long, above_total cs xs v l (omega low) counts)
+
+  above_few : (levels v : ℕ) (xs : List ℕ) → above levels v xs ≤ length (from_highest level levels xs)
+  above_few zero v xs = grind (lengths)
+  above_few (suc l) v xs = grind only (length_append (same_level level l xs) (from_highest level l xs), above_few l v xs)
+
+  pub take_whole : (cs : List ℕ) → take (length cs) cs ≡ cs
+  take_whole [] = refl
+  take_whole (c ∷ cs) = grind (lengths, take_whole cs)
+
+  -- Where the items of each level begin.
+  pub starts_above : (cs xs : List ℕ) (v : ℕ) → v < length cs → length xs < 65536 → ((k x : ℕ) → At xs k x → level x < length cs)
+      → ((w : ℕ) → w < length cs → At cs w (length (same_level level w xs))) → At (starts_with 0 cs) v (above (length cs) v xs)
+  starts_above cs xs v inside few low counts =
+      let sum = ap (λ t. total (drop (suc v) t)) (sym (take_whole cs)) ∙ above_total cs xs v (length cs) omega counts in
+      let least = above_few (length cs) v xs in
+      let all = all_places (length cs) xs low in
+      let small : (0 + total (drop (suc v) cs)) % 65536 ≡ above (length cs) v xs = grind only (sum, least, all, few) in
+      start_at 0 cs v inside ∙ ap some small
+
+  -- Two places of one list with different items have different ranks.
+  pub ranks_apart : (levels : ℕ) (xs : List ℕ) (j k x y : ℕ) → At xs j x → At xs k y → level x < levels → level y < levels → x ≢ y
+      → rank levels xs j x ≢ rank levels xs k y
+  ranks_apart levels xs j k x y is_x is_y low_x low_y other same =
+      let at_x = ranked_at levels xs j x is_x low_x in
+      let at_y = ranked_at levels xs k y is_y low_y in
+      other (inside_some (sym at_x ∙ ap (get_elem? (from_highest level levels xs)) same ∙ at_y))
+    where
+      inside_some : {a b : ℕ} → some a ≡ some b → a ≡ b
+      inside_some is = grind only (is)
+
+  -- One item further, its level has one more.
+  pub same_level_next : (v : ℕ) (xs : List ℕ) (k x : ℕ) → At xs k x
+      → length (same_level level v (take (suc k) xs)) ≡ length (same_level level v (take k xs)) + cond (eqb (level x) v) 1 0
+  same_level_next v [] k x is = absurd (grind (elements, is))
+  same_level_next v (y ∷ xs) zero x is = grind (elements, lengths, is)
+  same_level_next v (y ∷ xs) (suc k) x is = grind (lengths, same_level_next v xs k x (grind (elements, is)))
+
+  pub rank_inside : (levels : ℕ) (xs : List ℕ) (k x : ℕ) → At xs k x → ((k x : ℕ) → At xs k x → level x < levels) → rank levels xs k x < length xs
+  rank_inside levels xs k x is low =
+      let all = all_places levels xs low in
+      let there = ranked_at levels xs k x is (low k x is) in
+      subst (λ n. rank levels xs k x < n) all (within (from_highest level levels xs) (rank levels xs k x) x there)
+    where
+      within : (ys : List ℕ) (p x : ℕ) → At ys p x → p < length ys
+      within ys p x is = grind (elements, lengths, is)

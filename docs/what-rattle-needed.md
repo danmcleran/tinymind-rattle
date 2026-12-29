@@ -149,6 +149,8 @@ A closure with a contract can't take its argument apart where it names it. So in
 
 The patch of `int8/fomo.rs` changes one line of code. `cell_class.get(next) == Some(&class)` is a `matches!` that compares the two classes, because `==` on two `Option`s has no contract in Rattle's library. The answer is the same.
 
+The patch of `int8/detection.rs` changes two lines of code. `suppress` names the type of the function that it is given, `S`, where it had `impl Fn(..)`, because a contract can only speak of a type with a name. And `for q in &mut quads` becomes `while let Some(q) = quads.next()`, since the code goes on to use the iterator's remainder, as in the dense layer. The test that compares the detector with the C++ can't be built by Rattle yet, but with these two changes it passes under rustc.
+
 The patch of `int8/weight_blob.rs` changes three conditions. `le16(blob, 4) != Some(version)` and its neighbor are a `matches!` each, because of the same `==` on two `Option`s, and `(-31..=31).contains(&rq.shift)` is two comparisons, since `contains` has no contract either. The answers are the same.
 
 The patch of `int8/uncertainty.rs` moves two constants, `LAGS` and `LAG_WEIGHTS`, from the `impl` of `QTemporalUncertainty` to the module. In a proof, a constant of an `impl` has no known value, and one of a module does.
@@ -165,7 +167,7 @@ In `tree.rs`, `.ok().and_then(|c| scores.get_mut(c))` becomes two `if let`s. If 
 
 The packed tree reads its tag from a function, `leaf_tag()`, that returns the same number as the constant `LEAF_TAG`, since a trait's constant can't have a contract.
 
-None of these rewrites is meant to change a result. Nothing proves that. The evidence is that the same tests pass, among them, for every layer whose code was rewritten but `QSlice`, one that compares it with tinymind (C++) or is a unit test of its own. `QSlice` has its contract, and no test here. tinymind-rs doesn't need the rewrites. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
+None of these rewrites is meant to change a result. Nothing proves that. The evidence is that the same tests pass, among them, for every layer whose code was rewritten but `QSlice` and the detector, one that compares it with tinymind (C++) or is a unit test of its own. `QSlice` has its contract, and no test here, and the detector's test runs under rustc only. tinymind-rs doesn't need the rewrites. What the proofs did turn up there is listed in [`upstream/`](https://github.com/danmcleran/tinymind-rattle/tree/main/upstream).
 
 ## One build setting
 

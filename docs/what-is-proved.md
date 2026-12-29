@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the boxes of a detector](#finding-objects-with-boxes), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -1505,6 +1505,44 @@ Fifty breaks were refused, and so were 15 false contracts. Among the breaks are 
 
 Not proved: that these groups are the objects in the picture. That is up to the network.
 
+## Finding objects with boxes
+
+A detector of the SSD kind proposes thousands of boxes around fixed places, its anchors, and gives each a score for every class. Most of them overlap. `QDetectionPostProcess` in `int8/detection.rs` decodes the boxes and picks the ones to report, as TensorFlow Lite Micro's detection operator does. Unlike nearly everything else that has a contract here, it computes with floats. For any number of anchors, classes and detections that it accepts, `forward` is proved to report exactly what a short definition gives:
+
+```
+ensures reports {
+    REGULAR ≡ false ⊎ NB * NCB ≤ 4294967296
+        → let found = specs.detections self.now.params box_encodings.now (NCB - NC) class_scores.now REGULAR NC (min DPC NB) MAX in
+          (out.new.count ≡ length found) × specs.Reports self.now.params box_encodings.now found out.new
+}
+ensures rest_is_zero { (out.new.count ≤ MAX) × specs.RestIsZero MAX out.new }
+```
+
+`detections` has two forms, as the code does:
+
+- **The fast form** scores each anchor by its best class, the first one on a tie. The anchors below the threshold drop out. The rest are put in order, the highest score first and equal ones by anchor. Then comes non-maximum suppression: keep the first, take out all that overlap it by more than the limit, and go on with what is left, until there are `MAX`.
+- **The regular form** does that for each class on its own, with at most `DPC` anchors per class, and then ranks all that it found. The best `MAX` stay, and among equal scores the ones found first.
+
+`Reports` says that entry `k` shows finding `k`: its decoded box, its class, and its real score. The entries past the count are zero.
+
+The boxes, their areas, the overlap and the score follow the floating-point operations of the code, one by one, each with its IEEE rounding. The contracts compare them with every NaN counted as the same, since Rattle leaves open which bits a NaN has.
+
+The definition says nothing of how the code gets there, and so the proof shows that none of this changes the result:
+
+- **The sort counts.** It has one bin for each of the 256 scores and moves every anchor once. The definition takes the anchors one score at a time.
+- **Boxes are decoded only when needed**, and then kept in the work space. A box from the last call is never used.
+- **The largest score of a row** comes from four running maxima, for speed.
+- **The suppression counts how many boxes are left**, to stop early.
+- **The ranking of the regular form** is kept in two arrays by insertion. One of them holds the anchor and the class as a single 32-bit number.
+
+That number is the reason for the condition. With more than 2³² pairs of an anchor and a column, two of them would share a number. The compile-time checks of tinymind-rs allow such sizes, but the scores alone would fill 4 GB. The C++ does the same.
+
+`boxes_always_valid` tells beforehand whether any encoding can give an empty box. Of it, only one part is proved: if it says yes, the overlap limit is above 0 and at most 1. That it is right about the boxes would need a proof about floating-point rounding, and that is left out.
+
+Thirty-one breaks were refused, and so were two false contracts. Among the breaks are a box whose height comes from the width's table, an overlap that counts one area twice, a sort that starts with the lowest score, a tie that goes to the later class, a neighbor that the suppression skips, one detection too many per class, a class number subtracted the wrong way around, a box from the last call that is taken for a new one, and an entry past the count that isn't cleared. The false contracts are that the regular form always finds fewer than `MAX`, and that the overlap limit is below 1.
+
+Not proved: that these numbers are those of TensorFlow Lite Micro, whose code isn't part of this, or how close the floats are to real numbers. The proofs are in [`Boxes.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Boxes.antt), [`Ranking.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Ranking.antt), [`Suppressing.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Suppressing.antt), [`Reporting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Reporting.antt) and [`Selecting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Selecting.antt).
+
 ## Finding anomalies
 
 `int8/anomaly.rs` tells how unusual a list of int8 features is. It has three models that give a score, a trainer that learns the first of them on the device, and the error of an autoencoder. Each is proved to give, to the last bit, what a short definition gives.
@@ -2154,17 +2192,17 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,312 functions of tinymind-rs 0.6.3, 1,099 have a contract that says something about their result, or 84%. They hold 86% of the lines. Of the 593 public functions, it is 500.
+Of the 1,312 functions of tinymind-rs 0.6.3, 1,117 have a contract that says something about their result, or 85%. They hold 89% of the lines. Of the 593 public functions, it is 506.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,099 of 1,312 (84%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,099 of 1,238 (89%) |
-| Without those and what else computes with `f32` or `f64` | 1,091 of 1,197 (91%) |
+| All | 1,117 of 1,312 (85%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,117 of 1,238 (90%) |
+| Without those and what else computes with `f32` or `f64` | 1,100 of 1,197 (92%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in those builders and the ones in `int8/bridge.rs`, in `int8/detection.rs`, which finds boxes with floats, and in the optimizers for `f32` and `f64`.
+What has none is mostly in those builders and the ones in `int8/bridge.rs`, and in the optimizers for `f32` and `f64`.
 
 ## What is trusted
 
@@ -2172,5 +2210,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** `int8/detection.rs`, the builders of settings, the optimizers for `f32` and `f64`, and the methods that draw weights have none.
+- **More contracts.** The builders of settings, the optimizers for `f32` and `f64`, and the methods that draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

@@ -1,4 +1,10 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDetectionParams, int8-detection-QDetections, int8-detection-QDetectionScratch
+from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, sub as sub_fl
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Compare use eq as eq_fl, le as le_fl, lt as lt_fl
+from RattleIeee.Convert use of_int, rounded as rounded_fl
+from RattleIeee.Float use Float, binary32, binary64, canonicalize as plain_fl, inf, is_nan
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
 from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -4273,3 +4279,175 @@ gru_reweighted weights cell = record cell { connections = laid_over put_weight w
 -- A layer with the weights of an inference layer loaded. Its training state stays as it was.
 abbrev pub LayerLoads : {A : Type 0} (layer : network-Dense A ⊤) (from : network-InferenceDense A ⊤) (after : network-Dense A ⊤) → Type 0
 LayerLoads layer from after = after ≡ record layer { weights = laid_over (laid_over put_weight) from.weights layer.weights; bias = laid_over put_weight from.bias_weights layer.bias }
+
+-- ---- Boxes and scores of a detector
+
+-- A NaN has bits that no operation looks at, and the processor picks them. `plain_fl` settles them.
+abbrev pub plain_box : (box : int8-detection-QDetectionBox) → int8-detection-QDetectionBox
+plain_box box = record { ymin = plain_fl box.ymin; xmin = plain_fl box.xmin; ymax = plain_fl box.ymax; xmax = plain_fl box.xmax }
+
+abbrev pub box_area : (box : int8-detection-QDetectionBox) → Float
+box_area box = mul_fl binary32 (sub_fl binary32 box.ymax box.ymin) (sub_fl binary32 box.xmax box.xmin)
+
+-- The entry of a table of 256 for a number from -128 to 127.
+abbrev pub wide_entry : (table : List Float) (v : ℤ) → Float
+wide_entry table v = get_or table (positive_part (v +ℤ pos 128)) (of_int binary64 (pos 0))
+
+abbrev pub real_score : (scale : Float) (zero_point v : ℤ) → Float
+real_score scale zero_point v = mul_fl binary32 scale (of_int binary32 (saturated 32 (v -ℤ zero_point)))
+
+abbrev pub zero_box : int8-detection-QDetectionBox
+zero_box = let zero_ = of_int binary32 (pos 0) in record { ymin = zero_; xmin = zero_; ymax = zero_; xmax = zero_ }
+
+-- The part that two boxes share, over all that they cover. 0 if a box is empty or they are apart.
+abbrev pub shared_part : (a b : int8-detection-QDetectionBox) → Float
+shared_part a b =
+    let zero_ = of_int binary32 (pos 0) in
+    let ymin = cond (lt_fl b.ymin a.ymin) a.ymin b.ymin in
+    let ymax = cond (lt_fl a.ymax b.ymax) a.ymax b.ymax in
+    let xmin = cond (lt_fl b.xmin a.xmin) a.xmin b.xmin in
+    let xmax = cond (lt_fl a.xmax b.xmax) a.xmax b.xmax in
+    let dy = sub_fl binary32 ymax ymin in
+    let dx = sub_fl binary32 xmax xmin in
+    let both = mul_fl binary32 dy dx in
+    cond (le_fl (box_area a) zero_) zero_
+        (cond (le_fl (box_area b) zero_) zero_
+            (cond (lt_fl zero_ dy) (cond (lt_fl zero_ dx) (div_fl binary32 both (sub_fl binary32 (add_fl binary32 (box_area a) (box_area b)) both)) zero_) zero_))
+
+-- One axis of a box: the middle, moved by the encoding, and half of the size.
+abbrev pub middle_of : (centers : List Float) (v : ℤ) (size middle : Float) → Float
+middle_of centers v size middle =
+    rounded_fl binary32 (add_fl binary64 (mul_fl binary64 (wide_entry centers v) (rounded_fl binary64 size)) (rounded_fl binary64 middle))
+
+abbrev pub half_of : (halves : List Float) (v : ℤ) (size : Float) → Float
+half_of halves v size = rounded_fl binary32 (mul_fl binary64 (wide_entry halves v) (rounded_fl binary64 size))
+
+-- The box that an encoding `y, x, h, w` gives, from an anchor `y, x, h, w`.
+abbrev pub box_from : (ys xs hs ws : List Float) (code : List ℤ) (anchor : List Float) → int8-detection-QDetectionBox
+box_from ys xs hs ws code anchor =
+    let zero_ = of_int binary32 (pos 0) in
+    let y = middle_of ys (get_or code 0 (pos 0)) (get_or anchor 2 zero_) (get_or anchor 0 zero_) in
+    let x = middle_of xs (get_or code 1 (pos 0)) (get_or anchor 3 zero_) (get_or anchor 1 zero_) in
+    let h = half_of hs (get_or code 2 (pos 0)) (get_or anchor 2 zero_) in
+    let w = half_of ws (get_or code 3 (pos 0)) (get_or anchor 3 zero_) in
+    record { ymin = sub_fl binary32 y h; xmin = sub_fl binary32 x w; ymax = add_fl binary32 y h; xmax = add_fl binary32 x w }
+
+abbrev pub decoded_box : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (anchor : ℕ) → int8-detection-QDetectionBox
+decoded_box params codes anchor =
+    cond (ltb anchor (length codes))
+        (box_from params.y_center_table.now params.x_center_table.now params.h_half_size_table.now params.w_half_size_table.now
+            (get_or codes anchor []) (get_or params.anchors.now anchor []))
+        zero_box
+
+abbrev pub nothing_found : (most : ℕ) → int8-detection-QDetections
+nothing_found most = record { boxes = replicate most zero_box; classes = replicate most (pos 0); scores = replicate most (of_int binary32 (pos 0)); count = 0 }
+
+-- The anchors 0 .. count - 1 with a score of at least `least`, in their order.
+abbrev pub good_enough : (score : ℕ → ℤ) (least : ℤ) (count : ℕ) → List ℕ
+good_enough score least zero = []
+good_enough score least (suc k) = cond (leb_ℤ least (score k)) (good_enough score least k ++ k ∷ []) (good_enough score least k)
+
+abbrev pub same_level : (level : ℕ → ℕ) (v : ℕ) (xs : List ℕ) → List ℕ
+same_level level v [] = []
+same_level level v (x ∷ xs) = cond (eqb (level x) v) (x ∷ same_level level v xs) (same_level level v xs)
+
+-- Those on the highest level first, and those on one level in their order.
+abbrev pub from_highest : (level : ℕ → ℕ) (levels : ℕ) (xs : List ℕ) → List ℕ
+from_highest level zero xs = []
+from_highest level (suc l) xs = same_level level l xs ++ from_highest level l xs
+
+-- What is left when all that overlap `x` are taken out.
+abbrev pub apart_from : (overlaps : ℕ → ℕ → Bool) (x : ℕ) (ys : List ℕ) → List ℕ
+apart_from overlaps x [] = []
+apart_from overlaps x (y ∷ ys) = cond (overlaps x y) (apart_from overlaps x ys) (y ∷ apart_from overlaps x ys)
+
+-- Non-maximum suppression: keep the first, take out what overlaps it, and go on, until `most` are kept.
+abbrev pub survivors : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) → List ℕ
+survivors overlaps zero xs = []
+survivors overlaps (suc most) [] = []
+survivors overlaps (suc most) (x ∷ xs) = x ∷ survivors overlaps most (apart_from overlaps x xs)
+
+-- Whether an anchor's box is suppressed by another's.
+abbrev pub covers : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (kept other : ℕ) → Bool
+covers params codes kept other = lt_fl params.iou_threshold (shared_part (decoded_box params codes kept) (decoded_box params codes other))
+
+-- The anchors that suppression keeps, best first, ties in anchor order.
+abbrev pub boxes_kept : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (score : ℕ → ℤ) (most : ℕ) → List ℕ
+boxes_kept params codes score most =
+    survivors (covers params codes) most
+        (from_highest (λ i. positive_part (score i +ℤ pos 128)) 256 (good_enough score params.score_threshold (length codes)))
+
+-- The boxes and areas that the work space holds already are the right ones.
+abbrev pub Cached : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (scratch : int8-detection-QDetectionScratch) → Type 0
+Cached params codes scratch =
+    (i : ℕ) → get_elem? scratch.is_decoded i ≡ some true
+        → (plain_box (get_or scratch.decoded i zero_box) ≡ decoded_box params codes i)
+            × (plain_fl (get_or scratch.area i (of_int binary32 (pos 0))) ≡ box_area (decoded_box params codes i))
+
+-- What a detector finds: an anchor, the class, and that class's score.
+abbrev pub Finding : Type 0
+Finding = ℕ × ℕ × ℤ
+
+-- The scores of an anchor's classes, without the background, which stands in the first `offset` columns.
+abbrev pub class_row : (offset : ℕ) (rows : List (List ℤ)) (anchor : ℕ) → List ℤ
+class_row offset rows anchor = drop offset (get_or rows anchor [])
+
+abbrev pub top_score : (row : List ℤ) → ℤ
+top_score row = foldl larger (get_or row 0 (pos 0)) row
+
+-- The first class with the greatest score.
+abbrev pub first_top : (row : List ℤ) → ℕ
+first_top row = (first_best 0 (get_or row 0 (pos 0)) 1 (drop 1 row)).0
+
+-- The fast form: the anchors that suppression keeps by their best score, each with its best class.
+abbrev pub found_fast : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (most : ℕ) → List Finding
+found_fast params codes offset rows most =
+    map (λ a. (a , first_top (class_row offset rows a) , top_score (class_row offset rows a))) (boxes_kept params codes (λ i. top_score (class_row offset rows i)) most)
+
+-- The regular form: suppression runs for each class on its own.
+abbrev pub score_in : (offset : ℕ) (rows : List (List ℤ)) (class anchor : ℕ) → ℤ
+score_in offset rows class anchor = get_or (get_or rows anchor []) (class + offset) (pos 0)
+
+abbrev pub found_in : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (per_class class : ℕ) → List Finding
+found_in params codes offset rows per_class class =
+    map (λ a. (a , class , score_in offset rows class a)) (boxes_kept params codes (score_in offset rows class) per_class)
+
+abbrev pub found_before : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (per_class classes : ℕ) → List Finding
+found_before params codes offset rows per_class zero = []
+found_before params codes offset rows per_class (suc c) = found_before params codes offset rows per_class c ++ found_in params codes offset rows per_class c
+
+-- Puts a finding behind all with at least its score.
+abbrev pub behind : (d : Finding) (kept : List Finding) → List Finding
+behind d [] = d ∷ []
+behind d (x ∷ kept) = cond (ltb_ℤ x.2 d.2) (d ∷ x ∷ kept) (x ∷ behind d kept)
+
+-- The best `most` of all, the best first, and among equal ones the first found first.
+abbrev pub ranked_found : (most : ℕ) (found : List Finding) → List Finding
+ranked_found most found = take most (foldl (λ kept d. behind d kept) [] found)
+
+-- The first entries show the findings: the decoded box, the class and the real score.
+abbrev pub Reports : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (found : List Finding) (out : int8-detection-QDetections) → Type 0
+Reports params codes found out =
+    (k : ℕ) (d : Finding) → get_elem? found k ≡ some d
+        → (plain_box (get_or out.boxes k zero_box) ≡ decoded_box params codes d.0)
+            × (get_or out.classes k (pos 0) ≡ wrapped 32 (pos d.1))
+            × (plain_fl (get_or out.scores k (of_int binary32 (pos 0))) ≡ real_score params.score_scale params.score_zero_point d.2)
+
+-- What a detector reports. In the regular form, an anchor and a class share one number of 32 bits.
+abbrev pub detections : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (regular : Bool) (classes per_class most : ℕ) → List Finding
+detections params codes offset rows true classes per_class most = ranked_found most (found_before params codes offset rows per_class classes)
+detections params codes offset rows false classes per_class most = found_fast params codes offset rows most
+
+-- The entries past the count are zero.
+abbrev pub RestIsZero : (most : ℕ) (out : int8-detection-QDetections) → Type 0
+RestIsZero most out =
+    (k : ℕ) → out.count ≤ k → k < most
+        → (get_elem? out.boxes k ≡ some zero_box) × (get_elem? out.classes k ≡ some (pos 0)) × (get_elem? out.scores k ≡ some (of_int binary32 (pos 0)))
+
+-- The threshold on the overlap is above 0 and at most 1.
+abbrev pub ThresholdInRange : (params : int8-detection-QDetectionParams) → Type 0
+ThresholdInRange params = (lt_fl (of_int binary32 (pos 0)) params.iou_threshold ≡ true) × (le_fl params.iou_threshold (of_int binary32 (pos 1)) ≡ true)
+
+-- The `f32` whose bits are the next number. Infinity and a NaN stay.
+abbrev pub next_single : Float → Float
+next_single x = cond (is_nan x) x (cond (eq_fl x (inf false)) x (of_bits binary32 (to_bits binary32 x + 1)))

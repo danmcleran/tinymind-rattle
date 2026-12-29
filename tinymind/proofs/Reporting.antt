@@ -1,0 +1,502 @@
+-- What a detector reports, for int8/detection.rs: the best class of each anchor, the ranking of all findings, and the entries of the output.
+from Rattle.tinymind.specs use At, Finding, Reports, behind, decoded_box, first_best, first_top, larger, plain_box, ranked_found, real_score, survivors, top_score, zero_box
+from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDetectionParams, int8-detection-QDetections
+from Rattle.tinymind.crate.proofs.Boxes use or_set
+from Rattle.tinymind.crate.proofs.Clipping use larger_grouped
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Placing use item_set, item_taken, same_everywhere
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Traits.Cmp use greatest, int_cmp, least, nat_cmp
+from Rattle.tinymind.crate.proofs.Ranking use ranked_back
+from Rattle.tinymind.crate.proofs.Suppressing use good_below, score_level, sorted_from
+from Rattle.tinymind.specs use apart_from, boxes_kept, class_row, covers, found_before, found_fast, found_in, from_highest, good_enough, score_in
+from Prim.Native.Nat use min, suc, zero
+from native.Nat use div-eq_of_lt, mul-add-div_right, mul-le-mul_right
+from RattleGenerated.Prelude use eqb, inl, inr, leb, ltb, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary32, canonicalize
+from RattleIntegers.Integer use ltb_ℤ, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use drop, elements, get_elem?, get_or, length, lengths, set, set_of_length-le, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The greatest of some scores, over four running ones
+
+pub larger_is : (a b : ℤ) → greatest int_cmp a b ≡ larger a b
+larger_is a b = grind (integers)
+
+pub larger_turned : (a b x : ℤ) → larger (larger a b) x ≡ larger (larger a x) b
+larger_turned a b x = grind (integers)
+
+abbrev pub four : (a b c d : ℤ) → ℤ
+four a b c d = larger (larger a b) (larger c d)
+
+pub four_first : (a b c d x : ℤ) → larger (four a b c d) x ≡ four (larger a x) b c d
+four_first a b c d x = larger_turned (larger a b) (larger c d) x ∙ ap (λ l. larger l (larger c d)) (larger_turned a b x)
+
+four_second : (a b c d x : ℤ) → larger (four a b c d) x ≡ four a (larger b x) c d
+four_second a b c d x = larger_turned (larger a b) (larger c d) x ∙ ap (λ l. larger l (larger c d)) (larger_grouped a b x)
+
+four_third : (a b c d x : ℤ) → larger (four a b c d) x ≡ four a b (larger c x) d
+four_third a b c d x = larger_grouped (larger a b) (larger c d) x ∙ ap (larger (larger a b)) (larger_turned c d x)
+
+four_fourth : (a b c d x : ℤ) → larger (four a b c d) x ≡ four a b c (larger d x)
+four_fourth a b c d x = larger_grouped (larger a b) (larger c d) x ∙ ap (larger (larger a b)) (larger_grouped c d x)
+
+pub four_more : (a b c d x y z w : ℤ) → larger (larger (larger (larger (four a b c d) x) y) z) w ≡ four (larger a x) (larger b y) (larger c z) (larger d w)
+four_more a b c d x y z w =
+    ap (λ m. larger (larger (larger m y) z) w) (four_first a b c d x)
+        ∙ ap (λ m. larger (larger m z) w) (four_second (larger a x) b c d y)
+        ∙ ap (λ m. larger m w) (four_third (larger a x) (larger b y) c d z)
+        ∙ four_fourth (larger a x) (larger b y) (larger c z) d w
+
+pub four_same : (a : ℤ) → four a a a a ≡ a
+four_same a = grind (integers)
+
+-- The first of the best is one with the greatest score.
+best_is_top : (best : ℕ) (most : ℤ) (next : ℕ) (scores : List ℤ) → (first_best best most next scores).1 ≡ foldl larger most scores
+best_is_top best most next [] = refl
+best_is_top best most next (s ∷ scores) = go (ltb_ℤ most s)
+    (best_is_top next s (suc next) scores) (best_is_top best most (suc next) scores)
+  where
+    go : (b : Bool) → (first_best next s (suc next) scores).1 ≡ foldl larger s scores → (first_best best most (suc next) scores).1 ≡ foldl larger most scores
+        → (cond b (first_best next s (suc next) scores) (first_best best most (suc next) scores)).1 ≡ foldl larger (cond b s most) scores
+    go true yes_ no_ = yes_
+    go false yes_ no_ = no_
+
+best_is_there : (row : List ℤ) (best : ℕ) (most : ℤ) (next : ℕ) → get_or row best (pos 0) ≡ most
+    → (rest : List ℤ) → rest ≡ drop next row → get_or row (first_best best most next rest).0 (pos 0) ≡ (first_best best most next rest).1
+best_is_there row best most next is [] at = is
+best_is_there row best most next is (s ∷ rest) at = go (ltb_ℤ most s)
+    (best_is_there row next s (suc next) (here_ row next s rest at) rest (further row next s rest at)) (best_is_there row best most (suc next) is rest (further row next s rest at))
+  where
+    here_ : (row : List ℤ) (next : ℕ) (s : ℤ) (rest : List ℤ) → s ∷ rest ≡ drop next row → get_or row next (pos 0) ≡ s
+    here_ [] zero s rest at = absurd (grind only (at))
+    here_ [] (suc next) s rest at = absurd (grind only (at))
+    here_ (x ∷ row) zero s rest at = grind only (at)
+    here_ (x ∷ row) (suc next) s rest at = here_ row next s rest at
+    further : (row : List ℤ) (next : ℕ) (s : ℤ) (rest : List ℤ) → s ∷ rest ≡ drop next row → rest ≡ drop (suc next) row
+    further [] zero s rest at = absurd (grind only (at))
+    further [] (suc next) s rest at = absurd (grind only (at))
+    further (x ∷ row) zero s rest at = grind only (at)
+    further (x ∷ row) (suc next) s rest at = further row next s rest at
+    go : (b : Bool) → get_or row (first_best next s (suc next) rest).0 (pos 0) ≡ (first_best next s (suc next) rest).1
+        → get_or row (first_best best most (suc next) rest).0 (pos 0) ≡ (first_best best most (suc next) rest).1
+        → get_or row (cond b (first_best next s (suc next) rest) (first_best best most (suc next) rest)).0 (pos 0) ≡ (cond b (first_best next s (suc next) rest) (first_best best most (suc next) rest)).1
+    go true yes_ no_ = yes_
+    go false yes_ no_ = no_
+
+pub top_there : (row : List ℤ) → get_or row (first_top row) (pos 0) ≡ top_score row
+top_there [] = refl
+top_there (x ∷ row) = best_is_there (x ∷ row) 0 x 1 refl row refl ∙ best_is_top 0 x 1 row ∙ ap (λ m. foldl larger m row) (sym (grind (integers)))
+
+-- ---- The entries of the output
+
+-- The first `k` findings are shown.
+abbrev pub ShownTo : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (findings : List Finding) (k : ℕ)
+    (boxes : List int8-detection-QDetectionBox) (classes : List ℤ) (scores : List Float) → Type 0
+ShownTo params codes findings k boxes classes scores =
+    (j : ℕ) (d : Finding) → j < k → get_elem? findings j ≡ some d
+        → (plain_box (get_or boxes j zero_box) ≡ decoded_box params codes d.0)
+            × (get_or classes j (pos 0) ≡ wrapped 32 (pos d.1))
+            × (canonicalize (get_or scores j (of_int binary32 (pos 0))) ≡ real_score params.score_scale params.score_zero_point d.2)
+
+pub shown_next : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (findings : List Finding) (k k' : ℕ) (d : Finding) (b : int8-detection-QDetectionBox) (c : ℤ) (s : Float)
+    (boxes boxes' : List int8-detection-QDetectionBox) (classes classes' : List ℤ) (scores scores' : List Float) → ShownTo params codes findings k boxes classes scores
+    → k' ≡ suc k → get_elem? findings k ≡ some d → k < length boxes → k < length classes → k < length scores
+    → boxes' ≡ set boxes k b → classes' ≡ set classes k c → scores' ≡ set scores k s
+    → plain_box b ≡ decoded_box params codes d.0 → c ≡ wrapped 32 (pos d.1) → canonicalize s ≡ real_score params.score_scale params.score_zero_point d.2
+    → ShownTo params codes findings k' boxes' classes' scores'
+shown_next params codes findings k k' d b c s boxes boxes' classes classes' scores scores' before next is in_boxes in_classes in_scores new_boxes new_classes new_scores b_is c_is s_is j e near at =
+    go (eqb j k) refl (ap (λ l. get_or l j zero_box) new_boxes ∙ or_set boxes k b j zero_box in_boxes)
+        (ap (λ l. get_or l j (pos 0)) new_classes ∙ or_set classes k c j (pos 0) in_classes)
+        (ap (λ l. get_or l j (of_int binary32 (pos 0))) new_scores ∙ or_set scores k s j (of_int binary32 (pos 0)) in_scores)
+  where
+    go : (y : Bool) → eqb j k ≡ y → get_or boxes' j zero_box ≡ cond y b (get_or boxes j zero_box) → get_or classes' j (pos 0) ≡ cond y c (get_or classes j (pos 0))
+        → get_or scores' j (of_int binary32 (pos 0)) ≡ cond y s (get_or scores j (of_int binary32 (pos 0)))
+        → (plain_box (get_or boxes' j zero_box) ≡ decoded_box params codes e.0)
+            × (get_or classes' j (pos 0) ≡ wrapped 32 (pos e.1))
+            × (canonicalize (get_or scores' j (of_int binary32 (pos 0))) ≡ real_score params.score_scale params.score_zero_point e.2)
+    go true same box_ class_ score_ =
+        let j_is : j ≡ k = grind only (same) in
+        let e_is : d ≡ e = grind only (is, at, j_is) in
+        (ap plain_box box_ ∙ b_is ∙ ap (λ (e : Finding). decoded_box params codes e.0) e_is
+            , class_ ∙ c_is ∙ ap (λ (e : Finding). wrapped 32 (pos e.1)) e_is
+            , ap canonicalize score_ ∙ s_is ∙ ap (λ (e : Finding). real_score params.score_scale params.score_zero_point e.2) e_is)
+    go false other box_ class_ score_ =
+        let was = before j e (grind only (other, near, next)) at in
+        (ap plain_box box_ ∙ was.0 , class_ ∙ was.1 , ap canonicalize score_ ∙ was.2)
+
+pub shown_all : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (findings : List Finding) (k : ℕ) (out : int8-detection-QDetections) → ShownTo params codes findings k out.boxes out.classes out.scores
+    → length findings ≤ k → Reports params codes findings out
+shown_all params codes findings k out shown all j d at = shown j d (grind only (all, (found findings j d at).0)) at
+
+-- ---- Ranking
+
+abbrev pub Sinking : (kept : List Finding) → Type 0
+Sinking [] = ⊤
+Sinking (x ∷ []) = ⊤
+Sinking (x ∷ y ∷ kept) = (y.2 ≤ℤ x.2) × Sinking (y ∷ kept)
+
+sinking_tail : (x : Finding) (kept : List Finding) → Sinking (x ∷ kept) → Sinking kept
+sinking_tail x [] falls = tt
+sinking_tail x (y ∷ kept) falls = falls.1
+
+pub sinking_most : (x : Finding) (kept : List Finding) → Sinking (x ∷ kept) → (i : ℕ) (y : Finding) → At kept i y → y.2 ≤ℤ x.2
+sinking_most x [] falls i y is = absurd (grind (elements, is))
+sinking_most x (z ∷ kept) falls zero y is = grind (elements, is, falls.0)
+sinking_most x (z ∷ kept) falls (suc i) y is =
+    let rest : y.2 ≤ℤ z.2 = sinking_most z kept falls.1 i y (grind (elements, is)) in
+    grind only (rest, falls.0, integers)
+
+behind_sinks : (d : Finding) (kept : List Finding) → Sinking kept → Sinking (behind d kept)
+behind_sinks d [] falls = tt
+behind_sinks d (x ∷ []) falls = one (ltb_ℤ x.2 d.2) refl
+  where
+    one : (b : Bool) → ltb_ℤ x.2 d.2 ≡ b → Sinking (cond b (d ∷ x ∷ []) (x ∷ d ∷ []))
+    one true is = (grind (integers, is) , tt)
+    one false is = (grind (integers, is) , tt)
+behind_sinks d (x ∷ y ∷ kept) falls = two (ltb_ℤ x.2 d.2) refl (ltb_ℤ y.2 d.2) refl (behind_sinks d (y ∷ kept) falls.1)
+  where
+    two : (b : Bool) → ltb_ℤ x.2 d.2 ≡ b → (c : Bool) → ltb_ℤ y.2 d.2 ≡ c
+        → Sinking (cond c (d ∷ y ∷ kept) (y ∷ behind d kept))
+        → Sinking (cond b (d ∷ x ∷ y ∷ kept) (x ∷ cond c (d ∷ y ∷ kept) (y ∷ behind d kept)))
+    two true is c _ _ = (grind (integers, is) , falls)
+    two false is true _ later = (grind (integers, is) , later)
+    two false is false _ later = (falls.0 , later)
+
+take_sinks : (n : ℕ) (kept : List Finding) → Sinking kept → Sinking (take n kept)
+take_sinks zero kept falls = tt
+take_sinks (suc n) [] falls = tt
+take_sinks (suc n) (x ∷ []) falls = one n
+  where
+    one : (n : ℕ) → Sinking (x ∷ take n [])
+    one zero = tt
+    one (suc n) = tt
+take_sinks (suc zero) (x ∷ y ∷ kept) falls = tt
+take_sinks (suc (suc n)) (x ∷ y ∷ kept) falls = (falls.0 , take_sinks (suc n) (y ∷ kept) falls.1)
+
+fold_sinks : (kept found_ : List Finding) → Sinking kept → Sinking (foldl (λ kept d. behind d kept) kept found_)
+fold_sinks kept [] falls = falls
+fold_sinks kept (d ∷ found_) falls = fold_sinks (behind d kept) found_ (behind_sinks d kept falls)
+
+pub ranked_sinks : (most : ℕ) (found_ : List Finding) → Sinking (ranked_found most found_)
+ranked_sinks most found_ = take_sinks most _ (fold_sinks [] found_ tt)
+
+-- What is past the end stays past the end.
+take_behind : (n : ℕ) (d : Finding) (kept : List Finding) → take n (behind d kept) ≡ take n (behind d (take n kept))
+take_behind zero d kept = refl
+take_behind (suc n) d [] = refl
+take_behind (suc n) d (x ∷ kept) = go (ltb_ℤ x.2 d.2) (take_behind n d kept) (twice n x kept)
+  where
+    take_twice : (n : ℕ) (xs : List Finding) → take n (take n xs) ≡ take n xs
+    take_twice zero xs = refl
+    take_twice (suc n) [] = refl
+    take_twice (suc n) (x ∷ xs) = ap (λ l. x ∷ l) (take_twice n xs)
+    twice : (n : ℕ) (x : Finding) (kept : List Finding) → take n (x ∷ kept) ≡ take n (x ∷ take n kept)
+    twice zero x kept = refl
+    twice (suc n) x kept = ap (λ l. x ∷ l) (less n kept)
+      where
+        less : (n : ℕ) (xs : List Finding) → take n xs ≡ take n (take (suc n) xs)
+        less zero xs = refl
+        less (suc n) [] = refl
+        less (suc n) (y ∷ xs) = ap (λ l. y ∷ l) (less n xs)
+    go : (b : Bool) → take n (behind d kept) ≡ take n (behind d (take n kept)) → take n (x ∷ kept) ≡ take n (x ∷ take n kept)
+        → take (suc n) (cond b (d ∷ x ∷ kept) (x ∷ behind d kept)) ≡ take (suc n) (cond b (d ∷ x ∷ take n kept) (x ∷ behind d (take n kept)))
+    go true later front = ap (λ l. d ∷ l) front
+    go false later front = ap (λ l. x ∷ l) later
+
+fold_last : (kept found_ : List Finding) (d : Finding) → foldl (λ kept d. behind d kept) kept (found_ ++ d ∷ []) ≡ behind d (foldl (λ kept d. behind d kept) kept found_)
+fold_last kept [] d = refl
+fold_last kept (x ∷ found_) d = fold_last (behind x kept) found_ d
+
+pub ranked_next : (most : ℕ) (found_ : List Finding) (d : Finding) → ranked_found most (found_ ++ d ∷ []) ≡ take most (behind d (ranked_found most found_))
+ranked_next most found_ d = ap (take most) (fold_last [] found_ d) ∙ take_behind most d (foldl (λ kept d. behind d kept) [] found_)
+
+pub length_behind : (d : Finding) (kept : List Finding) → length (behind d kept) ≡ suc (length kept)
+length_behind d [] = grind (lengths)
+length_behind d (x ∷ kept) = grind (lengths, length_behind d kept)
+
+pub behind_at : (d : Finding) (kept : List Finding) (at : ℕ) → at ≤ length kept
+    → ((i : ℕ) (x : Finding) → At kept i x → i < at → d.2 ≤ℤ x.2) → ((i : ℕ) (x : Finding) → At kept i x → at ≤ i → x.2 <ℤ d.2)
+    → (i : ℕ) → get_elem? (behind d kept) i ≡ cond (ltb i at) (get_elem? kept i) (cond (eqb i at) (some d) (get_elem? kept (i - 1)))
+behind_at d [] zero short strong weak i = grind (elements)
+behind_at d [] (suc at) short strong weak i = absurd (grind (lengths, short))
+behind_at d (x ∷ kept) zero short strong weak i =
+    let less : x.2 <ℤ d.2 = weak 0 x (grind (elements)) omega in
+    grind (elements, integers, less)
+behind_at d (x ∷ kept) (suc at) short strong weak zero =
+    let more : d.2 ≤ℤ x.2 = strong 0 x (grind (elements)) omega in
+    grind (elements, integers, more)
+behind_at d (x ∷ kept) (suc at) short strong weak (suc i) =
+    let more : d.2 ≤ℤ x.2 = strong 0 x (grind (elements)) omega in
+    let rest : get_elem? (behind d kept) i ≡ cond (ltb i at) (get_elem? kept i) (cond (eqb i at) (some d) (get_elem? kept (i - 1))) =
+        behind_at d kept at (grind (lengths, short)) (λ j y is low. strong (suc j) y (grind (elements, is)) (omega low))
+            (λ j y is high. weak (suc j) y (grind (elements, is)) (omega high)) i in
+    grind (elements, integers, more, rest)
+
+pub all_better : (d : Finding) (kept : List Finding) (at : ℕ) (last : Finding) → Sinking kept → At kept at last → d.2 ≤ℤ last.2
+    → (i : ℕ) (x : Finding) → At kept i x → i ≤ at → d.2 ≤ℤ x.2
+all_better d [] at last falls is strong i x here_ low = absurd (grind (elements, is))
+all_better d (y ∷ kept) zero last falls is strong zero x here_ low = grind (elements, is, here_, strong)
+all_better d (y ∷ kept) zero last falls is strong (suc i) x here_ low = absurd omega
+all_better d (y ∷ kept) (suc at) last falls is strong zero x here_ low =
+    let above_ : last.2 ≤ℤ y.2 = sinking_most y kept falls at last (grind (elements, is)) in
+    let same : y ≡ x = grind (elements, here_) in
+    subst (λ (x : Finding). d.2 ≤ℤ x.2) same (grind only (above_, strong, integers))
+all_better d (y ∷ kept) (suc at) last falls is strong (suc i) x here_ low =
+    all_better d kept at last (sinking_tail y kept falls) (grind (elements, is)) strong i x (grind (elements, here_)) (omega low)
+
+-- ---- Two arrays that hold the ranking
+
+-- One number for an anchor and a class.
+abbrev pub code_of : (width offset : ℕ) (d : Finding) → ℕ
+code_of width offset d = d.0 * width + (d.1 + offset)
+
+abbrev pub InArrays : (width offset : ℕ) (kept : List Finding) (scores : List ℤ) (codes : List ℕ) → Type 0
+InArrays width offset kept scores codes =
+    (j : ℕ) (d : Finding) → At kept j d → At scores j d.2 × At codes j (code_of width offset d)
+
+pub set_length : {A : Type 0} (xs : List A) (n : ℕ) (x : A) → length (set xs n x) ≡ length xs
+set_length xs n x = grind (lengths)
+
+-- What lay from `spot` to `end` is one place further, up to the end of the array. Place `spot` is free.
+abbrev pub Moved : {A : Type 0} (spot end : ℕ) (old new : List A) → Type 0
+Moved spot end old new =
+    (length new ≡ length old)
+        × ((i : ℕ) → i < length old → get_elem? new i ≡ cond (ltb spot i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i))
+
+pub moved_none : {A : Type 0} (end : ℕ) (old : List A) → Moved end end old old
+moved_none end old = (refl , λ i inside. same i (ltb end i) refl (leb i end) refl)
+  where
+    same : (i : ℕ) (b : Bool) → ltb end i ≡ b → (c : Bool) → leb i end ≡ c → get_elem? old i ≡ cond b (cond c (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+    same i true more true low = absurd (grind only (more, low))
+    same i true more false low = refl
+    same i false more c low = refl
+
+pub room_made : {A : Type 0} (spot spot' end : ℕ) (x : A) (old new after : List A) → Moved spot end old new → spot ≡ suc spot' → spot ≤ end → end ≤ length old
+    → At new spot' x → after ≡ set new spot x → Moved spot' end old after
+room_made spot spot' end x old new after before one low room is stored = (ap length stored ∙ set_length new spot x ∙ before.0 , places)
+  where
+    within : spot' < length old
+    within = omega (one, low, room)
+    x_was : At old spot' x
+    x_was = grind only (before.1 spot' within, is, one)
+    places : (i : ℕ) → i < length old → get_elem? after i ≡ cond (ltb spot' i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+    places i inside = go (ltb spot (length new)) refl
+      where
+        was : get_elem? new i ≡ cond (ltb spot i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+        was = before.1 i inside
+        go : (b : Bool) → ltb spot (length new) ≡ b → get_elem? after i ≡ cond (ltb spot' i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+        go true there = here_ (eqb i spot) refl (ap (λ l. get_elem? l i) stored ∙ item_set new spot x i (grind only (there)))
+          where
+            here_ : (b : Bool) → eqb i spot ≡ b → get_elem? after i ≡ cond (eqb i spot) (some x) (get_elem? new i)
+                → get_elem? after i ≡ cond (ltb spot' i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+            here_ true same now_ =
+                let i_is : i - 1 ≡ spot' = grind only (same, one) in
+                let old_is : get_elem? old (i - 1) ≡ some x = ap (get_elem? old) i_is ∙ x_was in
+                grind only (now_, same, one, low, old_is)
+            here_ false other now_ = grind only (now_, other, one, was)
+        go false past =
+            let kept : after ≡ new = stored ∙ set_of_length-le new spot x (grind only (past)) in
+            grind only (ap (λ l. get_elem? l i) kept, was, past, before.0, inside, one)
+
+pub moved_read : {A : Type 0} (spot end i : ℕ) (old new : List A) → Moved spot end old new → i < spot → i < length old → get_elem? new i ≡ get_elem? old i
+moved_read spot end i old new moved low inside = grind only (moved.1 i inside, low)
+
+inserted : {A : Type 0} (spot end : ℕ) (x : A) (old new after : List A) → Moved spot end old new → after ≡ set new spot x → spot < length old
+    → (i : ℕ) → i < length old → i ≤ end → get_elem? after i ≡ cond (ltb i spot) (get_elem? old i) (cond (eqb i spot) (some x) (get_elem? old (i - 1)))
+inserted spot end x old new after moved stored room i inside low =
+    let was = moved.1 i inside in
+    let now_ = ap (λ l. get_elem? l i) stored ∙ item_set new spot x i (grind only (room, moved.0)) in
+    go (ltb i spot) refl (eqb i spot) refl was now_
+  where
+    go : (b : Bool) → ltb i spot ≡ b → (c : Bool) → eqb i spot ≡ c
+        → get_elem? new i ≡ cond (ltb spot i) (cond (leb i end) (get_elem? old (i - 1)) (get_elem? old i)) (get_elem? old i)
+        → get_elem? after i ≡ cond (eqb i spot) (some x) (get_elem? new i)
+        → get_elem? after i ≡ cond b (get_elem? old i) (cond c (some x) (get_elem? old (i - 1)))
+    go true before_ c is was now_ = grind only (before_, is, was, now_)
+    go false after_ true is was now_ = grind only (is, now_)
+    go false after_ false is was now_ = grind only (after_, is, was, now_, low)
+
+picked_here : {A : Type 0} (b c : Bool) (x : A) (y z : Option A) → b ≡ false → c ≡ true → cond b z (cond c (some x) y) ≡ some x
+picked_here b c x y z is_b is_c = ap (λ b. cond b z (cond c (some x) y)) is_b ∙ ap (λ c. cond c (some x) y) is_c
+
+picked_last : {A : Type 0} (b c : Bool) (z x y : Option A) → b ≡ false → c ≡ false → cond b z (cond c x y) ≡ y
+picked_last b c z x y is_b is_c = ap (λ b. cond b z (cond c x y)) is_b ∙ ap (λ c. cond c x y) is_c
+
+pub set_apart : {A : Type 0} (spot j : ℕ) (old new : List A) (x : A) → new ≡ set old spot x → j < spot → get_elem? new j ≡ get_elem? old j
+set_apart spot j old new x is low = ap (λ l. get_elem? l j) is ∙ set_other old spot x j (omega low)
+  where
+    set_other : {A : Type 0} (xs : List A) (at : ℕ) (x : A) (i : ℕ) → i < at → get_elem? (set xs at x) i ≡ get_elem? xs i
+    set_other [] at x i less = grind (elements)
+    set_other (y ∷ xs) zero x i less = absurd (omega less)
+    set_other (y ∷ xs) (suc at) x zero less = grind (elements)
+    set_other (y ∷ xs) (suc at) x (suc i) less = grind (elements, set_other xs at x i (omega less))
+
+-- The ranking with one more.
+pub holds_next : (width offset most spot end end' : ℕ) (d : Finding) (kept : List Finding) (scores scores_moved scores' : List ℤ) (codes codes_moved codes' : List ℕ) → InArrays width offset kept scores codes → Sinking kept
+    → end ≡ length kept → end ≤ most → length scores ≡ most → length codes ≡ most → spot ≤ end → Moved spot end scores scores_moved → Moved spot end codes codes_moved
+    → (spot ≡ 0) ⊎ ((last : ℤ) → At scores (spot - 1) last → d.2 ≤ℤ last) → ((i : ℕ) (s : ℤ) → spot ≤ i → i < end → At scores i s → s <ℤ d.2)
+    → scores' ≡ set scores_moved spot d.2 → codes' ≡ set codes_moved spot (code_of width offset d) → end' ≡ least nat_cmp (end + 1) most
+    → (end' ≡ length (take most (behind d kept))) × InArrays width offset (take most (behind d kept)) scores' codes'
+holds_next width offset most spot end end' d kept scores scores_moved scores' codes codes_moved codes' holds sinks count few long_scores long_codes low moved_scores moved_codes strong weak new_scores new_codes capped =
+    (capped ∙ sym (taken_length (behind d kept) (length_behind d kept ∙ grind only (count))) , λ j e at. shows j e at)
+  where
+    taken_length : (xs : List Finding) → length xs ≡ end + 1 → length (take most xs) ≡ least nat_cmp (end + 1) most
+    taken_length xs long = grind (lengths, long)
+    better : (i : ℕ) (x : Finding) → At kept i x → i < spot → d.2 ≤ℤ x.2
+    better i x is near = elim strong [
+            inl zero_ ↦ absurd (omega (near, zero_))
+          | inr last ↦
+                let one = last_one kept (spot - 1) (grind only (near, low, count)) in
+                all_better d kept (spot - 1) one.0 sinks one.1 (last one.0.2 (holds (spot - 1) one.0 one.1).0) i x is (omega near) ]
+      where
+        last_one : (xs : List Finding) (i : ℕ) → i < length xs → (x : Finding) × At xs i x
+        last_one [] i inside = absurd (grind (lengths, inside))
+        last_one (x ∷ xs) zero inside = (x , grind (elements))
+        last_one (x ∷ xs) (suc i) inside = let (y , is) = last_one xs i (grind (lengths, inside)) in (y , grind (elements, is))
+    worse : (i : ℕ) (x : Finding) → At kept i x → spot ≤ i → x.2 <ℤ d.2
+    worse i x is far = weak i x.2 far (grind only (count, (found kept i x is).0)) (holds i x is).0
+    shows : (j : ℕ) (e : Finding) → At (take most (behind d kept)) j e → At scores' j e.2 × At codes' j (code_of width offset e)
+    shows j e at =
+        let inside : j < most = grind only (item_taken most (behind d kept) j, at) in
+        let is : At (behind d kept) j e = grind only (item_taken most (behind d kept) j, at) in
+        let near : j ≤ end = grind only ((found (behind d kept) j e is).0, length_behind d kept, count) in
+        let place = behind_at d kept spot (grind only (low, count)) better worse j in
+        go (ltb j spot) refl (eqb j spot) refl (sym place ∙ is) inside near
+      where
+        go : (b : Bool) → ltb j spot ≡ b → (c : Bool) → eqb j spot ≡ c → cond b (get_elem? kept j) (cond c (some d) (get_elem? kept (j - 1))) ≡ some e → j < most → j ≤ end
+            → At scores' j e.2 × At codes' j (code_of width offset e)
+        go true before_ c other is inside near =
+            let held = holds j e is in
+            (set_apart spot j scores_moved scores' d.2 new_scores (grind only (before_)) ∙ moved_read spot end j scores scores_moved moved_scores (grind only (before_)) (grind only (inside, long_scores)) ∙ held.0
+                , set_apart spot j codes_moved codes' (code_of width offset d) new_codes (grind only (before_)) ∙ moved_read spot end j codes codes_moved moved_codes (grind only (before_)) (grind only (inside, long_codes)) ∙ held.1)
+        go false after_ true here_ is inside near =
+            let e_is : d ≡ e = grind only (is) in
+            let room : spot < most = grind only (here_, inside) in
+            (inserted spot end d.2 scores scores_moved scores' moved_scores new_scores (grind only (room, long_scores)) j (grind only (inside, long_scores)) near ∙ grind only (after_, here_, ap (λ (e : Finding). e.2) e_is)
+                , inserted spot end (code_of width offset d) codes codes_moved codes' moved_codes new_codes (grind only (room, long_codes)) j (grind only (inside, long_codes)) near
+                    ∙ picked_here (ltb j spot) (eqb j spot) _ _ _ after_ here_ ∙ ap (λ (e : Finding). some (code_of width offset e)) e_is)
+        go false after_ false apart_ is inside near =
+            let held = holds (j - 1) e is in
+            let room : spot < most = grind only (after_, inside) in
+            (inserted spot end d.2 scores scores_moved scores' moved_scores new_scores (grind only (room, long_scores)) j (grind only (inside, long_scores)) near ∙ picked_last (ltb j spot) (eqb j spot) _ _ _ after_ apart_ ∙ held.0
+                , inserted spot end (code_of width offset d) codes codes_moved codes' moved_codes new_codes (grind only (room, long_codes)) j (grind only (inside, long_codes)) near ∙ picked_last (ltb j spot) (eqb j spot) _ _ _ after_ apart_ ∙ held.1)
+
+pub holds_none : (width offset : ℕ) (scores : List ℤ) (codes : List ℕ) → InArrays width offset [] scores codes
+holds_none width offset scores codes j d at = absurd (grind (elements, at))
+
+-- ---- Where the findings come from
+
+apart_member : (overlaps : ℕ → ℕ → Bool) (kept : ℕ) (xs : List ℕ) (i x : ℕ) → At (apart_from overlaps kept xs) i x → (j : ℕ) × At xs j x
+apart_member overlaps kept [] i x is = absurd (grind (elements, is))
+apart_member overlaps kept (y ∷ xs) i x is = go (overlaps kept y) (apart_member overlaps kept xs) i is
+  where
+    go : (b : Bool) → ((i x : ℕ) → At (apart_from overlaps kept xs) i x → (j : ℕ) × At xs j x) → (i : ℕ) → At (cond b (apart_from overlaps kept xs) (y ∷ apart_from overlaps kept xs)) i x → (j : ℕ) × At (y ∷ xs) j x
+    go true rest i is = let (j , at) = rest i x is in (suc j , grind (elements, at))
+    go false rest zero is = (0 , grind (elements, is))
+    go false rest (suc i) is = let (j , at) = rest i x (grind (elements, is)) in (suc j , grind (elements, at))
+
+pub survivor_member : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) (i x : ℕ) → At (survivors overlaps most xs) i x → (j : ℕ) × At xs j x
+survivor_member overlaps zero xs i x is = absurd (grind (elements, is))
+survivor_member overlaps (suc most) [] i x is = absurd (grind (elements, is))
+survivor_member overlaps (suc most) (y ∷ xs) zero x is = (0 , grind (elements, is))
+survivor_member overlaps (suc most) (y ∷ xs) (suc i) x is =
+    let (j , at) = survivor_member overlaps most (apart_from overlaps y xs) i x (grind (elements, is)) in
+    let (k , there) = apart_member overlaps y xs j x at in
+    (suc k , grind (elements, there))
+
+pub survivors_few : (overlaps : ℕ → ℕ → Bool) (most : ℕ) (xs : List ℕ) → length (survivors overlaps most xs) ≤ most
+survivors_few overlaps zero xs = grind (lengths)
+survivors_few overlaps (suc most) [] = grind (lengths)
+survivors_few overlaps (suc most) (x ∷ xs) = grind (lengths, survivors_few overlaps most (apart_from overlaps x xs))
+
+pub kept_below : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (score : ℕ → ℤ) (most i x : ℕ) → At (boxes_kept params codes score most) i x → x < length codes
+kept_below params codes score most i x is =
+    let xs = good_enough score params.score_threshold (length codes) in
+    let (j , at) = survivor_member (covers params codes) most (from_highest (score_level score) 256 xs) i x is in
+    let (k , there) = sorted_from (score_level score) xs j x at in
+    good_below score params.score_threshold (length codes) k x there
+
+pub at_through : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A) → At xs i x → At (map f xs) i (f x)
+at_through f [] i x is = absurd (grind (elements, is))
+at_through f (y ∷ xs) zero x is = grind (elements, is)
+at_through f (y ∷ xs) (suc i) x is = grind (elements, at_through f xs i x (grind (elements, is)))
+
+pub mapped_from : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (y : B) → At (map f xs) i y → (x : A) × At xs i x × (y ≡ f x)
+mapped_from f [] i y is = absurd (grind (elements, is))
+mapped_from f (x ∷ xs) zero y is = (x , grind (elements) , grind (elements, is))
+mapped_from f (x ∷ xs) (suc i) y is =
+    let (z , at , same) = mapped_from f xs i y (grind (elements, is)) in (z , grind (elements, at) , same)
+
+pub mapped_long : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+mapped_long f [] = refl
+mapped_long f (x ∷ xs) = grind (lengths, mapped_long f xs)
+
+-- Every finding has an anchor and a class that exist.
+abbrev pub Inside : (anchors classes : ℕ) (findings : List Finding) → Type 0
+Inside anchors classes findings = (i : ℕ) (d : Finding) → At findings i d → (d.0 < anchors) × (d.1 < classes)
+
+join_member : (xs ys : List Finding) (i : ℕ) (d : Finding) → At (xs ++ ys) i d → ((j : ℕ) × At xs j d) ⊎ ((j : ℕ) × At ys j d)
+join_member [] ys i d is = inr (i , is)
+join_member (x ∷ xs) ys zero d is = inl (0 , grind (elements, is))
+join_member (x ∷ xs) ys (suc i) d is = elim (join_member xs ys i d (grind (elements, is))) [ inl (j , at) ↦ inl (suc j , grind (elements, at)) | inr it ↦ inr it ]
+
+pub in_class_inside : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (per_class class classes : ℕ) → class < classes
+    → Inside (length codes) classes (found_in params codes offset rows per_class class)
+in_class_inside params codes offset rows per_class class classes low i d at =
+    let (a , is , same) = mapped_from (λ a. (a , class , score_in offset rows class a)) (boxes_kept params codes (score_in offset rows class) per_class) i d at in
+    let below_ = kept_below params codes (score_in offset rows class) per_class i a is in
+    (grind only (ap (λ (d : Finding). d.0) same, below_) , grind only (ap (λ (d : Finding). d.1) same, low))
+
+pub before_inside : (params : int8-detection-QDetectionParams) (codes : List (List ℤ)) (offset : ℕ) (rows : List (List ℤ)) (per_class count classes : ℕ) → count ≤ classes
+    → Inside (length codes) classes (found_before params codes offset rows per_class count)
+before_inside params codes offset rows per_class zero classes low i d at = absurd (grind (elements, at))
+before_inside params codes offset rows per_class (suc c) classes low i d at =
+    elim (join_member (found_before params codes offset rows per_class c) (found_in params codes offset rows per_class c) i d at) [
+        inl (j , is) ↦ before_inside params codes offset rows per_class c classes (omega low) j d is
+      | inr (j , is) ↦ in_class_inside params codes offset rows per_class c classes (omega low) j d is ]
+
+behind_member : (d : Finding) (kept : List Finding) (i : ℕ) (e : Finding) → At (behind d kept) i e → (e ≡ d) ⊎ ((j : ℕ) × At kept j e)
+behind_member d [] zero e is = inl (grind (elements, is))
+behind_member d [] (suc i) e is = absurd (grind (elements, is))
+behind_member d (x ∷ kept) i e is = go (ltb_ℤ x.2 d.2) (behind_member d kept) i is
+  where
+    go : (b : Bool) → ((i : ℕ) (e : Finding) → At (behind d kept) i e → (e ≡ d) ⊎ ((j : ℕ) × At kept j e)) → (i : ℕ) → At (cond b (d ∷ x ∷ kept) (x ∷ behind d kept)) i e → (e ≡ d) ⊎ ((j : ℕ) × At (x ∷ kept) j e)
+    go true rest zero is = inl (grind (elements, is))
+    go true rest (suc i) is = inr (i , grind (elements, is))
+    go false rest zero is = inr (0 , grind (elements, is))
+    go false rest (suc i) is = elim (rest i e (grind (elements, is))) [ inl same ↦ inl same | inr (j , at) ↦ inr (suc j , grind (elements, at)) ]
+
+fold_member : (kept xs : List Finding) (i : ℕ) (e : Finding) → At (foldl (λ kept d. behind d kept) kept xs) i e → ((j : ℕ) × At kept j e) ⊎ ((j : ℕ) × At xs j e)
+fold_member kept [] i e is = inl (i , is)
+fold_member kept (x ∷ xs) i e is = elim (fold_member (behind x kept) xs i e is) [
+        inl (j , at) ↦ elim (behind_member x kept j e at) [ inl same ↦ inr (0 , grind (elements, same)) | inr it ↦ inl it ]
+      | inr (j , at) ↦ inr (suc j , grind (elements, at)) ]
+
+pub ranked_inside : (anchors classes most : ℕ) (xs : List Finding) → Inside anchors classes xs → Inside anchors classes (ranked_found most xs)
+ranked_inside anchors classes most xs all i d at =
+    let is : At (foldl (λ kept d. behind d kept) [] xs) i d = grind only (item_taken most (foldl (λ kept d. behind d kept) [] xs) i, at) in
+    elim (fold_member [] xs i d is) [ inl (j , never) ↦ absurd (grind (elements, never)) | inr (j , there) ↦ all j d there ]
+
+-- The number of an anchor and a class gives both back.
+pub code_back : (width offset classes index anchor column : ℕ) (d : Finding) → d.1 < classes → classes + offset ≤ width → index ≡ code_of width offset d → anchor ≡ index / width → column ≡ index - anchor * width
+    → (anchor ≡ d.0) × (column ≡ d.1 + offset)
+code_back width offset classes index anchor column d low room index_is anchor_is column_is =
+    let small : d.1 + offset < width = omega (low, room) in
+    let quotient : code_of width offset d / width ≡ d.0 = mul-add-div_right (omega small) d.0 (d.1 + offset) ∙ grind only (div-eq_of_lt small) in
+    let anchor_ : anchor ≡ d.0 = anchor_is ∙ ap (λ n. n / width) index_is ∙ quotient in
+    (anchor_ , column_is ∙ grind only (index_is, ap (λ a. a * width) anchor_))
+
+pub code_small : (width offset classes anchors : ℕ) (d : Finding) → d.0 < anchors → d.1 < classes → classes + offset ≤ width → code_of width offset d < anchors * width
+code_small width offset classes anchors d low_anchor low_class room =
+    let rows : suc d.0 * width ≤ anchors * width = mul-le-mul_right width low_anchor in
+    grind only (rows, low_class, room)
+
+-- The greatest of the four running maxima.
+abbrev pub four_of : (m : List ℤ) → ℤ
+four_of m = four (get_or m 0 (pos 0)) (get_or m 1 (pos 0)) (get_or m 2 (pos 0)) (get_or m 3 (pos 0))
