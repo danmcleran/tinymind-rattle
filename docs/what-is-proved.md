@@ -1720,6 +1720,8 @@ tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without th
 
 Each forward pass is proved to give what one definition says, `NetworkGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). A neuron's output is the activation of its bias's weight times one, plus the sum of each input times its weight, which starts from zero and is added up in order. The output layer's inputs are the hidden layer's outputs. The definition fixes the order of the operations, because in fixed point a different order can give a different result.
 
+**One is the format's own.** In a format without integer bits, such as Q1.15, 1 can't be represented and wraps to -1. There the bias is added with the wrong sign, in the code and so in the definition: with weights of 0.5, a bias of 0.25 and the input 0.5, a network with one hidden neuron gives -0.125 where 0.375 is right. The contracts hold, but they don't show this. It holds for each network here that multiplies a bias by one. tinymind (C++) gives the same result ([#457](https://github.com/danmcleran/tinymind/issues/457)).
+
 - `InferencePerceptron::feed_forward` gives those outputs for its weights.
 - `MultilayerPerceptron::feed_forward` stores them, and leaves every weight as it was. `learned_values` reads them. `evaluate`, which stores nothing, returns them too.
 - `to_inference` copies exactly the weights. `new` and `with_optimizer` set the bias neurons' outputs to one, which the trainable network's contracts ask for.
