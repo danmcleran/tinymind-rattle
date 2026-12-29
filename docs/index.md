@@ -25,7 +25,7 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `69ca8537`, five commits after `v0.6.3`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on x86-64 Linux:
 
 | | |
 |---|---|
@@ -64,8 +64,8 @@ With Rattle at `3237c149` and tinymind-rs at `69ca8537`, five commits after `v0.
 | **The int8 LSTM and GRU cells are proved** | `QLstmCell` and `QGruCell`, for any number of inputs and units, give every unit exactly what a short definition of the step gives. All gates read the state from before the step, and with up to 65,793 inputs and units nothing overflows. |
 | **Two int8 layers over a sequence are proved** | `QLstmSequence`, for any number of steps, gives exactly what a short definition of one step gives when repeated, each step from the states that the last one left. `QSvdf` moves every filter's history by one entry per frame, and each output comes from its own filters. |
 | **State-space layers are proved** | Both int8 state-space layers, the plain one and the one with an input gate, give exactly what a short definition of one step gives when repeated. Each channel depends only on itself, and a stream can be cut anywhere without changing its outputs. They never panic. |
-| **Conversions between int8 and Q formats are proved** | With integers only, in both directions, for one value or a buffer, and for every Q format of the crate. Results that are too large stop at the end of the range. The conversions through floating point are proved too, operation by operation, and there the proof turned up a [rounding bug]({{ site.baseurl }}/what-is-proved#the-same-through-floating-point) that is still open. |
-| **Many builders of int8 settings are proved** | From real scales to multipliers, shifts, zero points and codes: for requantizers, additions, LSTM and GRU cells, layer norm, 4-bit weights and more. Each result comes from the operations that a short definition names, each rounded once. `quantize_multiplier` is proved for every `f64`, subnormal, infinite or NaN. The builders that need logarithms, powers or cosines are not covered yet. |
+| **Conversions between int8 and Q formats are proved** | With integers only, in both directions, for one value or a buffer, and for every Q format of the crate. Results that are too large stop at the end of the range. The conversions through floating point are proved too, operation by operation, and there the proof turned up a [rounding bug]({{ site.baseurl }}/what-is-proved#rounding-an-f32-to-the-nearest-whole-number), fixed in 0.7.0. |
+| **The builders of int8 and int16 settings are proved** | From real scales to multipliers, shifts, zero points and codes: for requantizers, additions, LSTM and GRU cells, layer norm, 4-bit weights and more. Each result comes from the operations that a short definition names, each rounded once. `quantize_multiplier` is proved for every `f64`, subnormal, infinite or NaN. Those that need logarithms, powers or cosines are proved with Rattle's own math library, whose last bit may differ from another's. How close a setting is to the exact real number is not covered. |
 | **The int16 softmax is proved** | For every row that the code accepts and any settings, each share is exactly what the two tables define. The sum never wraps, and a larger input never gets a smaller share. |
 | **The int16 sigmoid and tanh are proved** | For every input, multiplier and shift, both give the exact value that the table defines. The curves are symmetric, and unless the multiplier is negative, a larger input never gives a smaller output. |
 | **The int16 pools are proved** | Maximum, average and global average over 16-bit values, for any size, with and without padding. The proof turned up a [bug in tinymind-rs]({{ site.baseurl }}/what-is-proved#averages-of-any-size), fixed in 0.4.9: past 65,535 pixels, the average's sum overflowed silently. |
@@ -106,7 +106,7 @@ With Rattle at `3237c149` and tinymind-rs at `69ca8537`, five commits after `v0.
 | **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. `QEmbedding` also reports a token that its table has no row for, and gives the code for 0 there. |
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. `is_valid` accepts exactly the trees whose inputs and children exist. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds and any number of draws. |
-| **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, and the lookup of a table's entry. The layers that use them are not, yet. |
+| **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU, and the lookup of a table's entry. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 

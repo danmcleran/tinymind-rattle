@@ -47,8 +47,8 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `69ca8537`, five commits after `v0.6.3`. Rattle isn't maintained, so
-check out that commit if a later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
+tinymind-rs at `v0.7.0`. Rattle isn't maintained, so check out that commit if a
+later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
 and 32 GiB of memory on x86-64 Linux with AVX2. See
@@ -84,8 +84,7 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `69ca8537`, five commits after `v0.6.3`,
-on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in about six minutes
   once Rattle's own library is checked (about three more the first time).
@@ -228,9 +227,8 @@ on a 16-core machine:
   at the end of the range.
 - **The conversions through floats are proved**, each operation rounded as IEEE
   754 says. `f64` holds every value of a Q format exactly, and `f32` every value
-  of a 16-bit one, and both give the same value back. For 32-bit formats the way
-  back from `f32` can be off by one, a bug that
-  [`upstream/`](upstream/README.md) describes.
+  of a 16-bit one, and both give the same value back. In a 32-bit format, that
+  holds through `f32` for raw words of at most 24 bits, all that an `f32` has.
 - **The int16 softmax is proved.** For every row that the code accepts and any
   settings, each share is exactly what the two tables define, and a larger input
   never gets a smaller share.
@@ -322,7 +320,7 @@ on a 16-core machine:
   multipliers, shifts, zero points, codes, lookup tables, windows, twiddles, filter
   banks and Gaussian models, for every function of the int8 and int16
   `calibration.rs`. Each result comes from the operations that a definition names,
-  each rounded once. For the mel filter bank that holds up to 65,535 bins.
+  each rounded once.
 - **Training int8 layers is proved.** For the dense layer and for the pointwise,
   standard and depthwise convolutions, of any size and in every Q format, the
   deltas handed back, the bias steps and the weight steps are the exact sums,
@@ -385,9 +383,8 @@ on a 16-core machine:
   `is_valid` accepts exactly the trees whose inputs and children exist.
 - **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
   algorithm defines, for every seed and number of draws.
-- **Steps of other int8 layers are proved**, though not yet the layers:
-  `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
-  and `apply_lut`. See
+- **Other int8 steps are proved:** `qrelu`, `qrelu6`, `QPRelu` and `apply_lut`.
+  See
   [What is proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved).
 
 What it took:

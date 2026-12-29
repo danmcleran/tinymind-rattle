@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the conversions between int8 and the Q formats](#between-int8-and-the-q-formats), with integers and [through floats](#the-same-through-floating-point), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the boxes of a detector](#finding-objects-with-boxes), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -141,7 +141,7 @@ const fn sum(self, rhs: Self) -> Self
 }
 ```
 
-That last step, from `+` to `sum`, you check by reading one line. Code that uses `+` on a generic value type doesn't see the contract yet.
+The operator itself has the same contract, except that it doesn't promise to never panic. Rattle's traits have a ghost member, `gives`, that says what an operator returns, and each Q format fills it in. So code that uses `+` on a generic value type can speak of it too.
 
 ### How they are proved
 
@@ -519,7 +519,7 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 
 Nine breaks were refused, among them an older version that is let through, the checksum of the header in place of the payload's, a wrong step between numbers, a shift of 32, and bytes that are missing but not reported. So was a false contract, that the last setting needs its unused twelfth byte.
 
-If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. The names of the errors have no contract. `read_f32` has [its own section](#the-same-through-floating-point). The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
+If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. The names of the errors are proved too. `read_f32` has [its own section](#the-same-through-floating-point). The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
 
 ## Convolution
 
@@ -643,7 +643,7 @@ As for the dense layer, the invariants say that if what is left comes out right,
 
 Four breaks were refused: a zero point that is added, an offset left out, the two limits swapped, and an upper limit that isn't checked.
 
-`QPRelu`, a ReLU with a learned slope below zero, has a contract on the step for one value: at or above the zero point it is rescaled by one ratio, and below it is multiplied by the slope first and rescaled by the other. The product always fits in 32 bits. Two breaks were refused. Its loop over the tensor goes through a trait, and has no contract yet.
+`QPRelu`, a ReLU with a learned slope below zero, has a contract on the step for one value: at or above the zero point it is rescaled by one ratio, and below it is multiplied by the slope first and rescaled by the other. The product always fits in 32 bits. Two breaks were refused. The loop over the tensor is proved [with the broadcasting layers](#two-more-layers-and-a-cache).
 
 ## Pooling
 
@@ -1758,7 +1758,7 @@ What stands on it:
 
 - **The int8 and int16 `build_sigmoid_lut` and `build_tanh_lut`**. For int8, each of the 256 entries is the curve at the input that its code stands for. For int16, each of the 513 knots also makes up for half of what a straight line to the next knot is off by midway.
 - **`build_softmax`, `build_softmax_exp_lut` and `attention_inv_sqrt`** for the softmax and attention layers, and **`build_detection_half_size_table`** for the size of a box.
-- **`build_hann_window`, `build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale.
+- **`build_hann_window`**, which for one sample is 1.0 since 0.7.0, **`build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale.
 
 - **`build_softmax_luts`, `build_softmax_micro_luts` and `build_sigmoid_int16_table`** for the int16 softmax and sigmoid. The first two are the same definition, once in `f64` and once in `f32`.
 - **`build_fft_twiddles`** for `QFft1D`, and **`sinusoidal_positional_table`** for the positions of a sequence, which leaves alone what lies past its last row.
@@ -1771,7 +1771,7 @@ Their contracts say which entry holds which value, with every operation and roun
 - **`fold_batch_norm`** scales each filter's weights and moves its bias, or changes nothing if the weights don't divide evenly.
 - **`build_ssm_params`** gives the settings of the state-space layer, for each channel from its own coefficients.
 - **`build_log_spaced_band_edges`** gives edges that grow by a constant factor. Two more facts are proved about them, for every choice of bins: the first and the last edge are the ones asked for, and each edge is above the one before it, so no band is empty.
-- **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives nothing if they don't fit. This is proved for spectra of at most 65,535 bins. With more bins, which takes an FFT of 131,072 points or so, a band's start or length can pass 65,535 and is cut to 16 bits, which is [a bug](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md#open). The layer that uses these tables refuses such sizes at compile time.
+- **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives nothing if they don't fit. It takes at most 65,535 bins, and it is proved that 16 bits then hold each start and length. Up to 0.6.3 it took more, and cut them to 16 bits ([#463](https://github.com/danmcleran/tinymind/issues/463)).
 - **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives nothing if a pivot isn't above 0 or no power fits.
 
 The contract of `build_gaussian_anomaly` spells out each step of the factorization and the inversion, with its rounding. It doesn't say that the factor times its transpose is near the covariance matrix.
@@ -2077,7 +2077,7 @@ Every operation is the number type's own, and the definitions, such as `AdamStep
 
 Thirteen breaks were refused, among them a missing correction, one with the other beta's power, a mean that isn't kept, epsilon added under the root, the square multiplied first, which rounds differently, powers that are swapped, and clipping that is ignored.
 
-Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. The versions for floats are next.
+Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. The versions for floats are in the next section.
 
 #### The same for floats
 
@@ -2355,19 +2355,21 @@ For the changed code, 32 breaks were refused, and so were eight false contracts.
 
 Two of the false contracts were accepted at first. The clause that they changed, `total_if`, says that a function ends, and in Rattle an overflow counts as an end. So the contracts here said less than was meant. Each of them now has a clause about panics too, and with it both were refused. The other files had both clauses already.
 
-## The move past tinymind-rs 0.6.3
+## The move to tinymind-rs 0.7.0
 
-This copy is ahead of the last release. It is at commit [`69ca8537`](https://github.com/danmcleran/tinymind-rs/commit/69ca8537), five commits after 0.6.3, which fixes what the proofs of 0.6.3 and the other two projects had turned up. Every contract that changed here got stronger.
+tinymind-rs 0.7.0 fixes what the proofs of 0.6.3 and the other two projects had turned up. The contract of `build_hann_window` had described the old result for one sample, and says the new one now. Every other contract that changed got stronger.
 
-| Function | For 0.6.3 | For `69ca8537` |
+| Function | For 0.6.3 | For 0.7.0 |
 |---|---|---|
 | [`round_float_to_int`](#rounding-an-f32-to-the-nearest-whole-number) | One half added and the fraction dropped, which is wrong for some values | The nearest whole number, for every `f32` |
 | `one` | 1 in the format, wrapped to -1 where there is no 1 | Exactly 1. A format without one is refused |
 | `pow2_neg` | 2⁰ wraps to -1 in a format without a 1 | It is the largest value there |
 | [`QTemporalUncertainty::observe`](#uncertainty-over-time) | Stores the class modulo 2¹⁶ | Stores the class. More than 65,536 are refused |
 | [`QDetectionPostProcess::forward`](#finding-objects-with-boxes) | Right with at most 2³² class scores in the regular form | Right for every size that it accepts |
+| [`build_mel_filterbank`](#from-real-scales-to-integer-settings) | Right for at most 65,535 bins | Right for every size. More bins are refused |
+| `build_hann_window` | 0 for a periodic window of one sample | 1.0, stored as 32767, for any window of one sample |
 
-For the changed code, 11 breaks were refused. Three are for the [rounding](#rounding-an-f32-to-the-nearest-whole-number). The others are a size check that lets through twice as many classes, for both kinds of indices, or twice as many scores, a check that lets a format without a 1 pass, the least value in place of the largest for 2⁰, the largest value for every power, a target of one half for the class, and a class that is kept in 8 bits.
+For the changed code, 11 breaks were refused. Three are for the [rounding](#rounding-an-f32-to-the-nearest-whole-number). The others are a size check that lets through twice as many classes, for both kinds of indices, or twice as many scores, a check that lets a format without a 1 pass, the least value in place of the largest for 2⁰, the largest value for every power, a target of one half for the class, and a class that is kept in 8 bits. For the last two rows, five more were refused: a size check that lets through one bin too many, or twice as many bins, a single sample of 0 or of 32766, and two samples that are both 1.0.
 
 ## How much is covered
 
