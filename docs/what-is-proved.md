@@ -392,6 +392,8 @@ The in-place forms are proved to use the element that was there before the write
 
 Nine more breaks were refused, among them an input used twice, inputs swapped in an in-place form, the two tables swapped, a second table that is off by one, zero points or shifts of the two inputs mixed up, and a `QSubBroadcast` that ignores its order.
 
+`QPositionalEncoding1D`, in `int8/embedding.rs`, adds a table of positions to a sequence. `forward` is proved to give the int8 addition above, of each value and the table's entry at the same place, for any length and width. A false contract that swaps the two inputs was refused. That the table holds a sinusoid, or any other encoding, is up to whoever makes it.
+
 ## Uncertainty scores
 
 A classifier can also say how sure it is, so that a device can abstain. `int8/uncertainty.rs` computes such scores from a layer's outputs, collects them in a histogram, and picks a threshold from it.
@@ -506,7 +508,7 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 `int8/weight_blob.rs` reads a model's weights from a file: a header of 32 bytes, then the numbers. A damaged file, or one for another model, must be refused, and nothing may be read past its end.
 
 - **The header.** `check_weight_blob` is proved to give what `checked_blob` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt) gives, for any bytes: the header if everything fits, or else the first error in the order of the checks: size, magic number, the header's checksum, version, layout, the payload's size, and the payload's checksum.
-- **The numbers.** `read_i32s`, `read_i16s` and `read_u8s` are proved to return `true` exactly if all the numbers lie inside of the payload, and then to give the little-endian numbers at their places. `read_i32` and `read_i8` give a number only if it is in range.
+- **The numbers.** `read_i32s`, `read_i16s` and `read_u8s` are proved to return `true` exactly if all the numbers lie inside of the payload, and then to give the little-endian numbers at their places. There is one exception: asked for no bytes at a place past the end, `read_u8s` returns `false`. `read_i32` and `read_i8` give a number only if it is in range.
 - **The rescaling settings.** `read_requantizers` returns `true` exactly if the bytes are there and every setting is one that the rescaling is defined for: a multiplier that isn't negative, a shift from -31 to 31, and limits in the right order.
 
 `blob_from_bytes`, which turns unsigned bytes into signed ones, is proved to keep their bits.
