@@ -13,7 +13,15 @@
  //! Int8 convolutions over NHWC tensors, ported from tinymind (C++)
  //! `cpp/qconv2d.hpp`, `cpp/qdepthwiseconv2d.hpp` and `cpp/qpointwiseconv2d.hpp`.
  //! Re-exported from [`int8`](super); the conventions are in its module docs.
-@@ -21,7 +29,10 @@
+@@ -14,6 +22,7 @@
+ /// `input` padded by `before` and `after`, `(input + before + after - kernel)
+ /// / stride + 1`, on a valid layer: stride and kernel above zero, kernel no
+ /// larger than the padded input. Every layer checks it at compile time.
++#[total]
+ pub(crate) const fn window_fits(
+     input: usize,
+     kernel: usize,
+@@ -21,7 +30,11 @@
      before: usize,
      after: usize,
      out: usize,
@@ -21,11 +29,12 @@
 +) -> bool
 +    ensures { result ≡ true → specs.AllFitIn (input + before + after) kernel stride out }
 +    ensures strided { result ≡ true → 0 < stride }
++    ensures fits { specs.WindowFits (2 ^ usize_bits) input kernel stride before after out → result ≡ true }
 +{
      let Some(padded) = input.checked_add(before) else {
          return false;
      };
-@@ -34,13 +45,16 @@
+@@ -34,13 +47,16 @@
  /// The input element at padded position (`row`, `column`), or `None` in the
  /// padding.
  #[inline]
@@ -43,7 +52,7 @@
      let r = row.checked_sub(pad_top)?;
      let c = column.checked_sub(pad_left)?;
      input.get(r)?.get(c)
-@@ -48,7 +62,9 @@
+@@ -48,7 +64,9 @@
  
  /// `biases[i]`, or 0 without biases.
  #[inline]
@@ -54,7 +63,7 @@
      biases.map_or(0, |b| b.get(i).copied().unwrap_or(0))
  }
  
-@@ -56,7 +72,14 @@
+@@ -56,7 +74,14 @@
  /// `None` sends the filter to its general form, which holds a sum that a very
  /// large bias takes out of range ([`held_total`]).
  #[inline]
@@ -70,7 +79,7 @@
      FastRequantizer::new(rq).filter(|_| bias_never_overflows(bias, products))
  }
  
-@@ -98,15 +121,25 @@
+@@ -98,15 +123,25 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -98,7 +107,7 @@
      let folded: [i32; F] = core::array::from_fn(|f| {
          let taps = weights
              .get(f)
-@@ -193,7 +226,15 @@
+@@ -193,7 +228,15 @@
      zero_point: i8,
      rq: &Requantizer,
      window: Window,
@@ -115,7 +124,7 @@
      for (oh, out_row) in output.iter_mut().enumerate() {
          for (ow, out_pixel) in out_row.iter_mut().enumerate() {
              let (top, left) = (oh * window.stride_h, ow * window.stride_w);
-@@ -225,7 +266,9 @@
+@@ -225,7 +268,9 @@
  /// of adjacent `i16` products into one `SMLAD`, whose sum wraps like
  /// `wrapping_add`.
  #[inline(always)]
@@ -126,7 +135,7 @@
      let n = x.len().min(w.len());
      let mut i = 0;
      while i + 1 < n && i + 1 < x.len() && i + 1 < w.len() {
-@@ -252,11 +295,8 @@
+@@ -252,11 +297,8 @@
  /// host (see `lib.rs`), and `--cfg tinymind_unrolled_rows` selects it for builds
  /// that raise LLVM's load limit (`-C
  /// llvm-args=-arm-parallel-dsp-load-limit=512`), where whole rows pair better.
@@ -140,7 +149,7 @@
  
  /// [`dot16`] of two rows of the same length, eight products at a time, the most
  /// that LLVM's parallel-DSP pass pairs in one basic block (16 loads). LLVM
-@@ -266,8 +306,17 @@
+@@ -266,8 +308,17 @@
  /// across. A plain index, because at `opt-level = "z"` the iterator adaptors'
  /// `next` stays a call per pass.
  #[inline(always)]
@@ -160,7 +169,7 @@
      let whole = (x.len() / BLOCK).min(w.len() / BLOCK);
      let mut b = 0;
      while b < whole && b < blocks {
-@@ -308,15 +357,25 @@
+@@ -308,15 +359,25 @@
      const F: usize,
      const OH: usize,
      const OW: usize,
@@ -188,7 +197,7 @@
      let mut band = [[[0i16; C]; W]; KH];
      let mut valid = [false; KH];
      let mut wide = [[[0i16; C]; KW]; KH];
-@@ -386,7 +445,13 @@
+@@ -386,7 +447,13 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          rq: &Requantizer,
@@ -203,7 +212,7 @@
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let acc = self.edge(ow * self.window.stride_w);
              if let Some(out) = pixel.get_mut(f) {
-@@ -398,7 +463,13 @@
+@@ -398,7 +465,13 @@
      /// `bias + sum over the window` from column `c0`, for windows inside the
      /// input's columns.
      #[inline(always)]
@@ -218,7 +227,7 @@
          let mut acc = self.bias;
          for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
              if let (true, Some(xs)) = (ok, band_row.get(c0..c0 + KW)) {
-@@ -411,7 +482,13 @@
+@@ -411,7 +484,13 @@
      /// [`interior`](Self::interior) with [`dot16_blocks`]. Out of line, which
      /// leaves it the registers.
      #[inline(never)]
@@ -233,7 +242,7 @@
          let mut acc = self.bias;
          for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
              if let (true, Some(xs)) = (ok, band_row.get(c0..c0 + KW)) {
-@@ -427,7 +504,13 @@
+@@ -427,7 +506,13 @@
      /// A function of its own, as with one for both kinds of window the
      /// interior ones, the most, are slower.
      #[inline(never)]
@@ -248,7 +257,7 @@
          let first = left.saturating_sub(self.window.pad_left);
          let skip = self.window.pad_left.saturating_sub(left);
          let columns = KW.saturating_sub(skip).min(W.saturating_sub(first));
-@@ -447,7 +530,12 @@
+@@ -447,7 +532,12 @@
      /// `bias + sum over the window` at padded column `left`, tap by tap: for
      /// windows reaching into the padding.
      #[inline(always)]
@@ -262,7 +271,7 @@
          let mut acc = self.bias;
          for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
              if !ok {
-@@ -471,7 +559,11 @@
+@@ -471,7 +561,11 @@
          out_row: &mut [[i8; F]; OW],
          f: usize,
          requantize: impl Fn(i32) -> i8,
@@ -275,7 +284,7 @@
          let pad_left = self.window.pad_left;
          for (ow, pixel) in out_row.iter_mut().enumerate() {
              let left = ow * self.window.stride_w;
-@@ -562,7 +654,13 @@
+@@ -562,7 +656,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -290,7 +299,7 @@
          {
              assert!(
                  C > 0
-@@ -652,7 +750,13 @@
+@@ -652,7 +752,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -305,7 +314,7 @@
          {
              assert!(
                  C > 0
-@@ -754,7 +858,13 @@
+@@ -754,7 +860,13 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -320,7 +329,7 @@
          {
              assert!(
                  C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -829,7 +939,18 @@
+@@ -829,7 +941,18 @@
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
          rq: Requantizer,
@@ -340,7 +349,7 @@
          self.run(input, output, |acc| rq.apply(held_total(acc, self.bias)));
      }
  
-@@ -843,7 +964,17 @@
+@@ -843,7 +966,17 @@
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
          requantize: impl Fn(i32) -> i8,
@@ -359,7 +368,7 @@
          let Window {
              stride_h,
              stride_w,
-@@ -917,7 +1048,9 @@
+@@ -917,7 +1050,9 @@
  /// `sum w * x` in `i32`, wrapping. With the zero point folded into the bias
  /// (see [`folded_bias`]) this is the whole per-output dot product.
  #[inline]
@@ -370,7 +379,7 @@
      x.iter().zip(w).fold(0i32, |acc, (&x, &w)| {
          acc.wrapping_add(i32::from(w) * i32::from(x))
      })
-@@ -928,7 +1061,13 @@
+@@ -928,7 +1063,13 @@
  /// multiply-accumulate. `i32` arithmetic wraps, so the two forms are equal
  /// modulo 2^32, as the C++'s are.
  #[inline]
@@ -385,7 +394,7 @@
      let sum = weights
          .into_iter()
          .fold(0i32, |s, w| s.wrapping_add(i32::from(w)));
-@@ -939,20 +1078,29 @@
+@@ -939,20 +1080,29 @@
  /// dense layer applied to every pixel. Filter by filter, as the C++ runs it:
  /// each filter's weights, folded bias and requantizer stay in registers or on
  /// the stack across the pixels.
@@ -422,7 +431,7 @@
          if let Some((out_pixel, in_pixel)) = pixel {
              pointwise_pixel(in_pixel, out_pixel, weights, biases, zero_point, rqs);
          }
-@@ -1015,14 +1163,21 @@
+@@ -1015,14 +1165,21 @@
  /// rows keep the per-output loop: on the KWS-shaped network's 16-input dense
  /// head the widened form took 27% more cycles on the F411 and 13% on the L031.
  #[inline(always)]
@@ -447,7 +456,7 @@
      if C < PAIR_MIN_CHANNELS {
          let filters = out_pixel.iter_mut().zip(weights).zip(rqs);
          for (f, ((out, row), rq)) in filters.enumerate() {
-@@ -1038,7 +1193,9 @@
+@@ -1038,7 +1195,9 @@
      let mut outs = out_pixel.chunks_exact_mut(4);
      let mut rows = weights.chunks_exact(4);
      let mut f = 0;
@@ -458,7 +467,7 @@
          let mut acc = [0i32; 4];
          if let [r0, r1, r2, r3] = rows4 {
              for (c, &x) in x.iter().enumerate() {
-@@ -1049,18 +1206,14 @@
+@@ -1049,18 +1208,14 @@
                  acc[3] = acc[3].wrapping_add(w(r3) * x);
              }
          }
@@ -479,7 +488,7 @@
      for ((out, row), rq) in filters {
          let dot = row
              .iter()
-@@ -1089,7 +1242,13 @@
+@@ -1089,7 +1244,13 @@
      bias: i32,
      zero_point: i8,
      rq: &Requantizer,
@@ -494,7 +503,7 @@
      let folded = folded_bias(bias, zero_point, *w);
      match prepared(rq, bias, C) {
          Some(fast) => pointwise_filter(input, output, f, w, folded, |acc| fast.apply(acc)),
-@@ -1103,17 +1262,28 @@
+@@ -1103,17 +1264,28 @@
  fn pointwise_filter_pair<const H: usize, const W: usize, const C: usize, const F: usize>(
      input: &[[[i8; C]; W]; H],
      output: &mut [[[i8; F]; W]; H],
@@ -528,7 +537,7 @@
          if let ([o0, o1], [x0, x1]) = (out_pair, in_pair) {
              let [a00, a01, a10, a11] = dot2x2(x0, x1, w0, w1);
              if let Some(out) = o0.get_mut(f0) {
-@@ -1130,7 +1300,7 @@
+@@ -1130,7 +1302,7 @@
              }
          }
      }
@@ -537,7 +546,7 @@
          let (a0, a1) = dot2(in_pixel, w0, w1);
          if let Some(out) = out_pixel.get_mut(f0) {
              *out = requantize0(bias0.wrapping_add(a0));
-@@ -1144,7 +1314,12 @@
+@@ -1144,7 +1316,12 @@
  /// `[sum w0 * x0, sum w0 * x1, sum w1 * x0, sum w1 * x1]`, wrapping: two
  /// pixels against two filters.
  #[inline(always)]
@@ -551,7 +560,7 @@
      x0.iter().zip(x1).zip(w0.iter().zip(w1)).fold(
          [0i32; 4],
          |[a00, a01, a10, a11], ((&x0, &x1), (&w0, &w1))| {
-@@ -1168,9 +1343,20 @@
+@@ -1168,9 +1345,20 @@
      output: &mut [[[i8; F]; W]; H],
      f: usize,
      w: &[i8; C],
@@ -574,7 +583,7 @@
      pointwise_filter(input, output, f, w, folded, |acc| {
          rq.apply(held_total(acc, bias))
      });
-@@ -1187,12 +1373,19 @@
+@@ -1187,12 +1375,19 @@
      w: &[i8; C],
      bias: i32,
      requantize: impl Fn(i32) -> i8,
@@ -596,7 +605,7 @@
          if let ([o0, o1], [x0, x1]) = (out_pair, in_pair) {
              let (a0, a1) = dot2_pixels(x0, x1, w);
              if let Some(out) = o0.get_mut(f) {
-@@ -1203,7 +1396,7 @@
+@@ -1203,7 +1398,7 @@
              }
          }
      }
@@ -605,7 +614,7 @@
          if let Some(out) = out_pixel.get_mut(f) {
              *out = requantize(bias.wrapping_add(dot(in_pixel, w)));
          }
-@@ -1212,7 +1405,11 @@
+@@ -1212,7 +1407,11 @@
  
  /// `(sum x0 * w, sum x1 * w)`, wrapping: two pixels against one filter.
  #[inline(always)]
@@ -618,7 +627,7 @@
      x0.iter()
          .zip(x1)
          .zip(w)
-@@ -1228,7 +1425,12 @@
+@@ -1228,7 +1427,12 @@
  /// `(sum x * w0, sum x * w1)` over the shortest of the three, wrapping: one
  /// window against two filters (an odd last filter passes itself twice).
  #[inline(always)]
@@ -632,7 +641,7 @@
      x.iter()
          .zip(w0)
          .zip(w1)
-@@ -1264,7 +1466,12 @@
+@@ -1264,7 +1468,12 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; W]; H],
@@ -646,7 +655,7 @@
          {
              assert!(
                  H > 0 && W > 0 && C > 0 && F > 0,
-@@ -1308,7 +1515,12 @@
+@@ -1308,7 +1517,12 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; W]; H],

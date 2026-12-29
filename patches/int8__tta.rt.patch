@@ -1,17 +1,18 @@
 --- a/int8/tta.rt
 +++ b/int8/tta.rt
-@@ -1,4 +1,10 @@
+@@ -1,4 +1,11 @@
  #![dialect(Rust)]
-+ghost { from RattleGenerated.Prelude use usize_bits };
-+ghost { from RattleGenerated.Prelude use ltb };
++ghost { from RattleGenerated.Prelude use ltb, usize_bits, ⊤, ◌⊎◌ };
++ghost { from RattleIntegers.Integer use negative };
 +ghost { from native.Bool use leb };
 +ghost { from std.Bool use cond };
-+ghost { from Rattle.core.specs.Numbers.Int use saturated };
-+ghost { from native.List use get_elem?, get_or, replicate };
++ghost { from Rattle.core.specs.Numbers.Int use magnitude, saturated };
++ghost { from native.List use get_elem?, get_or, length, replicate };
++ghost { from std.List use map };
  //! Forward-only test-time adaptation of int8 convolutions, ported from
  //! tinymind (C++) `cpp/qtta.hpp`; the method is described on [`QTtaAdapter`].
  
-@@ -21,7 +27,10 @@
+@@ -21,7 +28,10 @@
  
  impl<const CH: usize> QTtaTargets<CH> {
      /// All zero.
@@ -23,10 +24,11 @@
          Self {
              mean_q16: [0; CH],
              var_q8: [0; CH],
-@@ -36,11 +45,19 @@
+@@ -36,6 +46,11 @@
  }
  
  pub(crate) mod sealed {
++    #![dialect(Rattle)]
 +    ghost { from RattleOwnership.References use RefValue };
 +    ghost { from std.List use List };
 +    ghost { from std.Option use Option };
@@ -34,19 +36,12 @@
      use super::Requantizer;
  
      /// How to recompute one channel's accumulator at one output pixel.
-     pub trait Kernel<const CH: usize> {
--        const INPUT_CHANNELS: usize;
-+        ghost channels: { ℕ };
-+        ghost own_biases: { Self → Option (RefValue (List ℤ)) };
-+        ghost accumulator: { Self → List (List (List ℤ)) → ℕ → ℕ → ℕ → ℤ → ℤ };
-+        fn input_channels() -> usize
-+            ensures { result ≡ channels };
-         const KH: usize;
-         const KW: usize;
-         const SH: usize;
-@@ -50,7 +67,8 @@
+@@ -49,8 +64,11 @@
+         const PB: usize;
          const PL: usize;
          const PR: usize;
++        ghost own_biases: { Self → Option (RefValue (List ℤ)) };
++        ghost accumulator: { Self → List (List (List ℤ)) → ℕ → ℕ → ℕ → ℤ → ℤ };
          /// The layer's requantizers and biases.
 -        fn parameters(&self) -> (&[Requantizer; CH], Option<&[i32; CH]>);
 +        fn parameters(&self) -> (&[Requantizer; CH], Option<&[i32; CH]>)
@@ -61,7 +56,7 @@
 -        ) -> i32;
 +        ) -> i32
 +            ensures {
-+                (rows : List (List (List ℤ))) → specs.IsImage h w channels rows input.now → channel < CH
++                (rows : List (List (List ℤ))) → specs.IsImage h w INPUT_CHANNELS rows input.now → channel < CH
 +                    → result ≡ accumulator self.now rows oh ow channel bias
 +            };
      }
@@ -98,71 +93,94 @@
  }
  
  impl<
-@@ -107,7 +137,15 @@
-     const PR: usize,
- > sealed::Kernel<F> for QConv2DPerChannel<'_, C, KH, KW, F, SH, SW, PT, PB, PL, PR>
- {
--    const INPUT_CHANNELS: usize = C;
-+    #[total]
-+    fn input_channels() -> usize {
-+        C
-+    }
-+    ghost channels = { C };
+@@ -116,7 +146,9 @@
+     const PB: usize = PB;
+     const PL: usize = PL;
+     const PR: usize = PR;
 +    ghost own_biases = { λ it. it.biases };
-+    ghost accumulator = {
-+        λ it rows oh ow f bias. saturated 32 (bias +ℤ specs.wrapped_32 (specs.window_sum it.input_zero_point C rows PT PL (oh * SH) (ow * SW) (get_or it.weights.now f [])))
-+    };
-     const KH: usize = KH;
-     const KW: usize = KW;
-     const SH: usize = SH;
-@@ -180,7 +218,15 @@
-     const PR: usize,
- > sealed::Kernel<C> for QDepthwiseConv2D<'_, C, KH, KW, SH, SW, PT, PB, PL, PR>
- {
--    const INPUT_CHANNELS: usize = C;
-+    #[total]
-+    fn input_channels() -> usize {
-+        C
-+    }
-+    ghost channels = { C };
-+    ghost own_biases = { λ it. it.biases };
-+    ghost accumulator = {
-+        λ it rows oh ow c bias. saturated 32 (bias +ℤ specs.wrapped_32 (specs.depth_sum it.input_zero_point rows PT PL c (oh * SH) (ow * SW) (get_or it.weights.now c [])))
-+    };
-     const KH: usize = KH;
-     const KW: usize = KW;
-     const SH: usize = SH;
-@@ -239,7 +285,15 @@
- }
  
- impl<const C: usize, const F: usize> sealed::Kernel<F> for QPointwiseConv2DPerChannel<'_, C, F> {
--    const INPUT_CHANNELS: usize = C;
 +    #[total]
-+    fn input_channels() -> usize {
-+        C
-+    }
-+    ghost channels = { C };
+     fn parameters(&self) -> (&[Requantizer; F], Option<&[i32; F]>) {
+         (self.requantizers, self.biases)
+     }
+@@ -130,7 +162,10 @@
+         ow: usize,
+         channel: usize,
+         bias: i32,
+-    ) -> i32 {
++    ) -> i32
++        total_if { (oh * SH + KH < 2 ^ usize_bits) × (ow * SW + KW < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((oh * SH + KH < 2 ^ usize_bits) × (ow * SW + KW < 2 ^ usize_bits)) }
++    {
+         let zero_point = i32::from(self.input_zero_point);
+         let mut acc = 0i32;
+         let Some(filter) = self.weights.get(channel) else {
+@@ -189,7 +224,9 @@
+     const PB: usize = PB;
+     const PL: usize = PL;
+     const PR: usize = PR;
++    ghost own_biases = { λ it. it.biases };
+ 
++    #[total]
+     fn parameters(&self) -> (&[Requantizer; C], Option<&[i32; C]>) {
+         (self.requantizers, self.biases)
+     }
+@@ -203,7 +240,10 @@
+         ow: usize,
+         channel: usize,
+         bias: i32,
+-    ) -> i32 {
++    ) -> i32
++        total_if { (oh * SH + KH < 2 ^ usize_bits) × (ow * SW + KW < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((oh * SH + KH < 2 ^ usize_bits) × (ow * SW + KW < 2 ^ usize_bits)) }
++    {
+         let zero_point = i32::from(self.input_zero_point);
+         let mut acc = 0i32;
+         let Some(kernel) = self.weights.get(channel) else {
+@@ -248,11 +288,17 @@
+     const PB: usize = 0;
+     const PL: usize = 0;
+     const PR: usize = 0;
 +    ghost own_biases = { λ it. it.biases };
 +    ghost accumulator = {
 +        λ it rows oh ow f bias. saturated 32 (bias +ℤ specs.wrapped_32 (specs.dot it.input_zero_point (get_or (get_or rows oh []) ow []) (get_or it.weights.now f [])))
 +    };
-     const KH: usize = 1;
-     const KW: usize = 1;
-     const SH: usize = 1;
-@@ -284,7 +338,11 @@
+ 
++    #[total]
+     fn parameters(&self) -> (&[Requantizer; F], Option<&[i32; F]>) {
+         (self.requantizers, self.biases)
+     }
+ 
++    #[total]
+     fn accumulate(
+         &self,
+         input: &[i8],
+@@ -288,7 +334,11 @@
  
  /// Whether `STEP` samples at least two of the `OH` x `OW` output pixels
- /// (one has no variance).
+ /// (one has no variance), and at most [`MAX_SAMPLES`].
 -const fn samples_fit(oh: usize, ow: usize, step: usize) -> bool {
 +#[total]
 +const fn samples_fit(oh: usize, ow: usize, step: usize) -> bool
-+    ensures { result ≡ true → (0 < step) × (step < oh * ow) × (oh * ow < 2 ^ usize_bits) }
-+    ensures fits { 0 < step → step < oh * ow → oh * ow < 2 ^ usize_bits → result ≡ true }
++    ensures { result ≡ true → (0 < step) × (step < oh * ow) × (oh * ow < 2 ^ usize_bits) × (specs.samples (oh * ow) step ≤ 2 ^ 31) }
++    ensures fits { 0 < step → step < oh * ow → oh * ow < 2 ^ usize_bits → specs.samples (oh * ow) step ≤ 2 ^ 31 → result ≡ true }
 +{
      match oh.checked_mul(ow) {
-         Some(pixels) => step > 0 && pixels.div_ceil(step) >= 2,
-         None => false,
-@@ -293,7 +351,7 @@
+         Some(pixels) => {
+             step > 0 && pixels.div_ceil(step) >= 2 && pixels.div_ceil(step) as u64 <= MAX_SAMPLES
+@@ -299,7 +349,10 @@
+ 
+ /// How many of the `OH` x `OW` output pixels `STEP` samples, for sizes that
+ /// [`samples_fit`] accepts.
+-const fn samples(oh: usize, ow: usize, step: usize) -> NonZeroU32 {
++#[total]
++const fn samples(oh: usize, ow: usize, step: usize) -> NonZeroU32
++    ensures { 0 < step → 0 < oh * ow → oh * ow < 2 ^ usize_bits → specs.samples (oh * ow) step ≤ 2 ^ 31 → result ≡ specs.samples (oh * ow) step }
++{
+     let step = if step > 0 { step } else { 1 };
+     match NonZeroU32::new(oh.saturating_mul(ow).div_ceil(step) as u32) {
+         Some(count) => count,
+@@ -309,7 +362,7 @@
  
  /// Whether a `C`-channel `H` x `W` input gives the layer an `OH` x `OW`
  /// output.
@@ -171,16 +189,21 @@
      L: TtaLayer<CH>,
      const CH: usize,
      const C: usize,
-@@ -301,14 +359,20 @@
+@@ -317,14 +370,26 @@
      const W: usize,
      const OH: usize,
      const OW: usize,
 ->() -> bool {
--    C == L::INPUT_CHANNELS
 +>() -> bool
-+    ensures { result ≡ true → C ≡ L-Kernel.channels }
++    ensures { result ≡ true → C ≡ L-Kernel.INPUT_CHANNELS }
++    ensures fits {
++        C ≡ L-Kernel.INPUT_CHANNELS → specs.WindowFits (2 ^ usize_bits) H L-Kernel.KH L-Kernel.SH L-Kernel.PT L-Kernel.PB OH
++            → specs.WindowFits (2 ^ usize_bits) W L-Kernel.KW L-Kernel.SW L-Kernel.PL L-Kernel.PR OW → result ≡ true
++    }
++    total_if { ⊤ }
++    panics_only_if { ⊥ }
 +{
-+    C == L::input_channels()
+     C == L::INPUT_CHANNELS
          && window_fits(H, L::KH, L::SH, L::PT, L::PB, OH)
          && window_fits(W, L::KW, L::SW, L::PL, L::PR, OW)
  }
@@ -195,7 +218,7 @@
      if k == 0 {
          return x;
      }
-@@ -322,13 +386,19 @@
+@@ -338,13 +403,19 @@
  }
  
  /// `n / d` rounded half away from zero.
@@ -217,7 +240,7 @@
      let mut root = 0u64;
      let mut bit = 1u64 << 62;
      while bit > x {
-@@ -346,7 +416,10 @@
+@@ -362,7 +433,10 @@
      root
  }
  
@@ -229,21 +252,146 @@
      if x > i64::from(i32::MAX) {
          i32::MAX
      } else if x < i64::from(i32::MIN) {
-@@ -374,7 +447,12 @@
+@@ -377,7 +451,10 @@
+ const HIGHEST_MEAN_Q16: i64 = (i32::MAX as i64) * 65536;
+ 
+ /// A Q16 mean limited to those `i32` accumulators can have.
+-const fn limit_mean(mean_q16: i64) -> i64 {
++#[total]
++const fn limit_mean(mean_q16: i64) -> i64
++    ensures { result ≡ specs.limited_mean mean_q16 }
++{
+     if mean_q16 > HIGHEST_MEAN_Q16 {
+         HIGHEST_MEAN_Q16
+     } else if mean_q16 < LOWEST_MEAN_Q16 {
+@@ -391,7 +468,14 @@
+ /// no negative variance. Out of line and on slices, so adapters share one
+ /// copy.
+ #[inline(never)]
+-const fn limit_statistics(mut mean_q16: &mut [i64], mut var_q8: &mut [i64]) {
++fn limit_statistics(mut mean_q16: &mut [i64], mut var_q8: &mut [i64])
++    ensures {
++        length mean_q16.old ≡ length var_q8.old
++            → (mean_q16.new ≡ map specs.limited_mean mean_q16.old) × (var_q8.new ≡ map specs.limited_variance var_q8.old)
++    }
++    total_if { ⊤ }
++    panics_only_if { ⊥ }
++{
+     while let (Some((mean, means)), Some((var, variances))) =
+         (mean_q16.split_first_mut(), var_q8.split_first_mut())
+     {
+@@ -406,8 +490,12 @@
+ /// A frame's number of sampled pixels, as a divisor: `x / count` and `x %
+ /// count`.
+ pub(crate) trait Count: Copy {
+-    fn get(self) -> u64;
+-    fn divide(self, x: u64) -> (u64, u64);
++    ghost counted: { Self → ℕ };
++
++    fn get(self) -> u64
++        ensures { (result ≡ counted self) × (0 < counted self) };
++    fn divide(self, x: u64) -> (u64, u64)
++        ensures { (result.0 ≡ x / counted self) × (result.1 ≡ x % counted self) × (0 < counted self) };
+ }
+ 
+ /// `2^k` pixels. On Cortex-M0+ a 64-bit division takes several hundred
+@@ -416,22 +504,30 @@
+ pub(crate) struct PowerOfTwo(pub(crate) u32);
+ 
+ impl Count for PowerOfTwo {
++    ghost counted = { λ it. 2 ^ (it.field-0 % 64) };
++
+     #[inline(always)]
++    #[total]
+     fn get(self) -> u64 {
+         1 << (self.0 & 63)
+     }
+     #[inline(always)]
++    #[total]
+     fn divide(self, x: u64) -> (u64, u64) {
+         (x >> (self.0 & 63), x & (self.get() - 1))
+     }
+ }
+ 
+ impl Count for NonZeroU64 {
++    ghost counted = { λ it. it };
++
+     #[inline(always)]
++    #[total]
+     fn get(self) -> u64 {
+         NonZeroU64::get(self)
+     }
+     #[inline(always)]
++    #[total]
+     fn divide(self, x: u64) -> (u64, u64) {
+         (x / self, x % self)
+     }
+@@ -449,7 +545,15 @@
+     whole: u32,
+     factor: u64,
+     count: N,
+-) -> (u64, u64) {
++) -> (u64, u64)
++    ensures {
++        whole * factor ≤ carries * 2 ^ 64 + squares → carries * 2 ^ 64 + squares - whole * factor < N-Count.counted count * 2 ^ 64 → N-Count.counted count ≤ 2 ^ 31
++            → (result.0 * N-Count.counted count + result.1 ≡ carries * 2 ^ 64 + squares - whole * factor)
++                × (result.1 < N-Count.counted count * 2 ^ 32) × (result.0 % 2 ^ 32 ≡ 0)
++    }
++    total_if { (x : ℕ) → N-Count.divide-total_if this-call count x }
++    panics_only_if { (x : ℕ) × N-Count.divide-allows this-call count x panic }
++{
+     let low_product = u64::from(whole) * (factor & 0xFFFF_FFFF);
+     let high_product = u64::from(whole) * (factor >> 32) + (low_product >> 32);
+     let product = u64::from(whole).wrapping_mul(factor);
+@@ -474,7 +578,19 @@
+     squares: u64,
+     carries: u32,
+     count: N,
+-) -> (i64, i64) {
++) -> (i64, i64)
++    ensures {
++        let n = N-Count.counted count in
++        let total = carries * 2 ^ 64 + squares in
++        n ≤ 2 ^ 31 → magnitude sum < n * 2 ^ 32 → magnitude sum / n * (magnitude sum + magnitude sum % n) ≤ total → total < n * 2 ^ 64
++            → result ≡ (specs.mean_16 sum n , specs.variance_8 total sum n)
++    }
++    ensures small { N-Count.counted count ≤ 2 ^ 31 → (negative (2 ^ 49) ≤ℤ result.0) × (result.0 ≤ℤ pos (2 ^ 49)) }
++    total_if {
++        (N-Count.counted count ≤ 2 ^ 31) × N-Count.get-total_if this-call count × ((x : ℕ) → N-Count.divide-total_if this-call count x)
++    }
++    panics_only_if { ¬ (N-Count.counted count ≤ 2 ^ 31) ⊎ N-Count.get-allows this-call count panic ⊎ ((x : ℕ) × N-Count.divide-allows this-call count x panic) }
++{
+     let half = count.get() / 2;
+     // The mean's magnitude: whole + part / count, or in Q16
+     // whole * 2^16 + part_q16.
+@@ -530,7 +646,25 @@
      channel: usize,
      bias: i32,
      center: i64,
 -) -> (i64, i64) {
 +) -> (i64, i64)
 +    ensures {
-+        (rows : List (List (List ℤ))) → specs.IsImage h w L-Kernel.channels rows input.now → channel < CH → 0 < STEP → 0 < OH * OW → OH * OW < 2 ^ usize_bits → OH * OW ≤ 2 ^ 47
++        (rows : List (List (List ℤ))) → specs.IsImage h w L-Kernel.INPUT_CHANNELS rows input.now → channel < CH → 0 < STEP → 0 < OH * OW → OH * OW < 2 ^ usize_bits
++            → specs.samples (OH * OW) STEP ≤ 2 ^ 31
 +            → result ≡ specs.frame_statistics (specs.deviation (L-Kernel.accumulator layer.now rows) OW STEP channel bias center) (specs.samples (OH * OW) STEP) center
 +    }
++    ensures near {
++        (rows : List (List (List ℤ))) → specs.IsImage h w L-Kernel.INPUT_CHANNELS rows input.now → channel < CH → 0 < STEP → 0 < OH * OW → OH * OW < 2 ^ usize_bits
++            → specs.samples (OH * OW) STEP ≤ 2 ^ 31
++            → let f = specs.deviation (L-Kernel.accumulator layer.now rows) OW STEP channel bias center in
++              specs.NearVariance (specs.squares f (specs.samples (OH * OW) STEP)) (specs.first_sum f (specs.samples (OH * OW) STEP)) (specs.samples (OH * OW) STEP) result.1
++    }
++    total_if {
++        ((rows : List (List (List ℤ))) × specs.IsImage h w L-Kernel.INPUT_CHANNELS rows input.now) × (channel < CH) × (0 < STEP) × (0 < OH * OW) × (OH * OW < 2 ^ usize_bits)
++            × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)
++            × ((oh ow : ℕ) → oh < OH → ow < OW → L-Kernel.accumulate-total_if this-call layer input h w oh ow channel bias)
++    }
++    panics_only_if { ¬ (((rows : List (List (List ℤ))) × specs.IsImage h w L-Kernel.INPUT_CHANNELS rows input.now) × (channel < CH) × (0 < STEP) × (0 < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)) ⊎ ((oh ow : ℕ) × (oh < OH) × (ow < OW) × L-Kernel.accumulate-allows this-call layer input h w oh ow channel bias panic) }
 +{
+     let center = i64::from(saturate_i32(center));
      let mut sum = 0i64;
-     let mut sum_squares = 0u64;
-     let mut count = 0u64;
-@@ -440,7 +518,11 @@
+     let mut squares = 0u64;
+@@ -565,7 +699,11 @@
  /// `a = sqrt(target_var / running_var)` in Q16, clamped to
  /// [`MIN_SCALE_Q16`, `MAX_SCALE_Q16`]; 0 when the target variance is not
  /// positive.
@@ -256,7 +404,7 @@
      if target_var <= 0 {
          return 0;
      }
-@@ -467,13 +549,16 @@
+@@ -592,13 +730,16 @@
  /// `a` (Q16), renormalized, and `bias + target_mean / a - running_mean`.
  /// Out of line, so a model with several adapted layers holds one copy.
  #[inline(never)]
@@ -274,20 +422,21 @@
      let mut adapted = *source;
      let Some(a) = NonZeroU64::new(a) else {
          return (adapted, source_bias);
-@@ -544,7 +629,11 @@
+@@ -672,7 +813,12 @@
      QTtaCalibrator<CH, OH, OW, STEP>
  {
      /// No frames yet.
 -    pub const fn new() -> Self {
 +    pub const fn new() -> Self
 +        ensures { (result.frames ≡ 0) × (result.targets.mean_q16 ≡ replicate CH (pos 0)) × (result.targets.var_q8 ≡ replicate CH (pos 0)) }
-+        ensures sampled { (0 < STEP) × (STEP < OH * OW) }
-+        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) }
++        ensures sampled { (0 < STEP) × (STEP < OH * OW) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        panics_only_if { ¬ ((0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)) }
 +    {
          {
              assert!(
                  samples_fit(OH, OW, STEP),
-@@ -558,7 +647,12 @@
+@@ -686,7 +832,13 @@
      }
  
      /// Forgets every frame.
@@ -296,30 +445,57 @@
 +        ensures {
 +            (self.new.frames ≡ 0) × (self.new.targets.mean_q16 ≡ replicate CH (pos 0)) × (self.new.targets.var_q8 ≡ replicate CH (pos 0))
 +        }
-+        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) }
++        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        panics_only_if { ¬ ((0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)) }
 +    {
          *self = Self::new();
      }
  
-@@ -568,7 +662,16 @@
+@@ -696,7 +848,24 @@
          &mut self,
          layer: &L,
          input: &[[[i8; C]; W]; H],
 -    ) {
 +    )
 +        ensures {
-+            OH * OW ≤ 2 ^ 47 → (c : ℕ) → c < CH
++            (c : ℕ) → c < CH
 +                → (get_or self.new.targets.mean_q16 c (pos 0) , get_or self.new.targets.var_q8 c (pos 0))
 +                    ≡ specs.calibrated (specs.layer_statistics (L-Kernel.accumulator layer.now input.now) OH OW STEP c (specs.bias_at (L-Kernel.own_biases layer.now) c))
 +                        self.new.frames (specs.bias_at (L-Kernel.own_biases layer.now) c)
 +                        (get_or self.old.targets.mean_q16 c (pos 0)) (get_or self.old.targets.var_q8 c (pos 0))
 +        }
 +        ensures counts { self.new.frames ≡ min (self.old.frames + 1) (2 ^ 32 - 1) }
++        total_if {
++            (C ≡ L-Kernel.INPUT_CHANNELS) × specs.WindowFits (2 ^ usize_bits) H L-Kernel.KH L-Kernel.SH L-Kernel.PT L-Kernel.PB OH
++                × specs.WindowFits (2 ^ usize_bits) W L-Kernel.KW L-Kernel.SW L-Kernel.PL L-Kernel.PR OW
++                × (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)
++                × L-Kernel.parameters-total_if this-call layer
++                × ((flat : _) (oh ow c : ℕ) (bias : ℤ) → oh < OH → ow < OW → L-Kernel.accumulate-total_if this-call layer flat H W oh ow c bias)
++        }
++        panics_only_if { ¬ ((C ≡ L-Kernel.INPUT_CHANNELS) × specs.WindowFits (2 ^ usize_bits) H L-Kernel.KH L-Kernel.SH L-Kernel.PT L-Kernel.PB OH × specs.WindowFits (2 ^ usize_bits) W L-Kernel.KW L-Kernel.SW L-Kernel.PL L-Kernel.PR OW × (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) ⊎ L-Kernel.parameters-allows this-call layer panic ⊎ ((flat : _) × (oh ow c : ℕ) × (bias : ℤ) × (oh < OH) × (ow < OW) × L-Kernel.accumulate-allows this-call layer flat H W oh ow c bias panic) }
 +    {
          {
              assert!(
                  geometry_fits::<L, CH, C, H, W, OH, OW>() && samples_fit(OH, OW, STEP),
-@@ -722,7 +825,22 @@
+@@ -714,7 +883,10 @@
+             .zip(self.targets.var_q8.iter_mut())
+             .enumerate()
+         {
+-            let bias = biases.and_then(|b| b.get(c)).copied().unwrap_or(0);
++            let bias = biases
++                .and_then(|b| -> Option<&i32> total_if { ⊤ } panics_only_if { ⊥ } { b.get(c) })
++                .copied()
++                .unwrap_or(0);
+             let center = if self.frames == 1 {
+                 i64::from(bias)
+             } else {
+@@ -848,12 +1020,28 @@
+     /// are the source ones and the running statistics the targets, a mean
+     /// outside `i32` or a negative variance as the nearest a channel can
+     /// have.
+-    pub const fn new(
++    pub fn new(
+         requantizers: &'a [Requantizer; CH],
          biases: Option<&'a [i32; CH]>,
          targets: &'a QTtaTargets<CH>,
          momentum_shift: u32,
@@ -329,21 +505,22 @@
 +            result ≡ record {
 +                requantizers = requantizers.now;
 +                biases = specs.start_biases CH biases;
-+                mean_q16 = targets.now.mean_q16;
-+                var_q8 = targets.now.var_q8;
++                mean_q16 = map specs.limited_mean targets.now.mean_q16;
++                var_q8 = map specs.limited_variance targets.now.var_q8;
 +                source_requantizers = requantizers;
 +                source_biases = biases;
 +                targets = targets;
 +                momentum_shift = min momentum_shift 30;
 +            }
 +        }
-+        ensures sampled { (0 < STEP) × (STEP < OH * OW) }
-+        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) }
++        ensures sampled { (0 < STEP) × (STEP < OH * OW) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        panics_only_if { ¬ ((0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)) }
 +    {
          {
              assert!(
                  samples_fit(OH, OW, STEP),
-@@ -749,13 +867,27 @@
+@@ -885,13 +1073,28 @@
      }
  
      /// The running-statistics momentum, `2^-momentum_shift`.
@@ -356,41 +533,59 @@
      }
  
      /// Source parameters back in place; running statistics back to the
-     /// targets.
+     /// targets, limited as in [`new`](Self::new).
 -    pub fn reset(&mut self) {
 +    pub fn reset(&mut self)
 +        ensures {
 +            self.new ≡ record self.old {
 +                requantizers = self.old.source_requantizers.now;
 +                biases = specs.start_biases CH self.old.source_biases;
-+                mean_q16 = self.old.targets.now.mean_q16;
-+                var_q8 = self.old.targets.now.var_q8;
++                mean_q16 = map specs.limited_mean self.old.targets.now.mean_q16;
++                var_q8 = map specs.limited_variance self.old.targets.now.var_q8;
 +                momentum_shift = min self.old.momentum_shift 30
 +            }
 +        }
-+        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) }
++        total_if { (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) }
++        panics_only_if { ¬ ((0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)) }
 +    {
          *self = Self::new(
              self.source_requantizers,
              self.source_biases,
-@@ -771,7 +903,15 @@
+@@ -907,7 +1110,23 @@
          &mut self,
          layer: &L,
          input: &[[[i8; C]; W]; H],
 -    ) {
 +    )
 +        ensures {
-+            OH * OW ≤ 2 ^ 47 → self.old.momentum_shift ≤ 30 → (c : ℕ) → c < CH
++            self.old.momentum_shift ≤ 30 → (c : ℕ) → c < CH
 +                → (get_or self.new.mean_q16 c (pos 0) , get_or self.new.var_q8 c (pos 0))
 +                    ≡ specs.tracked (specs.layer_statistics (L-Kernel.accumulator layer.now input.now) OH OW STEP c (specs.bias_at self.old.source_biases c))
 +                        self.old.momentum_shift (get_or self.old.mean_q16 c (pos 0)) (get_or self.old.var_q8 c (pos 0))
 +        }
 +        ensures rest { self.new ≡ record self.old { mean_q16 = self.new.mean_q16; var_q8 = self.new.var_q8 } }
++        total_if {
++            (C ≡ L-Kernel.INPUT_CHANNELS) × specs.WindowFits (2 ^ usize_bits) H L-Kernel.KH L-Kernel.SH L-Kernel.PT L-Kernel.PB OH
++                × specs.WindowFits (2 ^ usize_bits) W L-Kernel.KW L-Kernel.SW L-Kernel.PL L-Kernel.PR OW
++                × (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31)
++                × L-Kernel.parameters-total_if this-call layer
++                × ((flat : _) (oh ow c : ℕ) (bias : ℤ) → oh < OH → ow < OW → L-Kernel.accumulate-total_if this-call layer flat H W oh ow c bias)
++        }
++        panics_only_if { ¬ ((C ≡ L-Kernel.INPUT_CHANNELS) × specs.WindowFits (2 ^ usize_bits) H L-Kernel.KH L-Kernel.SH L-Kernel.PT L-Kernel.PB OH × specs.WindowFits (2 ^ usize_bits) W L-Kernel.KW L-Kernel.SW L-Kernel.PL L-Kernel.PR OW × (0 < STEP) × (STEP < OH * OW) × (OH * OW < 2 ^ usize_bits) × (specs.samples (OH * OW) STEP ≤ 2 ^ 31) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) ⊎ L-Kernel.parameters-allows this-call layer panic ⊎ ((flat : _) × (oh ow c : ℕ) × (bias : ℤ) × (oh < OH) × (ow < OW) × L-Kernel.accumulate-allows this-call layer flat H W oh ow c bias panic) }
 +    {
          {
              assert!(
                  geometry_fits::<L, CH, C, H, W, OH, OW>() && samples_fit(OH, OW, STEP),
-@@ -807,7 +947,16 @@
+@@ -924,7 +1143,7 @@
+         {
+             let bias = self
+                 .source_biases
+-                .and_then(|b| b.get(c))
++                .and_then(|b| -> Option<&i32> total_if { ⊤ } panics_only_if { ⊥ } { b.get(c) })
+                 .copied()
+                 .unwrap_or(0);
+             let (frame_mean, frame_var) = frame_statistics::<L, CH, OH, OW, STEP>(
+@@ -943,7 +1162,16 @@
  
      /// Recomputes every channel's requantizer and bias from the running
      /// statistics.
@@ -408,7 +603,7 @@
          for c in 0..CH {
              let (Some(source), Some(target_mean), Some(running_mean), Some(rq), Some(bias)) = (
                  self.source_requantizers.get(c),
-@@ -835,7 +984,12 @@
+@@ -971,7 +1199,12 @@
      /// Q16, clamped to [`MIN_SCALE_Q16`](Self::MIN_SCALE_Q16),
      /// [`MAX_SCALE_Q16`](Self::MAX_SCALE_Q16); 0 for a channel left on its
      /// source parameters (or past the last channel).

@@ -1,13 +1,15 @@
 -- An input of an addition that is rescaled by exactly a half, for int16x8.rt.
-from Prim.Native.Nat use suc, ◌^◌
-from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌≡◌, ◌≤◌
-from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from Prim.Native.Nat use min, suc, zero, ◌^◌
+from RattleGenerated.Prelude use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleLanguage.Syntax use i32
 from RattleLanguage.Operators use wrap
-from Rattle.core.specs.Numbers.Int use saturated
-from Rattle.tinymind.specs use PreparedAdd, add_input, rescaled
-from native.Bits use two-pow-le-two-pow
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.tinymind.crate.proofs.Exponential use Near, high_near, signs
+from Rattle.tinymind.specs use PreparedAdd, add_input, divided, high_product, nearest, rescaled, scaled_down
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-le_of_le-mul, div-lt_iff_lt-mul
 from std.Option use Option, some
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -53,3 +55,81 @@ shifted_input zero_point left_shift multiplier shift q converted places held_shi
     between_ : (low d high : ℤ) (n : ℕ) → low ≤ℤ d → d ≤ℤ high → negsuc 536870911 ≤ℤ low *ℤ pos n → high *ℤ pos n ≤ℤ pos 536870911
         → (negsuc 536870911 ≤ℤ d *ℤ pos n) × (d *ℤ pos n ≤ℤ pos 536870911)
     between_ low d high n above below least most = grind integers
+
+-- ---- The sum of two inputs that have the form with one rounding
+
+abbrev pub Within30 : (n : ℤ) → Type 0
+Within30 n = (negative 1073741824 ≤ℤ n) × (n ≤ℤ pos 1073741823)
+
+-- Dividing doesn't make a number larger.
+pub divided_within : (shift n : ℤ) → Within30 n → Within30 (divided shift n)
+divided_within (negsuc e) n (low , high) = (grind only (integers, low) , grind only (integers, high))
+divided_within (pos zero) n (low , high) = (grind only (integers, low) , grind only (integers, high))
+divided_within (pos (suc e)) n (low , high) =
+    let is : divided (pos (suc e)) n ≡ nearest (min 31 (suc e)) n = grind integers in
+    subst Within30 (sym is) (small (min 31 (suc e)) n omega low high)
+  where
+    part : (m k : ℕ) → 1 ≤ k → (m + 2 ^ (k - 1)) / 2 ^ k ≤ m
+    part m zero some_ = absurd (omega some_)
+    part zero (suc k) some_ =
+        let twice : 2 ^ suc k ≡ 2 * 2 ^ k = grind in
+        let less : (0 + 2 ^ (suc k - 1)) / 2 ^ suc k < 1 = (div-lt_iff_lt-mul (two-pow-pos (suc k))).1 (subst (λ n. 0 + 2 ^ n < 1 * 2 ^ suc k) {x = k} omega (omega (twice, two-pow-pos k))) in
+        omega less
+    part (suc m) (suc k) some_ = div-le_of_le-mul (2 ^ suc k) (subst (λ n. suc m + 2 ^ n ≤ 2 ^ suc k * suc m) {x = k} omega (grow m (2 ^ k) (2 ^ suc k) (grind) (two-pow-pos k)))
+      where
+        grow : (m h w : ℕ) → w ≡ 2 * h → 0 < h → suc m + h ≤ w * suc m
+        grow m h w is some_ = grind
+    small : (k : ℕ) (n : ℤ) → 1 ≤ k → negative 1073741824 ≤ℤ n → n ≤ℤ pos 1073741823 → Within30 (nearest k n)
+    small k (pos m) some_ low high = let less = part m k some_ in (grind integers , grind only (integers, less, high))
+    small k (negsuc m) some_ low high = let less = part (suc m) k some_ in (grind only (integers, less, low) , grind integers)
+
+pub input_within : (zero_point left_shift multiplier shift q : ℤ) {held_shift2 : ℕ} {held_zero held_m : ℤ} {nudge step held : ℕ} {half : Option ℕ}
+    → PreparedAdd zero_point left_shift multiplier shift held_zero held_shift2 held_m nudge step held half
+    → negsuc 32767 ≤ℤ q → q ≤ℤ pos 32767 → Within30 (add_input zero_point left_shift multiplier shift q)
+input_within zero_point left_shift multiplier shift q (m_some , m_most , s_some , s_most , l_some , l_most , low , high , _ , _ , _ , _ , _ , _ , _) q_low q_high =
+    let n : ℕ = 2 ^ positive_part left_shift in
+    let a : ℤ = (q -ℤ zero_point) *ℤ pos n in
+    let (a_low , a_high) = spread (q -ℤ zero_point) (negsuc 32767 -ℤ zero_point) (pos 32767 -ℤ zero_point) n (2 ^ (positive_part left_shift + 1)) grind
+            (grind only (integers, q_low)) (grind only (integers, q_high)) low high in
+    let whole : 2 ^ negative_part shift ≡ 1 = ap (λ k. 2 ^ k) {x = negative_part shift} {y = 0} (none shift s_some) in
+    let same : saturated 32 (saturated 32 a *ℤ pos (2 ^ negative_part shift)) ≡ a =
+            ap (λ k. saturated 32 (saturated 32 a *ℤ pos k)) whole ∙ kept a a_low a_high in
+    let product : Within30 (high_product a multiplier) = held a multiplier a_low a_high m_some m_most in
+    let is : rescaled multiplier shift (saturated 32 a) ≡ divided shift (high_product a multiplier) =
+            ap (λ n. scaled_down shift (high_product n multiplier)) same ∙ few shift (high_product a multiplier) s_most in
+    subst Within30 (sym is) (divided_within shift (high_product a multiplier) product)
+  where
+    none : (n : ℤ) → pos 0 ≤ℤ n → negative_part n ≡ 0
+    none n up = grind only (integers, up)
+    few : (shift n : ℤ) → shift ≤ℤ pos 31 → scaled_down shift n ≡ divided shift n
+    few shift n most = grind only (integers, most)
+    kept : (a : ℤ) → negative 1073741824 ≤ℤ a → a ≤ℤ pos 1073741823 → saturated 32 (saturated 32 a *ℤ pos 1) ≡ a
+    kept a low high = grind only (integers, low, high)
+    spread : (d low high : ℤ) (n twice : ℕ) → twice ≡ 2 * n → low ≤ℤ d → d ≤ℤ high → negsuc 2147483647 ≤ℤ low *ℤ pos twice → high *ℤ pos twice ≤ℤ pos 2147483647
+        → (negative 1073741824 ≤ℤ d *ℤ pos n) × (d *ℤ pos n ≤ℤ pos 1073741823)
+    spread d low high n twice is above below least most = grind integers
+    held : (a m : ℤ) → negative 1073741824 ≤ℤ a → a ≤ℤ pos 1073741823 → pos 0 ≤ℤ m → m ≤ℤ pos 2147483647 → Within30 (high_product a m)
+    held a m low high m_low m_high =
+        let (p_low , p_high) = product_range a m low high m_low m_high in
+        let near : Near (a *ℤ m) (high_product a m) = high_near a m (grind only (integers, p_low)) (grind only (integers, p_high)) in
+        (grind only (integers, near, p_low) , grind only (integers, near, p_high))
+      where
+        product_range : (a m : ℤ) → negative 1073741824 ≤ℤ a → a ≤ℤ pos 1073741823 → pos 0 ≤ℤ m → m ≤ℤ pos 2147483647
+            → (negative 1073741824 *ℤ pos 2147483647 ≤ℤ a *ℤ m) × (a *ℤ m ≤ℤ pos 1073741823 *ℤ pos 2147483647)
+        product_range a m low high m_low m_high =
+            let one : pos 0 ≤ℤ (a +ℤ pos 1073741824) *ℤ m = signs (a +ℤ pos 1073741824) m (grind only (integers, low)) m_low in
+            let two : pos 0 ≤ℤ (pos 1073741823 -ℤ a) *ℤ m = signs (pos 1073741823 -ℤ a) m (grind only (integers, high)) m_low in
+            (grind only (integers, one, m_high) , grind only (integers, two, m_high))
+
+-- So the sum needs no limit.
+pub small_sum_16 : (zero_a left_a m_a s_a a zero_b left_b m_b s_b b : ℤ) {shift2_a : ℕ} {held_zero_a held_m_a : ℤ} {nudge_a step_a held_a : ℕ} {half_a : Option ℕ}
+        {shift2_b : ℕ} {held_zero_b held_m_b : ℤ} {nudge_b step_b held_b : ℕ} {half_b : Option ℕ}
+    → PreparedAdd zero_a left_a m_a s_a held_zero_a shift2_a held_m_a nudge_a step_a held_a half_a
+    → PreparedAdd zero_b left_b m_b s_b held_zero_b shift2_b held_m_b nudge_b step_b held_b half_b
+    → negsuc 32767 ≤ℤ a → a ≤ℤ pos 32767 → negsuc 32767 ≤ℤ b → b ≤ℤ pos 32767
+    → wrapped 32 (add_input zero_a left_a m_a s_a a +ℤ add_input zero_b left_b m_b s_b b) ≡ saturated 32 (add_input zero_a left_a m_a s_a a +ℤ add_input zero_b left_b m_b s_b b)
+small_sum_16 zero_a left_a m_a s_a a zero_b left_b m_b s_b b from_a from_b a_low a_high b_low b_high =
+    fits (add_input zero_a left_a m_a s_a a) (add_input zero_b left_b m_b s_b b) (input_within zero_a left_a m_a s_a a from_a a_low a_high) (input_within zero_b left_b m_b s_b b from_b b_low b_high)
+  where
+    fits : (x y : ℤ) → Within30 x → Within30 y → wrapped 32 (x +ℤ y) ≡ saturated 32 (x +ℤ y)
+    fits x y (x_low , x_high) (y_low , y_high) = grind only (integers, x_low, x_high, y_low, y_high)

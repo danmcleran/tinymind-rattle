@@ -1,14 +1,15 @@
 -- Exact integer math, for int8/features.rs, int8/microfrontend.rs, int8/anomaly.rs and int8/tta.rs.
 from Prim.Native.Nat use bit_or, log2, max, suc, zero
-from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use inl, inr, leb, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.tinymind.crate.proofs.Roots use Dividing, Extending, GrowingAt, GrowingIn, next_square
 from Rattle.tinymind.specs use NearestRoot, NearestRootUpTo
 from native.Bits use bit_or-zero, bit_or_step, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
-from native.Nat use div-add-mod, div-eq_of_lt-le, div-lt_iff_lt-mul, div-mul-le_self, mod-eq_of_lt, mod-lt, mul-le-mul, mul-le-mul_left, mul-lt-mul_of_pos_right, pow-add
+from native.Nat use div-add-mod, div-div-eq-div-mul, div-eq_of_lt-le, div-le_self, le_refl, mul-add-div_right, pow-suc, div-lt_iff_lt-mul, div-mul-le_self, mod-eq_of_lt, mod-lt, mul-le-mul, mul-le-mul_left, mul-lt-mul_of_pos_right, pow-add
 from RattleIntegers.Integer use floor_div, magnitude, neg_ℤ, negative, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from Rattle.core.specs.Numbers.Int use Fits, wrapped
 from Rattle.tinymind.specs use symmetric
+from std.Bool use cond
 from std.Path use ap, subst, sym, ◌∙◌
 
 pub or_one : (a : ℕ) → bit_or a 1 ≡ a / 2 * 2 + 1
@@ -353,3 +354,74 @@ quotient_small m n q wide small is =
 -- A sum that fits is exact, though a part of it may have wrapped.
 pub wrapped_twice : (a b : ℤ) → Fits 64 (a +ℤ b) → wrapped 64 (wrapped 64 a +ℤ b) ≡ a +ℤ b
 wrapped_twice a b fits = grind integers
+
+-- ---- part * 1000 / whole, one bit of 1000 at a time
+
+-- The quotient and the remainder of `times * part` by `whole`.
+abbrev pub Ratio : (part whole times q r : ℕ) → Type 0
+Ratio part whole times q r = (q * whole + r ≡ times * part) × (r < whole)
+
+few_times : (part whole times q r : ℕ) → part < whole → times ≤ 1000 → Ratio part whole times q r → q < 1000
+few_times part whole times q r less small (is , _) = elim (ordered q 1000) [
+    | inl it ↦ it
+    | inr more ↦
+        let a : 1000 * whole ≤ q * whole = mul-le-mul more (le_refl whole) in
+        let b : times * part ≤ 1000 * part = mul-le-mul small (le_refl part) in
+        absurd (omega (a, b, is, less)) ]
+  where
+    ordered : (n m : ℕ) → (n < m) ⊎ (m ≤ n)
+    ordered n zero = inr omega
+    ordered zero (suc m) = inl omega
+    ordered (suc n) (suc m) = elim (ordered n m) [ inl less ↦ inl (omega less) | inr more ↦ inr (omega more) ]
+
+pub ratio_doubled : (part whole times q r d c q' : ℕ) → part < whole → times ≤ 1000 → Ratio part whole times q r → (c * whole + d ≡ r + r) × (d < whole) × (c ≤ 1)
+    → q' ≡ (q * 2 ^ 1 % 2 ^ 32 + c) % 2 ^ 32 → Ratio part whole (2 * times) q' d
+ratio_doubled part whole times q r d c q' less small so_far (is , d_less , c_most) q_is =
+    let few = few_times part whole times q r less small so_far in
+    let value : q' ≡ 2 * q + c = omega (q_is, few, c_most) in
+    (ap (λ k. k * whole + d) value ∙ gathered q c whole d r (times * part) so_far.0 is ∙ turned times part , d_less)
+  where
+    gathered : (q c w d r t : ℕ) → q * w + r ≡ t → c * w + d ≡ r + r → (2 * q + c) * w + d ≡ 2 * t
+    gathered q c w d r t one two = grind (one, two)
+    turned : (a b : ℕ) → 2 * (a * b) ≡ 2 * a * b
+    turned a b = grind
+
+pub ratio_added : (part whole times q r d c q' : ℕ) → part < whole → times ≤ 999 → Ratio part whole times q r → (c * whole + d ≡ r + part) × (d < whole) × (c ≤ 1)
+    → q' ≡ (q + c) % 2 ^ 32 → Ratio part whole (times + 1) q' d
+ratio_added part whole times q r d c q' less small so_far (is , d_less , c_most) q_is =
+    let few = few_times part whole times q r less (omega small) so_far in
+    let value : q' ≡ q + c = omega (q_is, few, c_most) in
+    (ap (λ k. k * whole + d) value ∙ gathered q c whole d r (times * part) part so_far.0 is ∙ turned times part , d_less)
+  where
+    gathered : (q c w d r t p : ℕ) → q * w + r ≡ t → c * w + d ≡ r + p → (q + c) * w + d ≡ t + p
+    gathered q c w d r t p one two = grind (one, two)
+    turned : (a b : ℕ) → a * b + b ≡ (a + 1) * b
+    turned a b = grind
+
+-- One bit of 1000: what is left of 1000 after `suc bit` places, doubled, and the bit.
+pub ratio_turn : (part whole bit q r d c q1 s c' q' r' : ℕ) → part < whole → Ratio part whole (1000 / 2 ^ suc bit) q r → (c * whole + d ≡ r + r) × (d < whole) × (c ≤ 1)
+    → q1 ≡ (q * 2 ^ 1 % 2 ^ 32 + c) % 2 ^ 32
+    → ((1000 / 2 ^ bit % 2 ≡ 1) × ((c' * whole + s ≡ d + part) × (s < whole) × (c' ≤ 1)) × (q' ≡ (q1 + c') % 2 ^ 32) × (r' ≡ s)) ⊎ ((1000 / 2 ^ bit % 2 ≡ 0) × (q' ≡ q1) × (r' ≡ d))
+    → Ratio part whole (1000 / 2 ^ bit) q' r'
+ratio_turn part whole bit q r d c q1 s c' q' r' less so_far doubled q1_is way =
+    let half : 1000 / 2 ^ suc bit ≡ 1000 / 2 ^ bit / 2 = ap (λ n. 1000 / n) (pow-suc 2 bit) ∙ sym (div-div-eq-div-mul 1000 (2 ^ bit) 2) in
+    let small : 1000 / 2 ^ bit ≤ 1000 = div-le_self 1000 (2 ^ bit) in
+    let one : Ratio part whole (2 * (1000 / 2 ^ suc bit)) q1 d = ratio_doubled part whole (1000 / 2 ^ suc bit) q r d c q1 less (omega (half, small)) so_far doubled q1_is in
+    elim way [
+        | inl (odd , added , q_is , r_is) ↦
+            let two = ratio_added part whole (2 * (1000 / 2 ^ suc bit)) q1 d s c' q' less (omega (half, small, odd)) one added q_is in
+            subst (λ n. Ratio part whole n q' r') (omega (half, odd)) (subst (λ n. Ratio part whole (2 * (1000 / 2 ^ suc bit) + 1) q' n) (sym r_is) two)
+        | inr (even , q_is , r_is) ↦
+            subst (λ n. Ratio part whole n q' r') (omega (half, even)) (subst (λ n. Ratio part whole (2 * (1000 / 2 ^ suc bit)) q' n) (sym r_is) (subst (λ n. Ratio part whole (2 * (1000 / 2 ^ suc bit)) n d) (sym q_is) one)) ]
+
+pub ratio_whole : (part whole q r : ℕ) → part < whole → Ratio part whole 1000 q r → q ≡ cond (leb whole part) 1000 (part * 1000 / whole)
+ratio_whole part whole q r less (is , r_less) =
+    let some_ : 0 < whole = omega less in
+    let none_ : r / whole ≡ 0 = zero_under ((div-lt_iff_lt-mul some_).1 (omega r_less)) in
+    let value : part * 1000 / whole ≡ q = ap (λ k. k / whole) (omega is) ∙ mul-add-div_right some_ q r ∙ ap (λ k. q + k) none_ ∙ omega in
+    sym (picked part whole _ less ∙ value)
+  where
+    zero_under : {n : ℕ} → n < 1 → n ≡ 0
+    zero_under less = omega less
+    picked : (part whole other : ℕ) → part < whole → cond (leb whole part) 1000 other ≡ other
+    picked part whole other less = grind only (less)

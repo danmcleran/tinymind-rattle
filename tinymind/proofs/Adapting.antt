@@ -17,7 +17,7 @@ from RattleLanguage.Syntax use i32
 from Rattle.core.specs.Sequences.Slice.Nested use flattened
 from Rattle.tinymind.types use int8-Requantizer
 from Rattle.tinymind.specs use IsImage, PixelRows, Pixels, dot, padded_input, padded_pixel
-from Rattle.tinymind.specs use mean_16, samples, squares, first_sum, variance_8
+from Rattle.tinymind.specs use samples, squares, first_sum
 from Rattle.tinymind.specs use AdaptScale, BothAt, averaged, bias_at, blended, calibrated, shifted_down, tracked, adapted_bias, adapted_channel, larger, narrowed, scaled_multiplier, settled_product, symmetric
 
 -- ---- The scale
@@ -313,64 +313,52 @@ samples_all pixels step n p some_step some_ past (at , last) =
     positive zero enough = absurd (omega (enough, some_))
     positive (suc n) enough = omega
 
-wrapped_sum : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
-wrapped_sum a b = grind integers
+-- After some samples: their sum, and the sum of their squares, of which `carries` times 2^64 left `squared`.
+abbrev pub SampledSoFar : (f : ℕ → ℤ) (pixels step : ℕ) (sum : ℤ) (squared carries p : ℕ) → Type 0
+SampledSoFar f pixels step sum squared carries p =
+    (n : ℕ) × (sum ≡ first_sum f n) × (carries * 2 ^ 64 + squared ≡ squares f n) × Sampled pixels step n p
+        × (magnitude (first_sum f n) ≤ n * (2 ^ 32 - 1)) × (squares f n ≤ n * ((2 ^ 32 - 1) * (2 ^ 32 - 1)))
 
--- One more sample in the sum, and one more square.
-pub sum_more : (f : ℕ → ℤ) (n : ℕ) (sum d next : ℤ) → sum ≡ wrapped 64 (first_sum f n) → d ≡ f n → next ≡ wrapped 64 (sum +ℤ d) → next ≡ wrapped 64 (first_sum f (n + 1))
-sum_more f n sum d next sum_is d_is next_is =
-    let one : suc n ≡ n + 1 = omega in
-    next_is ∙ ap (λ s. wrapped 64 (s +ℤ d)) sum_is ∙ wrapped_sum (first_sum f n) d ∙ ap (λ z. wrapped 64 (first_sum f n +ℤ z)) d_is ∙ ap (λ m. wrapped 64 (first_sum f m)) one
+pub samples_none : (f : ℕ → ℤ) (pixels step : ℕ) → SampledSoFar f pixels step (pos 0) 0 0 0
+samples_none f pixels step = (0 , refl , refl , (inl omega , inl refl) , omega , omega)
 
-pub squares_more : (f : ℕ → ℤ) (n total square next m : ℕ) → total ≡ min (squares f n) (2 ^ 64 - 1) → m ≡ magnitude (f n)
-    → ((2 ^ 32 ≤ m) × (square ≡ 2 ^ 64 - 1)) ⊎ ((m < 2 ^ 32) × (square ≡ m * m)) → next ≡ min (total + square) (2 ^ 64 - 1) → next ≡ min (squares f (n + 1)) (2 ^ 64 - 1)
-squares_more f n total square next m total_is m_is square_is next_is =
-    let one : min square (2 ^ 64 - 1) ≡ min (m * m) (2 ^ 64 - 1) = elim square_is [
-            | inl (large , is) ↦ let big : 2 ^ 32 * 2 ^ 32 ≤ m * m = mul-le-mul large large in omega (big, is)
-            | inr (_ , is) ↦ omega is ] in
+pub samples_next : (f : ℕ → ℤ) (pixels step : ℕ) (sum d sum' : ℤ) (squared carries p m squared' carry carries' p' top : ℕ) (over : Bool)
+    → SampledSoFar f pixels step sum squared carries p → 0 < step → pixels ≤ top → samples pixels step ≤ 2 ^ 31 → p < pixels
+    → ((n : ℕ) → p ≡ n * step → d ≡ f n) → magnitude d ≤ 2 ^ 32 - 1 → m ≡ magnitude d → sum' ≡ wrapped 64 (sum +ℤ d)
+    → squared' ≡ (squared + m * m) % 2 ^ 64 → over ≡ leb (2 ^ 64) (squared + m * m) → carry ≡ cond over 1 0 → squared < 2 ^ 64 → carries' ≡ (carries + carry) % 2 ^ 32
+    → p' ≡ min (p + step) top → SampledSoFar f pixels step sum' squared' carries' p'
+samples_next f pixels step sum d sum' squared carries p m squared' carry carries' p' top over (n , sum_is , squares_are , reached , sum_most , squares_most) some_step fits few more
+        d_is d_most m_is next_sum next_squares over_is carry_is squared_less next_carries next_p =
+    let p_is : p ≡ n * step = elim reached.0 [ inl is ↦ is | inr (past , _) ↦ absurd (omega (past, more)) ] in
+    let one : d ≡ f n = d_is n p_is in
     let up : n + 1 ≡ suc n = omega in
-    let whole : squares f (n + 1) ≡ squares f n + m * m = ap (squares f) up ∙ ap (λ k. squares f n + k * k) (sym m_is) in
-    omega (total_is, next_is, one, whole)
-
-pub square_over : (total n q r first second third : ℕ) → 0 < n → n ≤ 2 ^ 47 → q ≡ total / n → r ≡ total % n → first ≡ r * 256 % 2 ^ 64 → second ≡ (first + n / 2) % 2 ^ 64 → third ≡ second / n
-    → q * 256 + third ≡ (total * 256 + n / 2) / n
-square_over total n q r first second third some_ few q_is r_is first_is second_is third_is =
-    let split : q * n + r ≡ total = ap (λ k. k * n + r) q_is ∙ ap (λ k. total / n * n + k) r_is ∙ div-add-mod' total n in
-    let less : r < n = subst (λ k. k < n) (sym r_is) (mod-lt total some_) in
-    let exact : second ≡ r * 256 + n / 2 = omega (second_is, first_is, less, few) in
-    let whole : total * 256 + n / 2 ≡ q * 256 * n + (r * 256 + n / 2) = grind split in
-    sym (ap (λ k. k / n) whole ∙ mul-add-div_right some_ (q * 256) (r * 256 + n / 2) ∙ ap (λ k. q * 256 + k) (sym (third_is ∙ ap (λ k. k / n) exact)))
-
-pub variance_made : (total : ℕ) (sum : ℤ) (n square mean fine squared : ℕ) (value : ℤ) → mean ≡ (magnitude sum * 65536 + n / 2) / n % 2 ^ 64 → fine ≡ (mean + 8) % 2 ^ 64 / 16
-    → ((2 ^ 55 ≤ total / n) × (square ≡ 2 ^ 63)) ⊎ ((total / n < 2 ^ 55) × (square ≡ (total * 256 + n / 2) / n))
-    → ((2 ^ 32 ≤ fine) × (squared ≡ 2 ^ 64 - 1)) ⊎ ((fine < 2 ^ 32) × (squared ≡ (fine * fine + 32768) / 65536))
-    → value ≡ wrapped 64 (pos (square - squared)) → value ≡ variance_8 total sum n
-variance_made total sum n square mean fine squared value mean_is fine_is square_is squared_is value_is =
-    let fine' : fine ≡ ((magnitude sum * 65536 + n / 2) / n % 2 ^ 64 + 8) % 2 ^ 64 / 16 = fine_is ∙ ap (λ k. (k + 8) % 2 ^ 64 / 16) mean_is in
-    let a : square ≡ cond (leb (2 ^ 55) (total / n)) (2 ^ 63) ((total * 256 + n / 2) / n) = chosen_at (2 ^ 55) (total / n) square (2 ^ 63) _ square_is in
-    let b : squared ≡ cond (leb (2 ^ 32) fine) (2 ^ 64 - 1) ((fine * fine + 32768) / 65536) = chosen_at (2 ^ 32) fine squared (2 ^ 64 - 1) _ squared_is in
-    value_is ∙ ap (λ k. wrapped 64 (pos (k - squared))) a
-        ∙ ap (λ k. wrapped 64 (pos (cond (leb (2 ^ 55) (total / n)) (2 ^ 63) ((total * 256 + n / 2) / n) - k))) (b ∙ ap (λ k. cond (leb (2 ^ 32) k) (2 ^ 64 - 1) ((k * k + 32768) / 65536)) fine')
+    let before : n * step < pixels = subst (λ k. k < pixels) p_is more in
+    let less : n < samples pixels step = (le-div_iff_mul-le some_step).1 (omega (add-mul n 1 step, before)) in
+    let n_few : n < 2 ^ 31 = omega (less, few) in
+    let square_most : m * m ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) = mul-le-mul (subst (λ k. k ≤ 2 ^ 32 - 1) (sym m_is) d_most) (subst (λ k. k ≤ 2 ^ 32 - 1) (sym m_is) d_most) in
+    let added : squares f (suc n) ≡ squares f n + m * m = ap (λ k. squares f n + k * k) (sym (m_is ∙ ap magnitude one)) in
+    let both : (magnitude (first_sum f n +ℤ d) ≤ suc n * (2 ^ 32 - 1)) × (sum' ≡ first_sum f n +ℤ d) = summed (first_sum f n) d sum sum' n n_few sum_most d_most sum_is next_sum in
+    let carried : (carries' * 2 ^ 64 + squared' ≡ carries * 2 ^ 64 + (squared + m * m)) =
+            carry_over carries (squared) (m * m) squared' carry carries' over squares_are squares_most n_few squared_less square_most next_squares over_is carry_is next_carries in
+    (suc n , both.1 ∙ ap (λ z. first_sum f n +ℤ z) one , omega (carried, squares_are, added)
+        , subst (λ k. Sampled pixels step k p') up (subst (Sampled pixels step (n + 1)) (sym next_p) (samples_more pixels step n p top fits more reached))
+        , subst (λ z. magnitude (first_sum f n +ℤ z) ≤ suc n * (2 ^ 32 - 1)) one both.0
+        , omega (added, squares_most, square_most))
   where
-    chosen_at : (least x value large small : ℕ) → ((least ≤ x) × (value ≡ large)) ⊎ ((x < least) × (value ≡ small)) → value ≡ cond (leb least x) large small
-    chosen_at least x value large small way = grind way
-
-pub mean_made : (center sum dev first value : ℤ) (n : ℕ) → dev ≡ mean_16 sum n → first ≡ wrapped 64 (center *ℤ pos 65536) → value ≡ wrapped 64 (first +ℤ dev) → value ≡ wrapped 64 (center *ℤ pos 65536 +ℤ mean_16 sum n)
-mean_made center sum dev first value n dev_is first_is value_is =
-    value_is ∙ ap (λ z. wrapped 64 (z +ℤ dev)) first_is ∙ wrapped_sum (center *ℤ pos 65536) dev ∙ ap (λ z. wrapped 64 (center *ℤ pos 65536 +ℤ z)) dev_is
+    summed : (all_ d sum sum' : ℤ) (n : ℕ) → n < 2 ^ 31 → magnitude all_ ≤ n * (2 ^ 32 - 1) → magnitude d ≤ 2 ^ 32 - 1 → sum ≡ all_ → sum' ≡ wrapped 64 (sum +ℤ d)
+        → (magnitude (all_ +ℤ d) ≤ suc n * (2 ^ 32 - 1)) × (sum' ≡ all_ +ℤ d)
+    summed all_ d sum sum' n few most d_most is next = (grind integers , grind integers)
+    carry_over : (carries squared square squared' carry carries' : ℕ) (over : Bool) → carries * 2 ^ 64 + squared ≡ squares f n → squares f n ≤ n * ((2 ^ 32 - 1) * (2 ^ 32 - 1)) → n < 2 ^ 31
+        → squared < 2 ^ 64 → square ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) → squared' ≡ (squared + square) % 2 ^ 64 → over ≡ leb (2 ^ 64) (squared + square) → carry ≡ cond over 1 0
+        → carries' ≡ (carries + carry) % 2 ^ 32 → carries' * 2 ^ 64 + squared' ≡ carries * 2 ^ 64 + (squared + square)
+    carry_over carries squared square squared' carry carries' over all_is most few less square_most next over_is carry_is carries_is =
+        let small : carries < 2 ^ 31 = omega (all_is, most, few) in
+        let once : carry ≡ cond (leb (2 ^ 64) (squared + square)) 1 0 = carry_is ∙ ap (λ b. cond b 1 0) over_is in
+        grind only (small, once, next, carries_is, less, square_most)
 
 pub positive_right : (a b : ℕ) → 0 < a * b → 0 < b
 positive_right a zero some_ = absurd (omega some_)
 positive_right a (suc b) some_ = omega
-
-pub few_samples : (pixels step n : ℕ) → 0 < step → 0 < pixels → n ≡ samples pixels step → n ≤ pixels
-few_samples pixels step n some_step some_ n_is =
-    let bound : pixels * 1 ≤ pixels * step = mul-le-mul (omega) some_step in
-    let less : samples pixels step < pixels + 1 = (div-lt_iff_lt-mul some_step).1 (subst (λ m. pixels + (step - 1) < m) (sym (add-mul pixels 1 step)) (omega (bound, some_step))) in
-    omega (n_is, less)
-
-pub none_remains : (a b : ℕ) → a ≤ b → a - b ≡ 0
-none_remains a b less = omega less
 
 -- ---- One accumulator, from the input as it lies in memory
 

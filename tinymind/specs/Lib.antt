@@ -190,10 +190,10 @@ word seed index = get_or (words seed index) 0 0
 abbrev pub rand : (seed drawn : ℕ) → ℕ
 rand seed drawn = word seed (344 + drawn) / 2
 
--- The ring has the 34 numbers before the one at `at`.
+-- The ring has the 34 numbers before the one at `at`, which goes in the place `next`.
 abbrev pub Holds : (seed at : ℕ) (ring : List ℕ) (next : ℕ) → Type 0
 Holds seed at ring next =
-    (next ≡ at) × (34 ≤ at)
+    (next ≡ at % 34) × (34 ≤ at)
         × ((index : ℕ) → index < at → at ≤ index + 34 → get_or ring (index % 34) 0 ≡ word seed index)
 
 -- ---- Trees
@@ -776,6 +776,12 @@ depth_sum zero_point rows top left channel row column (taps ∷ filter) =
 -- Every window of `kernel` that starts at one of `count` multiples of `stride` ends by `size`.
 abbrev pub AllFitIn : (size kernel stride count : ℕ) → Type 0
 AllFitIn size kernel stride count = (at : ℕ) → at < count → at * stride + kernel ≤ size
+
+-- `out` windows of `kernel` at `stride` are exactly what fits an input padded by `before` and `after`, whose size a word below `space` holds.
+abbrev pub WindowFits : (space input kernel stride before after out : ℕ) → Type 0
+WindowFits space input kernel stride before after out =
+    (input + before + after < space) × (0 < stride) × (0 < kernel) × (kernel ≤ input + before + after)
+        × ((input + before + after - kernel) / stride + 1 ≡ out)
 
 -- One channel's output at a window, before it is rescaled.
 abbrev pub depth_total : (zero_point : ℤ) (rows : List (List (List ℤ))) (top left channel : ℕ) (biases : Option (RefValue (List ℤ)))
@@ -3943,10 +3949,17 @@ narrowed settled shift =
 abbrev pub scaled_multiplier : (product : ℕ) (shift : ℤ) → ℤ × ℤ
 scaled_multiplier product shift = narrowed (settled_product product) (shift +ℤ pos 46 -ℤ pos (log2 product))
 
--- The bias plus target / a - running, where both means have 16 fractional bits.
+-- A mean, in 16 fractional bits, limited to those of 32-bit numbers.
+abbrev pub limited_mean : (mean : ℤ) → ℤ
+limited_mean mean = clipped (negative 140737488355328) (pos 140737488289792) mean
+
+abbrev pub limited_variance : (variance : ℤ) → ℤ
+limited_variance variance = larger (pos 0) variance
+
+-- The bias plus target / a - running, where both means have 16 fractional bits, and the target is limited to those of 32-bit numbers.
 abbrev pub adapted_bias : (bias : ℤ) (a : ℕ) (target running : ℤ) → ℤ
 adapted_bias bias a target running =
-    saturated 32 (bias +ℤ symmetric 32768 65536 (wrapped 64 (symmetric (a / 2) a (target *ℤ pos 65536) -ℤ running)))
+    saturated 32 (bias +ℤ symmetric 32768 65536 (wrapped 64 (symmetric (a / 2) a (limited_mean target *ℤ pos 65536) -ℤ running)))
 
 abbrev pub adapted_channel : (source : int8-Requantizer) (bias : ℤ) (a : ℕ) (target running : ℤ) → int8-Requantizer × ℤ
 adapted_channel source bias a target running =
@@ -3970,10 +3983,10 @@ IsImage height width depth rows input = (length rows ≡ height) × PixelRows wi
 abbrev pub samples : (pixels step : ℕ) → ℕ
 samples pixels step = (pixels + (step - 1)) / step
 
--- How far the accumulator of the sample `n` lies from the center.
+-- How far the accumulator of the sample `n` lies from the center, which is limited to 32 bits.
 abbrev pub deviation : (accumulator : ℕ → ℕ → ℕ → ℤ → ℤ) (width step channel : ℕ) (bias center : ℤ) (n : ℕ) → ℤ
 deviation accumulator width step channel bias center n =
-    wrapped 64 (accumulator (n * step / width) (n * step % width) channel bias -ℤ center)
+    accumulator (n * step / width) (n * step % width) channel bias -ℤ saturated 32 center
 
 abbrev pub first_sum : (f : ℕ → ℤ) (count : ℕ) → ℤ
 first_sum f zero = pos 0
@@ -3985,22 +3998,33 @@ squares f (suc count) = squares f count + magnitude (f count) * magnitude (f cou
 
 -- The mean of a sum of integers, in 16 fractional bits, to nearest with halves away from 0.
 abbrev pub mean_16 : (sum : ℤ) (count : ℕ) → ℤ
-mean_16 sum count = wrapped 64 (symmetric (count / 2) count (sum *ℤ pos 65536))
+mean_16 sum count = symmetric (count / 2) count (sum *ℤ pos 65536)
 
--- The mean of the squares less the square of the mean, in 8 fractional bits, as the code finds it: the first is at most 2^63,
--- and the second counts as the greatest number once the mean is 2^20 or more.
+-- The variance, in 8 fractional bits, of `count` numbers whose sum is `sum` and whose squares add up to `total`, as the code
+-- finds it: the squares are taken around the mean without its fraction, which leaves the square of the fraction to take off.
+-- It is the greatest number if the mean square there is 2^55 or more.
 abbrev pub variance_8 : (total : ℕ) (sum : ℤ) (count : ℕ) → ℤ
 variance_8 total sum count =
-    let square = cond (leb (2 ^ 55) (total / count)) (2 ^ 63) ((total * 256 + count / 2) / count) in
-    let mean = ((magnitude sum * 65536 + count / 2) / count % 2 ^ 64 + 8) % 2 ^ 64 / 16 in
-    let squared = cond (leb (2 ^ 32) mean) (2 ^ 64 - 1) ((mean * mean + 32768) / 65536) in
-    wrapped 64 (pos (square - squared))
+    let part = magnitude sum % count in
+    let around = total - magnitude sum / count * (magnitude sum + part) in
+    let fraction = (part * 65536 + count / 2) / count in
+    cond (leb (2 ^ 55) (around / count)) (pos (2 ^ 63 - 1))
+        (pos (min ((around * 256 + count / 2) / count - (fraction * fraction + 2 ^ 23) / 2 ^ 24) (2 ^ 63 - 1)))
+
+-- A variance in 8 fractional bits that is less than the greatest number is within 2 units of the exact one, which is
+-- 256 * (count * total - sum^2) / count^2.
+abbrev pub NearVariance : (total : ℕ) (sum : ℤ) (count : ℕ) (variance : ℤ) → Type 0
+NearVariance total sum count variance =
+    let exact = (pos (count * total) -ℤ sum *ℤ sum) *ℤ pos 256 in
+    let unit = pos (count * count) in
+    variance <ℤ pos (2 ^ 63 - 1)
+        → (exact ≤ℤ (variance +ℤ pos 2) *ℤ unit) × ((variance -ℤ pos 2) *ℤ unit ≤ℤ exact)
 
 -- The mean, in 16 fractional bits, and the variance, in 8, of what lies `f` away from the center.
 abbrev pub frame_statistics : (f : ℕ → ℤ) (count : ℕ) (center : ℤ) → ℤ × ℤ
 frame_statistics f count center =
-    let sum = wrapped 64 (first_sum f count) in
-    (wrapped 64 (center *ℤ pos 65536 +ℤ mean_16 sum count) , variance_8 (min (squares f count) (2 ^ 64 - 1)) sum count)
+    let sum = first_sum f count in
+    (saturated 32 center *ℤ pos 65536 +ℤ mean_16 sum count , variance_8 (squares f count) sum count)
 
 -- `x / 2^shift`, to nearest with halves away from 0.
 abbrev pub shifted_down : (x : ℤ) (shift : ℕ) → ℤ

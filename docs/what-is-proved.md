@@ -427,7 +427,7 @@ Twelve breaks were refused in these functions, among them a tie that goes to the
 
 `QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. If the rate and its shift are in the range that `init` checks, the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
 
-`ScheduledSampling::select_input` gives the prediction once the schedule has ended. Before that, it draws a number once, and gives the true value exactly if the draw modulo 1000 is below the share of steps that are left, in thousandths. This assumes that 1000 times the number of steps fits in a `usize`. `step` never goes past the end.
+`ScheduledSampling::select_input` gives the prediction once the schedule has ended. Before that, it draws a number once, and gives the true value exactly if the draw modulo 1000 is below the share of steps that are left, in thousandths. The share is exact, rounded down, for a schedule of any length. Where 1000 times the steps that are left doesn't fit in a `usize`, the code works the share out one bit at a time, and that is proved to give the same. `step` never goes past the end.
 
 `EarlyStopping::should_stop` either records a new best error, resets its counter and goes on, or keeps the best error, counts one more check without going past `u32::MAX`, and says to stop exactly if the counter has reached the patience. The first check never stops. The contract doesn't say which of the two happens, because it holds for every number type, and Rust doesn't promise what a type's `<` does. A version that compares the wrong way around would pass.
 
@@ -790,12 +790,12 @@ Twelve breaks were refused: a lower pixel past the last one, another offset for 
 
 ## Int16 addition
 
-`int16x8::QAdd` adds two tensors of 16-bit values with different scales. Its definition is TFLite's: take each input's zero point off, shift the difference up, rescale it with two roundings, add the two in 32 bits, and rescale the sum.
+`int16x8::QAdd` adds two tensors of 16-bit values with different scales. Its definition is TFLite's: take each input's zero point off, shift the difference up, rescale it with two roundings, add the two, held within 32 bits, and rescale the sum.
 
 The code has four loops for this. One follows the definition. The other three use `FastAddInput`, which rounds once: one for when the second input needs only a shift, one for the first input, and one for when neither does. All four are proved to write what the definition says, for every element, tensors of any size and every setting:
 
 ```rust
-made ≡ specs.combined (λ x y. wrapped 32 (x +ℤ y))
+made ≡ specs.combined (λ x y. saturated 32 (x +ℤ y))
     (specs.add_input input_a_zero_point left_shift input_a_multiplier input_a_shift)
     (specs.add_input input_b_zero_point left_shift input_b_multiplier input_b_shift)
     multiplier shift zero_point qmin qmax x y
@@ -1163,7 +1163,7 @@ The dense layer has two passes. For up to 1024 inputs it decodes a row and sums 
 
 `palette_row` is the row's weights, each looked up on its own. This is the contract of `QDensePerChannel` with such a row in place of a stored one. So the layer gives what the plain layer gives for the decoded weights, which its documentation says.
 
-The contract assumes that two numbers fit a machine word: the number of the last index's bits, with room for eight more indices, and the place where the last table ends. An index past the end of a table counts as 0. That the size check on `PACKED` guarantees enough bytes is not part of the contract: indices past the end of the data read as 0.
+The contract assumes that one number fits a machine word: the number of the last index's bits, with room for eight more indices. A place past the end of the values counts as 0, however large it is, since the code holds it at the largest `usize` and doesn't let it wrap. That the size check on `PACKED` guarantees enough bytes is not part of the contract: indices past the end of the data read as 0.
 
 The convolutions with a palette [are proved too](#convolutions-with-packed-weights).
 
@@ -1186,7 +1186,7 @@ streamed_filter weight first height width channels
 
 This is the filter whose first weight is at `first`. For the 4-bit layers `weight` is `nibble_at packed`, and for the palettized ones it is `palette_weight` with the filter's table.
 
-The palettized contracts assume that two numbers fit a machine word: the number of bits in all the indices, with room for eight more indices, and the place where the last table ends. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes, nor that nothing panics.
+The palettized contracts assume that one number fits a machine word: the number of bits in all the indices, with room for eight more indices. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes, nor that nothing panics.
 
 No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
@@ -1507,7 +1507,7 @@ Not proved: that the scores find what is unusual, or that the models fit their d
 | `QTtaCalibrator::observe` | The running average of each channel's mean and variance over the clean frames, each step rounded to nearest |
 | `QTtaAdapter::observe` | The running mean and variance, moved by 2⁻ᵐ of the way to those of the new frame, for the momentum shift m |
 | `QTtaAdapter::update` | Each channel's new scale and bias, from its source ones, the targets and the running statistics |
-| `new`, `reset`, `scale_q16`, `momentum_shift` | The source parameters and the targets, and the scale that `update` uses |
+| `new`, `reset`, `scale_q16`, `momentum_shift` | The source parameters and the targets, held to what a channel can have, and the scale that `update` uses |
 
 This is what one frame does to a channel's running mean and variance:
 
@@ -1518,16 +1518,30 @@ tracked statistics momentum mean variance =
 ```
 
 - **The sums are the layer's own.** The adapter doesn't run the layer. It adds up a pixel's products by itself, from the input as it lies in memory. That is proved to give the same window sums that the contracts of the three layers use, with the same padding, for every stride and size. The sum wraps to 32 bits before the bias is added, and the result is held within 32 bits.
-- **Every `STEP`-th pixel is used**, row by row from the first one on, and no other. That is proved for output grids of up to 2⁴⁷ pixels.
+- **Every `STEP`-th pixel is used**, row by row from the first one on, and no other. There can be up to 2³¹ of them, which the code checks.
 - **The scale** is the root of the target variance over the running one, rounded down, in 16 fractional bits, and held between 1/16 and 8. Before the division, both variances are halved until the target is below 2³⁰, and the contract has that too. A target of 0 or less leaves the channel as it was.
 - **The multiplier** is the source one times the scale. It is brought back to 31 bits, with the rounding of each step, and the shift changes to match. If the shift would be over 31, the multiplier becomes 0.
-- **`update` always returns** and never panics. So do `new` and `reset`, if `STEP` leaves at least two pixels. That the two `observe` functions return isn't proved.
+- **Everything returns** and never panics: `update` always, and `new`, `reset` and both `observe` functions if `STEP` leaves from 2 to 2³¹ pixels, the output has the size that the input gives, and the input fits the address space. The crate refuses to compile anything else but the last.
 
-**The contract of the statistics describes two wrong results as they are.** The variance comes out as 0 if the mean is about 2²⁰ or more away from the center that the code measures from. And it comes out as `i64::MIN` if the mean square is 2⁵⁵ or more and the mean is almost at the center. The [ledger](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md) has both, with examples. So the contract says what the code computes there, not what it should. Elsewhere the variance is the mean of the squares less the square of the mean, as long as the squares add up to less than 2⁶⁴ and their mean is below 2⁵⁵. The mean is rounded to 1/4096 before it is squared. Far from the center that can matter: deviations of 1,000,003, 1,000,010 and 1,000,021 have a variance of 54.9, and the code gives 217.7.
+**The variance is within two units of the exact one**, that is within 2/256, however far the mean is from the center that the code measures from. That is a second contract of the statistics, `near`. It says so without a division, for `count` deviations with the sum `sum` and the sum of squares `total`:
 
-Fifty-three breaks were refused, and so were three false contracts. Among the breaks are a stride or a padding taken from the other axis, a depthwise layer that reads the first channel, a first pixel that is skipped, a remainder lost in the mean, a variance that isn't centered, a shift that doesn't follow the multiplier, an average that starts around the wrong center, and an `update` that skips the last channel. Half of the fix for the wrong results was refused as well, since the contract describes the code as it is today.
+```
+NearVariance total sum count variance =
+    let exact = (pos (count * total) -ℤ sum *ℤ sum) *ℤ pos 256 in
+    let unit = pos (count * count) in
+    variance <ℤ pos (2 ^ 63 - 1)
+        → (exact ≤ℤ (variance +ℤ pos 2) *ℤ unit) × ((variance -ℤ pos 2) *ℤ unit ≤ℤ exact)
+```
 
-Not proved: that adapting makes a network's answers better, that the statistics are close to those of real numbers, or that a clean stream leaves the layer as it was. The proofs are in [`Adapting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Adapting.antt).
+A variance that doesn't fit is given as `i64::MAX`, and that one value is left out here. The squares can add up to more than 2⁶⁴. The code counts how often they do, and takes the square of the mean off with a long division, which is proved exact.
+
+This is new in tinymind-rs 0.6.3. Up to 0.6.2 the variance could come out as 0 or as `i64::MIN`, and the contract here described that as it was. The [ledger](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md) has the history.
+
+**The layers are generic in the two `observe` functions.** So their contract says that they return, without a panic, if the layer's own sum over a window does, for each pixel of the output. That sum does if the end of the window fits a machine word, for the two convolutions, and always for the pointwise one. A lemma, `windows_return`, shows that every window of an output of the right size does.
+
+For the code as it was in 0.6.2, 53 breaks and three false contracts were refused. Among the breaks are a stride or a padding taken from the other axis, a depthwise layer that reads the first channel, a first pixel that is skipped, a shift that doesn't follow the multiplier, an average that starts around the wrong center, and an `update` that skips the last channel. [For 0.6.3](#the-move-to-tinymind-rs-063) there were more.
+
+Not proved: that adapting makes a network's answers better, or that a clean stream leaves the layer as it was. The proofs are in [`Adapting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Adapting.antt) and [`Variance.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Variance.antt).
 
 ## Attention
 
@@ -2018,7 +2032,7 @@ The code never multiplies by 16,807 outright, since the product needs more than 
 
 A definition can be wrong as well as code can. So this one was also written out in Python and compared with the real `rand()` of glibc 2.39, over 500 draws from each of 500 seeds. All agreed. That is a test, not a proof.
 
-The contract also shows a limit. A generator counts its draws in a `usize`, and when that is full the next draw panics, or, in a release build by rustc, the sequence goes wrong. On a 64-bit machine nobody will see this. On a 32-bit one it comes after about 4.3 billion draws.
+There is no limit on the number of draws. Up to tinymind-rs 0.6.2 there was: a generator counted its draws in a `usize`, and on a 32-bit machine that was full after about 4.3 billion. Since 0.6.3 it keeps only its place in the ring, so a draw always returns if that place is below 34. `new` sets it so, and each draw keeps it so.
 
 Six breaks were refused: a wrong constant in Schrage's method, a wrong correction of its negative results, a seed of 0 left as it is, 309 numbers thrown away in place of 310, a lag of 4 in place of 3, and a low bit that isn't dropped.
 
@@ -2069,6 +2083,25 @@ A proof shows that the code does what its contract says. Whether the contract as
 For the changed code, 34 breaks were refused, and so were 12 false contracts. Among the breaks are the old limit on the multiplier, the short way taken for multipliers that are too large for it, a shift that stops at 30, a negative multiplier or a positive `diff_min` that counts after all, and a result that stops at 126. The false contracts include the old ones: the sigmoid with the limit of 0.6.1, and the cut to 8 bits. Two more tries were refused but don't count here: one because a fact that the proof names had gone, the other because its outputs may be the same.
 
 The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`), which have no contracts here.
+
+## The move to tinymind-rs 0.6.3
+
+tinymind-rs 0.6.3 fixes the three bugs that the proofs of 0.6.2 had turned up, and two limits that their conditions showed. Every contract that changed here got stronger. None asks for more than before, with one exception that the crate now checks itself: a frame has at most 2³¹ sampled pixels.
+
+| Function | For 0.6.2 | For 0.6.3 |
+|---|---|---|
+| [`int16x8::QAdd`](#int16-addition) | The sum of the two inputs wraps to 32 bits | It is held within 32 bits, as in `int8::QAdd` |
+| [`ScheduledSampling::select_input`](#the-abstention-gate-and-two-training-helpers) | Exact if 1000 times the number of steps fits in a `usize` | Exact for a schedule of any length |
+| [The statistics of `QTtaAdapter` and `QTtaCalibrator`](#test-time-adaptation) | A variance that can be 0 or `i64::MIN` where it shouldn't be | Within two units of the exact variance |
+| The two `observe` functions | Nothing about whether they return | They return without a panic, for every size that compiles and fits the address space |
+| [The palettized layers](#weights-from-a-palette) | Exact if the place where the last table ends fits a machine word | Exact without that condition |
+| [`GlibcRand`](#glibcs-rand) | Right until its count of draws is full | Right for any number of draws |
+
+The first two bugs were found by reading the contracts and not by a refused proof: one contract described the wrong result as it was, and the other had a condition that ruled it out. The third came up while its contract was being written.
+
+For the changed code, 32 breaks were refused, and so were eight false contracts. Among the breaks are a carry lost or a borrow turned around in the long division, a mean or a variance that isn't rounded, a remainder that is dropped, a count of 2⁶⁴s that is off, a frame that never ends, a bit of the share taken from the wrong end, and a table's place that wraps. The false contracts include a variance within one unit, which isn't true, and a convolution whose places never overflow, whatever its size.
+
+Two of the false contracts were accepted at first. The clause that they changed, `total_if`, says that a function ends, and in Rattle an overflow counts as an end. So the contracts here said less than was meant. Each of them now has a clause about panics too, and with it both were refused. The other files had both clauses already.
 
 ## What is trusted
 

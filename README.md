@@ -47,7 +47,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.6.2`. Rattle isn't maintained, so check out that commit if a
+tinymind-rs at `v0.6.3`. Rattle isn't maintained, so check out that commit if a
 later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
@@ -84,19 +84,19 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
 
-- **The whole crate builds proved**, with the `std` feature, in under two minutes
+- **The whole crate builds proved**, with the `std` feature, in about six minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 145 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 153 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches
   tinymind (C++) bit for bit on them, but for three float tables that need a
-  `sin` and a `cos`, whose last bits differ. 43 of the 53 test crates are proved
-  too; for the other ten, Rattle can't generate a proof yet, or checking it
+  `sin` and a `cos`, whose last bits differ. 42 of the 53 test crates are proved
+  too; for the other eleven, Rattle can't generate a proof yet, or checking it
   needs more than 62 GB. `itests/BUILD.bazel` says which and why, and which tests
   are left out: most of those run a whole example and read its files.
 - **Fixed-point contracts are proved.** These never panic, and return the exact
@@ -333,8 +333,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
 - **Test-time adaptation is proved.** `QTtaAdapter` tracks a convolution's
   channels and moves their biases and scales, on integers alone. Its statistics,
   which it takes straight from the input, and the parameters that it makes are
-  exactly what short definitions give. The definitions include two wrong results
-  that the proofs turned up. The [ledger](upstream/README.md) has them.
+  exactly what short definitions give. The variance is within 2/256 of the exact
+  one, and every function returns.
 - **Finding objects on a grid is proved.** From the scores of a FOMO network,
   `QFomoDecoder` finds exactly the groups of touching cells of one class, and
   reports the class, best score, size and center of the strongest ones. Its
@@ -357,8 +357,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.2`, on a 16-core machine:
 - **A decision tree's walk is proved.** `QDecisionTree::predict` gives the value
   of the leaf that the splits lead to, also for malformed and cyclic trees.
 - **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
-  algorithm defines, for every seed and number of draws, until its `usize` count
-  of them is full.
+  algorithm defines, for every seed and number of draws.
 - **Steps of other int8 layers are proved**, though not yet the layers:
   `qrelu`, `qrelu6`, `QPRelu`'s step for one value,
   and `apply_lut`. See
