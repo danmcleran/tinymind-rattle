@@ -1736,7 +1736,7 @@ The limits are those of self-attention: up to 2⁴⁷ rows and columns, and noth
 
 ## From real scales to integer settings
 
-An int8 layer computes with integers only. Its multipliers, shifts and codes are made beforehand from real numbers, by the builders in `int8/calibration.rs` and `int16x8/calibration.rs`. 60 of the 74 functions in those two files now have contracts. Each says which operations give the result, in which order, and with which rounding.
+An int8 layer computes with integers only. Its multipliers, shifts and codes are made beforehand from real numbers, by the builders in `int8/calibration.rs` and `int16x8/calibration.rs`. Every function in those two files now has a contract. It says which operations give the result, in which order, and with which rounding.
 
 At the bottom is **`quantize_multiplier`**, which writes a ratio as an integer and a shift, so that `multiplier / 2^(31 + shift)` is near the ratio. For every `f64`, the multiplier is the ratio's mantissa times 2³¹, rounded once to the nearest integer. A ratio too small for a shift of 31 gives 0, one that is too large gets a shift of -31, and an infinity the largest multiplier. The code takes the float apart by its bits, also the subnormal ones. The proof goes from there to the number that the bits stand for.
 
@@ -1760,13 +1760,27 @@ What stands on it:
 - **`build_softmax`, `build_softmax_exp_lut` and `attention_inv_sqrt`** for the softmax and attention layers, and **`build_detection_half_size_table`** for the size of a box.
 - **`build_hann_window`, `build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale.
 
+- **`build_softmax_luts`, `build_softmax_micro_luts` and `build_sigmoid_int16_table`** for the int16 softmax and sigmoid. The first two are the same definition, once in `f64` and once in `f32`.
+- **`build_fft_twiddles`** for `QFft1D`, and **`sinusoidal_positional_table`** for the positions of a sequence, which leaves alone what lies past its last row.
+
 Their contracts say which entry holds which value, with every operation and rounding in order. They speak of `exp`, `cos` and so on as Rattle's own library computes them. With rustc, tinymind-rs calls the platform's math library, whose last bit may differ, and then an entry may too.
 
-The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt) and [`Curving.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Curving.antt). Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
+**The last ones** search, or build a whole model:
 
-Fifty-two breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, a smallest epsilon of 0, a table that starts one code late, a window whose period is one too short, twiddles that turn the wrong way, and a multiplier that is multiplied by four where it should be doubled. Eleven more were refused only because they changed the names that the proof uses, which shows nothing.
+- **`detection_score_threshold`** gives the lowest code whose score passes, or 128 if none does.
+- **`fold_batch_norm`** scales each filter's weights and moves its bias, or changes nothing if the weights don't divide evenly.
+- **`build_ssm_params`** gives the settings of the state-space layer, for each channel from its own coefficients.
+- **`build_log_spaced_band_edges`** gives edges that grow by a constant factor. Two more facts are proved about them, for every choice of bins: the first and the last edge are the ones asked for, and each edge is above the one before it, so no band is empty.
+- **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives nothing if they don't fit. This is proved for spectra of at most 65,535 bins. With more bins, which takes an FFT of 131,072 points or so, a band's start or length can pass 65,535 and is cut to 16 bits, which is [a bug](https://github.com/danmcleran/tinymind-rattle/blob/main/upstream/README.md#open). The layer that uses these tables refuses such sizes at compile time.
+- **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives nothing if a pivot isn't above 0 or no power fits.
 
-Not proved: how far a scale or a setting is from the exact real number, or that a layer with these settings is close to the one with real weights. Fourteen builders have no contracts yet: those of the two Gaussian anomaly scores, the mel filter bank, the log-spaced bands, the twiddles of `QFft1D`, the state-space layer, the positional table, the score threshold of a detector and `fold_batch_norm`, and in `int16x8/calibration.rs` the softmax tables and the table of the sigmoid.
+The contract of `build_gaussian_anomaly` spells out each step of the factorization and the inversion, with its rounding. It doesn't say that the factor times its transpose is near the covariance matrix.
+
+The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt) and [`Curving.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Curving.antt). Those for the last builders are in `Tabling.antt`, `Spacing.antt`, `Filtering.antt` and `Factoring.antt`, next to them. Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
+
+Seventy-seven breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, a smallest epsilon of 0, a table that starts one code late, a window whose period is one too short, twiddles that turn the wrong way, a multiplier that is multiplied by four where it should be doubled, a band edge that isn't pushed past the one before it, a filter's band that is one bin short, an inverse that divides by the wrong corner, and a component that takes the first one's weight. Seventeen more were refused only because they changed the names that the proof uses, which shows nothing.
+
+Not proved: how far a scale or a setting is from the exact real number, or that a layer with these settings is close to the one with real weights.
 
 ## Training int8 layers
 
@@ -2292,7 +2306,7 @@ A proof shows that the code does what its contract says. Whether the contract as
 
 For the changed code, 34 breaks were refused, and so were 12 false contracts. Among the breaks are the old limit on the multiplier, the short way taken for multipliers that are too large for it, a shift that stops at 30, a negative multiplier or a positive `diff_min` that counts after all, and a result that stops at 126. The false contracts include the old ones: the sigmoid with the limit of 0.6.1, and the cut to 8 bits. Two more tries were refused but don't count here: one because a fact that the proof names had gone, the other because its outputs may be the same.
 
-The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`). Most of those have [contracts](#from-real-scales-to-integer-settings) by now.
+The rest of 0.6.2 is in the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`). All of those have [contracts](#from-real-scales-to-integer-settings) by now.
 
 ## The move to tinymind-rs 0.6.3
 
@@ -2329,13 +2343,13 @@ For the changed code, 11 breaks were refused. Three are for the [rounding](#roun
 
 ## How much is covered
 
-Of the 1,320 functions in this copy of tinymind-rs, 1,246 have a contract that says something about their result, or 94%. They hold 96% of the lines. Of the 593 public functions, it is 580.
+Of the 1,336 functions in this copy of tinymind-rs, 1,276 have a contract that says something about their result, or 96%. They hold 98% of the lines. Of the 593 public functions, it is 592. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,246 of 1,320 (94%) |
+| All | 1,276 of 1,336 (96%) |
 | Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,186 of 1,246 (95%) |
-| The builders alone | 60 of 74 (81%) |
+| The builders alone | 90 of 90 |
 | Without the builders and what else computes with `f32` or `f64` | 1,137 of 1,181 (96%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type: the contract of `round_product`, for one, speaks only of Q formats, so the version for floats counts as having none.
@@ -2344,7 +2358,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in the versions of the activations and of the int8 training for `f32` and `f64`, and in the rest of those builders.
+What has none is mostly in the versions of the activations and of the int8 training for `f32` and `f64`.
 
 ## What is trusted
 
@@ -2352,5 +2366,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **More contracts.** The last 14 builders, the activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
+- **More contracts.** The activations and int8 training for `f32` and `f64`, and the methods that draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

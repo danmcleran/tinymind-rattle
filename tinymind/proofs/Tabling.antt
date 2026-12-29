@@ -1,0 +1,261 @@
+-- Tables made with floats, for the builders in int16x8/calibration.rs and int8/calibration.rs.
+
+from Prim.Native.Nat use ◌*◌, suc, zero, ℕ, ◌<◌, ◌+◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from Rattle.core.specs.Traits.Cmp use clamped as clamped_by, float_cmp
+from Rattle.tinymind.crate.proofs.Boxes use Alike
+from Rattle.tinymind.crate.proofs.Curving use same_for
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, nan
+from RattleIeee.Arithmetic use add
+from Rattle.core.specs.Numbers.Elementary.Models.Power use powf
+from Rattle.core.specs.Numbers.Elementary.Models.Trig use cos, sin
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.tinymind.crate.proofs.Bridging use settles
+from Rattle.core.specs.Traits.Iterator use Enumerating, Lending
+from Rattle.tinymind.crate.proofs.Boxes use add_plain, mul_plain
+from Rattle.tinymind.specs use Each, floored_steps, half_fl, ln_fl, log_volume, log_volumes, of_number
+from RattleIeee.Arithmetic use div
+from RattleIeee.Compare use lt
+from Rattle.core.specs.Sequences.Array use indices
+from native.List use get_or, length
+from Rattle.tinymind.types use int8-calibration-SsmParams, int8-ssm-SsmCoefficients
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from Rattle.tinymind.specs use pi_fl
+from std.Option use Option, none, some
+from Rattle.tinymind.specs use ssm_channels
+from RattleOwnership.References use RefValue
+from Rattle.tinymind.specs use norm_scale, position_entry
+from Rattle.core.specs.Numbers.Elementary use Near32
+from RattleIeee.Arithmetic use mul, sub
+use Rattle.core.specs.Numbers.Elementary as Real
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use canonical_nan, is_nan
+from std.List use List, map, ◌∷◌, []
+from RattleIeee.Convert use of_int, to_signed
+from RattleIntegers.Integer use eqb_ℤ, pos, negsuc, ℤ
+from native.Bool use eqb
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, beq, cond, false, true, ◌&&◌
+from std.Path use ap₂, subst
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+same_float : Float → Float → Bool
+same_float (fin s m e) (fin t n d) = beq s t && (eqb m n && eqb_ℤ e d)
+same_float _ _ = false
+
+all_next : ℕ → Bool
+all_next zero = true
+all_next (suc k) = same_float (add binary64 (of_int binary64 (pos k)) (of_int binary64 (pos 1))) (of_int binary64 (pos (k + 1))) && all_next k
+
+checked : all_next 512 ≡ true
+unfolding all_next same_float
+checked = refl
+
+both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl , refl)
+both false b h = absurd (grind only (h))
+both true false h = absurd (grind only (h))
+
+is_same : (x y : Float) → same_float x y ≡ true → x ≡ y
+unfolding same_float
+is_same (fin s m e) (fin t n d) h = grind (h)
+is_same (nan _ _ _) y h = absurd (grind only (h))
+is_same (inf _) y h = absurd (grind only (h))
+is_same (fin s m e) (nan _ _ _) h = absurd (grind only (h))
+is_same (fin s m e) (inf _) h = absurd (grind only (h))
+
+from_all : (n k : ℕ) → k < n → all_next n ≡ true → add binary64 (of_int binary64 (pos k)) (of_int binary64 (pos 1)) ≡ of_int binary64 (pos (k + 1))
+unfolding all_next
+from_all zero k small is = absurd omega
+from_all (suc n) k small is =
+    let (here , rest) = both _ _ is in
+    let cases : (k ≡ n) ⊎ (k < n) = omega in
+    elim cases [ inl at ↦ ap (λ k. add binary64 (of_int binary64 (pos k)) (of_int binary64 (pos 1))) at ∙ is_same _ _ here ∙ ap (λ k. of_int binary64 (pos (k + 1))) (sym at) | inr less ↦ from_all n k less rest ]
+
+-- One more than a whole number below 512 is exact.
+pub next_float : (k : ℕ) → k < 512 → add binary64 (of_int binary64 (pos k)) (of_int binary64 (pos 1)) ≡ of_int binary64 (pos (k + 1))
+next_float k small = from_all 512 k small checked
+
+-- A result that is a number is that number, whatever is said about the bits of a NaN.
+abbrev pub is_number : Float → Bool
+is_number (fin _ _ _) = true
+is_number _ = false
+
+pub exactly_ : (x y : Float) → is_number y ≡ true → canonicalize x ≡ y → x ≡ y
+exactly_ (fin s m e) y fine is = is
+exactly_ (inf s) y fine is = is
+exactly_ (nan s q p) (nan _ _ _) fine is = absurd (grind only (fine))
+exactly_ (nan s q p) (inf _) fine is = absurd (grind only (fine))
+exactly_ (nan s q p) (fin _ _ _) fine is = absurd (grind only (is))
+
+pub held_16_32_on : (x v : Float) → Alike x v → to_signed 15 (clamped_by float_cmp x (of_int binary32 (negsuc 32767)) (of_int binary32 (pos 32767))) ≡ to_signed 15 (clamped_by float_cmp v (of_int binary32 (negsuc 32767)) (of_int binary32 (pos 32767)))
+held_16_32_on x v is = same_for (λ x. to_signed 15 (clamped_by float_cmp x (of_int binary32 (negsuc 32767)) (of_int binary32 (pos 32767)))) x v (λ _ _ _ _ _ _. refl) is
+
+pub below_16_on : (x v : Float) → Alike x v → float_as_unsigned 16 (least x (of_int binary64 (pos 65535))) ≡ float_as_unsigned 16 (least v (of_int binary64 (pos 65535)))
+below_16_on x v is = same_for (λ x. float_as_unsigned 16 (least x (of_int binary64 (pos 65535)))) x v (λ _ _ _ _ _ _. refl) is
+
+pub first_holds : {A : Type 0} (c : Bool) (x a b : A) → c ≡ true → x ≡ a → x ≡ cond c a b
+first_holds true x a b _ is = is
+first_holds false x a b no_ _ = absurd (grind only (no_))
+
+pub second_holds : {A : Type 0} (c : Bool) (x a b : A) → c ≡ false → x ≡ b → x ≡ cond c a b
+second_holds false x a b _ is = is
+second_holds true x a b no_ _ = absurd (grind only (no_))
+
+-- ---- Lists that are written in order, one item at a time
+
+-- If the items that are left come out right, then all of them do.
+abbrev pub Writing {ℓ} : {A : Type 0} (Is : ℕ → A → A → Type ℓ) (before after : List A) (left : Enumerating (Lending A)) → Type ℓ
+Writing Is before after left =
+    (left.count + length left.source.rest.old ≡ length before) × (Each Is left.count left.source.rest.old left.source.rest.new → Each Is 0 before after)
+
+pub written_one {ℓ} : {A : Type 0} (Is : ℕ → A → A → Type ℓ) (before after : List A) (left next : Enumerating (Lending A)) (old new : A)
+    → left.source.rest.old ≡ old ∷ next.source.rest.old → left.source.rest.new ≡ new ∷ next.source.rest.new → suc left.count ≡ next.count
+    → Is left.count old new → Writing Is before after left → Writing Is before after next
+written_one Is before after left next old new old_is new_is count_is is (long , so_far) =
+    (omega (long, ap length old_is, count_is)
+        , λ rest. so_far (subst (λ olds. Each Is left.count olds left.source.rest.new) (sym old_is)
+            (subst (Each Is left.count (old ∷ next.source.rest.old)) (sym new_is)
+                (is , subst (λ n. Each Is n next.source.rest.old next.source.rest.new) (sym count_is) rest))))
+
+pub each_got {ℓ} : {A : Type 0} (Is : ℕ → A → A → Type ℓ) (first : ℕ) (before after : List A) → Each Is first before after
+    → (length after ≡ length before) × ((i : ℕ) (d : A) → i < length before → Is (first + i) (get_or before i d) (get_or after i d))
+each_got Is first [] [] _ = (refl , λ i d small. absurd omega)
+each_got Is first [] (_ ∷ _) never = absurd (never.lower)
+each_got Is first (_ ∷ _) [] never = absurd (never.lower)
+each_got Is first (old ∷ olds) (new ∷ news) (here , later) =
+    let (long , rest) = each_got Is (suc first) olds news later in
+    (ap suc long , λ i d small. at (λ i d small. rest i d small) i d small)
+  where
+    at : ((i : ℕ) (d : _) → i < length olds → Is (suc first + i) (get_or olds i d) (get_or news i d))
+        → (i : ℕ) (d : _) → i < suc (length olds) → Is (first + i) (get_or (old ∷ olds) i d) (get_or (new ∷ news) i d)
+    at rest zero d small = subst (λ n. Is n old new) omega here
+    at rest (suc i) d small = subst (λ n. Is n (get_or olds i d) (get_or news i d)) omega (rest i d (omega small))
+
+-- ---- Sines, cosines and powers in binary32
+
+not_a_number : (r : Float) → is_nan r ≡ true → canonicalize r ≡ canonical_nan
+not_a_number (nan _ _ _) _ = refl
+not_a_number (inf _) never = grind only (never)
+not_a_number (fin _ _ _) never = grind only (never)
+
+single_on : (f : Float → Float) (x v r : Float) → (is_nan x ≡ true → is_nan r ≡ true) → (is_nan x ≡ false → canonicalize r ≡ rounded binary32 (f x)) → Alike x v
+    → Alike r (of_number (λ y. rounded binary32 (f y)) v)
+single_on f x v r ends same is = made x ends same ∙ same_for (λ x. canonicalize (of_number (λ y. rounded binary32 (f y)) x)) x v (λ _ _ _ _ _ _. refl) is
+  where
+    made : (x : Float) → (is_nan x ≡ true → is_nan r ≡ true) → (is_nan x ≡ false → canonicalize r ≡ rounded binary32 (f x)) → Alike r (of_number (λ y. rounded binary32 (f y)) x)
+    made (nan _ _ _) ends same = not_a_number r (ends refl)
+    made (inf _) ends same = settles r _ (same refl)
+    made (fin _ _ _) ends same = settles r _ (same refl)
+
+-- `f` of each item, looked up by its index.
+pub item_by_item : {A B : Type 0} (f : A → B) (d : A) (items : List A) (n : ℕ) → length items ≡ n → map (λ i. f (get_or items i d)) (indices 0 n) ≡ map f items
+item_by_item f d items n long = ap (λ n. map (λ i. f (get_or items i d)) (indices 0 n)) (sym long) ∙ from_first items 0 items (λ i. ap (λ i. get_or items i d) omega)
+  where
+    from_first : (all : List _) (start : ℕ) (items : List _) → ((i : ℕ) → get_or all (start + i) d ≡ get_or items i d) → map (λ i. f (get_or all i d)) (indices start (length items)) ≡ map f items
+    from_first all start [] same = refl
+    from_first all start (item ∷ items) same =
+        ap₂ (λ a b. a ∷ b) (ap f (ap (λ i. get_or all i d) omega ∙ same 0)) (from_first all (suc start) items (λ i. ap (λ i. get_or all i d) omega ∙ same (suc i)))
+
+abbrev pub channels_of : (m s : List ℤ) → int8-ssm-SsmCoefficients
+channels_of m s = record { multiplier = m; shift = s }
+
+pub both_channels : {a b c d : List ℤ} → a ≡ c → b ≡ d → channels_of a b ≡ channels_of c d
+both_channels is is2 = ap₂ channels_of is is2
+
+-- What is written at a place of the table of positions, and at a bias.
+abbrev pub PositionAt : (rows columns place : ℕ) (old new : Float) → Type 0
+PositionAt rows columns place old new = (place < rows * columns → canonicalize new ≡ canonicalize (position_entry columns place)) × (rows * columns ≤ place → new ≡ old)
+
+abbrev pub BiasAt : (epsilon : Float) (gamma beta mean variance : List Float) (f : ℕ) (old new : Float) → Type 0
+BiasAt epsilon gamma beta mean variance f old new =
+    let d = of_int binary32 (pos 0) in
+    canonicalize new ≡ add binary32 (mul binary32 (sub binary32 old (get_or mean f d)) (norm_scale (get_or gamma f d) (get_or variance f d) epsilon)) (get_or beta f d)
+
+pub none_to_write {ℓ} : {A : Type 0} (Is : ℕ → A → A → Type ℓ) (first : ℕ) (olds news : List A) → olds ≡ [] → news ≡ [] → Each Is first olds news
+none_to_write Is first [] [] _ _ = record { lower = tt }
+none_to_write Is first [] (_ ∷ _) _ never = absurd (grind only (never))
+none_to_write Is first (_ ∷ _) _ never _ = absurd (grind only (never))
+
+pub sin_32_on : (x v r : Float) → Near32 (Real.sin x) r → (is_nan x ≡ false → canonicalize r ≡ rounded binary32 (sin x)) → Alike x v → Alike r (of_number (λ y. rounded binary32 (sin y)) v)
+sin_32_on x v r near same is = single_on sin x v r (ends x near) same is
+  where
+    ends : (x : Float) → Near32 (Real.sin x) r → is_nan x ≡ true → is_nan r ≡ true
+    ends (nan _ _ _) near _ = near
+    ends (inf _) _ never = grind only (never)
+    ends (fin _ _ _) _ never = grind only (never)
+
+pub cos_32_on : (x v r : Float) → Near32 (Real.cos x) r → (is_nan x ≡ false → canonicalize r ≡ rounded binary32 (cos x)) → Alike x v → Alike r (of_number (λ y. rounded binary32 (cos y)) v)
+cos_32_on x v r near same is = single_on cos x v r (ends x near) same is
+  where
+    ends : (x : Float) → Near32 (Real.cos x) r → is_nan x ≡ true → is_nan r ≡ true
+    ends (nan _ _ _) near _ = near
+    ends (inf _) _ never = grind only (never)
+    ends (fin _ _ _) _ never = grind only (never)
+
+pub power_32_on : (x v r : Float) → Near32 (Real.powf (of_int binary32 (pos 10000)) x) r → (is_nan x ≡ false → canonicalize r ≡ rounded binary32 (powf (of_int binary32 (pos 10000)) x)) → Alike x v
+    → Alike r (of_number (λ y. rounded binary32 (powf (of_int binary32 (pos 10000)) y)) v)
+power_32_on x v r near same is = single_on (powf (of_int binary32 (pos 10000))) x v r (ends x near) same is
+  where
+    ends : (x : Float) → Near32 (Real.powf (of_int binary32 (pos 10000)) x) r → is_nan x ≡ true → is_nan r ≡ true
+    ends (nan _ _ _) near _ = near
+    ends (inf _) _ never = grind only (never)
+    ends (fin _ _ _) _ never = grind only (never)
+
+abbrev pub lists_of : Option (RefValue (List Float)) → Option (List Float)
+lists_of (some it) = some it.now
+lists_of none = none
+
+abbrev pub channels_if : (scaled : Float → Float) → Option (List Float) → Option int8-ssm-SsmCoefficients
+channels_if scaled (some it) = some (ssm_channels scaled it)
+channels_if scaled none = none
+
+pub same_lists : (d : Option (RefValue (List Float))) → elim d [ some it ↦ some it.now | none ↦ none ] ≡ lists_of d
+same_lists (some _) = refl
+same_lists none = refl
+
+pub all_got {ℓ} : {A : Type 0} (Is : ℕ → A → A → Type ℓ) (before after : List A) → Each Is 0 before after
+    → (length after ≡ length before) × ((i : ℕ) (d : A) → i < length before → Is i (get_or before i d) (get_or after i d))
+all_got Is before after each =
+    let (long , rest) = each_got Is 0 before after each in
+    (long , λ i d small. subst (λ n. Is n (get_or before i d) (get_or after i d)) omega (rest i d small))
+
+abbrev pub settings_of : (a b c : int8-ssm-SsmCoefficients) (d : Option int8-ssm-SsmCoefficients) → int8-calibration-SsmParams
+settings_of a b c d = record { a = a; b = b; c = c; d = d }
+
+pub all_settings : {a a' b b' c c' : int8-ssm-SsmCoefficients} {d d' : Option int8-ssm-SsmCoefficients} → a ≡ a' → b ≡ b' → c ≡ c' → d ≡ d' → settings_of a b c d ≡ settings_of a' b' c' d'
+all_settings {a} {a'} {b} {b'} {c} {c'} {d} {d'} a_is b_is c_is d_is = ap (λ a. settings_of a b c d) a_is ∙ ap (λ b. settings_of a' b c d) b_is ∙ ap (λ c. settings_of a' b' c d) c_is ∙ ap (settings_of a' b' c') d_is
+
+pub turn_fits : T (fits binary64 (mul binary64 (of_int binary64 (negsuc 1)) pi_fl))
+unfolding fits
+turn_fits = tt
+
+pub same_number : (x y : Float) → is_nan y ≡ false → canonicalize x ≡ y → x ≡ y
+same_number (fin s m e) y fine is = is
+same_number (inf s) y fine is = is
+same_number (nan s q p) (nan _ _ _) fine is = absurd (grind only (fine))
+same_number (nan s q p) (inf _) fine is = absurd (grind only (is))
+same_number (nan s q p) (fin _ _ _) fine is = absurd (grind only (is))
+
+-- ---- Variances in steps of a scale, and the sum of their logs
+
+times_same : (f : Format) (a b c d : Float) → Alike a c → Alike b d → mul f a b ≡ mul f c d
+times_same f a b c d is is2 = sym (mul_plain f a b) ∙ ap₂ (mul f) is is2 ∙ mul_plain f c d
+
+pub floored_on : (s t least v : Float) → Alike s t → Alike (floored_steps s least v) (floored_steps t least v)
+floored_on s t least v is = ap (λ square. canonicalize (cond (lt (div binary64 v square) least) least (div binary64 v square))) (times_same binary64 s s t t is is)
+
+volume_on : (s t least v : Float) → Alike s t → log_volume s least v ≡ log_volume t least v
+volume_on s t least v is =
+    let turns = mul binary64 (of_int binary64 (pos 2)) pi_fl in
+    let one_ = times_same binary64 turns (floored_steps s least v) turns (floored_steps t least v) refl (floored_on s t least v is) in
+    let two_ = times_same binary64 _ s _ t (ap canonicalize one_) is in
+    let three_ = times_same binary64 _ s _ t (ap canonicalize two_) is in
+    ap (λ x. mul binary64 half_fl (ln_fl x)) three_
+
+pub volumes_on : (s t least b c : Float) (row : List Float) → Alike s t → Alike b c → Alike (log_volumes s least b row) (log_volumes t least c row)
+volumes_on s t least b c [] is is2 = is2
+volumes_on s t least b c (v ∷ row) is is2 =
+    volumes_on s t least (add binary64 b (log_volume s least v)) (add binary64 c (log_volume t least v)) row is (ap canonicalize (sym (add_plain binary64 b (log_volume s least v)) ∙ ap₂ (add binary64) is2 (ap canonicalize (volume_on s t least v is)) ∙ add_plain binary64 c (log_volume t least v)))

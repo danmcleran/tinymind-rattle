@@ -1,0 +1,443 @@
+-- Packed lower triangles, Cholesky factors and inverses, for `build_gaussian_anomaly` in int8/calibration.rs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.tinymind.crate.proofs.Boxes use Alike, add_plain, div_plain, lt_on, mul_plain, sub_plain
+from Rattle.tinymind.crate.proofs.Curving use minus_on, same_for
+from Rattle.tinymind.specs use column_sum, component_bias, component_offset, gaussian_component, in_steps, ln_fl, log_determinant, factor_row, factor_rows, factor_pivot, factor_side, has_pivots, in_power, inverse_at, inverse_column, joined_parts, largest_abs_from, less_products, nothing_64, packed_rows, power_fl, tri, up_to, whitened_mean, whitening_power, with_part
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub, ties_away, to_whole
+from RattleIeee.Compare use lt
+from RattleIeee.Convert use of_int, to_signed
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, Format, binary64, canonicalize, fin, inf, nan, neg
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from native.List use get_elem?, get_or, get_or-append, get_or-append_right, get_or-set-ne, get_or-set_same, length, length-append, set, take, take-length
+from native.Bool use leb
+from Rattle.core.specs.Traits.Cmp use clamped as clamped_by, float_cmp
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, map, ◌++◌, ◌∷◌, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Where a row begins
+
+double : (i : ℕ) → i * (i + 1) ≡ tri i * 2
+double zero = refl
+double (suc i) = grind (double i)
+
+pub tri_is : (i : ℕ) → i * (i + 1) / 2 ≡ tri i
+tri_is i = omega (double i)
+
+pub tri_past : (i k : ℕ) → i < k → tri i + i < tri k
+tri_past i zero inside = absurd omega
+tri_past i (suc k) inside =
+    let cases : (i ≡ k) ⊎ (i < k) = omega in
+    elim cases [
+        | inl same ↦ omega (ap tri same, same)
+        | inr before ↦ omega (tri_past i k before) ]
+
+pub tri_apart : (i j k n : ℕ) → j ≤ i → n ≤ k → tri i + j ≡ tri k + n → (i ≡ k) × (j ≡ n)
+tri_apart i j k n inside inside' same =
+    let cases : (i ≡ k) ⊎ ((i < k) ⊎ (k < i)) = omega in
+    elim cases [
+        | inl is ↦ (is , omega (ap tri is, same))
+        | inr other ↦ elim other [
+            | inl before ↦ absurd (omega (tri_past i k before, same, inside))
+            | inr past ↦ absurd (omega (tri_past k i past, same, inside')) ] ]
+
+-- Each place in a packed triangle is in one row.
+pub placed_in {ℓ} : (P : ℕ → Type ℓ) (count p : ℕ) → p < tri count → ((i j : ℕ) → j ≤ i → i < count → P (tri i + j)) → P p
+placed_in P zero p small each = absurd (omega small)
+placed_in P (suc i) p small each =
+    let cases : (p < tri i) ⊎ (tri i ≤ p) = omega in
+    elim cases [
+        | inl before ↦ placed_in P i p before (λ k j inside below. each k j inside omega)
+        | inr past ↦ subst P (omega past) (each i (p - tri i) (omega (small, past)) omega) ]
+
+pub some_inside : {A : Type 0} (items : List A) (n : ℕ) (x : A) → get_elem? items n ≡ some x → n < length items
+some_inside [] n x no_ = absurd (grind only (no_))
+some_inside (_ ∷ _) zero x _ = omega
+some_inside (_ ∷ items) (suc n) x is = omega (some_inside items n x is)
+
+pub minus_fits : (f : Format) (x : Float) → T (fits f x) → T (fits f (neg x))
+unfolding fits
+minus_fits f (nan _ _ _) is = is
+minus_fits f (inf _) is = is
+minus_fits f (fin _ _ _) is = is
+
+-- ---- Operations on numbers that are the same up to a NaN's bits
+
+pub plus_same : (f : Format) (a b c d : Float) → Alike a c → Alike b d → Alike (add f a b) (add f c d)
+plus_same f a b c d is is2 = ap canonicalize (sym (add_plain f a b) ∙ ap₂ (add f) is is2 ∙ add_plain f c d)
+
+pub minus_same : (f : Format) (a b c d : Float) → Alike a c → Alike b d → Alike (sub f a b) (sub f c d)
+minus_same f a b c d is is2 = ap canonicalize (sym (sub_plain f a b) ∙ ap₂ (sub f) is is2 ∙ sub_plain f c d)
+
+pub product_same : (f : Format) (a b c d : Float) → Alike a c → Alike b d → Alike (mul f a b) (mul f c d)
+product_same f a b c d is is2 = ap canonicalize (sym (mul_plain f a b) ∙ ap₂ (mul f) is is2 ∙ mul_plain f c d)
+
+pub quotient_same : (f : Format) (a b c d : Float) → Alike a c → Alike b d → Alike (div f a b) (div f c d)
+quotient_same f a b c d is is2 = ap canonicalize (sym (div_plain f a b) ∙ ap₂ (div f) is is2 ∙ div_plain f c d)
+
+-- ---- Lists that are the same so far
+
+abbrev pub Agree : (count : ℕ) (l s : List Float) → Type 0
+Agree count l s = (p : ℕ) → p < count → Alike (get_or l p nothing_64) (get_or s p nothing_64)
+
+pub added_last : (s : List Float) (y : Float) (n : ℕ) → length s ≡ n → get_or (s ++ (y ∷ [])) n nothing_64 ≡ y
+added_last s y n long = get_or-append_right s (y ∷ []) nothing_64 n (omega long) ∙ ap (λ k. get_or (y ∷ []) k nothing_64) {x = n - length s} {y = 0} (omega long)
+
+pub agree_more : (n : ℕ) (l s : List Float) (x y : Float) → length s ≡ n → n < length l → Alike x y → Agree n l s → Agree (suc n) (set l n x) (s ++ (y ∷ []))
+agree_more n l s x y long room is so_far p small =
+    let cases : (p ≡ n) ⊎ (p < n) = omega in
+    elim cases [
+        | inl same ↦ ap (λ p. canonicalize (get_or (set l n x) p nothing_64)) same ∙ ap canonicalize (get_or-set_same l n x nothing_64 room) ∙ is
+              ∙ sym (ap canonicalize (added_last s y n long)) ∙ sym (ap (λ p. canonicalize (get_or (s ++ (y ∷ [])) p nothing_64)) same)
+        | inr before ↦ ap canonicalize (get_or-set-ne l n p x nothing_64 (λ is. absurd (omega (is, before)))) ∙ so_far p before
+              ∙ sym (ap canonicalize (get_or-append s (y ∷ []) nothing_64 p (omega (long, before)))) ]
+
+-- ---- The factor
+
+pub less_agree : (n : ℕ) (l s : List Float) (i j : ℕ) (v w : Float) (count : ℕ) → tri i + count ≤ n → tri j + count ≤ n → Agree n l s → Alike v w
+    → Alike (less_products l i j v count) (less_products s i j w count)
+less_agree n l s i j v w zero one_ two_ agree is = is
+less_agree n l s i j v w (suc m) one_ two_ agree is =
+    minus_same binary64 _ _ _ _ (less_agree n l s i j v w m (omega one_) (omega two_) agree is)
+        (product_same binary64 (get_or l (tri i + m) nothing_64) (get_or l (tri j + m) nothing_64) (get_or s (tri i + m) nothing_64) (get_or s (tri j + m) nothing_64)
+            (agree (tri i + m) (omega one_)) (agree (tri j + m) (omega two_)))
+
+pub factor_row_long : (sigma : List (List Float)) (scale : Float) (above : List Float) (i count : ℕ) → length (factor_row sigma scale above i count) ≡ length above + count
+factor_row_long sigma scale above i zero = omega
+factor_row_long sigma scale above i (suc j) =
+    length-append (factor_row sigma scale above i j) (factor_side sigma scale (factor_row sigma scale above i j) i j ∷ []) ∙ omega (factor_row_long sigma scale above i j)
+
+pub factor_rows_long : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → length (factor_rows sigma scale extra count) ≡ tri count
+factor_rows_long sigma scale extra zero = refl
+factor_rows_long sigma scale extra (suc i) =
+    length-append (factor_row sigma scale (factor_rows sigma scale extra i) i i) (_ ∷ []) ∙ omega (factor_row_long sigma scale (factor_rows sigma scale extra i) i i, factor_rows_long sigma scale extra i)
+
+pub pivots_fail : (sigma : List (List Float)) (scale extra : Float) (i count : ℕ) → i < count → lt nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i) ≡ false
+    → has_pivots sigma scale extra count ≡ false
+pivots_fail sigma scale extra i zero inside no_ = absurd omega
+pivots_fail sigma scale extra i (suc n) inside no_ =
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [
+        | inl same ↦ grind only (ap (λ i. lt nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)) (sym same) ∙ no_)
+        | inr before ↦ grind only (pivots_fail sigma scale extra i n before no_) ]
+
+-- ---- The inverse
+
+pub sum_agree : (l s : List Float) (c d : ℕ → Float) (i j count : ℕ) → ((n : ℕ) → n < count → Alike (get_or l (tri i + (j + n)) nothing_64) (get_or s (tri i + (j + n)) nothing_64))
+    → ((n : ℕ) → n < count → Alike (c (j + n)) (d (j + n))) → Alike (column_sum l c i j count) (column_sum s d i j count)
+sum_agree l s c d i j zero rows columns = refl
+sum_agree l s c d i j (suc n) rows columns =
+    plus_same binary64 (column_sum l c i j n) (mul binary64 (get_or l (tri i + (j + n)) nothing_64) (c (j + n))) (column_sum s d i j n) (mul binary64 (get_or s (tri i + (j + n)) nothing_64) (d (j + n)))
+        (sum_agree l s c d i j n (λ k small. rows k omega) (λ k small. columns k omega))
+        (product_same binary64 (get_or l (tri i + (j + n)) nothing_64) (c (j + n)) (get_or s (tri i + (j + n)) nothing_64) (d (j + n)) (rows n omega) (columns n omega))
+
+pub column_long : (l : List Float) (j count : ℕ) → length (inverse_column l j count) ≡ suc count
+column_long l j zero = refl
+column_long l j (suc n) = length-append (inverse_column l j n) (_ ∷ []) ∙ omega (column_long l j n)
+
+-- An entry stays as the column grows.
+pub column_kept : (l : List Float) (j k count : ℕ) → k ≤ count → get_or (inverse_column l j count) k nothing_64 ≡ get_or (inverse_column l j k) k nothing_64
+column_kept l j k zero small = ap (λ n. get_or (inverse_column l j n) k nothing_64) {x = 0} {y = k} omega
+column_kept l j k (suc n) small =
+    let cases : (k ≡ suc n) ⊎ (k ≤ n) = omega in
+    elim cases [
+        | inl same ↦ ap (λ n. get_or (inverse_column l j n) k nothing_64) (sym same)
+        | inr before ↦ get_or-append (inverse_column l j n) (_ ∷ []) nothing_64 k (omega (column_long l j n, before)) ∙ column_kept l j k n before ]
+
+pub inverse_first : (l : List Float) (j : ℕ) → inverse_at l j j ≡ div binary64 (of_int binary64 (pos 1)) (get_or l (tri j + j) nothing_64)
+inverse_first l j = ap (λ n. get_or (inverse_column l j n) n nothing_64) {x = j - j} {y = 0} omega
+
+pub inverse_next : (l : List Float) (j n : ℕ)
+    → Alike (inverse_at l (j + suc n) j) (div binary64 (neg (column_sum l (λ m. inverse_at l m j) (j + suc n) j (suc n))) (get_or l (tri (j + suc n) + (j + suc n)) nothing_64))
+inverse_next l j n =
+    let i = j + suc n in
+    let last = get_or l (tri i + i) nothing_64 in
+    let above = inverse_column l j n in
+    let sum_ = column_sum l (λ m. get_or above (m - j) nothing_64) i j (suc n) in
+    let sum_' = column_sum l (λ m. inverse_at l m j) i j (suc n) in
+    let same : Alike sum_ sum_' = sum_agree l l (λ m. get_or above (m - j) nothing_64) (λ m. inverse_at l m j) i j (suc n) (λ _ _. refl)
+          (λ k small. ap canonicalize (ap (λ k. get_or above k nothing_64) {x = j + k - j} {y = k} omega ∙ column_kept l j k n (omega small) ∙ ap (λ k. get_or (inverse_column l j k) k nothing_64) {x = k} {y = j + k - j} omega)) in
+    ap canonicalize (ap (λ n. get_or (inverse_column l j n) n nothing_64) {x = i - j} {y = suc n} omega ∙ added_last above (div binary64 (neg sum_) last) (suc n) (column_long l j n))
+        ∙ quotient_same binary64 (neg sum_) last (neg sum_') last (minus_on sum_ sum_' same) refl
+
+pub columns_agree : (size : ℕ) (l s : List Float) (j count k : ℕ) → Agree (tri size) l s → j + count < size → k ≤ count
+    → Alike (get_or (inverse_column l j count) k nothing_64) (get_or (inverse_column s j count) k nothing_64)
+columns_agree size l s j zero k agree inside small =
+    let first_ : k ≡ 0 = omega in
+    subst (λ k. Alike (get_or (inverse_column l j 0) k nothing_64) (get_or (inverse_column s j 0) k nothing_64)) (sym first_)
+        (quotient_same binary64 (of_int binary64 (pos 1)) (get_or l (tri j + j) nothing_64) (of_int binary64 (pos 1)) (get_or s (tri j + j) nothing_64) refl (agree (tri j + j) (tri_past j size (omega inside))))
+columns_agree size l s j (suc n) k agree inside small =
+    let i = j + suc n in
+    let cases : (k ≡ suc n) ⊎ (k ≤ n) = omega in
+    let rest = tri_past i size (omega inside) in
+    elim cases [
+        | inl same ↦
+          let sum_of = (λ (l : List Float). column_sum l (λ m. get_or (inverse_column l j n) (m - j) nothing_64) i j (suc n)) in
+          let sums : Alike (sum_of l) (sum_of s) = sum_agree l s (λ m. get_or (inverse_column l j n) (m - j) nothing_64) (λ m. get_or (inverse_column s j n) (m - j) nothing_64) i j (suc n)
+                (λ m small. agree (tri i + (j + m)) (omega (rest, small))) (λ m small. columns_agree size l s j n (j + m - j) agree (omega inside) (omega small)) in
+          subst (λ k. Alike (get_or (inverse_column l j (suc n)) k nothing_64) (get_or (inverse_column s j (suc n)) k nothing_64)) (sym same)
+              (ap canonicalize (added_last (inverse_column l j n) _ (suc n) (column_long l j n))
+                  ∙ quotient_same binary64 (neg (sum_of l)) (get_or l (tri i + i) nothing_64) (neg (sum_of s)) (get_or s (tri i + i) nothing_64) (minus_on (sum_of l) (sum_of s) sums) (agree (tri i + i) rest)
+                  ∙ sym (ap canonicalize (added_last (inverse_column s j n) _ (suc n) (column_long s j n))))
+        | inr before ↦
+          ap canonicalize (get_or-append (inverse_column l j n) (_ ∷ []) nothing_64 k (omega (column_long l j n, before))) ∙ columns_agree size l s j n k agree (omega inside) before
+              ∙ sym (ap canonicalize (get_or-append (inverse_column s j n) (_ ∷ []) nothing_64 k (omega (column_long s j n, before)))) ]
+
+pub inverse_agree : (size : ℕ) (l s : List Float) (i j : ℕ) → Agree (tri size) l s → j ≤ i → i < size → Alike (inverse_at l i j) (inverse_at s i j)
+inverse_agree size l s i j agree inside small = columns_agree size l s j (i - j) (i - j) agree (omega (inside, small)) omega
+
+-- ---- Rows one after another
+
+pub entries_long : (entry : ℕ → Float) (start count : ℕ) → length (map entry (indices start count)) ≡ count
+entries_long entry start zero = refl
+entries_long entry start (suc n) = ap suc (entries_long entry (suc start) n)
+
+pub entries_at : (entry : ℕ → Float) (start count k : ℕ) → k < count → get_or (map entry (indices start count)) k nothing_64 ≡ entry (start + k)
+entries_at entry start zero k small = absurd omega
+entries_at entry start (suc n) zero small = ap entry omega
+entries_at entry start (suc n) (suc k) small = entries_at entry (suc start) n k (omega small) ∙ ap entry omega
+
+pub packed_long : (entry : ℕ → ℕ → Float) (count : ℕ) → length (packed_rows entry count) ≡ tri count
+packed_long entry zero = refl
+packed_long entry (suc i) = length-append (packed_rows entry i) (map (entry i) (up_to (suc i))) ∙ ap₂ (λ a b. a + b) (packed_long entry i) (entries_long (entry i) 0 (suc i))
+
+pub packed_at : (entry : ℕ → ℕ → Float) (count i j : ℕ) → j ≤ i → i < count → get_or (packed_rows entry count) (tri i + j) nothing_64 ≡ entry i j
+packed_at entry zero i j inside small = absurd omega
+packed_at entry (suc n) i j inside small =
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [
+        | inl same ↦ subst (λ i. j ≤ i → get_or (packed_rows entry (suc n)) (tri i + j) nothing_64 ≡ entry i j) (sym same)
+              (λ inside. get_or-append_right (packed_rows entry n) (map (entry n) (up_to (suc n))) nothing_64 (tri n + j) (omega (packed_long entry n))
+                  ∙ ap (λ k. get_or (map (entry n) (up_to (suc n))) k nothing_64) {x = tri n + j - length (packed_rows entry n)} {y = j} (omega (packed_long entry n)) ∙ entries_at (entry n) 0 (suc n) j (omega inside) ∙ ap (entry n) omega) inside
+        | inr before ↦ get_or-append (packed_rows entry n) (map (entry n) (up_to (suc n))) nothing_64 (tri i + j) (omega (packed_long entry n, tri_past i n before, inside)) ∙ packed_at entry n i j inside before ]
+
+pub same_items : (a b : List Float) → length a ≡ length b → Agree (length a) a b → map canonicalize a ≡ map canonicalize b
+same_items [] [] _ _ = refl
+same_items [] (_ ∷ _) long _ = absurd (omega long)
+same_items (_ ∷ _) [] long _ = absurd (omega long)
+same_items (x ∷ a) (y ∷ b) long agree = ap₂ (λ x xs. x ∷ xs) (agree 0 omega) (same_items a b (omega long) (λ p small. agree (suc p) (omega small)))
+
+pub triangle_is : (entry : ℕ → ℕ → Float) (count : ℕ) (items : List Float) → length items ≡ tri count
+    → ((i j : ℕ) → j ≤ i → i < count → Alike (get_or items (tri i + j) nothing_64) (entry i j)) → map canonicalize items ≡ map canonicalize (packed_rows entry count)
+triangle_is entry count items long each =
+    same_items items (packed_rows entry count) (long ∙ sym (packed_long entry count))
+        (λ p small. placed_in (λ p. Alike (get_or items p nothing_64) (get_or (packed_rows entry count) p nothing_64)) count p (omega (small, long))
+            (λ i j inside below. each i j inside below ∙ sym (ap canonicalize (packed_at entry count i j inside below))))
+
+pub map_through : {A : Type 0} (g h : Float → A) (a b : List Float) → ((x y : Float) → Alike x y → g x ≡ h y) → map canonicalize a ≡ map canonicalize b → map g a ≡ map h b
+map_through g h [] [] same is = refl
+map_through g h [] (_ ∷ _) same is = absurd (grind only (is))
+map_through g h (_ ∷ _) [] same is = absurd (grind only (is))
+map_through g h (x ∷ a) (y ∷ b) same is =
+    let parts : (canonicalize x ≡ canonicalize y) × (map canonicalize a ≡ map canonicalize b) = grind only (is) in
+    ap₂ (λ x xs. x ∷ xs) (same x y parts.0) (map_through g h a b same parts.1)
+
+-- ---- The scale
+
+larger_same : (c d x y : Float) → Alike c d → Alike x y → Alike (cond (lt c (abs x)) (abs x) c) (cond (lt d (abs y)) (abs y) d)
+larger_same c d x y is is2 =
+    let sizes : Alike (abs x) (abs y) = same_for (λ x. canonicalize (abs x)) x y (λ _ _ _ _ _ _. refl) is2 in
+    pick (lt c (abs x)) (lt d (abs y)) (lt_on c (abs x) d (abs y) is sizes) sizes is
+  where
+    pick : (b e : Bool) {x y v w : Float} → b ≡ e → Alike x y → Alike v w → Alike (cond b x v) (cond e y w)
+    pick true true _ one_ two_ = one_
+    pick false false _ one_ two_ = two_
+    pick true false no_ _ _ = absurd (grind only (no_))
+    pick false true no_ _ _ = absurd (grind only (no_))
+
+pub largest_agree : (a b : List Float) (c d : Float) → map canonicalize a ≡ map canonicalize b → Alike c d → Alike (largest_abs_from c a) (largest_abs_from d b)
+largest_agree [] [] c d is is2 = is2
+largest_agree [] (_ ∷ _) c d is is2 = absurd (grind only (is))
+largest_agree (_ ∷ _) [] c d is is2 = absurd (grind only (is))
+largest_agree (x ∷ a) (y ∷ b) c d is is2 =
+    let parts : (canonicalize x ≡ canonicalize y) × (map canonicalize a ≡ map canonicalize b) = grind only (is) in
+    largest_agree a b (cond (lt c (abs x)) (abs x) c) (cond (lt d (abs y)) (abs y) d) parts.1 (larger_same c d x y is2 parts.0)
+
+pub power_agree : (a b : Float) (left : ℕ) → Alike a b → whitening_power a left ≡ whitening_power b left
+power_agree a b zero is = refl
+power_agree a b (suc n) is =
+    let same : mul binary64 a (power_fl (n + 4)) ≡ mul binary64 b (power_fl (n + 4)) = sym (mul_plain binary64 a (power_fl (n + 4))) ∙ ap (λ a. mul binary64 a (canonicalize (power_fl (n + 4)))) is ∙ mul_plain binary64 b (power_fl (n + 4)) in
+    ap₂ (λ x rest. cond (lt (of_int binary64 (pos 32767)) (to_whole ties_away binary64 x)) rest (n + 4)) same (power_agree a b n is)
+
+pub power_within : (a : Float) (left : ℕ) → (3 ≤ whitening_power a left) × (whitening_power a left ≤ left + 3)
+power_within a zero = omega
+power_within a (suc n) = grind (power_within a n)
+
+pub power_bits : (n : ℕ) → n ≤ 30 → canonicalize (of_bits binary64 (((1023 + n) * 2 ^ 52) % 2 ^ 64)) ≡ canonicalize (power_fl n)
+power_bits zero _ = refl
+power_bits (suc zero) _ = refl
+power_bits (suc (suc zero)) _ = refl
+power_bits (suc (suc (suc zero))) _ = refl
+power_bits (suc (suc (suc (suc zero)))) _ = refl
+power_bits (suc (suc (suc (suc (suc zero))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))))) _ = refl
+power_bits (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n))))))))))))))))))))))))))))))) small = absurd omega
+
+-- ---- Offsets
+
+pub in_power_same : (p q x y : Float) → Alike p q → Alike x y → in_power p x ≡ in_power q y
+in_power_same p q x y is is2 = ap (to_whole ties_away binary64) (sym (mul_plain binary64 x p) ∙ ap₂ (mul binary64) is2 is ∙ mul_plain binary64 y q)
+
+pub mean_agree : (e d : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (p q : Float) (i count : ℕ) → Alike p q → ((j : ℕ) → j < count → Alike (e i j) (d i j))
+    → Alike (whitened_mean e mean scale zero_point p i count) (whitened_mean d mean scale zero_point q i count)
+mean_agree e d mean scale zero_point p q i zero is each = refl
+mean_agree e d mean scale zero_point p q i (suc j) is each =
+    let item = add binary64 (div binary64 (get_or mean j nothing_64) scale) (of_int binary64 zero_point) in
+    plus_same binary64 (whitened_mean e mean scale zero_point p i j) (mul binary64 (in_power p (e i j)) item) (whitened_mean d mean scale zero_point q i j) (mul binary64 (in_power q (d i j)) item)
+        (mean_agree e d mean scale zero_point p q i j is (λ k small. each k omega))
+        (ap (λ w. canonicalize (mul binary64 w item)) (in_power_same p q (e i j) (d i j) is (each j omega)))
+
+-- ---- All components
+
+abbrev pub Part : Type 0
+Part = Option (List ℤ × List ℤ × ℕ × ℤ)
+
+pub joined_none : (part : ℕ → Part) (k count : ℕ) → k < count → part k ≡ none → joined_parts part count ≡ none
+joined_none part k zero small is = absurd omega
+joined_none part k (suc n) small is =
+    let cases : (k ≡ n) ⊎ (k < n) = omega in
+    elim cases [
+        | inl same ↦ last_none (joined_parts part n) (part n) (ap part (sym same) ∙ is)
+        | inr before ↦ first_none (joined_parts part n) (part n) (joined_none part k n before is) ]
+  where
+    last_none : (so_far : Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)) (last : Part) → last ≡ none → with_part so_far last ≡ none
+    last_none (some _) none _ = refl
+    last_none none _ _ = refl
+    last_none (some _) (some _) no_ = absurd (grind only (no_))
+    first_none : (so_far : Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)) (last : Part) → so_far ≡ none → with_part so_far last ≡ none
+    first_none none _ _ = refl
+    first_none (some _) _ no_ = absurd (grind only (no_))
+
+abbrev pub model_of : (ws os : List (List ℤ)) (ss : List ℕ) (bs : List ℤ) → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
+model_of ws os ss bs = some (ws , os , ss , bs)
+
+abbrev pub part_of : (w o : List ℤ) (s : ℕ) (c : ℤ) → Part
+part_of w o s c = some (w , o , s , c)
+
+pub parts_same : {w w' o o' : List ℤ} {s s' : ℕ} {c c' : ℤ} → w ≡ w' → o ≡ o' → s ≡ s' → c ≡ c' → part_of w o s c ≡ part_of w' o' s' c'
+parts_same {w} {w'} {o} {o'} {s} {s'} {c} {c'} one_ two_ three_ four_ =
+    ap (λ w. part_of w o s c) one_ ∙ ap (λ o. part_of w' o s c) two_ ∙ ap (λ s. part_of w' o' s c) three_ ∙ ap (λ c. part_of w' o' s' c) four_
+
+pub taken_more : {A : Type 0} (l : List A) (k : ℕ) (x : A) → k < length l → take (suc k) (set l k x) ≡ take k l ++ (x ∷ [])
+taken_more [] k x inside = absurd omega
+taken_more (_ ∷ _) zero x inside = refl
+taken_more (y ∷ l) (suc k) x inside = ap (λ rest. y ∷ rest) (taken_more l k x (omega inside))
+
+pub joined_some : (part : ℕ → Part) (k : ℕ) (ws os : List (List ℤ)) (ss : List ℕ) (bs : List ℤ) (w o : List ℤ) (s : ℕ) (b : ℤ)
+    → k < length ws → k < length os → k < length ss → k < length bs → joined_parts part k ≡ model_of (take k ws) (take k os) (take k ss) (take k bs) → part k ≡ part_of w o s b
+    → joined_parts part (suc k) ≡ model_of (take (suc k) (set ws k w)) (take (suc k) (set os k o)) (take (suc k) (set ss k s)) (take (suc k) (set bs k b))
+joined_some part k ws os ss bs w o s b w_in o_in s_in b_in so_far is =
+    ap₂ with_part so_far is ∙ ap (λ l. model_of l (take k os ++ (o ∷ [])) (take k ss ++ (s ∷ [])) (take k bs ++ (b ∷ []))) (sym (taken_more ws k w w_in))
+        ∙ ap (λ l. model_of (take (suc k) (set ws k w)) l (take k ss ++ (s ∷ [])) (take k bs ++ (b ∷ []))) (sym (taken_more os k o o_in))
+        ∙ ap (λ l. model_of (take (suc k) (set ws k w)) (take (suc k) (set os k o)) l (take k bs ++ (b ∷ []))) (sym (taken_more ss k s s_in))
+        ∙ ap (λ l. model_of (take (suc k) (set ws k w)) (take (suc k) (set os k o)) (take (suc k) (set ss k s)) l) (sym (taken_more bs k b b_in))
+
+pub whole_taken : {A : Type 0} (l : List A) (n : ℕ) → length l ≡ n → take n l ≡ l
+whole_taken l n long = ap (λ n. take n l) (sym long) ∙ take-length l
+
+-- ---- A scale matters only up to a NaN's bits
+
+times_scale : (x s t : Float) → Alike s t → mul binary64 x s ≡ mul binary64 x t
+times_scale x s t is = sym (mul_plain binary64 x s) ∙ ap (mul binary64 (canonicalize x)) is ∙ mul_plain binary64 x t
+
+square_scale : (s t : Float) → Alike s t → mul binary64 s s ≡ mul binary64 t t
+square_scale s t is = sym (mul_plain binary64 s s) ∙ ap₂ (mul binary64) is is ∙ mul_plain binary64 t t
+
+steps_scale : (sigma : List (List Float)) (s t : Float) (i j : ℕ) → Alike s t → in_steps sigma s i j ≡ in_steps sigma t i j
+steps_scale sigma s t i j is = ap (div binary64 (get_or (get_or sigma i []) j nothing_64)) (square_scale s t is)
+
+row_scale : (sigma : List (List Float)) (s t : Float) (above : List Float) (i count : ℕ) → Alike s t → factor_row sigma s above i count ≡ factor_row sigma t above i count
+row_scale sigma s t above i zero is = refl
+row_scale sigma s t above i (suc j) is =
+    ap₂ (λ row cell. row ++ (div binary64 (less_products row i j cell j) (get_or row (tri j + j) nothing_64) ∷ [])) (row_scale sigma s t above i j is) (steps_scale sigma s t i j is)
+
+pivot_scale : (sigma : List (List Float)) (s t extra : Float) (above : List Float) (i : ℕ) → Alike s t → factor_pivot sigma s extra above i ≡ factor_pivot sigma t extra above i
+pivot_scale sigma s t extra above i is =
+    ap₂ (λ row cell. less_products row i i (add binary64 cell extra) i) (row_scale sigma s t above i i is) (steps_scale sigma s t i i is)
+
+rows_scale : (sigma : List (List Float)) (s t extra : Float) (count : ℕ) → Alike s t → factor_rows sigma s extra count ≡ factor_rows sigma t extra count
+rows_scale sigma s t extra zero is = refl
+rows_scale sigma s t extra (suc i) is =
+    ap (λ above. factor_row sigma s above i i ++ (sqrt binary64 (factor_pivot sigma s extra above i) ∷ [])) (rows_scale sigma s t extra i is)
+        ∙ ap₂ (λ row pivot. row ++ (sqrt binary64 pivot ∷ [])) (row_scale sigma s t (factor_rows sigma t extra i) i i is) (pivot_scale sigma s t extra (factor_rows sigma t extra i) i is)
+
+next_pivot : (sigma : List (List Float)) (s t extra : Float) (i : ℕ) → Alike s t → factor_pivot sigma s extra (factor_rows sigma s extra i) i ≡ factor_pivot sigma t extra (factor_rows sigma t extra i) i
+next_pivot sigma s t extra i is = ap (λ above. factor_pivot sigma s extra above i) (rows_scale sigma s t extra i is) ∙ pivot_scale sigma s t extra (factor_rows sigma t extra i) i is
+
+pivots_scale : (sigma : List (List Float)) (s t extra : Float) (count : ℕ) → Alike s t → has_pivots sigma s extra count ≡ has_pivots sigma t extra count
+pivots_scale sigma s t extra zero is = refl
+pivots_scale sigma s t extra (suc i) is = ap₂ (λ b pivot. b && lt nothing_64 pivot) (pivots_scale sigma s t extra i is) (next_pivot sigma s t extra i is)
+
+log_scale : (sigma : List (List Float)) (s t extra : Float) (count : ℕ) → Alike s t → log_determinant sigma s extra count ≡ log_determinant sigma t extra count
+log_scale sigma s t extra zero is = refl
+log_scale sigma s t extra (suc i) is =
+    let p = factor_pivot sigma s extra (factor_rows sigma s extra i) i in
+    let q = factor_pivot sigma t extra (factor_rows sigma t extra i) i in
+    let volume : mul binary64 (mul binary64 p s) s ≡ mul binary64 (mul binary64 q t) t =
+          times_scale (mul binary64 p s) s t is ∙ ap (λ x. mul binary64 x t) (times_scale p s t is ∙ ap (λ p. mul binary64 p t) (next_pivot sigma s t extra i is)) in
+    ap₂ (λ sum_ v. add binary64 sum_ (ln_fl v)) (log_scale sigma s t extra i is) volume
+
+quotient_scale : (x s t : Float) → Alike s t → div binary64 x s ≡ div binary64 x t
+quotient_scale x s t is = sym (div_plain binary64 x s) ∙ ap (div binary64 (canonicalize x)) is ∙ div_plain binary64 x t
+
+mean_scale : (entry : ℕ → ℕ → Float) (mean : List Float) (s t : Float) (zero_point : ℤ) (power : Float) (i count : ℕ) → Alike s t
+    → whitened_mean entry mean s zero_point power i count ≡ whitened_mean entry mean t zero_point power i count
+mean_scale entry mean s t zero_point power i zero is = refl
+mean_scale entry mean s t zero_point power i (suc j) is =
+    ap₂ (λ sum_ steps. add binary64 sum_ (mul binary64 (in_power power (entry i j)) (add binary64 steps (of_int binary64 zero_point)))) (mean_scale entry mean s t zero_point power i j is) (quotient_scale (get_or mean j nothing_64) s t is)
+
+mapped_alike : (f g : ℕ → ℤ) (items : List ℕ) → ((i : ℕ) → f i ≡ g i) → map f items ≡ map g items
+mapped_alike f g [] each = refl
+mapped_alike f g (x ∷ items) each = ap₂ (λ x xs. x ∷ xs) (each x) (mapped_alike f g items each)
+
+pub component_scale : (size : ℕ) (s t : Float) (zero_point : ℤ) (extra : Float) (mean : List Float) (sigma : List (List Float)) (weight : Float) → Alike s t
+    → gaussian_component size s zero_point extra mean sigma weight ≡ gaussian_component size t zero_point extra mean sigma weight
+component_scale size s t zero_point extra mean sigma weight is =
+    let whole = (λ (l : List Float) (scale : Float) (pivots_ : Bool) (log_ : Float).
+          let entry = inverse_at l in
+          let inverse = packed_rows entry size in
+          let n = whitening_power (largest_abs_from nothing_64 inverse) 27 in
+          cond (pivots_ && leb 4 n)
+              (part_of (map (λ e. to_signed 15 (in_power (power_fl n) e)) inverse) (map (component_offset entry mean scale zero_point (power_fl n)) (up_to size)) (2 * n - 7) (component_bias size weight log_))
+              none) in
+    let l = factor_rows sigma t extra size in
+    let entry = inverse_at l in
+    let n = whitening_power (largest_abs_from nothing_64 (packed_rows entry size)) 27 in
+    ap (λ l. whole l s (has_pivots sigma s extra size) (log_determinant sigma s extra size)) (rows_scale sigma s t extra size is)
+        ∙ ap₂ (whole l s) (pivots_scale sigma s t extra size is) (log_scale sigma s t extra size is)
+        ∙ ap (λ offsets. cond (has_pivots sigma t extra size && leb 4 n)
+              (part_of (map (λ e. to_signed 15 (in_power (power_fl n) e)) (packed_rows entry size)) offsets (2 * n - 7) (component_bias size weight (log_determinant sigma t extra size))) none)
+              (mapped_alike (component_offset entry mean s zero_point (power_fl n)) (component_offset entry mean t zero_point (power_fl n)) (up_to size)
+                  (λ i. ap (λ total. to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 total) (of_int binary64 (negsuc 1073741823)) (of_int binary64 (pos 1073741824)))) (mean_scale entry mean s t zero_point (power_fl n) i (i + 1) is)))

@@ -10,6 +10,7 @@ from Rattle.tinymind.types use int8-QSoftmax, int16x8-QAdd, int16x8-QSoftmax, in
 from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, ratio_round_half_up, sqrt as sqrt_fl, sub as sub_fl, ties_away, to_whole, toward_negative, toward_positive
 from Rattle.core.specs.Numbers.F64.Plain use is_finite, least as least_fl
 from Rattle.tinymind.types use int8-anomaly-QReconstructionError
+from Rattle.tinymind.types use int8-calibration-MelFilterbank, int8-calibration-SsmParams
 from RattleIeee.Round use size as digits_of
 from Rattle.core.specs.Numbers.F64 use abs as abs_fl
 from RattleIeee.Bits use of_bits, to_bits
@@ -2557,8 +2558,9 @@ half_turn_phase points index = mul_fl binary64 (neg_fl pi_fl) (add_fl binary64 (
 
 -- ---- The mel scale's triangles
 
-abbrev pub mel_weight : (points : ℕ) (rate : Float) (bands : ℕ) (low high : Float) (band bin : ℕ) → Float
-mel_weight points rate bands low high band bin =
+-- The lower of the triangle's two sides at a bin, below 0 outside the triangle.
+abbrev pub mel_height : (points : ℕ) (rate : Float) (bands : ℕ) (low high : Float) (band bin : ℕ) → Float
+mel_height points rate bands low high band bin =
     let first = mel_of low in
     let step = div_fl binary64 (sub_fl binary64 (mel_of high) first) (of_int binary64 (pos (bands + 1))) in
     let corner = (λ (k : ℕ). hz_of (add_fl binary64 first (mul_fl binary64 step (of_int binary64 (pos k))))) in
@@ -2568,7 +2570,11 @@ mel_weight points rate bands low high band bin =
     let hz = div_fl binary64 (mul_fl binary64 (of_int binary64 (pos bin)) rate) (of_int binary64 (pos points)) in
     let rising = div_fl binary64 (sub_fl binary64 hz lower) (sub_fl binary64 centre lower) in
     let falling = div_fl binary64 (sub_fl binary64 upper hz) (sub_fl binary64 upper centre) in
-    let height = cond (lt_fl rising falling) rising falling in
+    cond (lt_fl rising falling) rising falling
+
+abbrev pub mel_weight : (points : ℕ) (rate : Float) (bands : ℕ) (low high : Float) (band bin : ℕ) → Float
+mel_weight points rate bands low high band bin =
+    let height = mel_height points rate bands low high band bin in
     cond (lt_fl (of_int binary64 (pos 0)) height) height (of_int binary64 (pos 0))
 
 -- ---- An autoencoder's error
@@ -5089,3 +5095,354 @@ mod _ {A : Type 0} (IsZero IsOne : A → Type 0) (Above : A → A → Bool → T
     abbrev pub UnitOrZero : (asked kept : A) → Type 0
     UnitOrZero asked kept =
         (fits : Bool) × InUnit asked fits × (((fits ≡ true) × (kept ≡ asked)) ⊎ ((fits ≡ false) × IsZero kept))
+
+-- ---- TFLite's own tables
+
+abbrev pub exp_32 : Float → Float
+exp_32 = of_number (λ x. rounded_fl binary32 (exp64 x))
+
+-- The entries of a 16-bit table over a range that is cut into 512 steps, as TFLite computes them in either format.
+abbrev pub bent_entry : (f : Format) (low high step scale : Float) (curve : Float → Float) (k : ℕ) → ℤ
+bent_entry f low high step scale curve k =
+    let two = of_int f (pos 2) in
+    let near = to_whole ties_away f in
+    let place : ℕ → Float = λ j. add_fl f low (mul_fl f (of_int f (pos j)) step) in
+    let at : Float → Float = λ x. mul_fl f (curve x) scale in
+    let sample = near (at (place k)) in
+    let between = near (div_fl f (add_fl f (at (place (k + 1))) sample) two) in
+    let middle = near (at (add_fl f (place k) (div_fl f step two))) in
+    let value = cond (ltb k 512) (sub_fl f sample (near (div_fl f (sub_fl f between middle) two))) (near (at high)) in
+    to_signed 15 (clamped_by float_cmp value (of_int f (negsuc 32767)) (of_int f (pos 32767)))
+
+abbrev pub end_of : (f : Format) (scale : Float) (zero_point end : ℤ) → Float
+end_of f scale zero_point end = mul_fl f scale (of_int f (end -ℤ zero_point))
+
+abbrev pub tflite_entry : (f : Format) (input : Float) (input_zero_point : ℤ) (output : Float) (output_zero_point : ℤ) (curve : Float → Float) (k : ℕ) → ℤ
+tflite_entry f input input_zero_point output output_zero_point curve =
+    let low = end_of f input input_zero_point (negsuc 32767) in
+    let high = end_of f input input_zero_point (pos 32767) in
+    let span = sub_fl f (end_of f output output_zero_point (pos 32767)) (end_of f output output_zero_point (negsuc 32767)) in
+    bent_entry f low high (div_fl f (sub_fl f high low) (of_int f (pos 512))) (div_fl f (of_int f (pos 65536)) span) curve
+
+-- The softmax's two tables: `exp` from -10 to 0, and 1 / (1 + x) from 0 to 1.
+abbrev pub softmax_tables : (f : Format) (exp_ : Float → Float) → List ℤ × List ℤ
+softmax_tables f exp_ =
+    let one = of_int f (pos 1) in
+    let over : ℕ → Float = λ n. div_fl f (of_int f (pos n)) (of_int f (pos 65535)) in
+    (map (tflite_entry f (over 10) (pos 32767) (over 2) (pos 0) exp_) (up_to 513)
+        , map (tflite_entry f (over 1) (negsuc 32767) (over 2) (pos 0) (λ x. div_fl f one (add_fl f one x))) (up_to 513))
+
+-- An entry of the int16 sigmoid's table: 65536 times the logistic function at k / 24, less half of what a straight line to
+-- the next entry is off by midway.
+abbrev pub logistic_entry : (k : ℕ) → ℕ
+logistic_entry k =
+    let two = of_int binary64 (pos 2) in
+    let step = div_fl binary64 (of_int binary64 (pos 1)) (of_int binary64 (pos 24)) in
+    let at : Float → Float = λ x. mul_fl binary64 (of_int binary64 (pos 65536)) (sigmoid_64 x) in
+    let here = mul_fl binary64 (of_int binary64 (pos k)) step in
+    let next = at (add_fl binary64 here step) in
+    let middle = at (add_fl binary64 here (div_fl binary64 step two)) in
+    let bend = div_fl binary64 (sub_fl binary64 (div_fl binary64 (add_fl binary64 (at here) next) two) middle) two in
+    let value = to_whole toward_negative binary64 (add_fl binary64 (sub_fl binary64 (at here) bend) half_fl) in
+    cond (ltb k 255) (float_as_unsigned 16 (least_fl value (of_int binary64 (pos 65535)))) 65535
+
+-- ---- Settings for detection and for state space models
+
+abbrev pub score_passes : (scale : Float) (zero_point : ℤ) (threshold : Float) (v : ℤ) → Bool
+score_passes scale zero_point threshold v = le_fl threshold (mul_fl binary32 scale (of_int binary32 (v -ℤ zero_point)))
+
+-- The least int8 value that passes, or 128 if none does.
+abbrev pub LowestPassing : (passes : ℤ → Bool) (lowest : ℤ) → Type 0
+LowestPassing passes lowest =
+    ((negsuc 127 ≤ℤ lowest) × (lowest ≤ℤ pos 128)) × (((v : ℤ) → negsuc 127 ≤ℤ v → v <ℤ lowest → passes v ≡ false) × (lowest <ℤ pos 128 → passes lowest ≡ true))
+
+abbrev pub ssm_channels : (scaled : Float → Float) (real : List Float) → int8-ssm-SsmCoefficients
+ssm_channels scaled real =
+    let made = map (λ r. signed_multiplier_of (scaled (rounded_fl binary64 r))) real in
+    record { multiplier = map (λ (it : ℤ × ℤ). it.0) made; shift = map (λ (it : ℤ × ℤ). it.1) made }
+
+abbrev pub ssm_settings : (a b c : List Float) (d : Option (List Float)) (x s y : Float) → int8-calibration-SsmParams
+ssm_settings a b c d x s y =
+    let times : (up_ down_ : Float) → Float → Float = λ up_ down_ r. div_fl binary64 (mul_fl binary64 r (rounded_fl binary64 up_)) (rounded_fl binary64 down_) in
+    record { a = ssm_channels (λ r. r) a; b = ssm_channels (times x s) b; c = ssm_channels (times s y) c; d = elim d [ some it ↦ some (ssm_channels (times x y) it) | none ↦ none ] }
+
+-- ---- The sines and cosines of positions
+
+abbrev pub powf_32 : (base : Float) → Float → Float
+powf_32 base = of_number (λ x. rounded_fl binary32 (powf base x))
+
+-- The entry of a position: a sine in the even columns, a cosine in the odd ones, the same angle for both columns of a pair.
+abbrev pub position_entry : (columns place : ℕ) → Float
+position_entry columns place =
+    let column = place % columns in
+    let share = div_fl binary32 (of_int binary32 (pos (2 * (column / 2)))) (of_int binary32 (pos columns)) in
+    let angle = div_fl binary32 (of_int binary32 (pos (place / columns))) (powf_32 (of_int binary32 (pos 10000)) share) in
+    cond (eqb (column % 2) 0) (of_number (λ x. rounded_fl binary32 (sin x)) angle) (of_number (λ x. rounded_fl binary32 (cos x)) angle)
+
+-- The table fills the slice row by row, and nothing past its last row changes.
+abbrev pub PositionsWritten : (rows columns : ℕ) (before after : List Float) → Type 0
+PositionsWritten rows columns before after =
+    (length after ≡ length before) × ((place : ℕ) → place < length before
+        → (place < rows * columns → plain_fl (get_or after place nothing_32) ≡ plain_fl (position_entry columns place))
+            × (rows * columns ≤ place → get_or after place nothing_32 ≡ get_or before place nothing_32))
+
+-- ---- Folding a batch norm into the layer before it
+
+abbrev pub WeightsFolded : (epsilon : Float) (gamma variance : List Float) (each_ : ℕ) (before after : List Float) → Type 0
+WeightsFolded epsilon gamma variance each_ before after =
+    (length after ≡ length before) × ((i : ℕ) → i < length before
+        → plain_fl (get_or after i nothing_32)
+            ≡ mul_fl binary32 (get_or before i nothing_32) (norm_scale (get_or gamma (i / each_) nothing_32) (get_or variance (i / each_) nothing_32) epsilon))
+
+abbrev pub BiasesFolded : (epsilon : Float) (gamma beta mean variance before after : List Float) → Type 0
+BiasesFolded epsilon gamma beta mean variance before after =
+    (length after ≡ length before) × ((f : ℕ) → f < length before
+        → let scale = norm_scale (get_or gamma f nothing_32) (get_or variance f nothing_32) epsilon in
+          plain_fl (get_or after f nothing_32)
+            ≡ add_fl binary32 (mul_fl binary32 (sub_fl binary32 (get_or before f nothing_32) (get_or mean f nothing_32)) scale) (get_or beta f nothing_32))
+
+-- ---- Bands whose edges grow by a constant factor
+
+abbrev pub powf_64 : (base x : Float) → Float
+powf_64 base x = powf base x
+
+abbrev pub has_bands : (first_ last_ bands : ℕ) → Bool
+has_bands first_ last_ bands = not (eqb first_ 0) && leb (first_ + bands) last_
+
+-- Where edge `j` would be: `first * (last / first) ^ (j / bands)`, rounded to the nearest, for a `usize` of `word` bits.
+abbrev pub even_edge : (word first_ last_ bands j : ℕ) → ℕ
+even_edge word first_ last_ bands j =
+    let low = of_int binary64 (pos first_) in
+    let share = div_fl binary64 (of_int binary64 (pos j)) (of_int binary64 (pos bands)) in
+    float_as_unsigned word
+        (to_whole toward_negative binary64 (add_fl binary64 (mul_fl binary64 low (powf_64 (div_fl binary64 (of_int binary64 (pos last_)) low) share)) half_fl))
+
+-- From the first edge up, each is past the one before.
+abbrev pub pushed_edge : (word first_ last_ bands j : ℕ) → ℕ
+pushed_edge word first_ last_ bands zero = first_
+pushed_edge word first_ last_ bands (suc j) = max (even_edge word first_ last_ bands (suc j)) (pushed_edge word first_ last_ bands j + 1)
+
+-- From the last edge down, each is below the one after. `left` counts from the last.
+abbrev pub held_edge : (word first_ last_ bands left : ℕ) → ℕ
+held_edge word first_ last_ bands zero = last_
+held_edge word first_ last_ bands (suc left) = min (pushed_edge word first_ last_ bands (bands - suc left)) (held_edge word first_ last_ bands left - 1)
+
+abbrev pub log_edge : (word first_ last_ bands j : ℕ) → ℕ
+log_edge word first_ last_ bands j = cond (eqb j 0) first_ (held_edge word first_ last_ bands (bands - j))
+
+-- ---- Settings for the anomaly scores
+
+abbrev pub nothing_64 : Float
+nothing_64 = of_int binary64 (pos 0)
+
+abbrev pub mean_code : (scale : Float) (zero_point : ℤ) (mean : Float) → ℤ
+mean_code scale zero_point mean =
+    whole_in (negsuc 127) (pos 127) (add_fl binary64 (to_whole ties_away binary64 (div_fl binary64 mean (rounded_fl binary64 scale))) (of_int binary64 zero_point))
+
+-- A variance in steps of the scale, and at least `least`.
+abbrev pub floored_steps : (scale least variance : Float) → Float
+floored_steps scale least variance =
+    let steps = div_fl binary64 variance (mul_fl binary64 scale scale) in
+    cond (lt_fl steps least) least steps
+
+-- 2^24 over twice the variance, from 1 to the largest `u32`.
+abbrev pub precision_code : (scale least variance : Float) → ℕ
+precision_code scale least variance =
+    float_as_unsigned 32 (clamped_by float_cmp
+        (to_whole ties_away binary64 (div_fl binary64 (of_int binary64 (pos 16777216)) (mul_fl binary64 (of_int binary64 (pos 2)) (floored_steps (rounded_fl binary64 scale) least variance))))
+        (of_int binary64 (pos 1)) (of_int binary64 (pos 4294967295)))
+
+abbrev pub log_volume : (scale least variance : Float) → Float
+log_volume scale least variance =
+    let two_pi = mul_fl binary64 (of_int binary64 (pos 2)) pi_fl in
+    mul_fl binary64 half_fl (ln_fl (mul_fl binary64 (mul_fl binary64 (mul_fl binary64 two_pi (floored_steps scale least variance)) scale) scale))
+
+abbrev pub log_volumes : (scale least b : Float) (variances : List Float) → Float
+log_volumes scale least b [] = b
+log_volumes scale least b (variance ∷ variances) = log_volumes scale least (add_fl binary64 b (log_volume scale least variance)) variances
+
+abbrev pub diagonal_bias : (scale least weight : Float) (variances : List Float) → ℤ
+diagonal_bias scale least weight variances =
+    let total = log_volumes (rounded_fl binary64 scale) least (neg_fl (ln_fl weight)) variances in
+    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (mul_fl binary64 total (of_int binary64 (pos 256)))) (of_int binary64 (negsuc 2147483647)) (of_int binary64 (pos 2147483647)))
+
+-- ---- The filters of a mel filter bank, each with the bins that it covers
+
+-- A weight in Q0.16, rounded to the nearest.
+abbrev pub mel_code : (points : ℕ) (rate : Float) (bands : ℕ) (low high : Float) (band bin : ℕ) → ℤ
+mel_code points rate bands low high band bin =
+    to_signed 63 (to_whole ties_away binary64 (mul_fl binary64 (mel_weight points rate bands low high band bin) (of_int binary64 (pos 65536))))
+
+-- The first place from `start` on where `code` is above 0, or the end of the `left` places.
+abbrev pub first_above : (code : ℕ → ℤ) (start left : ℕ) → ℕ
+first_above code start zero = start
+first_above code start (suc left) = cond (ltb_ℤ (pos 0) (code start)) start (first_above code (suc start) left)
+
+-- The last of the first `count` places where `code` is above 0, or 0.
+abbrev pub last_above : (code : ℕ → ℤ) (count : ℕ) → ℕ
+last_above code zero = 0
+last_above code (suc count) = cond (ltb_ℤ (pos 0) (code count)) count (last_above code count)
+
+abbrev pub weight_word : (code : ℤ) → ℕ
+weight_word code = positive_part (cond (leb_ℤ code (pos 65535)) code (pos 65535))
+
+abbrev pub weight_words : (code : ℕ → ℤ) (first_ width : ℕ) → List ℕ
+weight_words code first_ width = map (λ i. weight_word (code (first_ + i))) (up_to width)
+
+-- The first bin of a band and how many it covers: 0 and 0 if none of its weights is above 0.
+abbrev pub band_first : (code : ℕ → ℤ) (bins : ℕ) → ℕ
+band_first code bins = cond (ltb (first_above code 0 bins) bins) (first_above code 0 bins) 0
+
+abbrev pub band_width : (code : ℕ → ℤ) (bins : ℕ) → ℕ
+band_width code bins = cond (ltb (first_above code 0 bins) bins) (last_above code bins - first_above code 0 bins + 1) 0
+
+-- The weights of the first `count` bands, one band after another.
+abbrev pub bank_words : (code : ℕ → ℕ → ℤ) (bins count : ℕ) → List ℕ
+bank_words code bins zero = []
+bank_words code bins (suc count) = bank_words code bins count ++ weight_words (code count) (band_first (code count) bins) (band_width (code count) bins)
+
+abbrev pub filter_bank : (code : ℕ → ℕ → ℤ) (bins bands room : ℕ) → Option int8-calibration-MelFilterbank
+filter_bank code bins bands room =
+    let words = bank_words code bins bands in
+    cond (leb (length words) room)
+        (some (record {
+            band_start = map (λ m. band_first (code m) bins) (up_to bands);
+            band_length = map (λ m. band_width (code m) bins) (up_to bands);
+            weight_storage = words ++ replicate (room - length words) 0;
+            len = length words }))
+        none
+
+-- ---- A Gaussian mixture's whitening matrices, by Cholesky factors
+
+-- Where row i of a packed lower triangle begins.
+abbrev pub tri : ℕ → ℕ
+tri zero = 0
+tri (suc i) = tri i + suc i
+
+abbrev pub power_fl : ℕ → Float
+power_fl n = of_int binary64 (pos (2 ^ n))
+
+-- `value` less the first `count` products of rows i and j of a packed triangle.
+abbrev pub less_products : (l : List Float) (i j : ℕ) (value : Float) (count : ℕ) → Float
+less_products l i j value zero = value
+less_products l i j value (suc m) =
+    sub_fl binary64 (less_products l i j value m) (mul_fl binary64 (get_or l (tri i + m) nothing_64) (get_or l (tri j + m) nothing_64))
+
+-- An entry of the covariance in steps of the grid.
+abbrev pub in_steps : (sigma : List (List Float)) (scale : Float) (i j : ℕ) → Float
+in_steps sigma scale i j = div_fl binary64 (get_or (get_or sigma i []) j nothing_64) (mul_fl binary64 scale scale)
+
+abbrev pub factor_side : (sigma : List (List Float)) (scale : Float) (l : List Float) (i j : ℕ) → Float
+factor_side sigma scale l i j = div_fl binary64 (less_products l i j (in_steps sigma scale i j) j) (get_or l (tri j + j) nothing_64)
+
+-- The factor with the first `count` entries of row i after the rows above it.
+abbrev pub factor_row : (sigma : List (List Float)) (scale : Float) (above : List Float) (i count : ℕ) → List Float
+factor_row sigma scale above i zero = above
+factor_row sigma scale above i (suc j) = factor_row sigma scale above i j ++ (factor_side sigma scale (factor_row sigma scale above i j) i j ∷ [])
+
+-- What is left of row i's variance: the square of the factor's diagonal entry.
+abbrev pub factor_pivot : (sigma : List (List Float)) (scale extra : Float) (above : List Float) (i : ℕ) → Float
+factor_pivot sigma scale extra above i =
+    less_products (factor_row sigma scale above i i) i i (add_fl binary64 (in_steps sigma scale i i) extra) i
+
+-- The first `count` rows of the lower triangle L with L times its transpose = sigma / scale^2 + extra I.
+abbrev pub factor_rows : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → List Float
+factor_rows sigma scale extra zero = []
+factor_rows sigma scale extra (suc i) =
+    let above = factor_rows sigma scale extra i in
+    factor_row sigma scale above i i ++ (sqrt_fl binary64 (factor_pivot sigma scale extra above i) ∷ [])
+
+abbrev pub has_pivots : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → Bool
+has_pivots sigma scale extra zero = true
+has_pivots sigma scale extra (suc i) = has_pivots sigma scale extra i && lt_fl nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)
+
+-- The log of the covariance's determinant, in real units.
+abbrev pub log_determinant : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → Float
+log_determinant sigma scale extra zero = nothing_64
+log_determinant sigma scale extra (suc i) =
+    add_fl binary64 (log_determinant sigma scale extra i)
+        (ln_fl (mul_fl binary64 (mul_fl binary64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i) scale) scale))
+
+-- What the factorization gives: nothing if a pivot is not above 0.
+abbrev pub IsFactored : (sigma : List (List Float)) (scale extra : Float) (size : ℕ) (found : Option Float) (l : List Float) → Type 0
+IsFactored sigma scale extra size none l = has_pivots sigma scale extra size ≡ false
+IsFactored sigma scale extra size (some log) l =
+    (has_pivots sigma scale extra size ≡ true) × (plain_fl log ≡ plain_fl (log_determinant sigma scale extra size))
+        × ((p : ℕ) → p < tri size → plain_fl (get_or l p nothing_64) ≡ plain_fl (get_or (factor_rows sigma scale extra size) p nothing_64))
+
+-- The first `count` products of row i of `l` and a column, from row j on.
+abbrev pub column_sum : (l : List Float) (column : ℕ → Float) (i j count : ℕ) → Float
+column_sum l column i j zero = nothing_64
+column_sum l column i j (suc n) = add_fl binary64 (column_sum l column i j n) (mul_fl binary64 (get_or l (tri i + (j + n)) nothing_64) (column (j + n)))
+
+-- Column j of the inverse, from the diagonal down over `count` more rows.
+abbrev pub inverse_column : (l : List Float) (j count : ℕ) → List Float
+inverse_column l j zero = div_fl binary64 (of_int binary64 (pos 1)) (get_or l (tri j + j) nothing_64) ∷ []
+inverse_column l j (suc n) =
+    let above = inverse_column l j n in
+    let i = j + suc n in
+    above ++ (div_fl binary64 (neg_fl (column_sum l (λ m. get_or above (m - j) nothing_64) i j (suc n))) (get_or l (tri i + i) nothing_64) ∷ [])
+
+abbrev pub inverse_at : (l : List Float) (i j : ℕ) → Float
+inverse_at l i j = get_or (inverse_column l j (i - j)) (i - j) nothing_64
+
+-- The first `count` rows of a lower triangle, one after another.
+abbrev pub packed_rows : (entry : ℕ → ℕ → Float) (count : ℕ) → List Float
+packed_rows entry zero = []
+packed_rows entry (suc i) = packed_rows entry i ++ map (entry i) (up_to (suc i))
+
+-- The largest power up to `left` + 3 that keeps `largest` within an `i16`, or 3.
+abbrev pub whitening_power : (largest : Float) (left : ℕ) → ℕ
+whitening_power largest zero = 3
+whitening_power largest (suc left) =
+    cond (lt_fl (of_int binary64 (pos 32767)) (to_whole ties_away binary64 (mul_fl binary64 largest (power_fl (left + 4))))) (whitening_power largest left) (left + 4)
+
+abbrev pub in_power : (power e : Float) → Float
+in_power power e = to_whole ties_away binary64 (mul_fl binary64 e power)
+
+abbrev pub whitened_mean : (entry : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (power : Float) (i count : ℕ) → Float
+whitened_mean entry mean scale zero_point power i zero = nothing_64
+whitened_mean entry mean scale zero_point power i (suc j) =
+    add_fl binary64 (whitened_mean entry mean scale zero_point power i j)
+        (mul_fl binary64 (in_power power (entry i j)) (add_fl binary64 (div_fl binary64 (get_or mean j nothing_64) scale) (of_int binary64 zero_point)))
+
+abbrev pub component_bias : (size : ℕ) (weight log : Float) → ℤ
+component_bias size weight log =
+    let turns = ln_fl (mul_fl binary64 (of_int binary64 (pos 2)) pi_fl) in
+    let b = add_fl binary64 (neg_fl (ln_fl weight)) (mul_fl binary64 half_fl (add_fl binary64 (mul_fl binary64 (of_int binary64 (pos size)) turns) log)) in
+    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (mul_fl binary64 b (of_int binary64 (pos 256)))) (of_int binary64 (negsuc 2147483647)) (of_int binary64 (pos 2147483647)))
+
+abbrev pub component_offset : (entry : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (power : Float) (i : ℕ) → ℤ
+component_offset entry mean scale zero_point power i =
+    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (whitened_mean entry mean scale zero_point power i (i + 1))) (of_int binary64 (negsuc 1073741823)) (of_int binary64 (pos 1073741824)))
+
+-- One component: the whitening matrix and offsets at the largest power of two that fits, its shift, and the bias.
+abbrev pub gaussian_component :
+    (size : ℕ) (scale : Float) (zero_point : ℤ) (extra : Float) (mean : List Float) (sigma : List (List Float)) (weight : Float) → Option (List ℤ × List ℤ × ℕ × ℤ)
+gaussian_component size scale zero_point extra mean sigma weight =
+    let entry = inverse_at (factor_rows sigma scale extra size) in
+    let inverse = packed_rows entry size in
+    let s = whitening_power (largest_abs_from nothing_64 inverse) 27 in
+    cond (has_pivots sigma scale extra size && leb 4 s)
+        (some (map (λ e. to_signed 15 (in_power (power_fl s) e)) inverse
+            , map (component_offset entry mean scale zero_point (power_fl s)) (up_to size)
+            , 2 * s - 7
+            , component_bias size weight (log_determinant sigma scale extra size)))
+        none
+
+-- One more component's parts after those so far.
+abbrev pub with_part : Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ) → Option (List ℤ × List ℤ × ℕ × ℤ) → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
+with_part (some (ws , os , ss , bs)) (some (w , o , s , b)) = some (ws ++ (w ∷ []) , os ++ (o ∷ []) , ss ++ (s ∷ []) , bs ++ (b ∷ []))
+with_part (some _) none = none
+with_part none _ = none
+
+-- The first `count` components' parts, if all of them can be built.
+abbrev pub joined_parts : (part : ℕ → Option (List ℤ × List ℤ × ℕ × ℤ)) (count : ℕ) → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
+joined_parts part zero = some ([] , [] , [] , [])
+joined_parts part (suc k) = with_part (joined_parts part k) (part k)
+
+abbrev pub gaussian_model :
+    (size count : ℕ) (input_scale : Float) (zero_point : ℤ) (extra : Float) (means : List (List Float)) (covariances : List (List (List Float))) (weights : List Float)
+    → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
+gaussian_model size count input_scale zero_point extra means covariances weights =
+    joined_parts (λ k. gaussian_component size (rounded_fl binary64 input_scale) zero_point extra (get_or means k []) (get_or covariances k []) (get_or weights k nothing_64)) count

@@ -1,6 +1,12 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. None is open. Twelve are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3 and four [since then](#settled-after-063), which no release has yet. The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. [One is open](#open). Twelve are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3 and four [since then](#settled-after-063), which no release has yet. The first five each have a patch that proposed a fix.
+
+## Open
+
+- **`build_mel_filterbank` cuts a band's start and length to 16 bits.** In `src/int8/calibration.rs` it stores them with `first as u16` and `length as u16`. With more than 65,535 bins, a band can start past bin 65,535 or cover more bins than that, and the builder still returns `Some`. At 16 kHz with 8 bands from 20 to 8000 Hz and `N` = 262,144, the last band comes out as start 4,928 and length 60,608, where 70,464 and 60,608 are right. With one band it is 328 and 65,208, where 328 and 130,744 are right. With `N` = 131,072 it takes a band that reaches above half the sample rate: one from 0 to 16,000 Hz gets the length 0, where 65,536 is right. Those were run on `69ca8537`. tinymind (C++) has the same casts in `buildQMelFilterbank` in `cpp/qmel.hpp` and gives the same numbers. The layer that reads these tables, `QLogMelSpectrogram`, refuses more than 65,535 bins at compile time in both, so no spectrogram of the libraries is wrong. Only code that uses the tables in another way could be.
+
+  This turned up while the builder got its contract, which holds for at most 65,535 bins and says so. Proposed: the builder refuses larger spectra too, as the layer does.
 
 ## Settled
 

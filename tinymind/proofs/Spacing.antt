@@ -1,0 +1,86 @@
+-- The band edges that grow by a constant factor, for `build_log_spaced_band_edges` in int8/calibration.rs.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌, ◌^◌
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.core.specs.Traits.Cmp use greatest, least, nat_cmp
+from Rattle.tinymind.specs use even_edge, has_bands, held_edge, log_edge, pushed_edge
+from native.Bool use eqb, leb
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, map, ◌∷◌, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub pushed_least : (word first_ last_ bands j : ℕ) → first_ + j ≤ pushed_edge word first_ last_ bands j
+pushed_least word first_ last_ bands zero = omega
+pushed_least word first_ last_ bands (suc j) = grind (pushed_least word first_ last_ bands j)
+
+pub held_least : (word first_ last_ bands left : ℕ) → first_ + bands ≤ last_ → left ≤ bands → first_ + (bands - left) ≤ held_edge word first_ last_ bands left
+held_least word first_ last_ bands zero room small = omega room
+held_least word first_ last_ bands (suc left) room small =
+    grind (held_least word first_ last_ bands left room (omega small), pushed_least word first_ last_ bands (bands - suc left), room, small)
+
+pub held_most : (word first_ last_ bands left : ℕ) → held_edge word first_ last_ bands left ≤ last_
+held_most word first_ last_ bands zero = omega
+held_most word first_ last_ bands (suc left) = grind (held_most word first_ last_ bands left)
+
+pub inner_edge : (word first_ last_ bands j : ℕ) → 0 < j → log_edge word first_ last_ bands j ≡ held_edge word first_ last_ bands (bands - j)
+inner_edge word first_ last_ bands j past = ap (λ c. cond c first_ (held_edge word first_ last_ bands (bands - j))) {x = eqb j 0} {y = false} (grind only (past))
+
+pub edge_most : (word first_ last_ bands j : ℕ) → first_ + bands ≤ last_ → log_edge word first_ last_ bands j ≤ last_
+edge_most word first_ last_ bands zero room = omega room
+edge_most word first_ last_ bands (suc j) room = subst (λ n. n ≤ last_) (sym (inner_edge word first_ last_ bands (suc j) omega)) (held_most word first_ last_ bands (bands - suc j))
+
+pub edge_rises : (word first_ last_ bands j : ℕ) → first_ + bands ≤ last_ → ¬ (first_ ≡ 0) → j < bands → log_edge word first_ last_ bands j < log_edge word first_ last_ bands (j + 1)
+edge_rises word first_ last_ bands zero room some_ inside =
+    let least_ = held_least word first_ last_ bands (bands - 1) room omega in
+    omega (least_, inside, inner_edge word first_ last_ bands 1 omega)
+edge_rises word first_ last_ bands (suc j) room some_ inside =
+    let left = bands - (suc j + 1) in
+    let least_ = held_least word first_ last_ bands left room omega in
+    let one_more : bands - suc j ≡ suc left = omega inside in
+    let below : held_edge word first_ last_ bands (suc left) ≤ held_edge word first_ last_ bands left - 1 = grind in
+    omega (ap (held_edge word first_ last_ bands) one_more, below, least_, some_, inner_edge word first_ last_ bands (suc j) omega, inner_edge word first_ last_ bands (suc j + 1) omega)
+
+pub last_edge : (word first_ last_ bands : ℕ) → 1 ≤ bands → log_edge word first_ last_ bands bands ≡ last_
+last_edge word first_ last_ zero some_ = absurd omega
+last_edge word first_ last_ (suc bands) some_ = inner_edge word first_ last_ (suc bands) (suc bands) omega ∙ ap (held_edge word first_ last_ (suc bands)) {x = suc bands - suc bands} {y = 0} omega
+
+pub bands_fit : (first_ last_ bands : ℕ) → has_bands first_ last_ bands ≡ true → (¬ (first_ ≡ 0)) × (first_ + bands ≤ last_)
+bands_fit first_ last_ bands is = (grind only (is) , grind only (is))
+
+-- ---- A list that is known place by place
+
+pub place_by_place : {A : Type 0} (f : ℕ → A) (d : A) (items : List A) (n : ℕ) → length items ≡ n → ((i : ℕ) → i < n → get_or items i d ≡ f i) → items ≡ map f (indices 0 n)
+place_by_place f d items n long each = subst (λ n. items ≡ map f (indices 0 n)) long (from_ items 0 (λ i small. each i (omega (small, long)) ∙ ap f omega))
+  where
+    from_ : (items : List _) (start : ℕ) → ((i : ℕ) → i < length items → get_or items i d ≡ f (start + i)) → items ≡ map f (indices start (length items))
+    from_ [] start each = refl
+    from_ (x ∷ items) start each = ap₂ (λ x xs. x ∷ xs) (each 0 omega ∙ ap f omega) (from_ items (suc start) (λ i small. each (suc i) (omega small) ∙ ap f omega))
+
+pub taken_place : {A : Type 0} (f : ℕ → A) (d : A) (n i : ℕ) → i < n → get_or (map f (indices 0 n)) i d ≡ f i
+taken_place f d n i small = from_ 0 n i small ∙ ap f omega
+  where
+    from_ : (start n i : ℕ) → i < n → get_or (map f (indices start n)) i d ≡ f (start + i)
+    from_ start zero i small = absurd omega
+    from_ start (suc n) zero small = ap f omega
+    from_ start (suc n) (suc i) small = from_ (suc start) n i (omega small) ∙ ap f omega
+
+-- ---- Writing one place
+
+pub written_at : {A : Type 0} (items : List A) (at i : ℕ) (new d x : A) → at < length items → (i ≡ at → new ≡ x) → (¬ (i ≡ at) → get_or items i d ≡ x) → get_or (set items at new) i d ≡ x
+written_at items at i new d x inside here_ else_ =
+    let cases : (i ≡ at) ⊎ (¬ (i ≡ at)) = omega in
+    elim cases [
+        | inl same ↦ ap (λ i. get_or (set items at new) i d) same ∙ get_or-set_same items at new d inside ∙ here_ same
+        | inr other ↦ get_or-set-ne items at i new d (λ is. other (sym is)) ∙ else_ other ]
+
+pub pushed_step : (word first_ last_ bands j : ℕ) → 1 ≤ j → max (even_edge word first_ last_ bands j) (pushed_edge word first_ last_ bands (j - 1) + 1) ≡ pushed_edge word first_ last_ bands j
+pushed_step word first_ last_ bands zero some_ = absurd omega
+pushed_step word first_ last_ bands (suc j) some_ = ap (λ k. max (even_edge word first_ last_ bands (suc j)) (pushed_edge word first_ last_ bands k + 1)) {x = suc j - 1} {y = j} omega
+
+pub lesser_of : (a b : ℕ) → least nat_cmp a b ≡ min a b
+lesser_of a b = grind
+
+pub greater_of : (a b : ℕ) → greatest nat_cmp a b ≡ max a b
+greater_of a b = grind

@@ -1,0 +1,205 @@
+-- A mel filter bank's spans and weights, for `build_mel_filterbank` in int8/calibration.rs.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.tinymind.specs use band_first, band_width, bank_words, filter_bank, first_above, last_above, mel_code, mel_height, mel_weight, up_to, weight_word, weight_words
+from Rattle.tinymind.types use int8-calibration-MelFilterbank
+from Rattle.core.specs.Traits.Cmp use int_cmp, least
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Syntax use i64, u16
+from RattleTyping.Scalars {0} use converted, int_sort, truncating
+from RattleIeee.Arithmetic use mul, ties_away, to_whole, unlike
+from RattleIeee.Compare use lt
+from RattleIeee.Convert use of_int, to_signed
+from RattleIeee.Float use Float, Format, binary64, canonical_nan, fin, inf, low, nan, prec
+from RattleIeee.Round use odd, round, units
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌≤ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-replicate, get_or, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-append, replicate, set, take
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, map, ◌++◌, ◌∷◌, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Weights are never below zero
+
+-- Whether the sign is not a minus.
+abbrev pub is_plus : Float → Bool
+is_plus (nan _ _ _) = true
+is_plus (inf s) = not s
+is_plus (fin s _ _) = not s
+
+odd_plus : (d q k l : ℕ) → is_plus (odd d false q k l) ≡ true
+odd_plus d zero k l = refl
+odd_plus d (suc q) k l = refl
+
+pick_plus : (b : Bool) (x y : Float) → is_plus x ≡ true → is_plus y ≡ true → is_plus (cond b x y) ≡ true
+pick_plus true x y one_ two_ = one_
+pick_plus false x y one_ two_ = two_
+
+units_plus : (f : Format) (q k : ℕ) → is_plus (units f false q k) ≡ true
+units_plus f q k = grind_qf only (odd_plus (suc (prec f)) q k (low f))
+
+round_plus : (f : Format) (a b : ℕ) → is_plus (round f false a b) ≡ true
+round_plus f a b = search units_plus
+
+signed_plus : (n : ℕ) (x : Float) → is_plus x ≡ true → pos 0 ≤ℤ to_signed n x
+signed_plus n (nan _ _ _) _ = grind
+signed_plus n (inf false) _ = grind
+signed_plus n (inf true) no_ = absurd (grind only (no_))
+signed_plus n (fin false _ _) _ = grind
+signed_plus n (fin true _ _) no_ = absurd (grind only (no_))
+
+whole_plus : (f : Format) (x : Float) → is_plus x ≡ true → is_plus (to_whole ties_away f x) ≡ true
+whole_plus f (nan _ _ _) _ = refl
+whole_plus f (inf s) is = is
+whole_plus f (fin false m e) is = round_plus f _ 1
+whole_plus f (fin true _ _) no_ = absurd (grind only (no_))
+
+both_plus : (f : Format) (x y : Float) → is_plus x ≡ true → is_plus y ≡ true → is_plus (mul f x y) ≡ true
+both_plus f (nan _ _ _) y _ _ = refl
+both_plus f (inf true) y no_ _ = absurd (grind only (no_))
+both_plus f (inf false) (nan _ _ _) _ _ = refl
+both_plus f (inf false) (inf false) _ _ = refl
+both_plus f (inf false) (inf true) _ no_ = absurd (grind only (no_))
+both_plus f (inf false) (fin false n d) _ _ = pick_plus (eqb n 0) canonical_nan (inf false) refl refl
+both_plus f (inf false) (fin true n d) _ no_ = absurd (grind only (no_))
+both_plus f (fin true _ _) y no_ _ = absurd (grind only (no_))
+both_plus f (fin false _ _) (nan _ _ _) _ _ = refl
+both_plus f (fin false m e) (inf false) _ _ = pick_plus (eqb m 0) canonical_nan (inf false) refl refl
+both_plus f (fin false m e) (inf true) _ no_ = absurd (grind only (no_))
+both_plus f (fin false m e) (fin false n d) _ _ = round_plus f _ _
+both_plus f (fin false m e) (fin true n d) _ no_ = absurd (grind only (no_))
+
+times_plus : (f : Format) (x : Float) (n : ℕ) → is_plus x ≡ true → is_plus (mul f x (round f false n 1)) ≡ true
+times_plus f x n is = both_plus f x _ is (round_plus f n 1)
+
+above_plus : (h : Float) → is_plus (cond (lt (of_int binary64 (pos 0)) h) h (of_int binary64 (pos 0))) ≡ true
+above_plus (nan _ _ _) = refl
+above_plus (inf false) = refl
+above_plus (inf true) = refl
+above_plus (fin false m e) = pick_plus _ (fin false m e) (of_int binary64 (pos 0)) refl refl
+above_plus (fin true m e) = refl
+
+-- ---- The bins that a band covers
+
+pub first_past : (code : ℕ → ℤ) (start left : ℕ) → start ≤ first_above code start left
+first_past code start zero = omega
+first_past code start (suc left) = grind (first_past code (suc start) left)
+
+pub first_most : (code : ℕ → ℤ) (start left : ℕ) → first_above code start left ≤ start + left
+first_most code start zero = omega
+first_most code start (suc left) = grind (first_most code (suc start) left)
+
+pub first_next : (code : ℕ → ℤ) (start left : ℕ)
+    → first_above code start (left + 1) ≡ cond (ltb (first_above code start left) (start + left)) (first_above code start left) (cond (ltb_ℤ (pos 0) (code (start + left))) (start + left) (start + left + 1))
+first_next code start zero = grind
+first_next code start (suc left) =
+    let later = first_next code (suc start) left in
+    let same : suc start + left ≡ start + suc left = omega in
+    let moved = subst (λ n. first_above code (suc start) (left + 1) ≡ cond (ltb (first_above code (suc start) left) n) (first_above code (suc start) left) (cond (ltb_ℤ (pos 0) (code n)) n (n + 1))) same later in
+    ap (first_above code start) {x = suc left + 1} {y = suc (left + 1)} omega ∙ by_first (ltb_ℤ (pos 0) (code start)) moved
+  where
+    by_first : (c : Bool) → first_above code (suc start) (left + 1) ≡ cond (ltb (first_above code (suc start) left) (start + suc left)) (first_above code (suc start) left) (cond (ltb_ℤ (pos 0) (code (start + suc left))) (start + suc left) (start + suc left + 1))
+        → cond c start (first_above code (suc start) (left + 1))
+          ≡ cond (ltb (cond c start (first_above code (suc start) left)) (start + suc left)) (cond c start (first_above code (suc start) left)) (cond (ltb_ℤ (pos 0) (code (start + suc left))) (start + suc left) (start + suc left + 1))
+    by_first true _ = grind
+    by_first false moved = moved
+
+pub last_less : (code : ℕ → ℤ) (count : ℕ) → last_above code count ≤ count - 1
+last_less code zero = omega
+last_less code (suc count) = grind (last_less code count)
+
+-- The first place among the first `k`, or `bins` before there is one.
+abbrev pub first_so_far : (code : ℕ → ℤ) (k bins : ℕ) → ℕ
+first_so_far code k bins = cond (ltb (first_above code 0 k) k) (first_above code 0 k) bins
+
+pub first_caught : (code : ℕ → ℤ) (k bins : ℕ) → k < bins → ltb_ℤ (pos 0) (code k) ≡ true → min (first_so_far code k bins) k ≡ first_so_far code (k + 1) bins
+first_caught code k bins inside yes_ = grind (first_next code 0 k, first_most code 0 k, inside, yes_)
+
+pub first_unmoved : (code : ℕ → ℤ) (k bins : ℕ) → ltb_ℤ (pos 0) (code k) ≡ false → first_so_far code k bins ≡ first_so_far code (k + 1) bins
+first_unmoved code k bins no_ = grind (first_next code 0 k, first_most code 0 k, no_)
+
+pub first_whole : (code : ℕ → ℤ) (bins : ℕ) → first_so_far code bins bins ≡ first_above code 0 bins
+first_whole code bins = grind (first_most code 0 bins)
+
+pub weights_long : (code : ℕ → ℤ) (first_ width : ℕ) → length (weight_words code first_ width) ≡ width
+weights_long code first_ width = long_ 0 width
+  where
+    long_ : (start width : ℕ) → length (map (λ i. weight_word (code (first_ + i))) (indices start width)) ≡ width
+    long_ start zero = refl
+    long_ start (suc width) = ap suc (long_ (suc start) width)
+
+pub bank_long : (code : ℕ → ℕ → ℤ) (bins count : ℕ) → length (bank_words code bins (suc count)) ≡ length (bank_words code bins count) + band_width (code count) bins
+bank_long code bins count =
+    length-append (bank_words code bins count) (weight_words (code count) (band_first (code count) bins) (band_width (code count) bins))
+        ∙ ap (λ n. length (bank_words code bins count) + n) (weights_long (code count) (band_first (code count) bins) (band_width (code count) bins))
+
+pub bank_grows : (code : ℕ → ℕ → ℤ) (bins m n : ℕ) → m ≤ n → length (bank_words code bins m) ≤ length (bank_words code bins n)
+bank_grows code bins m zero small = grind only (small)
+bank_grows code bins m (suc n) small =
+    let cases : (m ≡ suc n) ⊎ (m ≤ n) = omega small in
+    elim cases [
+        | inl same ↦ omega (ap (λ m. length (bank_words code bins m)) same)
+        | inr before ↦ omega (bank_grows code bins m n before, bank_long code bins n) ]
+
+-- Words written after those that are there, over zeros.
+pub written_after : (words part : List ℕ) (room : ℕ) → length part ≤ room
+    → (take (length words) (take (length words + length part) (words ++ replicate room 0)) ++ part) ++ drop (length words + length part) (words ++ replicate room 0)
+      ≡ (words ++ part) ++ replicate (room - length part) 0
+written_after [] part room small = ap (λ rest. part ++ rest) (ap (λ n. drop n (replicate room 0)) {x = 0 + length part} {y = length part} omega ∙ drop-replicate (length part) room 0)
+written_after (x ∷ words) part room small =
+    ap (λ n. (take (suc (length words)) (take n (x ∷ words ++ replicate room 0)) ++ part) ++ drop n (x ∷ words ++ replicate room 0)) {x = suc (length words) + length part} {y = suc (length words + length part)} omega
+        ∙ ap (λ rest. x ∷ rest) (written_after words part room small)
+
+abbrev pub Entered : (f : ℕ → ℕ) (done count : ℕ) (items : List ℕ) → Type 0
+Entered f done count items = (i : ℕ) → i < count → get_or items i 0 ≡ cond (ltb i done) (f i) 0
+
+pub entered_first : (f : ℕ → ℕ) (count : ℕ) → Entered f 0 count (replicate count 0)
+entered_first f count i small = get_or-replicate 0 0 count small ∙ sym (ap (λ c. cond c (f i) 0) {x = ltb i 0} {y = false} grind)
+
+pub entered_none : (f : ℕ → ℕ) (done count : ℕ) (items : List ℕ) → f done ≡ 0 → Entered f done count items → Entered f (suc done) count items
+entered_none f done count items none_ so_far i small =
+    let cases : (i ≡ done) ⊎ (¬ (i ≡ done)) = omega in
+    elim cases [
+        | inl same ↦ grind (so_far i small, same, none_)
+        | inr other ↦ so_far i small ∙ ap (λ c. cond c (f i) 0) (grind only (other)) ]
+
+pub entered_one : (f : ℕ → ℕ) (done count : ℕ) (items : List ℕ) (new : ℕ) → new ≡ f done → done < length items → Entered f done count items → Entered f (suc done) count (set items done new)
+entered_one f done count items new is inside so_far i small =
+    let cases : (i ≡ done) ⊎ (¬ (i ≡ done)) = omega in
+    elim cases [
+        | inl same ↦ ap (λ i. get_or (set items done new) i 0) same ∙ get_or-set_same items done new 0 inside ∙ is ∙ ap f (sym same) ∙ sym (ap (λ c. cond c (f i) 0) {x = ltb i (suc done)} {y = true} (grind only (same)))
+        | inr other ↦ get_or-set-ne items done i new 0 (λ is. other (sym is)) ∙ so_far i small ∙ ap (λ c. cond c (f i) 0) (grind only (other)) ]
+
+pub code_plus : (points : ℕ) (rate : Float) (bands : ℕ) (low_ high : Float) (band bin : ℕ) → pos 0 ≤ℤ mel_code points rate bands low_ high band bin
+code_plus points rate bands low_ high band bin =
+    let weight = mel_weight points rate bands low_ high band bin in
+    let height = mel_height points rate bands low_ high band bin in
+    signed_plus 63 (to_whole ties_away binary64 (mul binary64 weight (of_int binary64 (pos 65536))))
+        (whole_plus binary64 (mul binary64 weight (of_int binary64 (pos 65536))) (times_plus binary64 weight 65536 (above_plus height)))
+
+pub word_held : (z m : ℤ) → pos 0 ≤ℤ z → m ≡ least int_cmp z (pos 65535) → (converted truncating (int_sort i64) (int_sort u16) m).result ≡ weight_word z
+word_held z m some_ is = grind (integers, some_, is)
+
+-- ---- The whole bank
+
+abbrev pub bank_of : (starts widths words : List ℕ) (used : ℕ) → int8-calibration-MelFilterbank
+bank_of starts widths words used = record { band_start = starts; band_length = widths; weight_storage = words; len = used }
+
+pub bank_made : (code : ℕ → ℕ → ℤ) (bins bands room : ℕ) (starts widths words : List ℕ) (used : ℕ)
+    → starts ≡ map (λ m. band_first (code m) bins) (up_to bands) → widths ≡ map (λ m. band_width (code m) bins) (up_to bands)
+    → words ≡ bank_words code bins bands ++ replicate (room - length (bank_words code bins bands)) 0 → used ≡ length (bank_words code bins bands)
+    → length (bank_words code bins bands) ≤ room → some (bank_of starts widths words used) ≡ filter_bank code bins bands room
+bank_made code bins bands room starts widths words used starts_is widths_is words_is used_is fits_ =
+    let whole_ = ap (λ s. bank_of s widths words used) starts_is ∙ ap (λ w. bank_of _ w words used) widths_is ∙ ap (λ w. bank_of _ _ w used) words_is ∙ ap (bank_of _ _ _) used_is in
+    ap some whole_ ∙ sym (ap (λ c. cond c (some (bank_of (map (λ m. band_first (code m) bins) (up_to bands)) (map (λ m. band_width (code m) bins) (up_to bands))
+        (bank_words code bins bands ++ replicate (room - length (bank_words code bins bands)) 0) (length (bank_words code bins bands)))) none) {x = leb (length (bank_words code bins bands)) room} {y = true} (grind only (fits_)))
+
+pub bank_refused : (code : ℕ → ℕ → ℤ) (bins bands room m : ℕ) → m < bands → room < length (bank_words code bins m) + band_width (code m) bins → none ≡ filter_bank code bins bands room
+bank_refused code bins bands room m inside over =
+    let past_ : room < length (bank_words code bins bands) = omega (over, bank_long code bins m, bank_grows code bins (suc m) bands inside) in
+    sym (ap (λ c. cond c (some (bank_of (map (λ m. band_first (code m) bins) (up_to bands)) (map (λ m. band_width (code m) bins) (up_to bands))
+        (bank_words code bins bands ++ replicate (room - length (bank_words code bins bands)) 0) (length (bank_words code bins bands)))) none) {x = leb (length (bank_words code bins bands)) room} {y = false}
+        (grind only (past_)))

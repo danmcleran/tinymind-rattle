@@ -318,10 +318,11 @@ on a 16-core machine:
   several heads, softmax, and the causal form of linear and softmax) give exactly
   what short definitions give, with each rounding and clamp. So do the two
   cross-attention layers, linear and softmax.
-- **Most builders of settings and tables are proved:** from real scales to
-  multipliers, shifts, zero points, codes, lookup tables, windows and twiddles, for
-  60 of the 74 functions of the int8 and int16 `calibration.rs`. Each result comes
-  from the operations that a short definition names, each rounded once.
+- **The builders of settings and tables are proved:** from real scales to
+  multipliers, shifts, zero points, codes, lookup tables, windows, twiddles, filter
+  banks and Gaussian models, for every function of the int8 and int16
+  `calibration.rs`. Each result comes from the operations that a definition names,
+  each rounded once. For the mel filter bank that holds up to 65,535 bins.
 - **Training int8 layers is proved.** For the dense layer and for the pointwise,
   standard and depthwise convolutions, of any size and in every Q format, the
   deltas handed back, the bias steps and the weight steps are the exact sums,
