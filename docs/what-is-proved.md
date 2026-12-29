@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the boxes of a detector](#finding-objects-with-boxes), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the conversions between int8 and the Q formats](#between-int8-and-the-q-formats), with integers and [through floats](#the-same-through-floating-point), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the boxes of a detector](#finding-objects-with-boxes), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -517,7 +517,7 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 
 Nine breaks were refused, among them an older version that is let through, the checksum of the header in place of the payload's, a wrong step between numbers, a shift of 32, and bytes that are missing but not reported. So was a false contract, that the last setting needs its unused twelfth byte.
 
-If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. `read_f32` and the names of the errors have no contract. The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
+If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. The names of the errors have no contract. `read_f32` has [its own section](#the-same-through-floating-point). The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
 
 ## Convolution
 
@@ -1082,7 +1082,7 @@ Not proved: that the coefficients fit a model, or how close the layers come to a
 
 ## Between int8 and the Q formats
 
-A model can run some layers in int8 and others in a Q format such as Q8.8. `int8/bridge.rs` converts between the two, with integers or through floating point. The integer half is proved, for every Q format that the crate has: 16 or 32 bits, rounding either way, wrapping or saturating.
+A model can run some layers in int8 and others in a Q format such as Q8.8. `int8/bridge.rs` converts between the two, with integers or through floating point. Both halves are proved, the floating-point one [below](#the-same-through-floating-point), for every Q format that the crate has: 16 or 32 bits, rounding either way, wrapping or saturating.
 
 ```
 raw_from_affine = saturated bits (rescaled multiplier shift (saturated 32 (value - zero_point)))
@@ -1099,7 +1099,35 @@ Each of the eight formats is proved to give its true range, to read its raw word
 
 Twenty-seven breaks were refused, and so were nine false contracts. Among the breaks are a zero point that is added where it should be taken away, a sum that wraps, the two ends of the range swapped, a shift the other way, a buffer that starts one value late, a range that is one too short, and a raw word cut to 8 bits. The false contracts include a source buffer that is always converted whole, limits of any size, and a format with any number of fractional bits.
 
-Not proved: that a longer target keeps its other values, since Rattle's contracts don't say what a `zip` leaves behind when it stops, and that the conversions themselves never panic, which a contract for every format at once can't say here. Nothing is said about the floating-point half, or about parameters that fit a scale. The definitions are ours, read from the code and its comments.
+Not proved: that a longer target keeps its other values, since Rattle's contracts don't say what a `zip` leaves behind when it stops, and that the conversions themselves never panic, which a contract for every format at once can't say here. Nothing is said about parameters that fit a scale. The definitions are ours, read from the code and its comments.
+
+## The same through floating point
+
+The other half of `int8/bridge.rs` goes through `f32`, and `qformat.rs` has a way to `f64` and back. Their contracts say which operations give the result, in which order, each rounded as IEEE 754 says. A NaN has bits that no operation looks at, so results are compared up to those.
+
+```
+real_from_raw    = raw as f32 * 2^-FRAC
+raw_from_real    = saturated bits (rounded_real (x * 2^FRAC))
+affine_from_real = clipped -128 127 (clipped qmin qmax (saturated 32 (rounded_real (x * (1 / scale)) + zero_point)))
+rounded_real x   = x + 0.5 without its fraction, or x - 0.5 for a negative x
+```
+
+- **`qvalue_to_float`, `float_to_qvalue`, `affine_dequantize`, `affine_quantize`**, and the two that join a pair of them, `qvalue_to_affine` and `affine_to_qvalue`, give these for every input, infinities and NaN included. So do the six buffer forms, at each place that both buffers have.
+- **`to_f64`** is the raw word over `2^FRAC`, and **`from_f64_trunc`** drops the fraction of `x * 2^FRAC` and stops at the ends of the storage.
+- **`read_f32`** gives the float whose bits are the four bytes at its place in a weight file, and 0 past the end.
+- **`teacher_forcing_ratio`** is what is left of the schedule over all of it, and 0 at its end.
+
+Four theorems in [`Singles.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Singles.antt) say what that means in real numbers:
+
+- **`double_exact`, `double_back`**: `to_f64` is exact for every format, and `from_f64_trunc` gives the same raw word back.
+- **`single_exact`**: `qvalue_to_float` is exact for a raw word of at most 24 bits, so for every 16-bit format.
+- **`single_back`**: `float_to_qvalue` gives the same raw word back if it is below 2^23 in size, so again for every 16-bit format.
+
+**The last bound can't be higher, because the rounding is wrong above it.** The comments say that `rounded_real` rounds half away from zero, but `x + 0.5` is itself rounded to an `f32`. The raw word 8,388,609 in Q16.16 is exact as an `f32`, and comes back as 8,388,610. The same happens to each odd word from 2^23 to 2^24, and 0.49999997, the largest `f32` below one half, gives 1. Two more theorems, `single_off` and `below_half`, state one case of each. A program that tried every `f32` below 2^30 found no others. tinymind (C++) does the same ([#459](https://github.com/danmcleran/tinymind/issues/459)). The contracts describe the code as it is.
+
+Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two false theorems, that the odd word comes back unchanged and that 0.49999997 rounds to 0.
+
+Not proved: that these functions never panic, and that a longer target keeps its other values, as above.
 
 ## Depthwise convolution for int16
 
@@ -2151,7 +2179,7 @@ tinymind-rs 0.6.0 finishes what 0.5.0 began: limits that were only stated in com
 
 For the changed code, 21 breaks were refused, and so were seven false contracts. Among the breaks are a cut-off that comes one shift early or late, an unknown token that isn't reported or whose row gets the wrong code, a mean that is taken over the wrong number, and a network that compares its outputs with themselves. The false contracts include that of 0.5.0 for the shift. Rattle's answer to it shows a shift of 32 as a case where it fails.
 
-Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`, `int8/bridge.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) got theirs [later](#general-and-transposed-convolution).
+Much of the rest of 0.6.0 is the training of int8 layers on the device, which has [a section of its own](#training-int8-layers), and the builders that turn real numbers into scales (`int8/calibration.rs`). The builders have no contract here. They are proved memory safe, like the whole crate, and their results are compared with tinymind (C++)'s by the integration tests. The general and the transposed convolution (`int8/conv_general.rs`) got theirs [later](#general-and-transposed-convolution).
 
 ## The move to tinymind-rs 0.6.1
 
@@ -2206,17 +2234,17 @@ Two of the false contracts were accepted at first. The clause that they changed,
 
 ## How much is covered
 
-Of the 1,313 functions in this copy of tinymind-rs 0.6.3, 1,174 have a contract that says something about their result, or 89%. They hold 91% of the lines. Of the 593 public functions, it is 514.
+Of the 1,315 functions in this copy of tinymind-rs 0.6.3, 1,194 have a contract that says something about their result, or 91%. They hold 92% of the lines. Of the 593 public functions, it is 530.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,174 of 1,313 (89%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,174 of 1,239 (95%) |
-| Without those and what else computes with `f32` or `f64` | 1,157 of 1,198 (97%) |
+| All | 1,194 of 1,315 (91%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,194 of 1,241 (96%) |
+| Without those and what else computes with `f32` or `f64` | 1,159 of 1,200 (97%) |
 
-The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. Until December 29, 2026 it missed the contracts of the library's own traits, such as `Add` and `Default`. That was 42 functions, so 1,159 of 1,312 (88%) had one before the last additions, not 1,117. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. Until December 29, 2026 it missed the contracts of the library's own traits, such as `Add` and `Default`. That was 42 functions, so 1,159 of 1,312 (88%) had one before the additions of that day, not 1,117. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-What has none is mostly in those builders and the ones in `int8/bridge.rs`, and in the optimizers for `f32` and `f64`.
+What has none is mostly in those builders and in the optimizers for `f32` and `f64`.
 
 ## What is trusted
 

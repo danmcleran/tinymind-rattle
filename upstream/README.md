@@ -1,6 +1,6 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. **[Two are open](#open).** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. **[Three are open](#open).** Eight are settled: four in 0.4.9, one in 0.4.12 and three in 0.6.3. The first five each have a patch that proposed a fix.
 
 ## Open
 
@@ -9,6 +9,8 @@ What the proofs turned up in tinymind-rs itself. **[Two are open](#open).** Eigh
   This turned up while the check got its contract. The contract holds as the code is, since it speaks of the format's own 1, wrapped or not.
 
 - **Networks add biases with the wrong sign in the same formats.** The code multiplies each bias weight by `V::ONE`, which is -1 there. A `MultilayerPerceptron<QValue<i16, 15>, Linear, Linear, 1, 1, 1>` with weights of 0.5, an output bias of 0.25 and the input 0.5 gives -0.125, and 0.375 is right. That was run on 0.6.3, and in `QValue<i16, 14>` the result is right. tinymind (C++) gives the same: [#457](https://github.com/danmcleran/tinymind/issues/457). The session that works on tinymind-rs found it while it looked at #455. The proofs here didn't: the contracts of the networks multiply by the format's own 1 too, so they describe the wrong result as it is.
+
+- **The conversions through `f32` don't round half away from zero, as their comments say.** `round_float_to_int` in `src/int8/bridge.rs` adds 0.5 to an `f32` and drops the fraction, but the sum is itself rounded. Of all `f32` values below 2^30 in size, that is wrong for 0.49999997 and its negative, which give 1 and -1, and for each odd whole number from 2^23 to 2^24, which moves by one. So a Q16.16 value with such a raw word, which an `f32` holds exactly, comes back from `qvalue_to_float` and `float_to_qvalue` changed by one: 8,388,609 as 8,388,610. That was run on 0.6.3 for every such word. No 16-bit format is affected on that round trip, which is [proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-same-through-floating-point). tinymind (C++) has the same code in `cpp/qbridge.hpp` and gives the same results, so the fix starts there: [#459](https://github.com/danmcleran/tinymind/issues/459). Dropping the fraction first and then comparing what is left with one half is right for each of those `f32` values.
 
 ## Settled
 

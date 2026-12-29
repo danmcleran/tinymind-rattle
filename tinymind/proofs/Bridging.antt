@@ -1,0 +1,64 @@
+-- Conversions through floats, for int8/bridge.rs, qformat.rs and training.rs: no step looks at a NaN's bits.
+
+from Rattle.tinymind.crate.proofs.Boxes use Alike, div_is, div_on, le_on, mul_is, mul_on, mul_plain, sub_plain, add_plain, le_plain
+from Rattle.tinymind.specs use affine_from_real, clipped, half_single, halved_one, raw_from_real, rounded_real
+from RattleGenerated.Prelude use refl, ◌≡◌, ℕ, ◌<◌
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Convert use of_int, rounded, to_signed
+from RattleSep.Proofs.Ieee.Bits use of_bits-fits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from RattleIeee.Float use Float, Format, binary32, canonicalize, fin, inf, nan
+from RattleIntegers.Integer use pos, ℤ
+from Prim.Native.Nat use suc, ◌*◌, ◌+◌, ◌%◌, ◌^◌
+from native.Nat use mod-eq_of_lt, one-mul
+from RattleFloats.Support.Numbers use pow-lt
+from std.Path use ap, sym, ◌∙◌
+
+pub settles : (r v : Float) → canonicalize r ≡ v → Alike r v
+settles (nan _ _ _) _ is = ap canonicalize is
+settles (inf _) _ is = ap canonicalize is
+settles (fin _ _ _) _ is = ap canonicalize is
+
+cast_plain : (h : ℕ) (x : Float) → to_signed h (canonicalize x) ≡ to_signed h x
+cast_plain h (nan _ _ _) = refl
+cast_plain h (inf _) = refl
+cast_plain h (fin _ _ _) = refl
+
+pub cast_alike : (h : ℕ) (r v : Float) → canonicalize r ≡ v → to_signed h r ≡ to_signed h v
+cast_alike h r v is = sym (cast_plain h r) ∙ ap (to_signed h) is
+
+rounded_settled : (x : Float) → rounded_real (canonicalize x) ≡ rounded_real x
+rounded_settled (nan _ _ _) = refl
+rounded_settled (inf _) = refl
+rounded_settled (fin _ _ _) = refl
+
+pub rounded_alike : (r v : Float) → canonicalize r ≡ v → rounded_real r ≡ rounded_real v
+rounded_alike r v is = sym (rounded_settled r) ∙ ap rounded_real is
+
+times_alike : (r v y : Float) → canonicalize r ≡ v → mul binary32 r y ≡ mul binary32 v y
+times_alike r v y is = sym (mul_plain binary32 r y) ∙ ap (λ z. mul binary32 z (canonicalize y)) (settles r v is) ∙ mul_plain binary32 v y
+
+pub raw_alike : (bits frac : ℕ) (r v : Float) → canonicalize r ≡ v → raw_from_real bits frac r ≡ raw_from_real bits frac v
+raw_alike bits frac r v is = ap (λ y. Rattle.core.specs.Numbers.Int.saturated bits (rounded_real y)) (times_alike r v _ is)
+
+pub affine_alike : (scale : Float) (zero_point qmin qmax : ℤ) (r v : Float) → canonicalize r ≡ v
+    → affine_from_real scale zero_point qmin qmax r ≡ affine_from_real scale zero_point qmin qmax v
+affine_alike scale zero_point qmin qmax r v is =
+    ap (λ y. clipped (RattleIntegers.Integer.negsuc 127) (pos 127) (clipped qmin qmax (Rattle.core.specs.Numbers.Int.saturated 32 (RattleIntegers.Integer.◌+ℤ◌ (rounded_real y) zero_point)))) (times_alike r v _ is)
+
+-- 1 shifted left in a word that is wide enough.
+pub shifted_in : (width k : ℕ) → k < width → (1 * (2 ^ k)) % (2 ^ width) ≡ 2 ^ k
+shifted_in width k fits_ = ap (λ (j : ℕ). j % (2 ^ width)) (one-mul (2 ^ k)) ∙ mod-eq_of_lt (pow-lt fits_)
+
+pub shifted_one : (width k : ℕ) → k < 2 ^ 32 → k % (2 ^ 32) < width → (1 * (2 ^ (k % (2 ^ 32)))) % (2 ^ width) ≡ 2 ^ k
+shifted_one width k small fits_ =
+    let same = mod-eq_of_lt small in
+    ap (λ (j : ℕ). (1 * (2 ^ j)) % (2 ^ width)) same ∙ shifted_in width k (std.Path.subst (λ (j : ℕ). j < width) same fits_)
+
+-- One more halving.
+pub halved_next : (r next : Float) (n : ℕ) → T (fits binary32 r) → canonicalize r ≡ halved_one n
+    → canonicalize next ≡ mul binary32 (rounded binary32 r) (rounded binary32 half_single) → canonicalize next ≡ halved_one (n + 1)
+halved_next r next n held is made =
+    let more : canonicalize next ≡ halved_one (suc n) = mul_is binary32 r half_single (halved_one n) half_single held (of_bits-fits binary32 1056964608) (settles r _ is) refl next made in
+    more ∙ ap halved_one {x = suc n} {y = n + 1} omega

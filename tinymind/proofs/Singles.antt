@@ -1,0 +1,280 @@
+-- Raw words of the Q formats as floats, for int8/bridge.rs and qformat.rs: what the way there gives, and
+-- when the way back gives the same word.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use native.Nat as NatL
+from RattleFloats.Ieee use Float, Format, add, binary32, binary64, div, down, emax, fin, inf, le, low, mul, nan, of_int, prec, sub, to_signed, up
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Exact use //_pos, //_same, Multiple
+from RattleFloats.Proofs.FloatOps use Gives, InRange, Made, add_made, div_made, le_iff, mul_made, round_gives, sub_made
+from RattleFloats.Proofs.Fractions use //_le_iff, nat-mul-//
+from RattleFloats.Proofs.Held use Held, Held-of_Multiple, Held-power
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, ltb, ltb→lt, pow-add, pow_mono, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, signed, step, val
+from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos, ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from Rattle.core.specs.Numbers.Int use Fits, saturated
+from Rattle.tinymind.specs use double_from_raw, half_single, halved_one, raw_from_double, raw_from_real, real_from_raw, rounded_real
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl
+from native.Rat use mul-inv
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub whole : ℤ → ℚ
+whole (pos n) = nat n
+whole (negsuc n) = neg (nat (suc n))
+
+-- What an operation makes of a value that the format holds.
+pub exactly : (f : Format) (r : Float) (x : ℚ) → Made f r x → Held f x → InRange f x → HasVal r x
+exactly f r x (s, a, c, C, is, e) held within =
+    let gives : Gives f r x = subst₂ (Gives f) (sym is) (sym e) (round_gives f s a c C) in
+    let (fine, v) = gives (inl within) in
+    (fine, v ∙ held)
+
+-- ---- A whole number over a power of two
+
+abbrev pub part : ℕ → ℚ
+part k = 1 // (2 ^ k)
+
+part_pos : (k : ℕ) → 𝟘 ≤ part k
+part_pos k = QL.//_nonneg 1 (2 ^ k)
+
+part_least : (k : ℕ) → part k ≤ 𝟙
+part_least k = (//_le_iff 1 (2 ^ k) 1 1 (pow_pos k) omega).1 (omega (pow_pos k))
+
+whole_part : (k : ℕ) → part k * nat (2 ^ k) ≡ 𝟙
+whole_part k = QL.//-mul 1 (2 ^ k) (pow_pos k)
+
+one_part : (f : Format) (k : ℕ) → N.◌≤◌ k (low f) → step f (N.◌-◌ (low f) k) ≡ part k
+one_part f k h =
+    let joined : N.◌*◌ (2 ^ N.◌-◌ (low f) k) (2 ^ k) ≡ 2 ^ low f = sym (pow-add 2 (N.◌-◌ (low f) k) k) ∙ ap (λ (n : ℕ). 2 ^ n) (NatL.sub-add_cancel h) in
+    //_same _ _ _ _ (pow_pos (low f)) (pow_pos k) (joined ∙ sym (NatL.one-mul _))
+
+less_nothing : (a s : ℚ) → a * s ≡ (a - 𝟘) * s
+less_nothing a s = ring (reify atom) unfold alike in tt
+
+minus_first : (a s : ℚ) → neg a * s ≡ (𝟘 - a) * s
+minus_first a s = ring (reify atom) unfold alike in tt
+
+in_parts : (f : Format) (z : ℤ) (k : ℕ) → N.◌≤◌ k (low f) → Multiple f (N.◌-◌ (low f) k) (whole z * part k)
+in_parts f (pos n) k h = (n, 0, ap (λ s. nat n * s) (sym (one_part f k h)) ∙ less_nothing _ _)
+in_parts f (negsuc n) k h = (0, suc n, ap (λ s. neg (nat (suc n)) * s) (sym (one_part f k h)) ∙ minus_first _ _)
+
+between : (z : ℤ) (most : ℕ) → N.◌≤◌ (magnitude z) most → (whole z ≤ nat most) × (neg (whole z) ≤ nat most)
+between (pos n) most h =
+    let up_ = QL.nat_mono n most h in
+    (up_, lin (up_ & QL.//_nonneg n 1 & QL.//_nonneg most 1) (reify atom) unfold follows in tt)
+between (negsuc n) most h =
+    let up_ = QL.nat_mono (suc n) most h in
+    (lin (QL.//_nonneg (suc n) 1 & QL.//_nonneg most 1) (reify atom) unfold follows in tt, lin up_ (reify atom) unfold follows in tt)
+
+scaled_size : (z : ℤ) (most k : ℕ) → N.◌≤◌ (magnitude z) most → abs (whole z * part k) ≤ nat most * part k
+scaled_size z most k h =
+    let (above, below) = between z most h in
+    Ord.abs-≤ ℚ_algebra _ _ (lin (above ✕ part_pos k) (reify atom) unfold follows in tt) (lin (below ✕ part_pos k) (reify atom) unfold follows in tt)
+
+large : (f : Format) → nat (2 ^ emax f) ≤ largest f
+large binary32 = QL.nat_mono _ _ (ltb→lt _ _ tt)
+large binary64 = QL.nat_mono _ _ (ltb→lt _ _ tt)
+
+digits_fit : (f : Format) → N.◌≤◌ (prec f) (emax f)
+digits_fit binary32 = omega
+digits_fit binary64 = omega
+
+held_parts : (f : Format) (z : ℤ) (k : ℕ) → N.◌≤◌ k (low f) → N.◌≤◌ (magnitude z) (2 ^ prec f) → Held f (whole z * part k) × InRange f (whole z * part k)
+held_parts f z k h few =
+    let size = scaled_size z _ k few in
+    let most : nat (2 ^ prec f) ≤ largest f = QL.≤_trans _ _ _ (QL.nat_mono _ _ (pow_mono (digits_fit f))) (large f) in
+    let all : abs (whole z * part k) ≤ largest f = lin (size & QL.//_nonneg (2 ^ prec f) 1 ✕ part_least k & most) (reify atom) unfold follows in tt in
+    (Held-of_Multiple f _ _ (in_parts f z k h) (subst (λ s. abs (whole z * part k) ≤ nat (2 ^ prec f) * s) (sym (one_part f k h)) size),
+        (lin (all & Ord.neg-≤-abs ℚ_algebra (whole z * part k)) (reify atom) unfold follows in tt,
+            lin (all & Ord.≤-abs ℚ_algebra (whole z * part k)) (reify atom) unfold follows in tt))
+
+-- ---- The floats that the conversions make
+
+undivided : (z : ℤ) → whole z * part 0 ≡ whole z
+undivided z = ap (λ s. whole z * s) (//_same 1 (2 ^ 0) 1 1 (pow_pos 0) omega omega) ∙ (ring (reify atom) unfold alike in tt)
+
+pub int_value : (f : Format) (z : ℤ) → N.◌≤◌ (magnitude z) (2 ^ prec f) → HasVal (of_int f z) (whole z)
+int_value f z few =
+    let (held, within) = held_parts f z 0 omega few in
+    let made : Made f (of_int f z) (whole z) = elim z as (λ z. Made f (of_int f z) (whole z)) [
+      | pos n ↦ (false, n, 1, omega, refl, refl)
+      | negsuc n ↦ (true, suc n, 1, omega, refl, refl)
+    ] in
+    exactly f _ _ made (subst (Held f) (undivided z) held) (subst (InRange f) (undivided z) within)
+
+pub power_value : (f : Format) (t : ℕ) → N.◌≤◌ t (emax f) → HasVal (of_int f (pos (2 ^ t))) (nat (2 ^ t))
+power_value f t h =
+    let unit : step f (low f) ≡ 𝟙 = ap (step f) (sym (NatL.sub-zero (low f))) ∙ one_part f 0 omega ∙ //_same 1 (2 ^ 0) 1 1 (pow_pos 0) omega omega in
+    let held : Held f (nat (2 ^ t)) = subst (Held f) (ap (λ s. nat (2 ^ t) * s) unit ∙ (ring (reify atom) unfold alike in tt)) (Held-power f t (low f)) in
+    let below = QL.≤_trans _ _ _ (QL.nat_mono _ _ (pow_mono h)) (large f) in
+    exactly f _ _ (false, 2 ^ t, 1, omega, refl, refl) held (lin (below & QL.//_nonneg (2 ^ t) 1) (reify atom) unfold follows in tt, below)
+
+half_value : HasVal half_single (1 // 2)
+unfolding val
+half_value = (tt, //_same _ _ _ _ (ltb→lt _ _ tt) omega refl)
+
+halve_part : (k : ℕ) → N.◌≤◌ (suc k) (low binary32) → part k * 1 // 2 ≡ whole (pos 1) * part (suc k)
+halve_part k h =
+    let twice : part k ≡ nat 2 * part (suc k) = //_same 1 (2 ^ k) (N.◌*◌ 2 1) (2 ^ suc k) (pow_pos k) (pow_pos (suc k)) (doubled k) ∙ sym (nat-mul-// 2 1 (2 ^ suc k)) in
+    lin twice (reify atom) unfold follows in tt
+  where
+    doubled : (k : ℕ) → N.◌*◌ 1 (2 ^ suc k) ≡ N.◌*◌ (N.◌*◌ 2 1) (2 ^ k)
+    doubled k = omega
+
+pub halved_value : (k : ℕ) → N.◌≤◌ k (low binary32) → HasVal (halved_one k) (part k)
+halved_value zero h =
+    let (fine, v) = int_value binary32 (pos 1) (ltb→lt _ _ tt) in
+    (fine, v ∙ sym (//_same 1 (2 ^ 0) 1 1 (pow_pos 0) omega omega))
+halved_value (suc k) h =
+    let (fine, v) = halved_value k (omega h) in
+    let is = ap (λ x. x * val half_single) v ∙ ap (λ x. part k * x) half_value.1 ∙ halve_part k h in
+    let (held, within) = held_parts binary32 (pos 1) (suc k) h (ltb→lt _ _ tt) in
+    let made = subst (Made binary32 _) is (mul_made binary32 (halved_one k) half_single fine half_value.0) in
+    let (done, w) = exactly binary32 _ _ made held within in
+    (done, w ∙ (ring (reify atom) unfold alike in tt))
+
+-- ---- Dropping a fraction
+
+-- The whole part of a value that lies from `n` up to the next whole number.
+whole_below : (a c n : ℕ) (r : ℚ) → N.◌<◌ 0 c → a // c ≡ nat n + r → 𝟘 ≤ r → r < 𝟙 → N.◌/◌ a c ≡ n
+whole_below a c n r C is some less =
+    let low_ : nat n ≤ a // c = lin (is & some) (reify atom) unfold follows in tt in
+    let high : ¬ (nat (suc n) ≤ a // c) = λ over. less (lin (over & is & QL.nat-add n 1 & ap nat {x = suc n} {y = N.◌+◌ n 1} omega) (reify atom) unfold follows in tt) in
+    let least_ : N.◌≤◌ n (N.◌/◌ a c) = (NatL.le-div_iff_mul-le C).1 (omega ((//_le_iff n 1 a c omega C).0 low_)) in
+    let most_ : ¬ (N.◌≤◌ (suc n) (N.◌/◌ a c)) = λ over. high ((//_le_iff (suc n) 1 a c omega C).1 (omega ((NatL.le-div_iff_mul-le C).0 over))) in
+    omega (least_, most_)
+
+-- A value that is both at most and at least 0.
+nothing_left : (a c n : ℕ) (r : ℚ) → N.◌<◌ 0 c → neg (a // c) ≡ nat n + r → 𝟘 ≤ r → (n ≡ 0) × (N.◌/◌ a c ≡ 0)
+nothing_left a c n r C is some =
+    let none_ : nat n ≤ nat 0 = lin (is & some & QL.//_nonneg a c) (reify atom) unfold follows in tt in
+    let gone : a // c ≡ nat 0 + 𝟘 = QL.≤_antisymm _ _ (lin (is & some & QL.//_nonneg n 1) (reify atom) unfold follows in tt) (lin (QL.//_nonneg a c) (reify atom) unfold follows in tt) in
+    (omega (QL.nat_reflects n 0 none_), whole_below a c 0 𝟘 C gone (Ord.≤_refl ℚ_algebra _) (//_pos 1 1 omega omega))
+
+pub cut_above : (h : ℕ) (x : Float) (n : ℕ) (r : ℚ) → HasVal x (nat n + r) → 𝟘 ≤ r → r < 𝟙 → N.◌<◌ n (2 ^ h) → to_signed h x ≡ pos n
+unfolding val
+cut_above h (fin false m e) n r (_, is) some less fits_ =
+    let w = whole_below _ (down e) n r (down_pos e) is some less in
+    ap (λ (k : ℕ). pos (N.min k (N.◌-◌ (2 ^ h) 1))) w ∙ ap pos (NatL.min-eq_left {n = n} (omega fits_))
+cut_above h (fin true m e) n r (_, is) some less fits_ =
+    let (z, w) = nothing_left _ (down e) n r (down_pos e) is some in
+    ap (λ (k : ℕ). neg_ℤ (pos (N.min k (2 ^ h)))) w ∙ ap (λ (k : ℕ). neg_ℤ (pos k)) (NatL.min-eq_left {n = 0} omega) ∙ ap pos (sym z)
+cut_above h (inf _) n r (never, _) some less fits_ = absurd never
+cut_above h (nan _ _ _) n r (never, _) some less fits_ = absurd never
+
+pub cut_below : (h : ℕ) (x : Float) (n : ℕ) (r : ℚ) → HasVal x (neg (nat n + r)) → 𝟘 ≤ r → r < 𝟙 → N.◌≤◌ n (2 ^ h) → to_signed h x ≡ neg_ℤ (pos n)
+unfolding val
+cut_below h (fin true m e) n r (_, is) some less fits_ =
+    let back : N.◌*◌ m (up e) // down e ≡ nat n + r = lin is (reify atom) unfold follows in tt in
+    let w = whole_below _ (down e) n r (down_pos e) back some less in
+    ap (λ (k : ℕ). neg_ℤ (pos (N.min k (2 ^ h)))) w ∙ ap (λ (k : ℕ). neg_ℤ (pos k)) (NatL.min-eq_left {n = n} fits_)
+cut_below h (fin false m e) n r (_, is) some less fits_ =
+    let back : neg (N.◌*◌ m (up e) // down e) ≡ nat n + r = lin is (reify atom) unfold follows in tt in
+    let (z, w) = nothing_left _ (down e) n r (down_pos e) back some in
+    ap (λ (k : ℕ). pos (N.min k (N.◌-◌ (2 ^ h) 1))) w ∙ ap pos (NatL.min-eq_left {n = 0} omega) ∙ ap (λ (k : ℕ). neg_ℤ (pos k)) (sym z)
+cut_below h (inf _) n r (never, _) some less fits_ = absurd never
+cut_below h (nan _ _ _) n r (never, _) some less fits_ = absurd never
+
+-- ---- Through `f32` and back
+
+-- A raw word of at most 24 bits becomes exactly its real number.
+pub single_exact : (frac : ℕ) (raw : ℤ) → N.◌≤◌ frac 149 → N.◌≤◌ (magnitude raw) (2 ^ 24) → HasVal (real_from_raw frac raw) (whole raw * part frac)
+single_exact frac raw h few =
+    let (one, v) = int_value binary32 raw few in
+    let (two, w) = halved_value frac h in
+    let (held, within) = held_parts binary32 raw frac h few in
+    exactly binary32 _ _ (subst (Made binary32 _) (ap (λ x. x * val (halved_one frac)) v ∙ ap (λ x. whole raw * x) w) (mul_made binary32 _ _ one two)) held within
+
+joined_again : (raw : ℤ) (frac : ℕ) → whole raw * part frac * nat (2 ^ frac) ≡ whole raw
+joined_again raw frac = lin (multiple (whole raw) (whole_part frac)) (reify atom) unfold follows in tt
+
+halves_up : (n : ℕ) → whole (pos (suc (N.◌+◌ n n))) * part 1 ≡ nat n + 1 // 2
+halves_up n = lin (QL.nat-add (N.◌+◌ n n) 1 & QL.nat-add n n & ap nat {x = suc (N.◌+◌ n n)} {y = N.◌+◌ (N.◌+◌ n n) 1} omega) (reify atom) unfold follows in tt
+
+halves_down : (n : ℕ) → whole (negsuc (N.◌+◌ n n)) * part 1 ≡ neg (nat n + 1 // 2)
+halves_down n = lin (halves_up n) (reify atom) unfold follows in tt
+
+half_small : (𝟘 ≤ 1 // 2) × (1 // 2 < 𝟙)
+half_small = (QL.//_nonneg 1 2, λ over. omega ((//_le_iff 1 1 1 2 omega omega).0 over))
+
+-- A whole number below 2^23 stays as it is: with one half more it still has at most 24 bits.
+pub rounded_whole : (y : Float) (raw : ℤ) → HasVal y (whole raw) → N.◌<◌ (magnitude raw) (2 ^ 23) → rounded_real y ≡ raw
+rounded_whole y (pos n) (fine, v) few =
+    let above : le (of_int binary32 (pos 0)) y ≡ true = true_of_T _ ((le_iff (of_int binary32 (pos 0)) y tt fine).1 (subst₂ ◌≤◌ (sym (int_value binary32 (pos 0) omega).1) (sym v) (QL.//_nonneg n 1))) in
+    let (held, within) = held_parts binary32 (pos (suc (N.◌+◌ n n))) 1 (ltb→lt _ _ tt) (omega few) in
+    let made = subst (Made binary32 _) (ap (λ x. x + val half_single) v ∙ ap (λ x. nat n + x) half_value.1 ∙ sym (halves_up n)) (add_made binary32 y half_single fine half_value.0) in
+    let (done, w) = exactly binary32 _ _ made held within in
+    ap (λ b. cond b (to_signed 31 (add binary32 y half_single)) (to_signed 31 (sub binary32 y half_single))) above
+        ∙ cut_above 31 _ n (1 // 2) (done, w ∙ halves_up n) half_small.0 half_small.1 (omega few)
+rounded_whole y (negsuc n) (fine, v) few =
+    let not_above : le (of_int binary32 (pos 0)) y ≡ false = false_of_not _ (λ yes.
+        let order = subst₂ ◌≤◌ (int_value binary32 (pos 0) omega).1 v ((le_iff (of_int binary32 (pos 0)) y tt fine).0 yes) in
+        let low_ : nat (suc n) ≤ nat 0 = lin order (reify atom) unfold follows in tt in
+        omega (QL.nat_reflects (suc n) 0 low_)) in
+    let (held, within) = held_parts binary32 (negsuc (N.◌+◌ (suc n) (suc n))) 1 (ltb→lt _ _ tt) (omega few) in
+    let made = subst (Made binary32 _) (ap (λ x. x - val half_single) v ∙ ap (λ x. neg (nat (suc n)) - x) half_value.1 ∙ lin (halves_down (suc n)) (reify atom) unfold follows in tt) (sub_made binary32 y half_single fine half_value.0) in
+    let (done, w) = exactly binary32 _ _ made held within in
+    ap (λ b. cond b (to_signed 31 (add binary32 y half_single)) (to_signed 31 (sub binary32 y half_single))) not_above
+        ∙ cut_below 31 _ (suc n) (1 // 2) (done, w ∙ halves_down (suc n)) half_small.0 half_small.1 (omega few)
+  where
+    false_of_not : (b : Bool) → ¬ (T b) → b ≡ false
+    false_of_not true h = absurd (h tt)
+    false_of_not false h = refl
+
+-- So a raw word below 2^23, and with it each one of a 16-bit format, comes back from an `f32` as it was.
+pub single_back : (bits frac : ℕ) (raw : ℤ) → N.◌≤◌ frac 127 → N.◌<◌ (magnitude raw) (2 ^ 23) → saturated bits raw ≡ raw
+    → raw_from_real bits frac (real_from_raw frac raw) ≡ raw
+single_back bits frac raw h few kept =
+    let (one, v) = single_exact frac raw (omega h) (omega few) in
+    let (two, w) = power_value binary32 frac h in
+    let (held, within) = held_parts binary32 raw 0 omega (omega few) in
+    let is = ap (λ x. x * val (of_int binary32 (pos (2 ^ frac)))) v ∙ ap (λ x. whole raw * part frac * x) w ∙ joined_again raw frac in
+    let there = exactly binary32 _ _ (subst (Made binary32 _) is (mul_made binary32 _ _ one two)) (subst (Held binary32) (undivided raw) held) (subst (InRange binary32) (undivided raw) within) in
+    ap (saturated bits) (rounded_whole _ raw there few) ∙ kept
+
+-- The bound is sharp. The next odd word is exact as an `f32` too, but one half more isn't, and rounds up.
+pub single_off : raw_from_real 32 16 (real_from_raw 16 (pos 8388609)) ≡ pos 8388610
+single_off = refl
+
+-- The largest `f32` below one half isn't rounded to 0.
+pub below_half : rounded_real (fin false 16777215 (negsuc 24)) ≡ pos 1
+below_half = refl
+
+-- ---- Through `f64` and back
+
+over_power : (raw : ℤ) (frac : ℕ) → whole raw / nat (2 ^ frac) ≡ whole raw * part frac
+over_power raw frac =
+    let some : ¬ (nat (2 ^ frac) ≡ 𝟘) = λ gone. //_pos (2 ^ frac) 1 (pow_pos frac) omega (Ord.≤_of_≡ ℚ_algebra _ _ gone) in
+    lin (multiple (whole raw * part frac) (mul-inv (nat (2 ^ frac)) some) & multiple (whole raw * native.Rat.inv (nat (2 ^ frac))) (whole_part frac)) (reify atom) unfold follows in tt
+
+-- An `f64` holds every raw word of up to 53 bits exactly, and so each one of these formats.
+pub double_exact : (frac : ℕ) (raw : ℤ) → N.◌≤◌ frac 1023 → N.◌≤◌ (magnitude raw) (2 ^ 53) → HasVal (double_from_raw frac raw) (whole raw * part frac)
+double_exact frac raw h few =
+    let (one, v) = int_value binary64 raw few in
+    let (two, w) = power_value binary64 frac h in
+    let (held, within) = held_parts binary64 raw frac (omega h) few in
+    let some : ¬ (val (of_int binary64 (pos (2 ^ frac))) ≡ 𝟘) = λ gone. //_pos (2 ^ frac) 1 (pow_pos frac) omega (Ord.≤_of_≡ ℚ_algebra _ _ (sym w ∙ gone)) in
+    let is = ap (λ x. x / val (of_int binary64 (pos (2 ^ frac)))) v ∙ ap (λ x. whole raw / x) w ∙ over_power raw frac in
+    exactly binary64 _ _ (subst (Made binary64 _) is (div_made binary64 _ _ one two some)) held within
+
+pub double_back : (bits frac : ℕ) (raw : ℤ) → N.◌≤◌ frac 1023 → N.◌≤◌ (magnitude raw) (2 ^ 53) → Fits bits raw
+    → raw_from_double bits frac (double_from_raw frac raw) ≡ raw
+double_back bits frac raw h few fits_ =
+    let (one, v) = double_exact frac raw h few in
+    let (two, w) = power_value binary64 frac h in
+    let (held, within) = held_parts binary64 raw 0 omega few in
+    let is = ap (λ x. x * val (of_int binary64 (pos (2 ^ frac)))) v ∙ ap (λ x. whole raw * part frac * x) w ∙ joined_again raw frac in
+    let (done, there) = exactly binary64 _ _ (subst (Made binary64 _) is (mul_made binary64 _ _ one two)) (subst (Held binary64) (undivided raw) held) (subst (InRange binary64) (undivided raw) within) in
+    cut raw fits_ (done, there)
+  where
+    cut : (raw : ℤ) → Fits bits raw → {x : Float} → HasVal x (whole raw) → to_signed (N.◌-◌ bits 1) x ≡ raw
+    cut (pos n) f (done, is) = cut_above _ _ n 𝟘 (done, is ∙ (ring (reify atom) unfold alike in tt)) (Ord.≤_refl ℚ_algebra _) (//_pos 1 1 omega omega) (omega (f, pow_pos (N.◌-◌ bits 1)))
+    cut (negsuc n) f (done, is) = cut_below _ _ (suc n) 𝟘 (done, is ∙ (ring (reify atom) unfold alike in tt)) (Ord.≤_refl ℚ_algebra _) (//_pos 1 1 omega omega) (omega (f, pow_pos (N.◌-◌ bits 1)))

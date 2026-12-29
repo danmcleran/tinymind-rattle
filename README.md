@@ -225,6 +225,11 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
 - **The integer conversions between int8 and the Q formats are proved**, in both
   directions and for every Q format of the crate. Results that are too large stop
   at the end of the range.
+- **The conversions through floats are proved**, each operation rounded as IEEE
+  754 says. `f64` holds every value of a Q format exactly, and `f32` every value
+  of a 16-bit one, and both give the same value back. For 32-bit formats the way
+  back from `f32` can be off by one, a bug that
+  [`upstream/`](upstream/README.md) describes.
 - **The int16 softmax is proved.** For every row that the code accepts and any
   settings, each share is exactly what the two tables define, and a larger input
   never gets a smaller share.

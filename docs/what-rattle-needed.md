@@ -141,7 +141,7 @@ The patch of `int8/sequence.rs` does the same for the trait `SvdfState`, with `w
 
 The patch of `int8/cross_attention.rs` changes no code. It gives the one closure there, in `part`, a contract and a result type. The patch of `int8/ssm.rs` changes none either, and does the same for the two closures that go into `step`.
 
-A contract can't name a trait's constants, so in `qformat.rs` the hidden constants `MIN_RAW` and `MAX_RAW` of the trait `QFormatRaw` are functions, `min_raw()` and `max_raw()`, that return the same numbers. `int8/bridge.rs` calls them where it named the constants, and is not changed otherwise. The macro that implements the trait takes four more parameters, which only its contracts read.
+A contract can't name a trait's constants, so in `qformat.rs` the hidden constants `MIN_RAW` and `MAX_RAW` of the trait `QFormatRaw` are functions, `min_raw()` and `max_raw()`, that return the same numbers. A third, `frac()`, returns `FRAC`, which stays beside it. `int8/bridge.rs` calls them where it named the constants, and is not changed otherwise. The macro that implements the trait takes four more parameters, which only its contracts read.
 
 The patch of `int8/mel.rs` changes no code. It gives the one closure there, `windowed`, a contract and a result type.
 

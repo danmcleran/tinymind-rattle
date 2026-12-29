@@ -1,13 +1,14 @@
 --- a/int8/bridge.rt
 +++ b/int8/bridge.rt
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
  #![dialect(Rust)]
 +ghost { from Rattle.core.specs.Numbers.Int use saturated };
 +ghost { from RattleIntegers.Integer use negsuc, pos };
++ghost { from RattleIeee.Float use canonicalize };
  //! Conversions between the int8 affine grid and the fixed-point Q formats,
  //! ported from tinymind (C++) `cpp/qbridge.hpp`, for models that run some
  //! layers in int8 and others in a Q format such as Q8.8.
-@@ -72,7 +74,9 @@
+@@ -72,7 +75,9 @@
  
  /// An int8 value into a Q format (C++ `affineToQValueInt`): `(q -
  /// zero_point)` rescaled to the format's raw word, saturated to its range.
@@ -18,7 +19,7 @@
      // Held at the end of the range for a zero point near the i32 limits.
      let shifted = i32::from(q).saturating_sub(params.zero_point);
      saturate_raw(multiply_by_quantized_multiplier(
-@@ -84,20 +88,25 @@
+@@ -84,20 +89,25 @@
  
  /// A raw word saturated to the format's range (the C++ bridges' clamp,
  /// low bound first), as a value of the format.
@@ -50,7 +51,7 @@
      v.clamp(-128, 127) as i8
  }
  
-@@ -105,7 +114,13 @@
+@@ -105,7 +115,13 @@
  /// word rescaled, plus the zero point, saturated to `qmin..=qmax` (the C++
  /// clamps low first, then high, so `qmin > qmax` gives `qmax`) and then to
  /// `i8`.
@@ -65,7 +66,7 @@
      let scaled = multiply_by_quantized_multiplier(value.raw_i32(), params.multiplier, params.shift);
      let mut q = scaled.saturating_add(params.zero_point);
      if q < params.qmin {
-@@ -123,7 +138,9 @@
+@@ -123,7 +139,9 @@
      src: &[i8],
      dst: &mut [Q],
      params: &AffineToQValueIntParams,
@@ -76,7 +77,7 @@
      for (q, out) in src.iter().zip(dst.iter_mut()) {
          *out = affine_to_qvalue_int(*q, params);
      }
-@@ -135,7 +152,9 @@
+@@ -135,7 +153,9 @@
      src: &[Q],
      dst: &mut [i8],
      params: &QValueToAffineIntParams,
@@ -86,4 +87,150 @@
 +{
      for (value, out) in src.iter().zip(dst.iter_mut()) {
          *out = qvalue_to_affine_int(*value, params);
+     }
+@@ -144,7 +164,9 @@
+ /// Round half away from zero in `f32`, then truncate (C++
+ /// `roundFloatToRange` over `int32_t`). Out of the `i32` range the conversion
+ /// saturates; NaN gives 0.
+-fn round_float_to_int(x: f32) -> i32 {
++fn round_float_to_int(x: f32) -> i32
++    ensures { result ≡ specs.rounded_real x }
++{
+     if x >= 0.0 {
+         (x + 0.5) as i32
+     } else {
+@@ -153,7 +175,9 @@
+ }
+ 
+ /// `2^-n` by repeated halving (C++ `pow2NegativeFloatBridge`): exact.
+-fn pow2_neg(n: u32) -> f32 {
++fn pow2_neg(n: u32) -> f32
++    ensures { canonicalize result ≡ specs.halved_one n }
++{
+     let mut result = 1.0f32;
+     for _ in 0..n {
+         result *= 0.5;
+@@ -163,14 +187,18 @@
+ 
+ /// An int8 value as a real number (C++ `affineDequantize`): `scale * (q -
+ /// zero_point)` in `f32`, the difference held at the end of the `i32` range.
+-pub fn affine_dequantize(q: i8, scale: f32, zero_point: i32) -> f32 {
++pub fn affine_dequantize(q: i8, scale: f32, zero_point: i32) -> f32
++    ensures { canonicalize result ≡ specs.real_score scale zero_point q }
++{
+     scale * i32::from(q).saturating_sub(zero_point) as f32
+ }
+ 
+ /// A real number onto the int8 grid (C++ `affineQuantize`): `x * (1 /
+ /// scale)` rounded half away from zero, plus the zero point, saturated to
+ /// `qmin..=qmax` (low first, then high) and then to `i8`.
+-pub fn affine_quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8 {
++pub fn affine_quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8
++    ensures { result ≡ specs.affine_from_real scale zero_point qmin qmax x }
++{
+     let reciprocal = 1.0 / scale;
+     let mut q = round_float_to_int(x * reciprocal).saturating_add(zero_point);
+     if q < qmin {
+@@ -184,14 +212,18 @@
+ 
+ /// A Q-format value as `f32` (C++ `qValueToFloat`): the raw word times
+ /// `2^-FRAC`.
+-pub fn qvalue_to_float<Q: QFormat>(value: Q) -> f32 {
+-    value.raw_i32() as f32 * pow2_neg(Q::FRAC)
++pub fn qvalue_to_float<Q: QFormat>(value: Q) -> f32
++    ensures { canonicalize result ≡ specs.real_from_raw Q-QFormatRaw.fraction (Q-QFormatRaw.raw_of value) }
++{
++    value.raw_i32() as f32 * pow2_neg(Q::frac())
+ }
+ 
+ /// An `f32` into a Q format (C++ `floatToQValue`): `x * 2^FRAC` rounded
+ /// half away from zero, saturated to the format's range.
+-pub fn float_to_qvalue<Q: QFormat>(x: f32) -> Q {
+-    let scale = (1u64 << Q::FRAC) as f32;
++pub fn float_to_qvalue<Q: QFormat>(x: f32) -> Q
++    ensures { Q-QFormatRaw.raw_of result ≡ specs.raw_from_real Q-QFormatRaw.bits Q-QFormatRaw.fraction x }
++{
++    let scale = (1u64 << Q::frac()) as f32;
+     saturate_raw(round_float_to_int(x * scale))
+ }
+ 
+@@ -203,18 +235,24 @@
+     zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) -> i8 {
++) -> i8
++    ensures { result ≡ specs.affine_from_real scale zero_point qmin qmax (specs.real_from_raw Q-QFormatRaw.fraction (Q-QFormatRaw.raw_of value)) }
++{
+     affine_quantize(qvalue_to_float(value), scale, zero_point, qmin, qmax)
+ }
+ 
+ /// An int8 value into a Q format through `f32` (C++ `affineToQValue`).
+-pub fn affine_to_qvalue<Q: QFormat>(q: i8, scale: f32, zero_point: i32) -> Q {
++pub fn affine_to_qvalue<Q: QFormat>(q: i8, scale: f32, zero_point: i32) -> Q
++    ensures { Q-QFormatRaw.raw_of result ≡ specs.raw_from_real Q-QFormatRaw.bits Q-QFormatRaw.fraction (specs.real_score scale zero_point q) }
++{
+     float_to_qvalue(affine_dequantize(q, scale, zero_point))
+ }
+ 
+ /// [`affine_dequantize`] over a buffer (C++ `affineDequantizeBuffer`); as
+ /// many elements as the shorter slice holds, as every buffer form here.
+-pub fn affine_dequantize_buffer(src: &[i8], dst: &mut [f32], scale: f32, zero_point: i32) {
++pub fn affine_dequantize_buffer(src: &[i8], dst: &mut [f32], scale: f32, zero_point: i32)
++    ensures { specs.Converted canonicalize (specs.real_score scale zero_point) src.now dst.old dst.new }
++{
+     for (q, out) in src.iter().zip(dst.iter_mut()) {
+         *out = affine_dequantize(*q, scale, zero_point);
+     }
+@@ -228,21 +266,27 @@
+     zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) {
++)
++    ensures { specs.Converted (λ made. made) (specs.affine_from_real scale zero_point qmin qmax) src.now dst.old dst.new }
++{
+     for (x, out) in src.iter().zip(dst.iter_mut()) {
+         *out = affine_quantize(*x, scale, zero_point, qmin, qmax);
+     }
+ }
+ 
+ /// [`qvalue_to_float`] over a buffer (C++ `qValueToFloatBuffer`).
+-pub fn qvalue_to_float_buffer<Q: QFormat>(src: &[Q], dst: &mut [f32]) {
++pub fn qvalue_to_float_buffer<Q: QFormat>(src: &[Q], dst: &mut [f32])
++    ensures { specs.Converted canonicalize (λ value. specs.real_from_raw Q-QFormatRaw.fraction (Q-QFormatRaw.raw_of value)) src.now dst.old dst.new }
++{
+     for (value, out) in src.iter().zip(dst.iter_mut()) {
+         *out = qvalue_to_float(*value);
+     }
+ }
+ 
+ /// [`float_to_qvalue`] over a buffer (C++ `floatToQValueBuffer`).
+-pub fn float_to_qvalue_buffer<Q: QFormat>(src: &[f32], dst: &mut [Q]) {
++pub fn float_to_qvalue_buffer<Q: QFormat>(src: &[f32], dst: &mut [Q])
++    ensures { specs.Converted Q-QFormatRaw.raw_of (specs.raw_from_real Q-QFormatRaw.bits Q-QFormatRaw.fraction) src.now dst.old dst.new }
++{
+     for (x, out) in src.iter().zip(dst.iter_mut()) {
+         *out = float_to_qvalue(*x);
+     }
+@@ -256,14 +300,18 @@
+     zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) {
++)
++    ensures { specs.Converted (λ made. made) (λ value. specs.affine_from_real scale zero_point qmin qmax (specs.real_from_raw Q-QFormatRaw.fraction (Q-QFormatRaw.raw_of value))) src.now dst.old dst.new }
++{
+     for (value, out) in src.iter().zip(dst.iter_mut()) {
+         *out = qvalue_to_affine(*value, scale, zero_point, qmin, qmax);
+     }
+ }
+ 
+ /// [`affine_to_qvalue`] over a buffer (C++ `affineToQValueBuffer`).
+-pub fn affine_to_qvalue_buffer<Q: QFormat>(src: &[i8], dst: &mut [Q], scale: f32, zero_point: i32) {
++pub fn affine_to_qvalue_buffer<Q: QFormat>(src: &[i8], dst: &mut [Q], scale: f32, zero_point: i32)
++    ensures { specs.Converted Q-QFormatRaw.raw_of (λ q. specs.raw_from_real Q-QFormatRaw.bits Q-QFormatRaw.fraction (specs.real_score scale zero_point q)) src.now dst.old dst.new }
++{
+     for (q, out) in src.iter().zip(dst.iter_mut()) {
+         *out = affine_to_qvalue(*q, scale, zero_point);
      }

@@ -3,7 +3,7 @@ from Rattle.tinymind.types use int8-detection-QDetectionBox, int8-detection-QDet
 from RattleIeee.Arithmetic use add as add_fl, div as div_fl, mul as mul_fl, sub as sub_fl
 from RattleIeee.Bits use of_bits, to_bits
 from RattleIeee.Compare use eq as eq_fl, le as le_fl, lt as lt_fl
-from RattleIeee.Convert use of_int, rounded as rounded_fl
+from RattleIeee.Convert use of_int, rounded as rounded_fl, to_signed
 from RattleIeee.Float use Float, binary32, binary64, canonicalize as plain_fl, inf, is_nan
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
 from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QCompactTreeNode, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
@@ -3042,7 +3042,7 @@ abbrev pub affine_from_raw : (by : int8-bridge-QValueToAffineIntParams) (raw : �
 affine_from_raw by raw = clipped (negsuc 127) (pos 127) (clipped by.qmin by.qmax (saturated 32 (rescaled by.multiplier by.shift raw +ℤ by.zero_point)))
 
 -- Each entry of `made` is the conversion of the entry of `source` at its place, as far as both `source` and `old` go.
-abbrev pub Converted : {A B : Type 0} (number : B → ℤ) (convert : A → ℤ) (source : List A) (old made : List B) → Type 0
+abbrev pub Converted : {A B C : Type 0} (number : B → C) (convert : A → C) (source : List A) (old made : List B) → Type 0
 Converted number convert (x ∷ source) (_ ∷ old) (y ∷ made) = (number y ≡ convert x) × Converted number convert source old made
 Converted number convert (_ ∷ _) (_ ∷ _) [] = ⊥
 Converted number convert _ _ _ = ⊤
@@ -4292,6 +4292,48 @@ gru_reweighted weights cell = record cell { connections = laid_over put_weight w
 -- A layer with the weights of an inference layer loaded. Its training state stays as it was.
 abbrev pub LayerLoads : {A : Type 0} (layer : network-Dense A ⊤) (from : network-InferenceDense A ⊤) (after : network-Dense A ⊤) → Type 0
 LayerLoads layer from after = after ≡ record layer { weights = laid_over (laid_over put_weight) from.weights layer.weights; bias = laid_over put_weight from.bias_weights layer.bias }
+
+-- ---- Conversions through floats
+
+abbrev pub half_single : Float
+half_single = of_bits binary32 1056964608
+
+-- One, halved `n` times. Below 2^-149 an `f32` has only 0.
+abbrev pub halved_one : (n : ℕ) → Float
+halved_one zero = of_int binary32 (pos 1)
+halved_one (suc n) = mul_fl binary32 (halved_one n) half_single
+
+-- One half is added away from zero, and the fraction dropped. The sum is itself rounded to an `f32`, so
+-- the result isn't always the nearest whole number. It is held to the `i32` range, and 0 for a NaN.
+abbrev pub rounded_real : (x : Float) → ℤ
+rounded_real x = cond (le_fl (of_int binary32 (pos 0)) x) (to_signed 31 (add_fl binary32 x half_single)) (to_signed 31 (sub_fl binary32 x half_single))
+
+-- A real number on the int8 grid.
+abbrev pub affine_from_real : (scale : Float) (zero_point qmin qmax : ℤ) (x : Float) → ℤ
+affine_from_real scale zero_point qmin qmax x =
+    clipped (negsuc 127) (pos 127) (clipped qmin qmax (saturated 32 (rounded_real (mul_fl binary32 x (div_fl binary32 (of_int binary32 (pos 1)) scale)) +ℤ zero_point)))
+
+-- A raw word as an `f32`, and back.
+abbrev pub real_from_raw : (frac : ℕ) (raw : ℤ) → Float
+real_from_raw frac raw = mul_fl binary32 (of_int binary32 raw) (halved_one frac)
+
+abbrev pub raw_from_real : (bits frac : ℕ) (x : Float) → ℤ
+raw_from_real bits frac x = saturated bits (rounded_real (mul_fl binary32 x (of_int binary32 (pos (2 ^ frac)))))
+
+-- The same through `f64`, where the way back drops the fraction.
+abbrev pub double_from_raw : (frac : ℕ) (raw : ℤ) → Float
+double_from_raw frac raw = div_fl binary64 (of_int binary64 raw) (of_int binary64 (pos (2 ^ frac)))
+
+abbrev pub raw_from_double : (bits frac : ℕ) (x : Float) → ℤ
+raw_from_double bits frac x = to_signed (bits - 1) (mul_fl binary64 x (of_int binary64 (pos (2 ^ frac))))
+
+-- The share of inputs that are true values: what is left of the decay, over all of it.
+abbrev pub true_share : (step steps : ℕ) → Float
+true_share step steps = cond (leb steps step) (of_int binary64 (pos 0)) (div_fl binary64 (of_int binary64 (pos (steps - step))) (of_int binary64 (pos steps)))
+
+-- The `f32` whose bits are the four bytes at `at`, lowest first, and 0 past the end.
+abbrev pub single_at : (payload : List ℤ) (at : ℕ) → Float
+single_at payload at = of_bits binary32 (cond (leb (at + 4) (length payload)) (of_little_endian (map byte (take 4 (drop at payload)))) 0)
 
 -- ---- Boxes and scores of a detector
 
