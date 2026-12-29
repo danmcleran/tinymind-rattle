@@ -1,0 +1,330 @@
+-- The entropy and the divergence of scores, for int8/uncertainty.rs: the logarithm, the logistic table and the masses.
+from Prim.Native.Nat use log2, min, suc, zero
+from RattleGenerated.Prelude use Bool, Option, cond, eqb, false, true, None, Some, inl, inr, leb, ltb, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use get_elem?, get_or, length
+from native.Nat use div-div-eq-div-mul, div-lt_iff_lt-mul, mod-eq_of_lt, mul-div_cancel, mul-le-mul, mul-lt-mul_of_pos_right, mul_assoc, pow-add, pow-suc
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.tinymind.specs use score_log2, score_sigmoid
+from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
+from Rattle.tinymind.crate.proofs.Dense use found
+from Rattle.core.specs.Numbers.Int use magnitude
+from Rattle.tinymind.specs use FirstGreatest, doubt_16, held_zero, lag_mean, lag_total, mass_above, total_of
+from Rattle.tinymind.specs use clipped, drift_16, norms_narrowed, product_sum, root_bits, scaled_up, squares_of
+from Rattle.core.specs.Numbers.Int use CanDivide, SomeIf, quotient, wrapped
+from RattleIntegers.Integer use modulo, negative, positive_part, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from RattleOwnership.References use RefValue
+from RattleIntegers.Integer use ltb_ℤ, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use get_or-eq_default
+
+-- ---- log2
+
+pub below : (x : ℕ) → x < 2 ^ (log2 x + 1)
+below x =
+    let same : suc (log2 x) ≡ log2 x + 1 = omega in
+    subst (λ n. x < 2 ^ n) same (lt-log2_self x)
+
+-- A number whose highest bit is bit 40 or above, moved down so that it is bit 40.
+pub moved_down : (x e : ℕ) → 40 ≤ e → x / 2 ^ (e - 40) ≡ x * 2 ^ 40 / 2 ^ e
+moved_down x e high =
+    let whole : e ≡ 40 + (e - 40) = omega high in
+    let split : 2 ^ e ≡ 2 ^ 40 * 2 ^ (e - 40) = ap (λ n. 2 ^ n) whole ∙ pow-add 2 40 (e - 40) in
+    let back : x ≡ x * 2 ^ 40 / 2 ^ 40 = omega in
+    ap (λ n. n / 2 ^ (e - 40)) back ∙ div-div-eq-div-mul (x * 2 ^ 40) (2 ^ 40) (2 ^ (e - 40)) ∙ ap (λ n. x * 2 ^ 40 / n) (sym split)
+
+-- And one whose highest bit is lower, moved up. Nothing is lost.
+pub moved_to : (x : ℕ) → 0 < x → log2 x < 40 → x * 2 ^ (40 - log2 x) % 2 ^ 64 ≡ x * 2 ^ 40 / 2 ^ log2 x
+moved_to x some_ low =
+    let e = log2 x in
+    let whole : 40 ≡ (40 - e) + e = omega low in
+    let split : 2 ^ 40 ≡ 2 ^ (40 - e) * 2 ^ e = ap (λ n. 2 ^ n) whole ∙ pow-add 2 (40 - e) e in
+    let exact : x * 2 ^ 40 / 2 ^ e ≡ x * 2 ^ (40 - e) =
+            ap (λ n. n / 2 ^ e) (ap (λ n. x * n) split ∙ sym (mul_assoc x (2 ^ (40 - e)) (2 ^ e))) ∙ mul-div_cancel (x * 2 ^ (40 - e)) (two-pow-pos e) in
+    let sum : e + 1 + (40 - e) ≡ 41 = omega low in
+    let all_ : 2 ^ (e + 1) * 2 ^ (40 - e) ≡ 2 ^ 41 = sym (pow-add 2 (e + 1) (40 - e)) ∙ ap (λ n. 2 ^ n) sum in
+    let room : x * 2 ^ (40 - e) < 2 ^ 41 = subst (λ n. x * 2 ^ (40 - e) < n) all_ (mul-lt-mul_of_pos_right (below x) (two-pow-pos (40 - e))) in
+    mod-eq_of_lt (omega room) ∙ sym exact
+
+-- So the moved number has 41 bits.
+pub moved_room : (x : ℕ) → 0 < x → x * 2 ^ 40 / 2 ^ log2 x < 2 ^ 41
+moved_room x some_ =
+    let e = log2 x in
+    let twice : 2 ^ (e + 1) ≡ 2 ^ e * 2 = pow-add 2 e 1 in
+    let top : x < 2 ^ e * 2 = subst (λ n. x < n) twice (below x) in
+    (div-lt_iff_lt-mul (two-pow-pos e)).1 (omega top)
+
+pub score_made :
+    (x e moved part index rest low high : ℕ) → 1 < x → e ≤ 63 → e ≡ log2 x → moved ≡ x * 2 ^ 40 / 2 ^ log2 x → part ≡ moved - 2 ^ 40
+        → index ≡ part / 2 ^ 34 → rest ≡ part / 2 ^ 18 % 65536 → low ≡ get_or int8-uncertainty-LOG2_MANTISSA_Q16 index 0 → high ≡ get_or int8-uncertainty-LOG2_MANTISSA_Q16 (index + 1) 65536
+        → e * 2 ^ 16 % 2 ^ 32 + low + ((high - low) * rest + 32768) / 2 ^ 16 ≡ score_log2 x
+score_made x e moved part index rest low high more few e_is moved_is part_is index_is rest_is low_is high_is =
+    let kept : e * 2 ^ 16 % 2 ^ 32 ≡ e * 65536 = omega few in
+    let large : leb x 1 ≡ false = grind only (more) in
+    rw kept (rw large (grind only (e_is, moved_is, part_is, index_is, rest_is, low_is, high_is)))
+
+-- What a table read past its end, or inside it, comes to.
+pub entry_kept : (items : List ℕ) (index default out : ℕ) (it : RefValue ℕ) → Gets (index < length items) (λ it. HasAt items index it.now) (Some it) → out ≡ it.now → out ≡ get_or items index default
+entry_kept items index default out it gets is = is ∙ sym ((found items index it.now gets.1).1 default)
+
+pub entry_past : (items : List ℕ) (index default out : ℕ) → (index < length items → ⊥) → out ≡ default → out ≡ get_or items index default
+entry_past items index default out past is = 
+    let over : length items ≤ index = omega past in
+    is ∙ grind (get_or-eq_default, over)
+
+-- ---- The logistic table
+
+pub logistic_made :
+    (z : ℤ) (size s value : ℕ) → size ≡ magnitude z
+        → ((32768 ≤ size) × (s ≡ get_or int8-uncertainty-SIGMOID_Q16 32 0))
+            ⊎ ((size < 32768) × (s ≡ get_or int8-uncertainty-SIGMOID_Q16 (size / 1024) 0
+                    + ((get_or int8-uncertainty-SIGMOID_Q16 (size / 1024 + 1) 0 - get_or int8-uncertainty-SIGMOID_Q16 (size / 1024) 0) * (size % 1024) + 512) / 1024))
+        → ((z <ℤ pos 0) × (value ≡ 65536 - s)) ⊎ ((pos 0 ≤ℤ z) × (value ≡ s)) → value ≡ score_sigmoid z
+logistic_made z size s value size_is made turned =
+    let same : s ≡ (cond (leb 32768 (magnitude z)) (get_or int8-uncertainty-SIGMOID_Q16 32 0) (get_or int8-uncertainty-SIGMOID_Q16 (magnitude z / 1024) 0
+                    + ((get_or int8-uncertainty-SIGMOID_Q16 (magnitude z / 1024 + 1) 0 - get_or int8-uncertainty-SIGMOID_Q16 (magnitude z / 1024) 0) * (magnitude z % 1024) + 512) / 1024)) = elim made [
+            inl way ↦ grind only (way.0, way.1, size_is)
+          | inr way ↦ grind only (way.0, way.1, size_is)
+        ] in
+    elim turned [
+        inl way ↦ way.1 ∙ grind only (integers, way.0, same)
+      | inr way ↦ way.1 ∙ grind only (integers, way.0, same)
+    ]
+
+-- ---- The cosine drift
+
+pub dot_step : (acc product rest whole got after : ℤ) → got ≡ wrapped 64 product → after ≡ wrapped 64 (acc +ℤ got) → wrapped 64 (acc +ℤ (product +ℤ rest)) ≡ whole → wrapped 64 (after +ℤ rest) ≡ whole
+dot_step acc product rest whole got after got_is after_is whole_is =
+    ap (λ a. wrapped 64 (a +ℤ rest)) (after_is ∙ ap (λ g. wrapped 64 (acc +ℤ g)) got_is ∙ wrapped_after acc product) ∙ before (acc +ℤ product) rest
+        ∙ ap (wrapped 64) (grouped acc product rest) ∙ whole_is
+  where
+    before : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
+    before a b = grind only (integers)
+    grouped : (a b c : ℤ) → (a +ℤ b) +ℤ c ≡ a +ℤ (b +ℤ c)
+    grouped a b c = grind only (integers)
+
+square_size : (x : ℤ) → x *ℤ x ≡ pos (magnitude x * magnitude x)
+square_size x = grind only (integers)
+
+pub norm_step : (n rest whole after : ℕ) (x got : ℤ) → got ≡ wrapped 64 (x *ℤ x) → after ≡ (n + modulo got (2 ^ 64)) % 2 ^ 64
+    → (n + (magnitude x * magnitude x + rest)) % 2 ^ 64 ≡ whole → (after + rest) % 2 ^ 64 ≡ whole
+norm_step n rest whole after x got got_is after_is whole_is =
+    plain (magnitude x * magnitude x) (got_is ∙ ap (wrapped 64) (square_size x)) whole_is
+  where
+    plain : (m : ℕ) → got ≡ wrapped 64 (pos m) → (n + (m + rest)) % 2 ^ 64 ≡ whole → (after + rest) % 2 ^ 64 ≡ whole
+    plain m is so = grind only (integers, is, so, after_is)
+
+Narrowing : (fuel a b : ℕ) (dot : ℤ) (whole : ℕ × ℕ × ℤ) → Type 0
+Narrowing fuel a b dot whole = (norms_narrowed fuel a b dot ≡ whole) × (a < 2 ^ (30 + 2 * fuel)) × (b < 2 ^ (30 + 2 * fuel))
+
+pub narrow_step : (fuel a b : ℕ) (dot : ℤ) (whole : ℕ × ℕ × ℤ) → norms_narrowed fuel a b dot ≡ whole → a < 2 ^ (30 + 2 * fuel) → b < 2 ^ (30 + 2 * fuel) → (2 ^ 31 ≤ a) ⊎ (2 ^ 31 ≤ b)
+    → (less : ℕ) × (norms_narrowed less (a / 4) (b / 4) (quotient dot (pos 4)) ≡ whole) × (a / 4 < 2 ^ (30 + 2 * less)) × (b / 4 < 2 ^ (30 + 2 * less))
+narrow_step zero a b dot whole is small small' large = absurd (elim large [ inl it ↦ omega (it, small) | inr it ↦ omega (it, small') ])
+narrow_step (suc fuel) a b dot whole is small small' large =
+    let same : 30 + 2 * suc fuel ≡ (30 + 2 * fuel) + 2 = omega in
+    let power : 2 ^ (30 + 2 * suc fuel) ≡ 2 ^ (30 + 2 * fuel) * 4 = ap (λ n. 2 ^ n) same ∙ pow-add 2 (30 + 2 * fuel) 2 in
+    (fuel , elim large [ inl it ↦ grind only (is, it) | inr it ↦ grind only (is, it) ] , omega (small, power) , omega (small', power))
+
+pub narrow_done : (fuel a b : ℕ) (dot : ℤ) → a < 2 ^ 31 → b < 2 ^ 31 → norms_narrowed fuel a b dot ≡ (a , b , dot)
+narrow_done zero a b dot small small' = refl
+narrow_done (suc fuel) a b dot small small' = grind only (small, small')
+
+pub scale_step : (fuel product count : ℕ) (whole : ℕ × ℕ) → scaled_up fuel product count ≡ whole → count + fuel ≡ 31 → (product ≡ 0) ⊎ (2 ^ 60 ≤ product * 4 ^ fuel) → ¬ (product ≡ 0) → product < 2 ^ 60
+    → (less : ℕ) × (scaled_up less (product * 4 % 2 ^ 64) (count + 1) ≡ whole) × (count + 1 + less ≡ 31) × ((product * 4 % 2 ^ 64 ≡ 0) ⊎ (2 ^ 60 ≤ product * 4 % 2 ^ 64 * 4 ^ less))
+scale_step zero product count whole is counted room some_ small = absurd (elim room [ inl it ↦ some_ it | inr it ↦ omega (it, small) ])
+scale_step (suc fuel) product count whole is counted room some_ small =
+    let kept : product * 4 % 2 ^ 64 ≡ product * 4 = omega small in
+    let power : 4 ^ suc fuel ≡ 4 ^ fuel * 4 = pow-suc 4 fuel in
+    let more : product * 4 ^ suc fuel ≡ product * 4 * 4 ^ fuel = grind only (power) in
+    let next : suc count ≡ count + 1 = omega in
+    let on : scaled_up fuel (product * 4) (suc count) ≡ whole = grind only (is, some_, small) in
+    (fuel , ap (λ p. scaled_up fuel p (count + 1)) kept ∙ ap (scaled_up fuel (product * 4)) (sym next) ∙ on , omega counted
+        , inr (subst (λ p. 2 ^ 60 ≤ p * 4 ^ fuel) (sym kept) (elim room [ inl it ↦ absurd (some_ it) | inr it ↦ subst (λ n. 2 ^ 60 ≤ n) more it ])))
+
+pub scale_done : (fuel product count : ℕ) → (product ≡ 0) ⊎ (¬ (product ≡ 0) × (2 ^ 60 ≤ product)) → scaled_up fuel product count ≡ (product , count)
+scale_done zero product count over = refl
+scale_done (suc fuel) product count over = elim over [ inl it ↦ grind only (it) | inr it ↦ grind only (it.0, it.1) ]
+
+root_found : (bits n root : ℕ) → root * root ≤ n → n < (root + 2 ^ bits) * (root + 2 ^ bits)
+    → (root_bits bits n root * root_bits bits n root ≤ n) × (n < (root_bits bits n root + 1) * (root_bits bits n root + 1))
+root_found zero n root low high = (low , high)
+root_found (suc bit) n root low high = elim (split ((root + 2 ^ bit) * (root + 2 ^ bit)) n) [
+        inl (fits , is) ↦ rw is (root_found bit n (root + 2 ^ bit) fits (subst (λ e. n < e * e) twice high))
+      | inr (over , is) ↦ rw is (root_found bit n root low over)
+    ]
+  where
+    twice : root + 2 ^ suc bit ≡ root + 2 ^ bit + 2 ^ bit
+    twice = ap (λ p. root + p) (pow-suc 2 bit) ∙ omega
+    split : (a b : ℕ) → ((a ≤ b) × (leb a b ≡ true)) ⊎ ((b < a) × (leb a b ≡ false))
+    split a b = grind
+
+pub root_is : (n root : ℕ) → n < 2 ^ 64 → root * root ≤ n → n < (root + 1) * (root + 1) → root ≡ root_bits 32 n 0
+root_is n root small low high =
+    let (low' , high') = root_found 32 n 0 omega (omega small) in
+    omega (under root (root_bits 32 n 0) low high' , under (root_bits 32 n 0) root low' high)
+  where
+    eq-or-more : (a b : ℕ) → (a ≤ b) ⊎ (b + 1 ≤ a)
+    eq-or-more a b = omega
+    under : (a b : ℕ) → a * a ≤ n → n < (b + 1) * (b + 1) → a ≤ b
+    under a b one two = elim (eq-or-more a b) [
+            inl it ↦ it
+          | inr it ↦ absurd (omega (one, two, mul-le-mul it it))
+        ]
+
+pub dot_ended : (dot rest whole : ℤ) → rest ≡ pos 0 → (negative 9223372036854775808 ≤ℤ dot) × (dot ≤ℤ pos 9223372036854775807) → wrapped 64 (dot +ℤ rest) ≡ wrapped 64 whole → dot ≡ wrapped 64 whole
+dot_ended dot rest whole none_ fits is = grind only (integers, none_, fits, is)
+
+pub root_small : (n root : ℕ) → n < 2 ^ 64 → root * root ≤ n → root < 2 ^ 32
+root_small n root small low = elim (either root) [ inl it ↦ it | inr it ↦ absurd (omega (small, low, mul-le-mul it it)) ]
+  where
+    either : (r : ℕ) → (r < 4294967296) ⊎ (4294967296 ≤ r)
+    either r = omega
+
+pub divided_or : (n : ℤ) (root : ℕ) (got : Option ℤ) (out : ℤ) → SomeIf got (CanDivide 64 n (pos root)) (quotient n (pos root)) → out ≡ elim got [ Some it ↦ it | None ↦ pos 0 ] → out ≡ quotient n (pos root)
+divided_or n root got out gives out_is = grind (integers, gives, out_is)
+
+abbrev cos_from : (z : ℤ) (k root : ℕ) → ℤ
+cos_from z k root = clipped (negative 65536) (pos 65536) (quotient (wrapped 64 (wrapped 64 (z *ℤ pos (2 ^ k)) *ℤ pos 65536)) (pos root))
+
+abbrev shown : (up : ℕ × ℕ) (z : ℤ) → ℕ
+shown up z = positive_part (pos 65536 -ℤ cos_from z up.1 (root_bits 32 up.0 0)) / 2
+
+abbrev from_small : (small : ℕ × ℕ × ℤ) → ℕ
+from_small small = shown (scaled_up 31 (small.0 * small.1) 0) small.2
+
+abbrev drift_from : (a b : ℕ) (dot : ℤ) → ℕ
+drift_from a b dot = cond (eqb a 0) (cond (eqb b 0) 0 32768) (cond (eqb b 0) 32768 (from_small (norms_narrowed 17 a b dot)))
+
+pub drift_made :
+    (zero_point : ℤ) (one other : List ℤ) (a b x y p k root : ℕ) (dot z cos : ℤ) (result : ℕ)
+        → a ≡ squares_of (map (λ v. v -ℤ zero_point) one) % 2 ^ 64 → b ≡ squares_of (map (λ v. v -ℤ zero_point) other) % 2 ^ 64
+        → dot ≡ wrapped 64 (product_sum (map (λ v. v -ℤ zero_point) one) (map (λ v. v -ℤ zero_point) other))
+        → ¬ (a ≡ 0) → ¬ (b ≡ 0) → norms_narrowed 17 a b dot ≡ (x , y , z) → scaled_up 31 (x * y) 0 ≡ (p , k) → root ≡ root_bits 32 p 0
+        → cos ≡ clipped (negative 65536) (pos 65536) (quotient (wrapped 64 (wrapped 64 (z *ℤ pos (2 ^ k)) *ℤ pos 65536)) (pos root)) → result ≡ positive_part (pos 65536 -ℤ cos) / 2
+        → result ≡ drift_16 zero_point one other
+drift_made zero_point one other a b x y p k root dot z cos result a_is b_is dot_is some_ some_' small_is product_is root_is_ cos_is result_is =
+    result_is ∙ ap (λ c. positive_part (pos 65536 -ℤ c) / 2) (cos_is ∙ ap (cos_from z k) root_is_)
+        ∙ ap (λ up. shown up z) (sym product_is) ∙ ap from_small (sym small_is) ∙ sym (chosen a b (from_small (norms_narrowed 17 a b dot)) some_ some_')
+        ∙ ap (λ n. drift_from n b dot) a_is ∙ ap (λ n. drift_from (squares_of (map (λ v. v -ℤ zero_point) one) % 2 ^ 64) n dot) b_is
+        ∙ ap (drift_from (squares_of (map (λ v. v -ℤ zero_point) one) % 2 ^ 64) (squares_of (map (λ v. v -ℤ zero_point) other) % 2 ^ 64)) dot_is
+  where
+    chosen : (a b it : ℕ) → ¬ (a ≡ 0) → ¬ (b ≡ 0) → cond (eqb a 0) (cond (eqb b 0) 0 32768) (cond (eqb b 0) 32768 it) ≡ it
+    chosen a b it some_ some_' = grind only (some_, some_')
+
+pub drift_none :
+    (zero_point : ℤ) (one other : List ℤ) (a b result : ℕ)
+        → a ≡ squares_of (map (λ v. v -ℤ zero_point) one) % 2 ^ 64 → b ≡ squares_of (map (λ v. v -ℤ zero_point) other) % 2 ^ 64
+        → (a ≡ 0) ⊎ (b ≡ 0) → ((a ≡ b) × (result ≡ 0)) ⊎ (¬ (a ≡ b) × (result ≡ 32768)) → result ≡ drift_16 zero_point one other
+drift_none zero_point one other a b result a_is b_is none_ made =
+    let dot = wrapped 64 (product_sum (map (λ v. v -ℤ zero_point) one) (map (λ v. v -ℤ zero_point) other)) in
+    ends (from_small (norms_narrowed 17 a b dot)) made none_ ∙ ap (λ n. drift_from n b dot) a_is ∙ ap (λ n. drift_from (squares_of (map (λ v. v -ℤ zero_point) one) % 2 ^ 64) n dot) b_is
+  where
+    ends : (rest : ℕ) → ((a ≡ b) × (result ≡ 0)) ⊎ (¬ (a ≡ b) × (result ≡ 32768)) → (a ≡ 0) ⊎ (b ≡ 0)
+        → result ≡ cond (eqb a 0) (cond (eqb b 0) 0 32768) (cond (eqb b 0) 32768 rest)
+    ends rest (inl way) none_ = grind only (way.0, way.1, none_)
+    ends rest (inr way) none_ = grind only (way.0, way.1, none_)
+
+-- ---- The first largest so far
+
+abbrev pub FirstSoFar : (scores : List ℤ) (at : ℕ) (best : ℤ) (index : ℕ) → Type 0
+FirstSoFar scores at best index =
+    (best ≡ get_or scores index (pos 0)) × ((index ≡ 0) ⊎ (index < at))
+        × ((i : ℕ) → i < at → (get_or scores i (pos 0) ≤ℤ best) × (i < index → get_or scores i (pos 0) <ℤ best))
+
+pub so_far_new : (scores : List ℤ) (at : ℕ) (best : ℤ) (index : ℕ) (v : ℤ) → FirstSoFar scores at best index → get_or scores at (pos 0) ≡ v → best <ℤ v → FirstSoFar scores (at + 1) v at
+so_far_new scores at best index v (_ , _ , all) here more = (sym here , inr omega , λ i inside. elim (split i at inside) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in (grind only (integers, v_is) , λ less. absurd (omega (is, less)))
+      | inr less ↦ let low = (all i less).0 in (grind only (integers, low, more) , λ _. grind only (integers, low, more))
+    ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+
+pub so_far_same : (scores : List ℤ) (at : ℕ) (best : ℤ) (index : ℕ) (v : ℤ) → FirstSoFar scores at best index → get_or scores at (pos 0) ≡ v → v ≤ℤ best → FirstSoFar scores (at + 1) best index
+so_far_same scores at best index v (best_is , place , all) here less = (best_is , elim place [ inl it ↦ inl it | inr it ↦ inr (omega it) ] , λ i inside. elim (split i at inside) [
+        inl is ↦ let v_is : get_or scores i (pos 0) ≡ v = ap (λ it. get_or scores it (pos 0)) is ∙ here in
+            (grind only (integers, v_is, less) , λ under. absurd (omega (is, under, place)))
+      | inr under ↦ all i under
+    ])
+  where
+    split : (i at : ℕ) → i < at + 1 → (i ≡ at) ⊎ (i < at)
+    split i at inside = omega
+
+pub so_far_all : (scores : List ℤ) (at : ℕ) (best : ℤ) (index : ℕ) → FirstSoFar scores at best index → at ≡ length scores → 0 < length scores → FirstGreatest scores index
+so_far_all scores at best index (best_is , place , all) long some_ =
+    (omega (place, long, some_) , λ i inside. let (most , first) = all i (omega (inside, long)) in
+        (subst (λ b. get_or scores i (pos 0) ≤ℤ b) best_is most , λ under. subst (λ b. get_or scores i (pos 0) <ℤ b) best_is (first under)))
+
+-- ---- Sums over the frames held
+
+pub lag_step :
+    (term : ℕ → ℕ) (held newest sum after whole lag weight : ℕ) (lags weights lags' weights' : List ℕ) → lags ≡ lag ∷ lags' → weights ≡ weight ∷ weights' → lag ≤ held
+        → after ≡ sum + weight * term ((newest + 4 - (lag - 1)) % 4) → sum + lag_total term held newest lags weights ≡ whole → after + lag_total term held newest lags' weights' ≡ whole
+lag_step term held newest sum after whole lag weight lags weights lags' weights' lags_is weights_is near after_is is =
+    let here : ltb held lag ≡ false = grind only (near) in
+    let one : lag_total term held newest (lag ∷ lags') (weight ∷ weights') ≡ weight * term ((newest + 4 - (lag - 1)) % 4) + lag_total term held newest lags' weights' = rw here refl in
+    let all_ : sum + lag_total term held newest (lag ∷ lags') (weight ∷ weights') ≡ whole =
+            ap (λ l. sum + lag_total term held newest l (weight ∷ weights')) (sym lags_is) ∙ ap (λ w. sum + lag_total term held newest lags w) (sym weights_is) ∙ is in
+    omega (after_is, one, all_)
+
+pub lag_ended : (term : ℕ → ℕ) (held newest : ℕ) (lags weights : List ℕ) → (lags ≡ []) ⊎ ((lag : ℕ) × (rest : List ℕ) × (lags ≡ lag ∷ rest) × (held < lag)) ⊎ (weights ≡ []) → lag_total term held newest lags weights ≡ 0
+lag_ended term held newest [] weights over = refl
+lag_ended term held newest (lag ∷ lags) [] over = refl
+lag_ended term held newest (lag ∷ lags) (weight ∷ weights) (inl over) = absurd (grind only (over))
+lag_ended term held newest (lag ∷ lags) (weight ∷ weights) (inr (inr over)) = absurd (grind only (over))
+lag_ended term held newest (lag ∷ lags) (weight ∷ weights) (inr (inl (it , rest , is , far))) =
+    let off : ltb held lag ≡ true = grind only (is, far) in
+    rw off refl
+
+pub lag_mean_made :
+    (term : ℕ → ℕ) (held newest sum weight out : ℕ) → sum ≡ lag_total term held newest [ 1, 2, 4 ] [ 4, 2, 1 ] → weight ≡ lag_total (λ _. 1) held newest [ 1, 2, 4 ] [ 4, 2, 1 ]
+        → ((weight ≡ 0) × (out ≡ 0)) ⊎ (¬ (weight ≡ 0) × (out ≡ (sum + weight / 2) / weight % 2 ^ 32)) → out ≡ lag_mean term held newest
+lag_mean_made term held newest sum weight out sum_is weight_is made =
+    chosen weight ((sum + weight / 2) / weight % 2 ^ 32) made ∙ ap (λ s. mean_from s weight) sum_is ∙ ap (mean_from (lag_total term held newest [ 1, 2, 4 ] [ 4, 2, 1 ])) weight_is
+  where
+    mean_from : (sum weight : ℕ) → ℕ
+    mean_from sum weight = cond (eqb weight 0) 0 ((sum + weight / 2) / weight % 2 ^ 32)
+    chosen : (weight it : ℕ) → ((weight ≡ 0) × (out ≡ 0)) ⊎ (¬ (weight ≡ 0) × (out ≡ it)) → out ≡ cond (eqb weight 0) 0 it
+    chosen weight it (inl way) = grind only (way.0, way.1)
+    chosen weight it (inr way) = grind only (way.0, way.1)
+
+pub held_twice : (z : ℤ) → held_zero (held_zero z) ≡ held_zero z
+held_twice z = grind only (integers)
+
+pub total_of_map : {A : Type 0} (measure : ℤ → ℕ) (number : A → ℤ) (items : List A) → total_of (λ v. measure (number v)) items ≡ total_of measure (map number items)
+total_of_map measure number [] = refl
+total_of_map measure number (item ∷ items) = ap (λ n. measure (number item) + n) (total_of_map measure number items)
+
+pub part_of_total : (measure : ℤ → ℕ) (items : List ℤ) (index : ℕ) → index < length items → measure (get_or items index (pos 0)) ≤ total_of measure items
+part_of_total measure [] index inside = absurd (omega inside)
+part_of_total measure (item ∷ items) zero inside = omega
+part_of_total measure (item ∷ items) (suc index) inside = omega (part_of_total measure items index (omega inside))
+
+pub doubt_made :
+    (zero_point best left total : ℤ) (scores : List ℤ) (index out : ℕ) → total ≡ pos (total_of (mass_above zero_point) scores) → best ≡ get_or scores index (pos 0) → index < length scores
+        → total_of (mass_above zero_point) scores < 2 ^ 47 → left ≡ total -ℤ pos (mass_above zero_point best)
+        → ((total ≡ pos 0) × (out ≡ 65536)) ⊎ (¬ (total ≡ pos 0) × (out ≡ (modulo left (2 ^ 64) * 65536 % 2 ^ 64 + modulo total (2 ^ 64) / 2) % 2 ^ 64 / modulo total (2 ^ 64) % 2 ^ 32))
+        → out ≡ doubt_16 zero_point scores index
+doubt_made zero_point best left total scores index out total_is best_is inside few left_is made =
+    numbers (total_of (mass_above zero_point) scores) (mass_above zero_point (get_or scores index (pos 0))) total_is (part_of_total (mass_above zero_point) scores index inside) few
+        (left_is ∙ ap (λ b. total -ℤ pos (mass_above zero_point b)) best_is) made
+  where
+    numbers : (t m : ℕ) → total ≡ pos t → m ≤ t → t < 2 ^ 47 → left ≡ total -ℤ pos m
+        → ((total ≡ pos 0) × (out ≡ 65536)) ⊎ (¬ (total ≡ pos 0) × (out ≡ (modulo left (2 ^ 64) * 65536 % 2 ^ 64 + modulo total (2 ^ 64) / 2) % 2 ^ 64 / modulo total (2 ^ 64) % 2 ^ 32))
+        → out ≡ cond (eqb t 0) 65536 (((t - m) * 65536 + t / 2) / t)
+    numbers t m is part few left_is (inl (none_ , out_is)) = grind only (integers, is, none_, out_is)
+    numbers t m is part few left_is (inr (some_ , out_is)) =
+        let t_is : modulo total (2 ^ 64) ≡ t = grind only (integers, is, few) in
+        let l_is : modulo left (2 ^ 64) ≡ t - m = grind only (integers, is, left_is, part, few) in
+        let more : 0 < t = grind only (integers, is, some_) in
+        let whole : (modulo left (2 ^ 64) * 65536 % 2 ^ 64 + modulo total (2 ^ 64) / 2) % 2 ^ 64 ≡ (t - m) * 65536 + t / 2 = omega (t_is, l_is, few) in
+        let under : ((t - m) * 65536 + t / 2) / t < 2 ^ 32 = (div-lt_iff_lt-mul more).1 (omega more) in
+        let value : out ≡ ((t - m) * 65536 + t / 2) / t =
+                out_is ∙ ap (λ n. n / modulo total (2 ^ 64) % 2 ^ 32) whole ∙ ap (λ d. ((t - m) * 65536 + t / 2) / d % 2 ^ 32) t_is ∙ mod-eq_of_lt under in
+        value ∙ grind only (more)

@@ -1,16 +1,18 @@
 --- a/qlearn.rt
 +++ b/qlearn.rt
-@@ -82,6 +82,9 @@
+@@ -82,6 +82,11 @@
  //! chasing its own updates. It is a drop-in replacement for the table: pass
  //! it to [`QLearner::with_q_values`].
  
 +ghost { from native.List use get_or, set, take };
 +ghost { from std.List use List, [] };
++ghost { from std.Bool use cond };
++ghost { from RattleGenerated.Prelude use leb, ltb, ◌⊎◌ };
 +
  use crate::activation::Activation;
  use crate::neuralnet::{InferencePerceptron, MultilayerPerceptron};
  use crate::optimizer::{Optimizer, Sgd};
-@@ -91,10 +94,13 @@
+@@ -91,10 +96,13 @@
  /// `getValidActionsForState` an example environment defines, and its random
  /// number policy's `randInt`).
  pub trait Environment<const ACTIONS: usize> {
@@ -25,7 +27,7 @@
  
      /// A uniformly distributed integer in `min..=max`, for exploration. The
      /// learner asks for `random_int(0, 99)` to decide whether to explore and
-@@ -105,13 +111,20 @@
+@@ -105,13 +113,20 @@
  /// Where a [`QLearner`] keeps its Q values: tinymind (C++)'s Q value policy.
  /// [`QTable`] is the tabular one.
  pub trait QValues<V> {
@@ -49,7 +51,35 @@
  }
  
  /// A Q table, `values[state][action]` (tinymind (C++)'s `QValueTablePolicy`).
-@@ -146,6 +159,14 @@
+@@ -125,19 +140,25 @@
+ 
+ impl<V: Scalar, const STATES: usize, const ACTIONS: usize> QTable<V, STATES, ACTIONS> {
+     /// A table of zeros, the C++ initial Q value.
+-    pub fn new() -> Self {
++    pub fn new() -> Self
++        ensures { specs.AllAre (specs.AllAre V-Scalar.is_zero) result.values }
++    {
+         Self::from_values({ let z = V::zero(); [[z; ACTIONS]; STATES] })
+     }
+ }
+ 
+ impl<V, const STATES: usize, const ACTIONS: usize> QTable<V, STATES, ACTIONS> {
+     /// A table holding `values`, for example ones learned earlier.
+-    pub const fn from_values(values: [[V; ACTIONS]; STATES]) -> Self {
++    pub const fn from_values(values: [[V; ACTIONS]; STATES]) -> Self
++        ensures { result.values ≡ values }
++    {
+         Self { values }
+     }
+ }
+ 
+ impl<V: Scalar, const STATES: usize, const ACTIONS: usize> Default for QTable<V, STATES, ACTIONS> {
++    ghost is_default = { λ it. specs.AllAre (specs.AllAre V-Scalar.is_zero) it.values };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -146,6 +167,14 @@
  impl<V: Scalar, const STATES: usize, const ACTIONS: usize> QValues<V>
      for QTable<V, STATES, ACTIONS>
  {
@@ -64,7 +94,212 @@
      fn q_value(&self, state: usize, action: usize) -> V {
          self.values
              .get(state)
-@@ -478,9 +499,26 @@
+@@ -228,7 +257,11 @@
+         network: MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt>,
+         inputs: fn(usize) -> [V; IN],
+         target_update_interval: usize,
+-    ) -> Self {
++    ) -> Self
++        ensures {
++            (result.network ≡ network) × (result.inputs ≡ inputs) × (result.target_update_interval ≡ target_update_interval) × (result.iterations ≡ 0)
++        }
++    {
+         let target = network.to_inference();
+         Self {
+             network,
+@@ -240,17 +273,24 @@
+     }
+ 
+     /// The online network.
+-    pub fn network(&self) -> &MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt> {
++    pub fn network(&self) -> &MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt>
++        ensures { result.now ≡ self.now.network }
++    {
+         &self.network
+     }
+ 
+     /// The online network, to change its rates or weights.
+-    pub fn network_mut(&mut self) -> &mut MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt> {
++    pub fn network_mut(&mut self) -> &mut MultilayerPerceptron<V, H, O, IN, HID, ACTIONS, Opt>
++        ensures before { result.old ≡ self.old.network }
++        ensures after { self.new ≡ record self.old { network = result.new } }
++    {
+         &mut self.network
+     }
+ 
+     /// The target network: the online weights as of the last refresh.
+-    pub fn target(&self) -> &InferencePerceptron<V, H, O, IN, HID, ACTIONS> {
++    pub fn target(&self) -> &InferencePerceptron<V, H, O, IN, HID, ACTIONS>
++        ensures { result.now ≡ self.now.target }
++    {
+         &self.target
+     }
+ }
+@@ -359,7 +399,12 @@
+         learning_rate: V,
+         discount_factor: V,
+         random_action_decision_point: usize,
+-    ) -> Self {
++    ) -> Self
++        ensures {
++            (result.environment ≡ environment) × (result.q_values ≡ q_values) × (result.state ≡ None)
++                × (result.random_action_decision_point ≡ cond (leb random_action_decision_point 100) random_action_decision_point 0)
++        }
++    {
+         // The C++ static_asserts.
+         {
+             assert!(STATES > 1, "a QLearner needs at least two states");
+@@ -380,80 +425,111 @@
+     }
+ 
+     /// The environment.
+-    pub fn environment(&self) -> &E {
++    pub fn environment(&self) -> &E
++        ensures { result.now ≡ self.now.environment }
++    {
+         &self.environment
+     }
+ 
+     /// The environment, mutably (for example to draw from its generator).
+-    pub fn environment_mut(&mut self) -> &mut E {
++    pub fn environment_mut(&mut self) -> &mut E
++        ensures before { result.old ≡ self.old.environment }
++        ensures after { self.new ≡ record self.old { environment = result.new } }
++    {
+         &mut self.environment
+     }
+ 
+     /// The Q values.
+-    pub fn q_values(&self) -> &Q {
++    pub fn q_values(&self) -> &Q
++        ensures { result.now ≡ self.now.q_values }
++    {
+         &self.q_values
+     }
+ 
+     /// The Q values, mutably.
+-    pub fn q_values_mut(&mut self) -> &mut Q {
++    pub fn q_values_mut(&mut self) -> &mut Q
++        ensures before { result.old ≡ self.old.q_values }
++        ensures after { self.new ≡ record self.old { q_values = result.new } }
++    {
+         &mut self.q_values
+     }
+ 
+     /// The Q value of taking `action` in `state`.
+-    pub fn q_value(&self, state: usize, action: usize) -> V {
++    pub fn q_value(&self, state: usize, action: usize) -> V
++        ensures { Q-QValues.shows self.now.q_values state action result }
++    {
+         self.q_values.q_value(state, action)
+     }
+ 
+     /// Sets the Q value of taking `action` in `state`.
+-    pub fn set_q_value(&mut self, state: usize, action: usize, value: V) {
++    pub fn set_q_value(&mut self, state: usize, action: usize, value: V)
++        ensures stored { Q-QValues.stores self.old.q_values state action value self.new.q_values }
++        ensures rest { self.new ≡ record self.old { q_values = self.new.q_values } }
++    {
+         self.q_values.set_q_value(state, action, value);
+     }
+ 
+     /// The learning rate.
+-    pub fn learning_rate(&self) -> V {
++    pub fn learning_rate(&self) -> V
++        ensures { result ≡ self.now.learning_rate }
++    {
+         self.learning_rate
+     }
+ 
+     /// Sets the learning rate if it is in [0, 1]; otherwise keeps the old one.
+-    pub fn set_learning_rate(&mut self, rate: V) {
++    pub fn set_learning_rate(&mut self, rate: V)
++        ensures { (self.new ≡ record self.old { learning_rate = rate }) ⊎ (self.new ≡ self.old) }
++    {
+         if is_in_unit_interval(rate) {
+             self.learning_rate = rate;
+         }
+     }
+ 
+     /// The discount factor.
+-    pub fn discount_factor(&self) -> V {
++    pub fn discount_factor(&self) -> V
++        ensures { result ≡ self.now.discount_factor }
++    {
+         self.discount_factor
+     }
+ 
+     /// Sets the discount factor if it is in [0, 1]; otherwise keeps the old
+     /// one.
+-    pub fn set_discount_factor(&mut self, factor: V) {
++    pub fn set_discount_factor(&mut self, factor: V)
++        ensures { (self.new ≡ record self.old { discount_factor = factor }) ⊎ (self.new ≡ self.old) }
++    {
+         if is_in_unit_interval(factor) {
+             self.discount_factor = factor;
+         }
+     }
+ 
+     /// How often the learner explores, in percent: 0 never, 100 always.
+-    pub fn random_action_decision_point(&self) -> usize {
++    pub fn random_action_decision_point(&self) -> usize
++        ensures { result ≡ self.now.random_action_decision_point }
++    {
+         self.random_action_decision_point
+     }
+ 
+     /// Sets the exploration percentage if it is at most 100; otherwise keeps
+     /// the old one.
+-    pub fn set_random_action_decision_point(&mut self, percent: usize) {
++    pub fn set_random_action_decision_point(&mut self, percent: usize)
++        ensures { self.new ≡ cond (leb percent 100) (record self.old { random_action_decision_point = percent }) self.old }
++    {
+         if percent <= 100 {
+             self.random_action_decision_point = percent;
+         }
+     }
+ 
+     /// The current state, `None` at the start of an episode.
+-    pub fn state(&self) -> Option<usize> {
++    pub fn state(&self) -> Option<usize>
++        ensures { result ≡ self.now.state }
++    {
+         self.state
+     }
+ 
+     /// Sets the current state if it is below `STATES`.
+-    pub fn set_state(&mut self, state: usize) {
++    pub fn set_state(&mut self, state: usize)
++        ensures { self.new ≡ cond (ltb state STATES) (record self.old { state = Some state }) self.old }
++    {
+         if state < STATES {
+             self.state = Some(state);
+         }
+@@ -461,14 +537,21 @@
+ 
+     /// Forgets the current state (the C++ invalid state), as at the start of
+     /// an episode.
+-    pub fn start_new_episode(&mut self) {
++    pub fn start_new_episode(&mut self)
++        ensures { self.new ≡ record self.old { state = None } }
++    {
+         self.state = None;
+     }
+ 
+     /// Chooses an action in `state` (exploring or exploiting), makes `state`
+     /// the current state and returns the action, or `None` if `state` has no
+     /// valid action.
+-    pub fn take_action(&mut self, state: usize) -> Option<usize> {
++    pub fn take_action(&mut self, state: usize) -> Option<usize>
++        ensures {
++            (action : ℕ) → result ≡ Some action
++                → (valid : List ℕ) × E-Environment.allows self.old.environment state valid × specs.Among valid action
++        }
++    {
+         let action = self.choose_action(state);
+         self.set_state(state);
+         action
+@@ -478,9 +561,26 @@
      /// `experience.state` (unless the learning rate is 0 or the state is out of
      /// range), whatever the learner's current state, and moves to
      /// `experience.new_state`.
@@ -93,7 +328,7 @@
              let one_minus_learning_rate = V::one() - learning_rate;
              let discount_factor = self.discount_factor;
              let old_q_value = self.q_values.q_value(experience.state, experience.action);
-@@ -497,7 +535,17 @@
+@@ -497,7 +597,17 @@
      /// [`best_action`](Self::best_action) picks (the first valid one when all
      /// tie, since each is then the maximum); 0 when none is valid. Never draws
      /// from the generator.
@@ -112,7 +347,47 @@
          let mut buffer = [0; ACTIONS];
          let count = self.environment.valid_actions(state, &mut buffer);
          let valid = buffer.get(..count).unwrap_or(&buffer);
-@@ -544,7 +592,9 @@
+@@ -508,7 +618,13 @@
+         self.q_values.future_q_value(state, action)
+     }
+ 
+-    fn choose_action(&mut self, state: usize) -> Option<usize> {
++    fn choose_action(&mut self, state: usize) -> Option<usize>
++        ensures {
++            (action : ℕ) → result ≡ Some action
++                → (valid : List ℕ) × E-Environment.allows self.old.environment state valid × specs.Among valid action
++        }
++        ensures kept { self.new ≡ record self.old { environment = self.new.environment } }
++    {
+         let mut buffer = [0; ACTIONS];
+         let count = self.environment.valid_actions(state, &mut buffer);
+         let valid = buffer.get(..count).unwrap_or(&buffer);
+@@ -522,7 +638,11 @@
+         }
+     }
+ 
+-    fn should_choose_random_action(&mut self) -> bool {
++    fn should_choose_random_action(&mut self) -> bool
++        ensures { self.new ≡ record self.old { environment = self.new.environment } }
++        ensures never { self.old.random_action_decision_point ≡ 0 → result ≡ false }
++        ensures always { self.old.random_action_decision_point ≡ 100 → result ≡ true }
++    {
+         match self.random_action_decision_point {
+             0 => false,
+             100 => true,
+@@ -532,7 +652,10 @@
+         }
+     }
+ 
+-    fn random_action(&mut self, valid: &[usize]) -> Option<usize> {
++    fn random_action(&mut self, valid: &[usize]) -> Option<usize>
++        ensures { (action : ℕ) → result ≡ Some action → specs.Among valid.now action }
++        ensures kept { self.new ≡ record self.old { environment = self.new.environment } }
++    {
+         match valid {
+             [] => None,
+             [action] => Some(*action),
+@@ -544,7 +667,9 @@
      }
  
      /// tinymind (C++)'s `ArgMaxPolicy::selectBestActionForState`.
@@ -123,7 +398,7 @@
          match valid {
              [] => None,
              [action] => Some(*action),
-@@ -553,9 +603,9 @@
+@@ -553,9 +678,9 @@
                      self.q_values.q_value(state, *a0),
                      self.q_values.q_value(state, *a1),
                  );
@@ -135,7 +410,7 @@
                      Some(*a1)
                  } else {
                      // A tie is no preference, as below.
-@@ -573,10 +623,10 @@
+@@ -573,10 +698,10 @@
                  let mut all_tied = true;
                  for &action in rest {
                      let q_value = self.q_values.q_value(state, action);

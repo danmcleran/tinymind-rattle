@@ -159,7 +159,74 @@
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = *targets;
          for (d, &z) in deltas.iter_mut().zip(logits) {
-@@ -346,15 +354,19 @@
+@@ -290,6 +298,8 @@
+ }
+ 
+ impl<V: Copy, const IN: usize, const OUT: usize, L> Clone for DenseHead<V, IN, OUT, L> {
++    ghost is_clone = { λ it clone. clone ≡ it };
++
+     fn clone(&self) -> Self {
+         *self
+     }
+@@ -298,6 +308,8 @@
+ impl<V: Copy, const IN: usize, const OUT: usize, L> Copy for DenseHead<V, IN, OUT, L> {}
+ 
+ impl<V: Scalar, const IN: usize, const OUT: usize, L> Default for DenseHead<V, IN, OUT, L> {
++    ghost is_default = { λ it. specs.AllAre (specs.AllAre V-Scalar.is_zero) it.weights × specs.AllAre V-Scalar.is_zero it.biases };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -306,7 +318,9 @@
+ impl<V, const IN: usize, const OUT: usize, L> DenseHead<V, IN, OUT, L> {
+     /// A head with the given parameters, for example the shipped head kept in
+     /// flash.
+-    pub const fn from_weights(weights: [[V; IN]; OUT], biases: [V; OUT]) -> Self {
++    pub const fn from_weights(weights: [[V; IN]; OUT], biases: [V; OUT]) -> Self
++        ensures { (result.weights ≡ weights) × (result.biases ≡ biases) }
++    {
+         Self {
+             weights,
+             biases,
+@@ -318,18 +332,24 @@
+ impl<V: Scalar, const IN: usize, const OUT: usize, L> DenseHead<V, IN, OUT, L> {
+     /// A head with every weight and bias 0. It predicts class 0 for every
+     /// input until it is trained.
+-    pub fn new() -> Self {
++    pub fn new() -> Self
++        ensures { specs.AllAre (specs.AllAre V-Scalar.is_zero) result.weights × specs.AllAre V-Scalar.is_zero result.biases }
++    {
+         Self::from_weights({ let z = V::zero(); [[z; IN]; OUT] }, { let z = V::zero(); [z; OUT] })
+     }
+ 
+     /// Set every weight and bias to 0.
+-    pub fn clear(&mut self) {
++    pub fn clear(&mut self)
++        ensures { specs.AllAre (specs.AllAre V-Scalar.is_zero) self.new.weights × specs.AllAre V-Scalar.is_zero self.new.biases }
++    {
+         *self = Self::new();
+     }
+ 
+     /// Draw every weight from `random_weight`, output by output, and set the
+     /// biases to 0 (C++ `initializeWeights`).
+-    pub fn initialize_weights(&mut self, mut random_weight: impl FnMut() -> V) {
++    pub fn initialize_weights(&mut self, mut random_weight: impl FnMut() -> V)
++        ensures { specs.AllAre V-Scalar.is_zero self.new.biases }
++    {
+         for row in &mut self.weights {
+             for w in row {
+                 *w = random_weight();
+@@ -339,22 +359,28 @@
+     }
+ 
+     /// Replace every parameter, for example to restore the shipped head.
+-    pub fn load_weights(&mut self, weights: &[[V; IN]; OUT], biases: &[V; OUT]) {
++    pub fn load_weights(&mut self, weights: &[[V; IN]; OUT], biases: &[V; OUT])
++        ensures { (self.new.weights ≡ weights.now) × (self.new.biases ≡ biases.now) }
++    {
+         self.weights = *weights;
+         self.biases = *biases;
+     }
  
      /// `logits[o] = bias[o] + sum_i weight[o][i] x input[i]`, or the nearest
      /// value a Q format has.
@@ -182,7 +249,7 @@
          self.evaluate(input, |(), _| {}, &mut [(); OUT])
      }
  
-@@ -365,13 +377,19 @@
+@@ -365,13 +391,19 @@
          input: &[V; IN],
          each: impl Fn(&mut T, (i64, V)),
          outputs: &mut [T; OUT],
@@ -204,7 +271,7 @@
                  largest = sum;
                  best = o;
              }
-@@ -385,22 +403,22 @@
+@@ -385,22 +417,22 @@
      /// gradient with respect to the embedding (times -1, the same delta
      /// convention), for a caller that also adapts what lies in front of the
      /// head. Call it before [`update`](Self::update).
@@ -237,7 +304,7 @@
          for ((row, b), &delta) in self
              .weights
              .iter_mut()
-@@ -416,7 +434,9 @@
+@@ -416,7 +448,9 @@
  impl<V: Scalar, const IN: usize, const OUT: usize, L: HeadLoss<V>> DenseHead<V, IN, OUT, L> {
      /// The output deltas (`t - y` under the loss) for logits from
      /// [`forward`](Self::forward).
@@ -248,7 +315,7 @@
          L::output_deltas(logits, targets)
      }
  
-@@ -430,9 +450,14 @@
+@@ -430,9 +464,14 @@
          targets: &[V; OUT],
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
@@ -265,7 +332,7 @@
          let deltas = L::output_deltas(&logits, targets);
          if let Some(input_deltas) = input_deltas {
              *input_deltas = self.backward(&deltas);
-@@ -450,10 +475,16 @@
+@@ -450,10 +489,16 @@
          class: usize,
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
@@ -284,7 +351,7 @@
              V::zero().limited_difference(V::one())
          } else {
              V::one()
-@@ -466,8 +497,10 @@
+@@ -466,8 +511,10 @@
  /// `bias + sum weight x input`, not yet limited to the format. Kept out of
  /// line: `forward`, `predict` and `train` would each carry an unrolled copy.
  #[inline(never)]
@@ -297,7 +364,7 @@
  }
  
  /// One row of [`DenseHead::update`]. Never inlined: inlined, LLVM unrolls
-@@ -479,7 +512,9 @@
+@@ -479,7 +526,9 @@
      input: &[V; IN],
      delta: V,
      learning_rate: V,
@@ -308,7 +375,7 @@
      for (w, &x) in row.iter_mut().zip(input) {
          *w = w.limited_step(learning_rate, delta.limited_product(x));
      }
-@@ -494,14 +529,20 @@
+@@ -494,14 +543,20 @@
  /// [`distance`](Self::distance) returns; keeping that inside the format is up
  /// to the implementation.
  pub trait Distance<V> {
@@ -331,7 +398,7 @@
          (0, Self::distance(a, b))
      }
  }
-@@ -512,6 +553,9 @@
+@@ -512,6 +567,9 @@
  pub struct SquaredEuclideanDistance;
  
  impl<V: Scalar> Distance<V> for SquaredEuclideanDistance {
@@ -341,7 +408,7 @@
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
          V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
      }
-@@ -527,6 +571,9 @@
+@@ -527,6 +585,9 @@
  pub struct ManhattanDistance;
  
  impl<V: Scalar> Distance<V> for ManhattanDistance {
@@ -351,7 +418,27 @@
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
          V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
      }
-@@ -583,7 +630,9 @@
+@@ -566,6 +627,8 @@
+ }
+ 
+ impl<V: Copy, const IN: usize, const CLASSES: usize, D> Clone for PrototypeHead<V, IN, CLASSES, D> {
++    ghost is_clone = { λ it clone. clone ≡ it };
++
+     fn clone(&self) -> Self {
+         *self
+     }
+@@ -576,6 +639,10 @@
+ impl<V: Scalar, const IN: usize, const CLASSES: usize, D> Default
+     for PrototypeHead<V, IN, CLASSES, D>
+ {
++    ghost is_default = {
++        λ it. specs.AllAre (specs.AllAre V-Scalar.is_zero) it.prototypes × (it.counts ≡ replicate CLASSES 0) × (it.maximum_count ≡ 65535)
++    };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -583,7 +650,9 @@
  
  impl<V: Scalar, const IN: usize, const CLASSES: usize, D> PrototypeHead<V, IN, CLASSES, D> {
      /// A head that knows no class, with the cap at `u16::MAX`.
@@ -362,7 +449,7 @@
          Self {
              prototypes: { let z = V::zero(); [[z; IN]; CLASSES] },
              counts: [0; CLASSES],
-@@ -593,13 +642,22 @@
+@@ -593,13 +662,22 @@
      }
  
      /// Forget every class (the cap is kept).
@@ -387,7 +474,7 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = { let z = V::zero(); [z; IN] };
              *c = 0;
-@@ -607,7 +665,14 @@
+@@ -607,7 +685,14 @@
      }
  
      /// Fold one labelled embedding into its class's prototype.
@@ -403,7 +490,7 @@
          let (Some(prototype), Some(count)) =
              (self.prototypes.get_mut(class), self.counts.get_mut(class))
          else {
-@@ -623,7 +688,11 @@
+@@ -623,7 +708,11 @@
  
      /// The cap on a class's count (at least 1; 0 is taken as 1). Counts
      /// above the new cap are lowered to it.
@@ -416,7 +503,7 @@
          self.maximum_count = maximum_count.max(1);
          for c in &mut self.counts {
              if *c > self.maximum_count {
-@@ -633,23 +702,34 @@
+@@ -633,23 +722,34 @@
      }
  
      /// The cap on a class's count.
@@ -455,7 +542,7 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = *prototype;
              *c = count.min(self.maximum_count);
-@@ -662,13 +742,20 @@
+@@ -662,13 +762,20 @@
  {
      /// The distance from `input` to a class's prototype (at most the largest
      /// value of a Q format), or `None` for a class index out of range.
@@ -478,7 +565,7 @@
          let mut best = CLASSES;
          let mut best_distance = (0, V::zero());
          for (c, (p, &count)) in self.prototypes.iter().zip(&self.counts).enumerate() {
-@@ -676,7 +763,7 @@
+@@ -676,7 +783,7 @@
                  continue;
              }
              let d = D::comparison(input, p);

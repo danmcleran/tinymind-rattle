@@ -21,7 +21,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 ## What isn't proved yet
 
-- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
+- **Little about the results.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. Only some functions have a contract so far: [fixed-point operations](#the-contracts), [a square root](#the-square-root), [other exact integer math](#exact-integer-math), and [int8 dense layers](#the-int8-dense-layer), with the [dot product](#the-int8-dot-product) and [rescaling](#the-int8-rescaling) they rest on, [the int16 rescaling](#the-int16-rescaling), [int8 addition, subtraction and multiplication](#int8-addition-subtraction-and-multiplication), [uncertainty scores](#uncertainty-scores), [over time](#uncertainty-over-time) too, [weight files](#weight-files), [two more layers and a cache](#two-more-layers-and-a-cache), [concatenation and padding](#concatenation-and-padding), [the abstention gate and two training helpers](#the-abstention-gate-and-two-training-helpers), [convolution](#convolution), [with dilation, groups or transposed](#general-and-transposed-convolution) too, [the int8 softmax](#softmax-for-int8), [the int8 LSTM and GRU cells](#the-int8-lstm-and-gru-cells), [two int8 layers over a sequence](#int8-layers-over-a-sequence), [two state-space layers](#state-space-layers), [the integer conversions between int8 and the Q formats](#between-int8-and-the-q-formats), [the log-mel spectrogram](#the-log-mel-spectrogram), [band energies](#band-energies), [the statistics of a window](#statistics-of-a-window), [the audio front end](#the-audio-front-end), [the anomaly scores and their trainer](#finding-anomalies), [test-time adaptation](#test-time-adaptation), [the objects on a grid of scores](#finding-objects-on-a-grid), [the int16 layers with 32-bit biases](#int16-layers-with-32-bit-biases), [layer norm](#layer-norm), [checksums and packed weights](#checksums-and-packed-weights), [layer norm's inverse square root](#the-inverse-square-root), [a few small int8 steps](#small-int8-steps), [batch normalization](#batch-normalization), [pooling](#pooling), [the matrix product](#the-matrix-product), [attention](#attention), [to another sequence](#cross-attention) too, [decision trees, packed trees and ensembles](#decision-trees), [layers that copy and pick](#layers-that-copy-and-pick), [the forward passes of the trainable networks](#the-trainable-network-and-its-inference-copy), [recurrent ones](#the-recurrent-network-and-its-inference-copy) among them, [the training of the feed-forward one](#training-the-feed-forward-network) and [of the recurrent ones](#training-the-recurrent-networks), with [their activations' tables](#the-tables-of-tanh-and-sigmoid), and [glibc's `rand`](#glibcs-rand).
 - **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
@@ -403,7 +403,28 @@ A classifier can also say how sure it is, so that a device can abstain. `int8/un
 | `QScoreHistogram::add` | Add one to the score's bin, where the last bin takes every larger score. The total stays the sum of the bins, also when a bin is full and the score is dropped |
 | `QScoreHistogram::conformal_threshold` | Give the first bin at which the running count reaches the number of scores that is needed |
 
-Both scores hold for `i8` and `i16` values and for any number of classes. The number of scores that is needed is `(total + 1) * (65536 - alpha) / 65536`, rounded up, which is the usual rule of split conformal prediction. If it's more than there are, the threshold is past every bin. The proof is about this rule being computed as it is written. That the rule bounds the rate of false alarms is a theorem of statistics, which isn't proved here.
+The two scores hold for `i8` and `i16` values and for any number of classes. The number of scores that is needed is `(total + 1) * (65536 - alpha) / 65536`, rounded up, which is the usual rule of split conformal prediction. If it's more than there are, the threshold is past every bin. The proof is about this rule being computed as it is written. That the rule bounds the rate of false alarms is a theorem of statistics, which isn't proved here.
+
+### Uncertainty over time
+
+A model that sees a stream can also compare its answer with the ones just before. `QTemporalUncertainty` keeps the last four passes, and scores a new one against those that are 1, 2 and 4 steps back, weighted 4, 2 and 1. The definitions are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt) and the lemmas in [`Masses.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Masses.antt).
+
+| Function | What it is proved to do |
+|---|---|
+| `log2_q16` | Give the exact interpolation between two entries of its table, rounded to nearest, for all 2⁶⁴ inputs |
+| `sigmoid_q16` | The same for the logistic function. The result is at most 1 |
+| `normalize_masses` | Give each class its share of the total, rounded as the code says, and return the sum of the shares |
+| `entropy_q16`, `jensen_shannon_q16` | Give what short definitions give, with `log2_q16` as the logarithm |
+| `cosine_drift_q16` | The same for one less the cosine of two feature vectors, halved. The result is at most 1 |
+| `QStreamingQuantile::update` | Move the estimate by its step up or down, within 0 and its ceiling |
+| `QTemporalUncertainty::observe` | Give the predicted class, which is the first most probable one, and the four scores: disagreement, flips and drift as means over the lags that are held, and the confidence term. Store the pass in the place of the oldest, and change no setting |
+| `QTemporalUncertainty::score` | Give the logistic function of the weighted scores plus the bias, as a number from 0 to 255 |
+
+One clause of `observe` has a condition. Where the caller gives no confidence, the doubt comes from the probabilities, and the contract covers it if their masses add up to less than 2⁴⁷. Going past that takes more than 2³¹ classes.
+
+Nineteen breaks were refused, among them a sum that isn't rounded, a lag that is one off, a ring of three passes, a tie that goes to the last class, a flip counted where there is none, and an estimate that goes up on an equal score. So were two false contracts: a drift of at most a half, and the doubt without its condition.
+
+Not proved: how close the tables come to the true logarithm and logistic function, or that the scores tell a wrong answer from a right one.
 
 ## Two more layers and a cache
 
@@ -479,6 +500,20 @@ The second clause is the formula, with an exact root rounded down. The third say
 The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lemmas in `proofs/InverseRoots.antt`: that a number has one root, rounded down, and the bound. Two breaks were refused, a dividend that is half as large and a root of half as much.
 
 [Layer norm](#layer-norm) rests on it.
+
+## Weight files
+
+`int8/weight_blob.rs` reads a model's weights from a file: a header of 32 bytes, then the numbers. A damaged file, or one for another model, must be refused, and nothing may be read past its end.
+
+- **The header.** `check_weight_blob` is proved to give what `checked_blob` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt) gives, for any bytes: the header if everything fits, or else the first error in the order of the checks: size, magic number, the header's checksum, version, layout, the payload's size, and the payload's checksum.
+- **The numbers.** `read_i32s`, `read_i16s` and `read_u8s` are proved to return `true` exactly if all the numbers lie inside of the payload, and then to give the little-endian numbers at their places. `read_i32` and `read_i8` give a number only if it is in range.
+- **The rescaling settings.** `read_requantizers` returns `true` exactly if the bytes are there and every setting is one that the rescaling is defined for: a multiplier that isn't negative, a shift from -31 to 31, and limits in the right order.
+
+`blob_from_bytes`, which turns unsigned bytes into signed ones, is proved to keep their bits.
+
+Nine breaks were refused, among them an older version that is let through, the checksum of the header in place of the payload's, a wrong step between numbers, a shift of 32, and bytes that are missing but not reported. So was a false contract, that the last setting needs its unused twelfth byte.
+
+If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. `read_f32` and the names of the errors have no contract. The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
 
 ## Convolution
 
@@ -736,6 +771,8 @@ So the contract covers malformed trees too, which the C++ reads out of bounds fo
 The function works for any type of number that converts to an `i32`, and the contract speaks of what the conversion gives. It doesn't promise that the function never panics, since a conversion could.
 
 Five breaks were refused: a strict comparison, the children swapped, a leaf's value that is one off, a missing node that gives 1, and a walk that starts at node 1.
+
+`is_valid` checks a tree before it is used. It is proved to return `true` exactly if every node is a leaf, or splits on an input that exists and has two children that exist. For an ensemble it also says that every root and class exists. It doesn't look for cycles, and the walk above ends in spite of them. The check of a [packed tree](#packed-trees) has no contract. Two breaks were refused, a child and a root one place past the last node.
 
 ### Ensembles
 
@@ -1745,7 +1782,7 @@ Up to tinymind-rs 0.4.12, all of this was computed in the format itself. A logit
 
 Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
 
-Not proved: that training makes the head any better, or that nothing wraps while it trains. The methods that load, clear or draw the weights have no contract. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
+Not proved: that training makes the head any better, or that nothing wraps while it trains. `load_weights` and `clear` are proved to set the weights, but nothing is said of what `initialize_weights` draws. For `f32` and `f64` the contracts say in which order things are added and multiplied, but not what the operations give.
 
 ### The largest value and clipping
 
@@ -1827,7 +1864,7 @@ mean_square up bits frac raw one other =
 
 That is the mean of the squared differences between the targets and the outputs, rounded down, or the format's greatest value if the mean is above that. Each square is without its extra fractional bits, and the sum stops at the greatest `u64`. Up to tinymind-rs 0.4.12 the sum was in the format itself and wrapped: in Q8.8, a target of 16 and an output of 0 gave an error of 0. For `f32` and `f64` the contract says nothing.
 
-Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. The methods that set or draw weights have no contract. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. The methods that set weights are [proved too](#setting-the-weights), but not those that draw them. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
 
 ### Training the stacks of layers
 
@@ -1854,7 +1891,13 @@ A macro writes the code for each depth, and the proofs for each depth are made f
 
 Thirty-seven breaks were refused, and so were five false contracts. Among the breaks are a slope left out, a sum sent back that starts at one, a layer fed the wrong outputs, gradients taken after the update, an optimizer step begun twice or too late, hidden layers that don't decay or are updated twice, and two rates swapped.
 
-Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class` and the methods that set or draw weights have no contract.
+Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `predicted_class`, and the methods that make a network or draw its weights, have no contract. `set_weights` is [proved](#setting-the-weights).
+
+### Setting the weights
+
+A network's weights can come from elsewhere, such as a training run on a computer. The methods that set them have contracts in all the networks: `MultilayerPerceptron`, `NeuralNetwork`, `ElmanNetwork`, `LstmNetwork`, `GruNetwork` and the dense head. Each puts every weight in its own place and changes nothing else: not the gradients, the earlier steps, or the outputs. The methods that read weights give them as they are.
+
+Four breaks were refused: biases that are left out, in two places, and weights that are stored as the last step or as the gradient.
 
 ### The adaptive optimizers
 
@@ -1891,7 +1934,11 @@ with each operation the number type's own, in this order. `future` is the Q valu
 
 Seven breaks were refused, among them an old value that isn't faded, the best value of the old state, a discount that is left out, a value stored for the wrong state, one state too many, and action 0 in place of the first valid one.
 
-Which actions are valid is up to the environment, so the contract only says that the list it gave is the one that was used. Not proved: the random choice, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
+Which actions are valid is up to the environment, so the contract only says that the list it gave is the one that was used.
+
+`take_action` returns only an action from the list that the environment gave, whether it was picked at random or as the best one. With a percentage of 0 it never explores, so an action is random only if all the best ones tie. A percentage above 100 is refused. The setters of the rate and the discount either store the new value or change nothing. Two breaks were refused, a percentage of 101 and a random action that is its place in the list.
+
+Not proved: which rates and discounts are refused, how often each action is picked at random, that the values converge, or what a `QNetwork` stores, since it promises nothing about its values.
 
 ## The recurrent network and its inference copy
 
@@ -1909,7 +1956,7 @@ The code goes through its lists with nested loops that write through borrowed sl
 
 Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
 
-Not proved: the methods that set weights. [`predicted_class`](#the-predicted-class) and [`train`](#training-the-recurrent-networks) are.
+[Setting the weights](#setting-the-weights), [`predicted_class`](#the-predicted-class) and [`train`](#training-the-recurrent-networks) are proved in sections of their own.
 
 ## Networks with gates: LSTM and GRU
 
@@ -1942,7 +1989,7 @@ The step's contract asks that the bias neurons' outputs are one, as those of the
 
 Twenty-three breaks were refused, among them an input's or the previous step's part left out of a gate's sum, two gates swapped, the candidate through the wrong activation, an output made from the state before the step, a state that isn't stored, the update gate used for the reset gate, a difference taken the other way round, and a reset that keeps the state.
 
-Not proved: that the definition is the right one, beyond reading it against the equations. Nor the methods that set weights. [`predicted_class`](#the-predicted-class) is proved.
+Not proved: that the definition is the right one, beyond reading it against the equations. [Setting the weights](#setting-the-weights) and [`predicted_class`](#the-predicted-class) are proved in sections of their own.
 
 ### Training the recurrent networks
 
@@ -2103,11 +2150,25 @@ For the changed code, 32 breaks were refused, and so were eight false contracts.
 
 Two of the false contracts were accepted at first. The clause that they changed, `total_if`, says that a function ends, and in Rattle an overflow counts as an end. So the contracts here said less than was meant. Each of them now has a clause about panics too, and with it both were refused. The other files had both clauses already.
 
+## How much is covered
+
+Of the 1,312 functions of tinymind-rs 0.6.3, 1,099 have a contract that says something about their result, or 84%. They hold 86% of the lines. Of the 593 public functions, it is 500.
+
+| | Functions with a contract |
+|---|---|
+| All | 1,099 of 1,312 (84%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,099 of 1,238 (89%) |
+| Without those and what else computes with `f32` or `f64` | 1,091 of 1,197 (91%) |
+
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. It says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
+
+What has none is mostly in those builders and the ones in `int8/bridge.rs`, in `int8/detection.rs`, which finds boxes with floats, and in the optimizers for `f32` and `f64`.
+
 ## What is trusted
 
 The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md#what-is-trusted) lists it in full. In short: AnTT's kernel, Rattle's front end (which lowers source to MIR), the semantics and the theorems' statements, its models of x86 and Linux, the `rattle` executable, and Bazel. Here, also `sync.sh` and `rewrite.py`, which decide what source Rattle sees.
 
 ## Next
 
-- **More contracts.** The optimizers for `f32` and `f64`, and the methods that set or draw weights have none.
+- **More contracts.** `int8/detection.rs`, the builders of settings, the optimizers for `f32` and `f64`, and the methods that draw weights have none.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

@@ -149,6 +149,10 @@ A closure with a contract can't take its argument apart where it names it. So in
 
 The patch of `int8/fomo.rs` changes one line of code. `cell_class.get(next) == Some(&class)` is a `matches!` that compares the two classes, because `==` on two `Option`s has no contract in Rattle's library. The answer is the same.
 
+The patch of `int8/weight_blob.rs` changes three conditions. `le16(blob, 4) != Some(version)` and its neighbor are a `matches!` each, because of the same `==` on two `Option`s, and `(-31..=31).contains(&rq.shift)` is two comparisons, since `contains` has no contract either. The answers are the same.
+
+The patch of `int8/uncertainty.rs` moves two constants, `LAGS` and `LAG_WEIGHTS`, from the `impl` of `QTemporalUncertainty` to the module. In a proof, a constant of an `impl` has no known value, and one of a module does.
+
 The patch of `optimizer.rs` gives the private trait of the optimizers four ghost members, one for each of its methods. It settles the build choices for floats like that of `activation.rs`. The macro in `activation.rs` that writes `Tanh` and `Sigmoid` takes two more parameters, which only their contracts read.
 
 The patch of `network.rs` moves one method. Rattle refuses a generic method of a trait if its bound is a trait with ghost members, and `train`, in the private trait of the stacks, is generic over the optimizer. So it has a trait of its own here, `TrainsWith`, with the optimizer as a parameter of the trait. Code that names its layers trains them as before. Generic code that trains any stack, which tinymind-rs allows, can't be written against this copy, since that trait is private. Only the test `float_mlp` does so, and it is left out anyway. The macro that wrote a whole `impl` for each depth now writes only the functions in it, since the contract of each depth is spelled out next to them. The closure in `back_signal` has a contract too.

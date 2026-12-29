@@ -29,7 +29,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 
 | | |
 |---|---|
-| **The whole crate builds proved** | About 36,000 lines, with the `std` feature, in about six minutes on 16 cores once Rattle's own library is checked. No axioms. |
+| **The whole crate builds proved** | About 40,000 lines, with the `std` feature, in about six minutes on 16 cores once Rattle's own library is checked. No axioms. |
 | **All 153 unit tests pass under Rattle** | The same 153 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, division by a whole number, and saturating multiplication by one never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
@@ -40,6 +40,8 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
 | **Int8 addition, subtraction and multiplication are proved** | Each element is what the definition gives, for any size and every setting: with one rounding per input, two, or lookup tables, written over an input, and with a smaller second input that repeats. |
 | **Uncertainty scores are proved** | The two scores are what their definitions say, for any number of classes. The histogram's total is always the sum of its bins, and the conformal threshold is the first bin that holds enough scores. |
+| **Uncertainty over time is proved** | The scores that compare a model's answer with its last few, their logarithm, entropy and cosine included, are exactly what short definitions give. |
+| **Reading weight files is proved** | A file is accepted exactly if its header, layout, size and both checksums fit. The numbers are read from the right places and never past the end, and settings that the rescaling isn't defined for are refused. |
 | **Concatenation and padding are proved** | `QConcat`, `QConcatSlice` and `QPad2D`, of any size, put every channel and pixel in the right place, and leave the other channels as they were. |
 | **Checksums and packed weights are proved** | The CRC-32 matches its definition for data of any length. Weights packed as 4-bit numbers come back as they were, and a dense layer computes the exact result from them. |
 | **The int16 rescaling is proved** | The step that turns a 64-bit sum into a 16-bit output has four forms in the code, for different sums and processors. All four give the exact result that TFLite defines, for every sum and every setting. |
@@ -85,7 +87,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **Training a network of any depth up to eight layers is proved** | The same for `NeuralNetwork`, a stack of one to eight dense layers of any size: the forward pass, every layer's deltas from the layer after it, every gradient, and one update of each weight. |
 | **A step of gradient descent is proved** | For one connection, with clipping, momentum and acceleration. In the formats that wrap, the new weight is the exact one, wrapped once. |
 | **Adam's and RMSprop's steps are proved** | For the fixed-point versions, each operation in its order, with Adam's bias correction. So are weight decay and step decay of the learning rate. |
-| **Q-learning's update is proved** | `best_action` gives the first action with the largest Q value, or none if they all tie. `update_from_experience` stores the old value, faded by the learning rate, plus the rate times the reward and the discounted best future value. |
+| **Q-learning's update is proved** | `best_action` gives the first action with the largest Q value, or none if they all tie. `update_from_experience` stores the old value, faded by the learning rate, plus the rate times the reward and the discounted best future value. `take_action` returns only actions that the environment allows. |
 | **Attention is proved** | The five int8 self-attention layers (linear, with several heads, softmax, and the causal form of linear and softmax) give exactly what short definitions give, with each rounding and clamp. In the causal ones, a token's row depends only on that token and those before it. |
 | **Cross-attention is proved** | Both int8 layers that attend to another sequence, linear and softmax, give exactly what short definitions give. Each output row depends only on its own decoder row and the memory, and a cache that is only partly filled is never read past its end. |
 | **Training int8 layers is proved** | For the dense layer and for the pointwise, standard and depthwise convolutions, of any size and in every Q format, the deltas handed back, the bias steps and the weight steps are the exact sums, limited and rounded once where the definition says. So are the deltas that the max, average and global average pools hand back. The fast way to add and the exact one give the same result. |
@@ -100,13 +102,13 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on x86-64 Linux:
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |
 | **A dense layer with a palette is proved** | `QDensePalettized` gives what the plain dense layer gives for the decoded weights, for indices of 1 to 7 bits and any size. That includes decoding eight weights at a time from one 64-bit word. |
 | **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. `QEmbedding` also reports a token that its table has no row for, and gives the code for 0 there. |
-| **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. |
+| **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. `is_valid` accepts exactly the trees whose inputs and children exist. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds and any number of draws. |
 | **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU's step for one value, and the lookup of a table's entry. The layers that use them are not, yet. |
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,099 of the crate's 1,312 functions, or 84%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 

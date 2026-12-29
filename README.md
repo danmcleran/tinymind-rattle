@@ -297,7 +297,15 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   update of each weight.
 - **The optimizers' steps are proved:** gradient descent with momentum, Adam and
   RMSprop for fixed-point numbers, weight decay, and step decay of the rate.
-- **Q-learning's update is proved**, and so is its choice of the best action.
+- **Q-learning's update is proved**, and so is its choice of an action: the best
+  one, or a random one of those that the environment allows.
+- **Reading weight files is proved.** A file is accepted exactly if its header,
+  layout, size and both checksums fit, and no number is read past its end.
+- **Uncertainty scores over time are proved.** `QTemporalUncertainty` compares a
+  model's answer with its last few. Its scores are exactly what short definitions
+  give.
+- **Setting a network's weights is proved**, for all the networks and the dense head: every
+  weight goes in its own place, and nothing else changes.
 - **Attention is proved.** The five int8 self-attention layers (linear, with
   several heads, softmax, and the causal form of linear and softmax) give exactly
   what short definitions give, with each rounding and clamp. So do the two
@@ -356,6 +364,7 @@ With Rattle at `3237c149` and tinymind-rs `v0.6.3`, on a 16-core machine:
   greatest score.
 - **A decision tree's walk is proved.** `QDecisionTree::predict` gives the value
   of the leaf that the splits lead to, also for malformed and cyclic trees.
+  `is_valid` accepts exactly the trees whose inputs and children exist.
 - **glibc's `rand` is proved.** `GlibcRand` gives the sequence that glibc's
   algorithm defines, for every seed and number of draws.
 - **Steps of other int8 layers are proved**, though not yet the layers:

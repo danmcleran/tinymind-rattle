@@ -1,15 +1,25 @@
 --- a/training.rt
 +++ b/training.rt
-@@ -74,6 +74,8 @@
+@@ -74,6 +74,9 @@
  // see `crate::optimizer`.
  #![allow(private_interfaces)]
  
 +ghost { from RattleGenerated.Prelude use leb, ltb, usize_bits, ◌⊎◌ };
 +ghost { from std.Bool use cond };
++ghost { from RattleIntegers.Integer use pos };
  use crate::neuralnet::Connection;
  use crate::optimizer::sealed::OptimizerImpl;
  use crate::qformat::Scalar;
-@@ -102,6 +104,11 @@
+@@ -96,12 +99,19 @@
+ 
+ impl<Opt, V> WeightDecay<Opt, V> {
+     /// `optimizer` with L2 weight decay `lambda`.
+-    pub const fn new(optimizer: Opt, lambda: V) -> Self {
++    pub const fn new(optimizer: Opt, lambda: V) -> Self
++        ensures { (result.optimizer ≡ optimizer) × (result.lambda ≡ lambda) }
++    {
+         Self { optimizer, lambda }
+     }
  }
  
  impl<V: Scalar, Opt: OptimizerImpl<V>> OptimizerImpl<V> for WeightDecay<Opt, V> {
@@ -21,7 +31,18 @@
      fn begin_step(&mut self) {
          self.optimizer.begin_step();
      }
-@@ -141,6 +148,14 @@
+@@ -132,7 +142,9 @@
+ 
+ impl<Opt, V> Scheduled<Opt, V> {
+     /// `optimizer` with the learning rate following `schedule`.
+-    pub const fn new(optimizer: Opt, schedule: StepDecay<V>) -> Self {
++    pub const fn new(optimizer: Opt, schedule: StepDecay<V>) -> Self
++        ensures { (result.optimizer ≡ optimizer) × (result.schedule ≡ schedule) }
++    {
+         Self {
+             optimizer,
+             schedule,
+@@ -141,6 +153,14 @@
  }
  
  impl<V: Scalar, Opt: OptimizerImpl<V>> OptimizerImpl<V> for Scheduled<Opt, V> {
@@ -36,7 +57,29 @@
      fn begin_step(&mut self) {
          self.optimizer.begin_step();
      }
-@@ -200,7 +215,9 @@
+@@ -183,7 +203,9 @@
+ impl<V> StepDecay<V> {
+     /// A schedule that multiplies the rate by `factor` every `interval` steps,
+     /// starting its count at 0.
+-    pub const fn new(interval: u32, factor: V) -> Self {
++    pub const fn new(interval: u32, factor: V) -> Self
++        ensures { (result.interval ≡ interval) × (result.factor ≡ factor) × (result.count ≡ 0) }
++    {
+         Self {
+             interval,
+             factor,
+@@ -192,7 +214,9 @@
+     }
+ 
+     /// Steps counted since the last decay (or since the start).
+-    pub fn steps_since_decay(&self) -> u32 {
++    pub fn steps_since_decay(&self) -> u32
++        ensures { result ≡ self.now.count }
++    {
+         self.count
+     }
+ }
+@@ -200,7 +224,9 @@
  impl<V: Scalar> StepDecay<V> {
      /// Count one training step and return the learning rate for the next one:
      /// `rate * factor` when this step completes an interval, else `rate`.
@@ -47,7 +90,66 @@
          self.count = self.count.saturating_add(1);
          if self.count >= self.interval {
              self.count = 0;
-@@ -287,7 +304,14 @@
+@@ -211,6 +237,8 @@
+ }
+ 
+ impl Default for StepDecay<crate::Q16_16> {
++    ghost is_default = { λ it. (it.interval ≡ 1000) × (it.factor.field-0 ≡ pos 58982) × (it.count ≡ 0) };
++
+     /// tinymind (C++)'s Q16.16 default: interval 1000, factor 58982/65536.
+     fn default() -> Self {
+         Self::new(1000, crate::Q16_16::from_raw(58_982))
+@@ -218,6 +246,8 @@
+ }
+ 
+ impl Default for StepDecay<crate::Q8_8> {
++    ghost is_default = { λ it. (it.interval ≡ 1000) × (it.factor.field-0 ≡ pos 230) × (it.count ≡ 0) };
++
+     /// tinymind (C++)'s Q8.8 default: interval 1000, factor 230/256.
+     fn default() -> Self {
+         Self::new(1000, crate::Q8_8::from_raw(230))
+@@ -256,7 +286,9 @@
+ 
+ impl<V> EarlyStopping<V> {
+     /// Early stopping after `patience` checks without improvement.
+-    pub const fn new(patience: u32) -> Self {
++    pub const fn new(patience: u32) -> Self
++        ensures { (result.patience ≡ patience) × (result.best ≡ None) × (result.counter ≡ 0) }
++    {
+         Self {
+             patience,
+             best: None,
+@@ -265,20 +297,26 @@
+     }
+ 
+     /// Forget the best error and the count, as before the first check.
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { self.new ≡ record self.old { best = None; counter = 0 } }
++    {
+         self.best = None;
+         self.counter = 0;
+     }
+ 
+     /// Checks since the error last improved.
+-    pub fn patience_counter(&self) -> u32 {
++    pub fn patience_counter(&self) -> u32
++        ensures { result ≡ self.now.counter }
++    {
+         self.counter
+     }
+ }
+ 
+ impl<V: Copy> EarlyStopping<V> {
+     /// The lowest error seen so far, or `None` before the first check.
+-    pub fn best_error(&self) -> Option<V> {
++    pub fn best_error(&self) -> Option<V>
++        ensures { result ≡ self.now.best }
++    {
+         self.best
+     }
+ }
+@@ -287,7 +325,14 @@
      /// Report `error` (training or validation) and return whether training
      /// should stop: `true` when `patience` checks in a row, this one included,
      /// have not improved on the best error.
@@ -63,7 +165,16 @@
          match self.best {
              None => {
                  self.best = Some(error);
-@@ -321,7 +345,10 @@
+@@ -309,6 +354,8 @@
+ }
+ 
+ impl<V> Default for EarlyStopping<V> {
++    ghost is_default = { λ it. (it.patience ≡ 100) × (it.best ≡ None) × (it.counter ≡ 0) };
++
+     /// Patience 100, tinymind (C++)'s default.
+     fn default() -> Self {
+         Self::new(100)
+@@ -321,7 +368,10 @@
  /// Where the product does not fit `usize` (on a 32-bit target from a part of
  /// 4,294,968 on), the quotient is built one bit of 1000 at a time from a
  /// remainder below `whole`, with no wider type.
@@ -75,7 +186,7 @@
      if part >= whole {
          return 1000;
      }
-@@ -330,7 +357,9 @@
+@@ -330,7 +380,9 @@
          return product.checked_div(whole).unwrap_or(0) as u32;
      }
      // (a + b) mod whole for a and b below whole, and 1 if whole was taken out.
@@ -86,7 +197,18 @@
          let room = whole.wrapping_sub(b);
          if a >= room {
              (a.wrapping_sub(room), 1)
-@@ -407,7 +436,16 @@
+@@ -397,7 +449,9 @@
+     /// A schedule that decays from always-true to always-prediction over
+     /// `total_decay_steps` training steps. With 0 it returns the prediction
+     /// from the start.
+-    pub const fn new(total_decay_steps: usize) -> Self {
++    pub const fn new(total_decay_steps: usize) -> Self
++        ensures { (result.total_decay_steps ≡ total_decay_steps) × (result.current_step ≡ 0) }
++    {
+         Self {
+             total_decay_steps,
+             current_step: 0,
+@@ -407,7 +461,16 @@
      /// Return `ground_truth` or `prediction` for the next input, as described
      /// on the type. `draw` is called once inside the decay window and never
      /// after it.
@@ -104,7 +226,7 @@
          let remaining = match self.total_decay_steps.checked_sub(self.current_step) {
              Some(r) if r > 0 => r,
              _ => return prediction,
-@@ -420,7 +458,13 @@
+@@ -420,14 +483,22 @@
      }
  
      /// Advance one training step (no further than `total_decay_steps`).
@@ -119,7 +241,36 @@
          if self.current_step < self.total_decay_steps {
              self.current_step += 1;
          }
-@@ -457,7 +501,9 @@
+     }
+ 
+     /// Back to step 0: the true value every time.
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { self.new ≡ record self.old { current_step = 0 } }
++    {
+         self.current_step = 0;
+     }
+ 
+@@ -441,12 +512,16 @@
+     }
+ 
+     /// Training steps taken so far, at most `total_decay_steps`.
+-    pub fn current_step(&self) -> usize {
++    pub fn current_step(&self) -> usize
++        ensures { result ≡ self.now.current_step }
++    {
+         self.current_step
+     }
+ 
+     /// The length of the decay window.
+-    pub fn total_decay_steps(&self) -> usize {
++    pub fn total_decay_steps(&self) -> usize
++        ensures { result ≡ self.now.total_decay_steps }
++    {
+         self.total_decay_steps
+     }
+ }
+@@ -457,7 +532,9 @@
  /// same value for every weight). Never inlined, so a network has one copy
  /// however many layers call it.
  #[inline(never)]

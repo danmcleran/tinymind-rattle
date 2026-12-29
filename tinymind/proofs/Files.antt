@@ -1,0 +1,153 @@
+-- Reading a weight file, for int8/weight_blob.rt: what the header check finds, one step at a time.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from native.Nat use mod-eq_of_lt
+from native.Nat use suc_inj
+from Rattle.core.specs.Numbers.Int use wrapped
+from RattleGenerated.Prelude use Err, None, Ok, Result, Some, inl, inr, refl, ◌≡◌, ◌⊎◌
+from RattleIntegers.Integer use pos, ℤ
+from RattleOwnership.References use RefValue
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from Rattle.tinymind.crate.proofs.Backward use int_there
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Option use Option
+from native.List use drop, get_elem?, get_or, length, length-drop, length-take_of_le, take, take-take
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.tinymind.specs use AllAre, At, RequantizerInRange, byte, checking, requantizer_from, requantizers_from, word_from
+
+pub leb_yes : (a b : ℕ) → a ≤ b → leb a b ≡ true
+leb_yes a b less = grind only (less)
+
+pub leb_no : (a b : ℕ) → (a ≤ b → ⊥) → leb a b ≡ false
+leb_no a b more = grind only (more)
+
+pub passes : {A E : Type 0} {passed : Bool} {error : E} {rest : Result A E} → passed ≡ true → checking passed error rest ≡ rest
+passes on = rw on refl
+
+pub fails : {A E : Type 0} {passed : Bool} {error : E} {rest : Result A E} → passed ≡ false → checking passed error rest ≡ Err error
+fails off = rw off refl
+
+pub word_read :
+    {E : Type 0} (size : ℕ) (bytes : List ℤ) (at : ℕ) (word : ℕ) (error : E) (read : Option ℕ) (made : Result ℕ E)
+        → Gets (at + size ≤ length bytes) (λ it. it ≡ of_little_endian (map byte (take size (drop at bytes)))) read
+        → made ≡ elim read [ Some value ↦ Ok value | None ↦ Err error ] → made ≡ Ok word → word_from size bytes at ≡ word
+word_read size bytes at word error (Some value) made (fits , is) from ok = grind only (is, from, ok)
+word_read size bytes at word error None made misses from ok = absurd (grind only (from, ok))
+
+pub half_read :
+    (size : ℕ) (bytes : List ℤ) (at : ℕ) (word : ℕ) (read : Option ℕ)
+        → Gets (at + size ≤ length bytes) (λ it. it ≡ of_little_endian (map byte (take size (drop at bytes)))) read → read ≡ Some word → word_from size bytes at ≡ word
+half_read size bytes at word (Some value) (fits , is) ok = grind only (is, ok)
+half_read size bytes at word None misses ok = absurd (grind only (ok))
+
+pub part_read :
+    {E : Type 0} (Fits : Type 0) (part : List ℤ) (error : E) (it : RefValue (List ℤ)) (read : Option (RefValue (List ℤ))) (made : Result (RefValue (List ℤ)) E)
+        → Gets Fits (λ it. it.now ≡ part) read → made ≡ elim read [ Some value ↦ Ok value | None ↦ Err error ] → made ≡ Ok it → Fits × (it.now ≡ part)
+part_read Fits part error it (Some value) made (fits , is) from ok = (fits , grind only (is, from, ok))
+part_read Fits part error it None made misses from ok = absurd (grind only (from, ok))
+
+-- What `and_then` gives, for an option that is known.
+pub then_is {ℓ} : {A : Type 0} {Post : A → Type ℓ} {Gone : Type ℓ} (read : Option A) (value : A) → read ≡ Some value → elim read [ Some it ↦ Post it | None ↦ Gone ] → Post value
+then_is {Post = Post} {Gone = Gone} read value is gives = subst (λ it. elim it [ Some it ↦ Post it | None ↦ Gone ]) is gives
+
+pub then_gone {ℓ} : {A : Type 0} {Post : A → Type ℓ} {Gone : Type ℓ} (read : Option A) → read ≡ None → elim read [ Some it ↦ Post it | None ↦ Gone ] → Gone
+then_gone {Post = Post} {Gone = Gone} read is gives = subst (λ it. elim it [ Some it ↦ Post it | None ↦ Gone ]) is gives
+
+pub part_or :
+    (Fits : Type 0) (part : List ℤ) (read : Option (RefValue (List ℤ))) (default chosen : RefValue (List ℤ))
+        → Gets Fits (λ it. it.now ≡ part) read → Fits → chosen ≡ elim read [ Some value ↦ value | None ↦ default ] → chosen.now ≡ part
+part_or Fits part (Some value) default chosen (_ , is) fits from = ap (λ it. it.now) from ∙ is
+part_or Fits part None default chosen misses fits from = absurd (misses fits)
+
+pub head_part : (bytes : List ℤ) → take 28 (take 32 bytes) ≡ take 28 bytes
+head_part bytes = take-take 28 32 bytes
+
+pub head_length : (bytes : List ℤ) → 32 ≤ length bytes → length (take 32 bytes) ≡ 32
+head_length bytes long = length-take_of_le 32 bytes long
+
+-- The part of a part: `count` bytes past the first 32.
+pub part_past :
+    (bytes rest : List ℤ) (count : ℕ) (read : Option (RefValue (List ℤ))) → 32 ≤ length bytes → rest ≡ drop 32 bytes
+        → Gets (count ≤ length rest) (λ it. it.now ≡ take count rest) read → Gets (32 + count ≤ length bytes) (λ it. it.now ≡ take count (drop 32 bytes)) read
+part_past bytes rest count (Some value) long from (fits , is) = (omega (long, ap length from ∙ length-drop 32 bytes, fits) , is ∙ ap (take count) from)
+part_past bytes rest count None long from misses = λ fits. misses (omega (long, ap length from ∙ length-drop 32 bytes, fits))
+
+pub part_missed :
+    {E : Type 0} {Fits : Type 0} {Picks : RefValue (List ℤ) → Type 0} (error wrong : E) (read : Option (RefValue (List ℤ))) (made : Result (RefValue (List ℤ)) E)
+        → Gets Fits Picks read → made ≡ elim read [ Some value ↦ Ok value | None ↦ Err error ] → made ≡ Err wrong → (error ≡ wrong) × (Fits → ⊥)
+part_missed error wrong (Some value) made gives from bad = absurd (grind only (from, bad))
+part_missed error wrong None made misses from bad = (grind only (from, bad) , misses)
+
+-- ---- Requantizers
+
+pub exact_place :
+    (limit offset count size moved at : ℕ) → moved ≡ (count * 12) % limit → at ≡ (offset + moved) % limit → offset < limit → 2 * size < limit
+        → (0 < count → offset + 12 * count ≤ size + 1) → at ≡ offset + 12 * count
+exact_place limit offset zero size moved at one two low room small = two ∙ ap (λ m. (offset + m) % limit) (one ∙ mod-eq_of_lt (omega low)) ∙ mod-eq_of_lt (omega low) ∙ omega
+exact_place limit offset (suc count) size moved at one two low room small =
+    let fits = small omega in
+    two ∙ ap (λ m. (offset + m) % limit) (one ∙ mod-eq_of_lt (omega (fits, room))) ∙ mod-eq_of_lt (omega (fits, room)) ∙ omega
+
+pub nth_requantizer : (bytes : List ℤ) (at count k : ℕ) → k < count → At (requantizers_from bytes at count) k (requantizer_from bytes (at + 12 * k))
+nth_requantizer bytes at zero k less = absurd (omega less)
+nth_requantizer bytes at (suc count) zero less = ap (λ p. Some (requantizer_from bytes p)) omega
+nth_requantizer bytes at (suc count) (suc k) less = nth_requantizer bytes (at + 12) count k (omega less) ∙ ap (λ p. Some (requantizer_from bytes p)) omega
+
+at_beyond : (items : List ℤ) (skip i : ℕ) (value : ℤ) → At (drop skip items) i value → At items (skip + i) value
+at_beyond items zero i value at = 
+    let same : i ≡ 0 + i = omega in
+    subst (λ k. At items k value) same at
+at_beyond [] (suc skip) i value at = absurd (grind only (at))
+at_beyond (x ∷ items) (suc skip) i value at = 
+    let same : suc (skip + i) ≡ suc skip + i = omega in
+    subst (λ k. At (x ∷ items) k value) same (at_beyond items skip i value at)
+
+at_first : (items : List ℤ) (count i : ℕ) (value : ℤ) → At (take count items) i value → At items i value
+at_first items zero i value at = absurd (grind only (at))
+at_first [] (suc count) i value at = absurd (grind only (at))
+at_first (_ ∷ items) (suc count) zero value at = at
+at_first (_ ∷ items) (suc count) (suc i) value at = at_first items count i value at
+
+pub number_read :
+    (size : ℕ) (bytes : List ℤ) (at word : ℕ) (read : Option ℕ)
+        → Gets (at + size ≤ length bytes) (λ it. it ≡ of_little_endian (map byte (take size (drop at bytes)))) read → read ≡ Some word → (at + size ≤ length bytes) × (word_from size bytes at ≡ word)
+number_read size bytes at word (Some value) (fits , is) ok = (fits , grind only (is, ok))
+number_read size bytes at word None misses ok = absurd (grind only (ok))
+
+pub chunk_read :
+    (bytes rest chunk : List ℤ) (at : ℕ) (it : RefValue (List ℤ)) (found first : Option (RefValue (List ℤ)))
+        → Gets (at ≤ length bytes) (λ it. it.now ≡ drop at bytes) found → (whole : RefValue (List ℤ)) → found ≡ Some whole
+        → Gets (3 ≤ length whole.now) (λ it. it.now ≡ take 3 whole.now) first → first ≡ Some it → (at + 3 ≤ length bytes) × (it.now ≡ take 3 (drop at bytes))
+chunk_read bytes rest chunk at it (Some value) (Some part) (fits , is) whole ok (long , takes) same =
+    let from : whole.now ≡ drop at bytes = grind only (is, ok) in
+    (omega (fits, long, ap length from, length-drop at bytes) , grind only (takes, same, from))
+chunk_read bytes rest chunk at it None _ misses whole ok _ same = absurd (grind only (ok))
+chunk_read bytes rest chunk at it _ None _ whole ok _ same = absurd (grind only (same))
+
+pub requantizers_ahead :
+    (bytes : List ℤ) (offset count total : ℕ) → count < total → AllAre RequantizerInRange (requantizers_from bytes offset total) → RequantizerInRange (requantizer_from bytes (offset + 12 * count))
+requantizers_ahead bytes offset count total less all = all count _ (nth_requantizer bytes offset total count less)
+
+pub all_with : (bytes : List ℤ) (at count : ℕ) → RequantizerInRange (requantizer_from bytes at) → AllAre RequantizerInRange (requantizers_from bytes (at + 12) count) → AllAre RequantizerInRange (requantizers_from bytes at (suc count))
+all_with bytes at count one others zero it here =
+    let same : requantizer_from bytes at ≡ it = grind only (here) in
+    subst RequantizerInRange same one
+all_with bytes at count one others (suc k) it here = others k it here
+
+pub none_or_some : {A : Type 0} (read : Option A) → (read ≡ None) ⊎ ((it : A) × (read ≡ Some it))
+none_or_some None = inl refl
+none_or_some (Some it) = inr (it , refl)
+
+pub byte_of : (bytes chunk : List ℤ) (at i : ℕ) (value : ℤ) → chunk ≡ take 3 (drop at bytes) → i < 3 → get_elem? chunk i ≡ Some value → get_or bytes (at + i) (pos 0) ≡ value
+byte_of bytes chunk at i value is less gives = int_there bytes (at + i) value (at_beyond bytes at i value (at_first (drop at bytes) 3 i value (sym (ap (λ it. get_elem? it i) is) ∙ gives)))
+
+-- ---- A blob as signed bytes
+
+pub signed_all : (bytes : List ℕ) (out : List ℤ) → length out ≡ length bytes → ((i : ℕ) → i < length bytes → get_or out i (pos 0) ≡ wrapped 8 (pos (get_or bytes i 0))) → out ≡ map (λ b. wrapped 8 (pos b)) bytes
+signed_all [] [] same each = refl
+signed_all [] (v ∷ out) same each = absurd (omega same)
+signed_all (b ∷ bytes) [] same each = absurd (omega same)
+signed_all (b ∷ bytes) (v ∷ out) same each =
+    ap (λ v. v ∷ out) (each 0 omega) ∙ ap (λ rest. wrapped 8 (pos b) ∷ rest) (signed_all bytes out (suc_inj same) (λ i inside. each (suc i) (omega inside)))

@@ -1,4 +1,8 @@
 -- What the contracts that patches/ add to tinymind's code say.
+from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
+from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
+from RattleGenerated.Prelude use Err, Ok, Result
+from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.tinymind.types use int8-fomo-QFomoDetection, int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
@@ -12,7 +16,7 @@ from Prim.Native.Nat use bit_xor, log2, max, min, suc, zero, ℕ, ◌*◌, ◌+�
 from RattleOwnership.References use RefValue
 from Rattle.core.specs.Numbers.Int use greatest, least, magnitude, quotient, saturated, unsigned, wrapped
 from RattleIntegers.Proofs.Integer use integers
-from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Integer use eqb_ℤ, floor_div, leb_ℤ, ltb_ℤ, modulo, negative, negative_part, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
 from std.Bool use Bool, cond, false, true
 from RattleGenerated.Prelude use inl, inr, refl
 from RattleGenerated.Prelude use ltb, ◌≢◌, ◌≡◌
@@ -1262,6 +1266,10 @@ abbrev pub NetworkGives : {A : Type 0} (Times Adds : A → A → A → Type 0) (
 NetworkGives {A} Times Adds IsZero IsOne Hidden Output count inputs input_weights input_biases hidden_weights hidden_biases outs =
     (hidden : List A) × (length hidden ≡ count) × LayerGives Times Adds IsZero IsOne Hidden inputs input_weights input_biases hidden
         × LayerGives Times Adds IsZero IsOne Output hidden hidden_weights hidden_biases outs
+
+-- `item` is one of `items`.
+abbrev pub Among : {A : Type 0} (items : List A) (item : A) → Type 0
+Among {A} items item = (index : ℕ) × At items index item
 
 -- What holds of each value in a list.
 abbrev pub AllAre : {A : Type 0} (Is : A → Type 0) (items : List A) → Type 0
@@ -4061,3 +4069,207 @@ start_biases count none = replicate count (pos 0)
 
 abbrev pub BothAt : {A B : Type 0} (firsts : List A) (seconds : List B) (index : ℕ) (both : A × B) → Type 0
 BothAt firsts seconds index both = (get_elem? firsts index ≡ some both.0) × (get_elem? seconds index ≡ some both.1)
+
+-- ---- Entropy and divergence of scores
+
+-- log2 of `x` with 16 fractional bits, and 0 for 0. The first 6 bits after the highest choose an entry of the table, and
+-- the next 16 say how far to go from it to the next one, to nearest.
+abbrev pub score_log2 : (x : ℕ) → ℕ
+score_log2 x =
+    let part : ℕ = x * 2 ^ 40 / 2 ^ log2 x - 2 ^ 40 in
+    let low : ℕ = get_or int8-uncertainty-LOG2_MANTISSA_Q16 (part / 2 ^ 34) 0 in
+    let high : ℕ = get_or int8-uncertainty-LOG2_MANTISSA_Q16 (part / 2 ^ 34 + 1) 65536 in
+    cond (leb x 1) 0 (log2 x * 65536 + low + ((high - low) * (part / 2 ^ 18 % 65536) + 32768) / 65536)
+
+abbrev pub held_zero : (zero_point : ℤ) → ℤ
+held_zero = clipped (negative (2 ^ 20)) (pos (2 ^ 20))
+
+-- What a value has above the zero point.
+abbrev pub mass_above : (zero_point value : ℤ) → ℕ
+mass_above zero_point value = positive_part (value -ℤ zero_point)
+
+-- Each part's share of the total, in 65536ths, to nearest.
+abbrev pub mass_shares : (total : ℕ) (parts : List ℕ) → List ℕ
+mass_shares total parts = map (λ part. (part * 65536 + total / 2) / total) parts
+
+-- The entropy of masses that add up to `total`, in 65536ths of a bit: the log of the total less the mean log of the masses.
+abbrev pub entropy_16 : (masses : List ℕ) (total : ℕ) → ℕ
+entropy_16 masses total =
+    cond (eqb total 0) 0 (score_log2 total - (total_of (λ mass. mass * score_log2 mass) masses + total / 2) % 2 ^ 64 / total)
+
+abbrev pub mixed_masses : (one other : List ℕ) → List ℕ
+mixed_masses [] _ = []
+mixed_masses (_ ∷ _) [] = []
+mixed_masses (a ∷ one) (b ∷ other) = (a + b) % 2 ^ 32 ∷ mixed_masses one other
+
+-- The Jensen-Shannon divergence of two lists of scores, in 65536ths: the entropy of the two mixed less the mean of their
+-- own, and 0 if either has nothing above the zero point.
+abbrev pub divergence_16 : (zero_point : ℤ) (one other : List ℤ) → ℕ
+divergence_16 zero_point one other =
+    let parts = map (mass_above zero_point) one in
+    let parts' = map (mass_above zero_point) other in
+    let shares = mass_shares (total_of (λ part. part) parts) parts in
+    let shares' = mass_shares (total_of (λ part. part) parts') parts' in
+    let whole = total_of (λ mass. mass) shares % 2 ^ 32 in
+    let whole' = total_of (λ mass. mass) shares' % 2 ^ 32 in
+    cond (eqb (total_of (λ part. part) parts) 0) 0 (cond (eqb (total_of (λ part. part) parts') 0) 0 (cond (eqb whole 0) 0 (cond (eqb whole' 0) 0
+        (min 65536 (entropy_16 (mixed_masses shares shares') ((whole + whole') % 2 ^ 32) - (entropy_16 shares whole + entropy_16 shares' whole' + 1) / 2)))))
+
+-- The logistic function of `z` / 4096 in 65536ths, from a table for each quarter up to 8, interpolated to nearest.
+abbrev pub score_sigmoid : (z : ℤ) → ℕ
+score_sigmoid z =
+    let size = magnitude z in
+    let low : ℕ = get_or int8-uncertainty-SIGMOID_Q16 (size / 1024) 0 in
+    let high : ℕ = get_or int8-uncertainty-SIGMOID_Q16 (size / 1024 + 1) 0 in
+    let above = cond (leb 32768 size) (get_or int8-uncertainty-SIGMOID_Q16 32 0) (low + ((high - low) * (size % 1024) + 512) / 1024) in
+    cond (ltb_ℤ z (pos 0)) (65536 - above) above
+
+-- A tracked quantile after one more score, in 256ths: up when the score is above it, down when it isn't, inside 0 to the ceiling.
+abbrev pub followed : (up down ceiling estimate : ℤ) (score : ℕ) → ℤ
+followed up down ceiling estimate score =
+    let seen = pos (cond (leb score 65535) score 65535 * 256) in
+    let raised = wrapped 32 (estimate +ℤ up) in
+    let lowered = wrapped 32 (estimate -ℤ down) in
+    cond (ltb_ℤ estimate seen) (cond (ltb_ℤ ceiling raised) ceiling raised) (cond (ltb_ℤ lowered (pos 0)) (pos 0) lowered)
+
+-- Four features weighted and summed, with the bias: rounded half away from zero, and held in 32 bits.
+abbrev pub feature_logit : (weights : List ℤ) (bias : ℤ) (features : List ℕ) → ℤ
+feature_logit weights bias features =
+    let sum = product_sum weights (map (λ f. pos (cond (leb f 65536) f 65536)) features) in
+    let scaled = cond (leb_ℤ (pos 0) sum) (floor_div (sum +ℤ pos 32768) 65536) (neg_ℤ (floor_div (neg_ℤ sum +ℤ pos 32768) 65536)) in
+    clipped (negative 2147483647) (pos 2147483647) (scaled +ℤ bias)
+
+-- The square root of `n`, rounded down, for n below 2^(2 bits): bit by bit from the highest.
+abbrev pub root_bits : (bits n root : ℕ) → ℕ
+root_bits zero n root = root
+root_bits (suc bit) n root = cond (leb ((root + 2 ^ bit) * (root + 2 ^ bit)) n) (root_bits bit n (root + 2 ^ bit)) (root_bits bit n root)
+
+-- Both norms divided by 4, and the dot product with them, until both are below 2^31.
+abbrev pub norms_narrowed : (fuel a b : ℕ) (dot : ℤ) → ℕ × ℕ × ℤ
+norms_narrowed zero a b dot = (a , b , dot)
+norms_narrowed (suc fuel) a b dot = cond (leb (2 ^ 31) a) (norms_narrowed fuel (a / 4) (b / 4) (quotient dot (pos 4)))
+    (cond (leb (2 ^ 31) b) (norms_narrowed fuel (a / 4) (b / 4) (quotient dot (pos 4))) (a , b , dot))
+
+-- A product times 4 until it is 2^60 or more, and how often. 0 stays 0.
+abbrev pub scaled_up : (fuel product count : ℕ) → ℕ × ℕ
+scaled_up zero product count = (product , count)
+scaled_up (suc fuel) product count = cond (eqb product 0) (product , count) (cond (ltb product (2 ^ 60)) (scaled_up fuel (product * 4) (suc count)) (product , count))
+
+abbrev pub squares_of : (values : List ℤ) → ℕ
+squares_of values = total_of (λ v. magnitude v * magnitude v) values
+
+-- (1 - cos) / 2 of the angle between two lists, in 65536ths: 0 if both are all zero, 32768 if one is.
+abbrev pub drift_16 : (zero_point : ℤ) (one other : List ℤ) → ℕ
+drift_16 zero_point one other =
+    let a = map (λ v. v -ℤ zero_point) one in
+    let b = map (λ v. v -ℤ zero_point) other in
+    let small = norms_narrowed 17 (squares_of a % 2 ^ 64) (squares_of b % 2 ^ 64) (wrapped 64 (product_sum a b)) in
+    let product = scaled_up 31 (small.0 * small.1) 0 in
+    let length = root_bits 32 product.0 0 in
+    let cos = clipped (negative 65536) (pos 65536) (quotient (wrapped 64 (wrapped 64 (small.2 *ℤ pos (2 ^ product.1)) *ℤ pos 65536)) (pos length)) in
+    cond (eqb (squares_of a % 2 ^ 64) 0) (cond (eqb (squares_of b % 2 ^ 64) 0) 0 32768)
+        (cond (eqb (squares_of b % 2 ^ 64) 0) 32768 (positive_part (pos 65536 -ℤ cos) / 2))
+
+-- A term of the frames 1, 2 and 4 back, as far as they are held, each times its weight. `at` is the slot a frame is kept in.
+abbrev pub lag_total : (term : ℕ → ℕ) (held newest : ℕ) (lags weights : List ℕ) → ℕ
+lag_total term held newest [] _ = 0
+lag_total term held newest (_ ∷ _) [] = 0
+lag_total term held newest (lag ∷ lags) (weight ∷ weights) =
+    cond (ltb held lag) 0 (weight * term ((newest + 4 - (lag - 1)) % 4) + lag_total term held newest lags weights)
+
+-- Their weighted mean, to nearest; 0 when no frame is held.
+abbrev pub lag_mean : (term : ℕ → ℕ) (held newest : ℕ) → ℕ
+lag_mean term held newest =
+    let weight = lag_total (λ _. 1) held newest [ 1, 2, 4 ] [ 4, 2, 1 ] in
+    cond (eqb weight 0) 0 ((lag_total term held newest [ 1, 2, 4 ] [ 4, 2, 1 ] + weight / 2) / weight % 2 ^ 32)
+
+-- 1 less the share of the largest score, in 65536ths, to nearest; 1 when nothing is above the zero point.
+abbrev pub doubt_16 : (zero_point : ℤ) (scores : List ℤ) (best : ℕ) → ℕ
+doubt_16 zero_point scores best =
+    let total = total_of (mass_above zero_point) scores in
+    cond (eqb total 0) 65536 (((total - mass_above zero_point (get_or scores best (pos 0))) * 65536 + total / 2) / total)
+
+-- ---- Weight files
+
+abbrev pub when : {A : Type 0} → Bool → Option A → Option A
+when true it = it
+when false _ = none
+
+-- The little-endian number in `size` bytes.
+abbrev pub word_from : (size : ℕ) (bytes : List ℤ) (at : ℕ) → ℕ
+word_from size bytes at = of_little_endian (map byte (take size (drop at bytes)))
+
+abbrev pub words_from : (size : ℕ) (bytes : List ℤ) (at count : ℕ) → List ℕ
+words_from size bytes at zero = []
+words_from size bytes at (suc count) = word_from size bytes at ∷ words_from size bytes (at + size) count
+
+-- A requantizer as it lies in a file: two numbers of 4 bytes, then three single bytes. A twelfth byte is not read.
+abbrev pub requantizer_from : (bytes : List ℤ) (at : ℕ) → int8-Requantizer
+requantizer_from bytes at = record {
+    multiplier = wrapped 32 (pos (word_from 4 bytes at));
+    shift = wrapped 32 (pos (word_from 4 bytes (at + 4)));
+    zero_point = get_or bytes (at + 8) (pos 0);
+    qmin = get_or bytes (at + 9) (pos 0);
+    qmax = get_or bytes (at + 10) (pos 0) }
+
+abbrev pub requantizers_from : (bytes : List ℤ) (at count : ℕ) → List int8-Requantizer
+requantizers_from bytes at zero = []
+requantizers_from bytes at (suc count) = requantizer_from bytes at ∷ requantizers_from bytes (at + 12) count
+
+abbrev pub RequantizerInRange : int8-Requantizer → Type 0
+RequantizerInRange it = (pos 0 ≤ℤ it.multiplier) × (negsuc 30 ≤ℤ it.shift) × (it.shift ≤ℤ pos 31) × (it.qmin ≤ℤ it.qmax)
+
+-- `rest` if a check passes, and its error if not.
+abbrev pub checking : {A E : Type 0} (passed : Bool) (error : E) (rest : Result A E) → Result A E
+checking passed error rest = cond passed rest (Err error)
+
+-- What the check of a file gives: the first thing that is wrong with it, or its header.
+abbrev pub checked_blob : (blob : List ℤ) (layout_hash payload_size : ℕ) → Result int8-weight_blob-WeightBlobHeader int8-weight_blob-WeightBlobError
+checked_blob blob layout_hash payload_size =
+    let word : ℕ → ℕ = word_from 4 blob in
+    checking (leb 32 (length blob)) TooSmall
+    (checking (eqb (word 0) 1113017684) BadMagic
+    (checking (eqb (crc_32 0 (map byte (take 28 blob))) (word 28)) BadHeaderCrc
+    (checking (eqb (word_from 2 blob 4) 1) UnsupportedVersion
+    (checking (eqb (word_from 2 blob 6) 32) UnsupportedVersion
+    (checking (eqb (word 8) layout_hash) LayoutMismatch
+    (checking (eqb (word 12) payload_size) BadPayloadSize
+    (checking (leb (32 + word 12) (length blob)) TooSmall
+    (checking (eqb (crc_32 0 (map byte (take (word 12) (drop 32 blob)))) (word 16)) BadPayloadCrc
+    (Ok (record { layout_hash = layout_hash; payload_size = word 12; payload_crc = word 16; model_version = word 20 }))))))))))
+
+-- ---- Trees that lead nowhere outside of themselves
+
+-- A leaf, or a split on an input that exists whose two children do.
+abbrev pub LeadsInside : {T : Type 0} (features count : ℕ) (node : tree-QTreeNode T) → Type 0
+LeadsInside features count node =
+    (node.feature <ℤ pos 0)
+        ⊎ ((node.feature <ℤ pos features) × (pos 0 ≤ℤ node.left) × (node.left <ℤ pos count) × (pos 0 ≤ℤ node.right) × (node.right <ℤ pos count))
+
+-- ---- Loading weights
+
+-- Each of `news` put into the item at its place, and the items past the last of them as they were.
+abbrev pub laid_over : {A B : Type 0} (put : B → A → A) (news : List B) (olds : List A) → List A
+laid_over put [] olds = olds
+laid_over put (_ ∷ _) [] = []
+laid_over put (new ∷ news) (old ∷ olds) = put new old ∷ laid_over put news olds
+
+abbrev pub put_weight : {A : Type 0} (weight : A) → neuralnet-Connection A → neuralnet-Connection A
+put_weight weight connection = record connection { weight = weight }
+
+-- A neuron with other weights. Its output, its delta and its training state stay.
+abbrev pub reweighted : {A : Type 0} (weights : List A) → neuralnet-Neuron A → neuralnet-Neuron A
+reweighted weights neuron = record neuron { connections = laid_over put_weight weights neuron.connections }
+
+abbrev pub regated : {A : Type 0} (weights : List (List A)) → recurrent-GatedNeuron A → recurrent-GatedNeuron A
+regated weights neuron = record neuron { connections = laid_over (laid_over put_weight) weights neuron.connections }
+
+abbrev pub lstm_reweighted : {A : Type 0} (weights : List A) → recurrent-LstmCell A → recurrent-LstmCell A
+lstm_reweighted weights cell = record cell { connections = laid_over put_weight weights cell.connections }
+
+abbrev pub gru_reweighted : {A : Type 0} (weights : List A) → recurrent-GruCell A → recurrent-GruCell A
+gru_reweighted weights cell = record cell { connections = laid_over put_weight weights cell.connections }
+
+-- A layer with the weights of an inference layer loaded. Its training state stays as it was.
+abbrev pub LayerLoads : {A : Type 0} (layer : network-Dense A ⊤) (from : network-InferenceDense A ⊤) (after : network-Dense A ⊤) → Type 0
+LayerLoads layer from after = after ≡ record layer { weights = laid_over (laid_over put_weight) from.weights layer.weights; bias = laid_over put_weight from.bias_weights layer.bias }

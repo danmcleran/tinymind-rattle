@@ -1,19 +1,21 @@
 --- a/int8/uncertainty.rt
 +++ b/int8/uncertainty.rt
-@@ -54,6 +54,12 @@
+@@ -54,6 +54,14 @@
  //! assert_eq!(predicted, 0);
  //! assert!(gate.abstain(score.into())); // a near tie: abstain
  //! ```
-+ghost { from RattleGenerated.Prelude use ltb, ◌⊎◌ };
++ghost { from RattleGenerated.Prelude use leb, ltb, ◌⊎◌ };
++ghost { from native.Bool use eqb };
++ghost { from std.Bool use cond };
 +ghost { from Prim.Native.Nat use suc };
-+ghost { from native.List use get_or, length, set, take };
-+ghost { from std.List use List, map };
-+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
++ghost { from native.List use get_or, length, replicate, set, take };
++ghost { from std.List use List, [], map, ◌∷◌ };
++ghost { from RattleIntegers.Integer use negative, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 +ghost { from RattleGenerated.Prelude use ◌≢◌ };
  
  /// The values a score is taken from: `i8` (scores `u8`) or `i16` (scores
  /// `u16`). Sealed.
-@@ -61,15 +67,26 @@
+@@ -61,15 +69,26 @@
      /// The score type: `u8` for `i8` values, `u16` for `i16`.
      type Score: Copy + Into<u32>;
      /// The largest value, 127 or 32767.
@@ -44,7 +46,7 @@
  }
  
  mod sealed {
-@@ -80,8 +97,15 @@
+@@ -80,8 +99,15 @@
  
  impl UncertaintyValue for i8 {
      type Score = u8;
@@ -62,7 +64,7 @@
      fn zero() -> Self {
          0
      }
-@@ -95,8 +119,15 @@
+@@ -95,8 +121,15 @@
  
  impl UncertaintyValue for i16 {
      type Score = u16;
@@ -80,7 +82,7 @@
      fn zero() -> Self {
          0
      }
-@@ -114,12 +145,22 @@
+@@ -114,12 +147,22 @@
  /// on a tie. The logits must share one grid, as a layer's outputs do. The
  /// class is the index of the first largest. With fewer than two logits
  /// there is no runner-up: the score is 0.
@@ -105,7 +107,7 @@
      let mut best_index = 0;
      for (i, &v) in rest.iter().enumerate() {
          let v = v.widen();
-@@ -134,7 +175,7 @@
+@@ -134,7 +177,7 @@
      if rest.is_empty() {
          return (T::score(0), 0);
      }
@@ -114,7 +116,7 @@
  }
  
  /// The probability score and the predicted class (C++
-@@ -144,8 +185,15 @@
+@@ -144,8 +187,15 @@
  /// `255 - 256 p_max`; on its int16 grid (scale 1/32768, zero point 0)
  /// `32767 - 32768 p_max`, so the int16 score uses only `0..=32767`. The
  /// class is the index of the first largest. Empty input: `(0, 0)`.
@@ -132,7 +134,7 @@
      let mut best_index = 0;
      for (i, &v) in probabilities.iter().enumerate() {
          let v = v.widen();
-@@ -157,17 +205,26 @@
+@@ -157,17 +207,26 @@
      if probabilities.is_empty() {
          return (T::score(0), 0);
      }
@@ -163,7 +165,7 @@
  }
  
  mod count_sealed {
-@@ -178,19 +235,24 @@
+@@ -178,19 +237,24 @@
  }
  
  macro_rules! score_count {
@@ -191,7 +193,16 @@
  
  /// A histogram of scores in `0..BINS` (a larger score is counted in the
  /// last bin), for choosing a threshold on clean data (C++
-@@ -213,7 +275,9 @@
+@@ -206,6 +270,8 @@
+ }
+ 
+ impl<const BINS: usize, C: ScoreCount> Default for QScoreHistogram<BINS, C> {
++    ghost is_default = { λ it. it.total ≡ 0 };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -213,7 +279,9 @@
  
  impl<const BINS: usize, C: ScoreCount> QScoreHistogram<BINS, C> {
      /// An empty histogram.
@@ -202,7 +213,7 @@
          {
              assert!(
                  BINS >= 2 && BINS <= 65536,
-@@ -227,15 +291,27 @@
+@@ -227,15 +295,27 @@
      }
  
      /// Forget every score.
@@ -233,7 +244,26 @@
              if (*count).into() != full && self.total != u32::MAX {
                  *count = count.increment();
                  self.total += 1;
-@@ -259,7 +335,17 @@
+@@ -244,12 +324,16 @@
+     }
+ 
+     /// The count of each score.
+-    pub fn counts(&self) -> &[C; BINS] {
++    pub fn counts(&self) -> &[C; BINS]
++        ensures { result.now ≡ self.now.counts }
++    {
+         &self.counts
+     }
+ 
+     /// The number of scores counted.
+-    pub fn total(&self) -> u32 {
++    pub fn total(&self) -> u32
++        ensures { result ≡ self.now.total }
++    {
+         self.total
+     }
+ 
+@@ -259,7 +343,17 @@
      /// it. With exchangeable frames the chance that a clean test frame
      /// scores above it is at most alpha. With too few scores for that alpha
      /// (k > n) the threshold is `BINS`, above every score: never abstain.
@@ -252,7 +282,85 @@
          let keep: u64 = if alpha_q16 >= 65536 {
              0
          } else {
-@@ -389,7 +475,13 @@
+@@ -301,7 +395,9 @@
+ 
+ impl QStreamingQuantile {
+     /// A tracker at 0 that does not move until [`init`](Self::init).
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { result ≡ record { estimate = pos 0; up = pos 0; down = pos 0; ceiling = pos 0 } }
++    {
+         Self {
+             estimate: 0,
+             up: 0,
+@@ -315,7 +411,15 @@
+     /// the largest score (255 for int8), at most 65535. Returns false,
+     /// leaving the tracker unchanged, on an argument outside those ranges or
+     /// a seed above `max_score`.
+-    pub fn init(&mut self, seed: u32, exceed_q16: u32, step_q8: u32, max_score: u32) -> bool {
++    pub fn init(&mut self, seed: u32, exceed_q16: u32, step_q8: u32, max_score: u32) -> bool
++        ensures accepted {
++            result ≡ true
++                → (self.new.estimate ≡ pos (seed * 256)) × (self.new.ceiling ≡ pos (max_score * 256)) × (seed ≤ max_score) × (max_score ≤ 65535)
++                    × (self.new.up ≡ pos ((step_q8 * (65536 - exceed_q16) + 32768) / 65536)) × (self.new.down ≡ pos ((step_q8 * exceed_q16 + 32768) / 65536))
++                    × (exceed_q16 ≤ 65536) × (step_q8 ≤ 65536)
++        }
++        ensures refused { result ≡ false → self.new ≡ self.old }
++    {
+         if exceed_q16 > 65536
+             || step_q8 == 0
+             || step_q8 > 65536
+@@ -333,7 +437,9 @@
+     }
+ 
+     /// Move the estimate for one score.
+-    pub fn update(&mut self, score: u32) {
++    pub fn update(&mut self, score: u32)
++        ensures { self.new ≡ record self.old { estimate = specs.followed self.old.up self.old.down self.old.ceiling self.old.estimate score } }
++    {
+         let s = (score.min(65535) << 8) as i32;
+         if s > self.estimate {
+             self.estimate = self.estimate.wrapping_add(self.up);
+@@ -349,12 +455,16 @@
+     }
+ 
+     /// The estimate rounded down to a whole score.
+-    pub fn threshold(&self) -> u32 {
++    pub fn threshold(&self) -> u32
++        ensures { pos 0 ≤ℤ self.now.estimate → pos (result * 256) ≤ℤ self.now.estimate × self.now.estimate <ℤ pos (result * 256 + 256) }
++    {
+         (self.estimate as u32) >> 8
+     }
+ 
+     /// The estimate, in scores with 8 fractional bits.
+-    pub fn estimate_q8(&self) -> i32 {
++    pub fn estimate_q8(&self) -> i32
++        ensures { result ≡ self.now.estimate }
++    {
+         self.estimate
+     }
+ }
+@@ -372,6 +482,8 @@
+ }
+ 
+ impl Default for QAbstentionGate {
++    ghost is_default = { λ it. (it.threshold ≡ 0) × (it.rate_q16 ≡ 0) × (it.rate_shift ≡ 6) };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -379,7 +491,9 @@
+ 
+ impl QAbstentionGate {
+     /// Threshold 0, rate 0, rate shift 6.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { (result.threshold ≡ 0) × (result.rate_q16 ≡ 0) × (result.rate_shift ≡ 6) }
++    {
+         Self {
+             threshold: 0,
+             rate_q16: 0,
+@@ -389,7 +503,13 @@
  
      /// Set the threshold, the rate shift (`0..=16`) and the starting rate
      /// (`0..=65536`); false, leaving the gate unchanged, outside those.
@@ -267,7 +375,7 @@
          if rate_shift > 16 || initial_rate_q16 > 65536 {
              return false;
          }
-@@ -402,7 +494,18 @@
+@@ -402,7 +522,18 @@
      /// True to abstain. Updates the moving average: each step moves it by
      /// the distance to its target divided by `2^rate_shift`, rounded up, so
      /// a run of equal frames takes it all the way to 0 or to 65536.
@@ -287,12 +395,311 @@
          let out = score > self.threshold;
          let round = (1u32 << self.rate_shift) - 1;
          if out {
-@@ -689,7 +792,7 @@
+@@ -414,17 +545,23 @@
+     }
  
+     /// The threshold.
+-    pub fn threshold(&self) -> u32 {
++    pub fn threshold(&self) -> u32
++        ensures { result ≡ self.now.threshold }
++    {
+         self.threshold
+     }
+ 
+     /// Change the threshold, keeping the rate.
+-    pub fn set_threshold(&mut self, threshold: u32) {
++    pub fn set_threshold(&mut self, threshold: u32)
++        ensures { self.new ≡ record self.old { threshold = threshold } }
++    {
+         self.threshold = threshold;
+     }
+ 
+     /// The moving average of the abstention rate, Q16.
+-    pub fn rate_q16(&self) -> u32 {
++    pub fn rate_q16(&self) -> u32
++        ensures { result ≡ self.now.rate_q16 }
++    {
+         self.rate_q16
+     }
+ }
+@@ -449,7 +586,9 @@
+ /// bit and the mantissa by linear interpolation in a 65-entry table (C++
+ /// `qLog2Q16`). The error is below 4 in Q16 (the C++ comment says 3; it
+ /// reaches 3.09).
+-pub fn log2_q16(x: u64) -> u32 {
++pub fn log2_q16(x: u64) -> u32
++    ensures { result ≡ specs.score_log2 x }
++{
+     if x <= 1 {
+         return 0;
+     }
+@@ -475,7 +614,9 @@
+ /// zero point is then below 2^21, its square below 2^42, and a sum of up to
+ /// 2^20 of them fits an `i64`. The values are at most `i16`, so from that far
+ /// away they are all alike, there and beyond.
+-fn held_zero_point(zero_point: i32) -> i32 {
++fn held_zero_point(zero_point: i32) -> i32
++    ensures { result ≡ specs.held_zero zero_point }
++{
+     zero_point.clamp(-(1 << 20), 1 << 20)
+ }
+ 
+@@ -486,7 +627,13 @@
+     values: &[T; N],
+     zero_point: i32,
+     masses: &mut [u32; N],
+-) -> u32 {
++) -> u32
++    ensures {
++        let parts = map (specs.mass_above (specs.held_zero zero_point)) (map T-UncertaintyValue.number values.now) in
++        let total = specs.total_of (λ part. part) parts in
++        cond (eqb total 0) (result ≡ 0) ((masses.new ≡ specs.mass_shares total parts) × (result ≡ specs.total_of (λ mass. mass) masses.new % 2 ^ 32))
++    }
++{
+     let zero_point = held_zero_point(zero_point);
+     let mut total = 0u64;
+     for &v in values {
+@@ -509,7 +656,9 @@
+ 
+ /// The entropy of a mass vector in bits, Q16 (C++ `qEntropyQ16`): `log2(A)
+ /// - sum(a log2 a) / A` for masses summing to `total` = A. 0 when A is 0.
+-pub fn entropy_q16(masses: &[u32], total: u32) -> u32 {
++pub fn entropy_q16(masses: &[u32], total: u32) -> u32
++    ensures { result ≡ specs.entropy_16 masses.now total }
++{
+     let Some(divisor) = core::num::NonZeroU64::new(u64::from(total)) else {
+         return 0;
+     };
+@@ -538,7 +687,9 @@
+     q: &[T; N],
+     zero_point: i32,
+     scratch: &mut [[u32; N]; 3],
+-) -> u32 {
++) -> u32
++    ensures { result ≡ specs.divergence_16 (specs.held_zero zero_point) (map T-UncertaintyValue.number p.now) (map T-UncertaintyValue.number q.now) }
++{
+     let [a, b, m] = scratch;
+     let total_a = normalize_masses(p, zero_point, a);
+     let total_b = normalize_masses(q, zero_point, b);
+@@ -564,7 +715,10 @@
+     a: &[T; N],
+     b: &[T; N],
+     zero_point: i32,
+-) -> u32 {
++) -> u32
++    ensures { result ≡ specs.drift_16 (specs.held_zero zero_point) (map T-UncertaintyValue.number a.now) (map T-UncertaintyValue.number b.now) }
++    ensures at_most { result ≤ 65536 }
++{
+     { assert!(N <= 1 << 20, "cosine_drift_q16 takes at most 2^20 values") };
+     let zero_point = i64::from(held_zero_point(zero_point));
+     let mut dot = 0i64;
+@@ -609,7 +763,10 @@
+ /// interpolation in a table at steps of 1/4 up to `|z| = 8` and its value at
+ /// 8 beyond (C++ `qSigmoidQ16`). The error is below 1e-3; exactly
+ /// antisymmetric: `s(-z) = 65536 - s(z)`.
+-pub fn sigmoid_q16(z_q12: i32) -> u32 {
++pub fn sigmoid_q16(z_q12: i32) -> u32
++    ensures { result ≡ specs.score_sigmoid z_q12 }
++    ensures at_most { result ≤ 65536 }
++{
+     let magnitude = z_q12.unsigned_abs();
+     let s = if magnitude >= 32 << 10 {
+         u32::from(SIGMOID_Q16[32])
+@@ -637,6 +794,10 @@
+     pub confidence: u32,
+ }
+ 
++// Upstream has these two in the `impl` of `QTemporalUncertainty`. A contract knows the value of a constant only outside one.
++const LAGS: [usize; 3] = [1, 2, 4];
++const LAG_WEIGHTS: [u32; 3] = [4, 2, 1];
++
+ /// The temporal uncertainty score, in the manner of TCUQ (C++
+ /// `QTemporalUncertainty`): how much a classifier's output and features
+ /// change across the last few frames, combined with how sure the current
+@@ -678,18 +839,23 @@
+ impl<const C: usize, const F: usize, T: UncertaintyValue> Default
+     for QTemporalUncertainty<C, F, T>
+ {
++    ghost is_default = {
++        λ it. (it.held ≡ 0) × (it.probability_zero_point ≡ pos 0) × (it.feature_zero_point ≡ pos 0) × (it.weights_q12 ≡ replicate 4 (pos 8192)) × (it.bias_q12 ≡ negative 16384)
++    };
+     fn default() -> Self {
+         Self::new(0, 0)
+     }
+ }
+ 
+ impl<const C: usize, const F: usize, T: UncertaintyValue> QTemporalUncertainty<C, F, T> {
+-    const LAGS: [usize; 3] = [1, 2, 4];
+-    const LAG_WEIGHTS: [u32; 3] = [4, 2, 1];
+-
      /// An empty tracker for probabilities and features on these zero
      /// points, with the default combiner (weights 2, bias -4).
 -    pub const fn new(probability_zero_point: i32, feature_zero_point: i32) -> Self {
-+    pub fn new(probability_zero_point: i32, feature_zero_point: i32) -> Self {
++    pub fn new(probability_zero_point: i32, feature_zero_point: i32) -> Self
++        ensures {
++            (result.held ≡ 0) × (result.newest ≡ 0) × (result.probability_zero_point ≡ probability_zero_point) × (result.feature_zero_point ≡ feature_zero_point)
++                × (result.weights_q12 ≡ replicate 4 (pos 8192)) × (result.bias_q12 ≡ negative 16384)
++        }
++    {
          { assert!(C >= 2, "QTemporalUncertainty needs at least two classes") };
          Self {
              probabilities: { let z = T::zero(); [[z; C]; 4] },
+@@ -707,19 +873,28 @@
+ 
+     /// Set new zero points, the default combiner and an empty history (C++
+     /// `init`).
+-    pub fn init(&mut self, probability_zero_point: i32, feature_zero_point: i32) {
++    pub fn init(&mut self, probability_zero_point: i32, feature_zero_point: i32)
++        ensures {
++            (self.new.held ≡ 0) × (self.new.newest ≡ 0) × (self.new.probability_zero_point ≡ probability_zero_point) × (self.new.feature_zero_point ≡ feature_zero_point)
++                × (self.new.weights_q12 ≡ replicate 4 (pos 8192)) × (self.new.bias_q12 ≡ negative 16384)
++        }
++    {
+         *self = Self::new(probability_zero_point, feature_zero_point);
+     }
+ 
+     /// A combiner from the host fitter: Q12 weights for disagreement,
+     /// drift, flips and confidence, and the bias.
+-    pub fn set_combiner(&mut self, weights_q12: [i32; 4], bias_q12: i32) {
++    pub fn set_combiner(&mut self, weights_q12: [i32; 4], bias_q12: i32)
++        ensures { self.new ≡ record self.old { weights_q12 = weights_q12; bias_q12 = bias_q12 } }
++    {
+         self.weights_q12 = weights_q12;
+         self.bias_q12 = bias_q12;
+     }
+ 
+     /// Forget the history (a new stream).
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures { (self.new.held ≡ 0) × (self.new.newest ≡ 0) }
++    {
+         self.held = 0;
+         self.newest = 0;
+         self.scratch = [[0; C]; 3];
+@@ -741,7 +916,45 @@
+         probabilities: &[T; C],
+         features: Option<&[T; F]>,
+         confidence_q16: Option<u32>,
+-    ) -> (QTemporalScores, usize) {
++    ) -> (QTemporalScores, usize)
++        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1 }
++        ensures disagreement {
++            result.0.disagreement
++                ≡ specs.lag_mean
++                        (λ slot. specs.divergence_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now)
++                            (map T-UncertaintyValue.number (get_or self.old.probabilities slot [])))
++                        self.old.held self.old.newest
++        }
++        ensures flips {
++            result.0.flips ≡ specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.1) 0 65536) self.old.held self.old.newest
++        }
++        ensures drift {
++            result.0.drift
++                ≡ specs.lag_mean
++                        (λ slot. elim features [
++                            Some now ↦ cond (eqb F 0) 0 (specs.drift_16 (specs.held_zero self.old.feature_zero_point) (map T-UncertaintyValue.number now.now)
++                                (map T-UncertaintyValue.number (get_or self.old.features slot [])))
++                          | None ↦ 0
++                        ])
++                        self.old.held self.old.newest
++        }
++        ensures given { (it : ℕ) → confidence_q16 ≡ Some it → result.0.confidence ≡ cond (leb it 65536) it 65536 }
++        ensures doubt {
++            0 < C → confidence_q16 ≡ None
++                → specs.total_of (specs.mass_above (specs.held_zero self.old.probability_zero_point)) (map T-UncertaintyValue.number probabilities.now) < 2 ^ 47
++                → result.0.confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.1
++        }
++        ensures place { self.new.newest ≡ cond (eqb self.old.held 0) 0 ((self.old.newest + 1) % 4) }
++        ensures held { self.new.held ≡ cond (ltb self.old.held 4) (self.old.held + 1) self.old.held }
++        ensures kept {
++            (self.new.probabilities ≡ set self.old.probabilities self.new.newest probabilities.now) × (self.new.predicted ≡ set self.old.predicted self.new.newest (result.1 % 2 ^ 16))
++        }
++        ensures joined { self.new.features ≡ elim features [ Some now ↦ set self.old.features self.new.newest now.now | None ↦ self.old.features ] }
++        ensures same {
++            (self.new.weights_q12 ≡ self.old.weights_q12) × (self.new.bias_q12 ≡ self.old.bias_q12) × (self.new.probability_zero_point ≡ self.old.probability_zero_point)
++                × (self.new.feature_zero_point ≡ self.old.feature_zero_point)
++        }
++    {
+         let zero_point = held_zero_point(self.probability_zero_point);
+         let mut best = probabilities.first().map_or(0, |v| v.widen());
+         let mut best_index = 0;
+@@ -772,7 +985,7 @@
+         let mut drift = 0u64;
+         let mut flips = 0u64;
+         let mut weight_sum = 0u32;
+-        for (&lag, &w) in Self::LAGS.iter().zip(&Self::LAG_WEIGHTS) {
++        for (&lag, &w) in LAGS.iter().zip(&LAG_WEIGHTS) {
+             if lag > self.held {
+                 break;
+             }
+@@ -827,7 +1040,9 @@
+     /// The combiner's logit for a set of features, Q12, rounded half away
+     /// from zero and clamped to `-(2^31 - 1)..=2^31 - 1`. A feature above
+     /// 65536 (1 in Q16) counts as 65536.
+-    pub fn logit_q12(&self, s: &QTemporalScores) -> i32 {
++    pub fn logit_q12(&self, s: &QTemporalScores) -> i32
++        ensures { result ≡ specs.feature_logit self.now.weights_q12 self.now.bias_q12 [ s.now.disagreement, s.now.drift, s.now.flips, s.now.confidence ] }
++    {
+         let features = [s.disagreement, s.drift, s.flips, s.confidence];
+         let mut sum = 0i64;
+         for (&w, &f) in self.weights_q12.iter().zip(&features) {
+@@ -843,7 +1058,12 @@
+     }
+ 
+     /// The score in `0..=255`: larger is less certain.
+-    pub fn score(&self, s: &QTemporalScores) -> u8 {
++    pub fn score(&self, s: &QTemporalScores) -> u8
++        ensures {
++            result
++                ≡ (specs.score_sigmoid (specs.feature_logit self.now.weights_q12 self.now.bias_q12 [ s.now.disagreement, s.now.drift, s.now.flips, s.now.confidence ]) * 255 + 32768) / 65536
++        }
++    {
+         ((sigmoid_q16(self.logit_q12(s)) * 255 + 32768) >> 16) as u8
+     }
+ 
+@@ -854,13 +1074,43 @@
+         probabilities: &[T; C],
+         features: Option<&[T; F]>,
+         confidence_q16: Option<u32>,
+-    ) -> (u8, usize) {
++    ) -> (u8, usize)
++        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1 }
++        ensures score {
++            (confidence : ℕ)
++                × ((it : ℕ) → confidence_q16 ≡ Some it → confidence ≡ cond (leb it 65536) it 65536)
++                × (0 < C → confidence_q16 ≡ None
++                    → specs.total_of (specs.mass_above (specs.held_zero self.old.probability_zero_point)) (map T-UncertaintyValue.number probabilities.now) < 2 ^ 47
++                    → confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.1)
++                × (result.0
++                    ≡ (specs.score_sigmoid
++                        (specs.feature_logit self.old.weights_q12 self.old.bias_q12 [
++                            specs.lag_mean
++                                (λ slot. specs.divergence_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now)
++                                    (map T-UncertaintyValue.number (get_or self.old.probabilities slot [])))
++                                self.old.held self.old.newest,
++                            specs.lag_mean
++                                (λ slot. elim features [
++                                    Some now ↦ cond (eqb F 0) 0 (specs.drift_16 (specs.held_zero self.old.feature_zero_point) (map T-UncertaintyValue.number now.now)
++                                        (map T-UncertaintyValue.number (get_or self.old.features slot [])))
++                                  | None ↦ 0
++                                ])
++                                self.old.held self.old.newest,
++                            specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.1) 0 65536) self.old.held self.old.newest,
++                            confidence
++                        ])
++                        * 255 + 32768) / 65536)
++        }
++        ensures held { self.new.held ≡ cond (ltb self.old.held 4) (self.old.held + 1) self.old.held }
++    {
+         let (scores, predicted) = self.observe(probabilities, features, confidence_q16);
+         (self.score(&scores), predicted)
+     }
+ 
+     /// The frames held, `0..=4`.
+-    pub fn held(&self) -> usize {
++    pub fn held(&self) -> usize
++        ensures { result ≡ self.now.held }
++    {
+         self.held
+     }
+ }

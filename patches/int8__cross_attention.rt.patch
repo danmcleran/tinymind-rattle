@@ -1,15 +1,47 @@
 --- a/int8/cross_attention.rt
 +++ b/int8/cross_attention.rt
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,10 @@
  //! prefilled once; each decoder token then costs one query projection and
  //! one attention read. A sum past the `i32` range is held at the end of it.
  
-+ghost { from native.List use get_or, length, take };
++ghost { from native.List use get_or, length, replicate, take };
++ghost { from RattleIntegers.Integer use pos };
++ghost { from RattleGenerated.Prelude use ◌↔◌ };
 +ghost { from std.List use List, [], map };
  use super::Requantizer;
  use super::attention::{
      QSoftmaxKvCache, SOFTMAX_EXP_LUT_SIZE, centered_sum, column, lut_softmax, project,
-@@ -98,8 +100,17 @@
+@@ -70,7 +74,9 @@
+ 
+ impl<const DEC: usize, const ENC: usize, const P: usize> QCrossAttentionScratch<DEC, ENC, P> {
+     /// All zeros.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { (result.q ≡ replicate DEC (replicate P (pos 0))) × (result.k ≡ replicate ENC (replicate P (pos 0))) × (result.v ≡ replicate ENC (replicate P (pos 0))) × (result.kv ≡ replicate P (replicate P (pos 0))) }
++    {
+         Self {
+             q: [[0; P]; DEC],
+             k: [[0; P]; ENC],
+@@ -83,13 +89,17 @@
+ impl<const DEC: usize, const ENC: usize, const P: usize> Default
+     for QCrossAttentionScratch<DEC, ENC, P>
+ {
++    ghost is_default = { λ it. (it.q ≡ replicate DEC (replicate P (pos 0))) × (it.k ≡ replicate ENC (replicate P (pos 0))) × (it.v ≡ replicate ENC (replicate P (pos 0))) × (it.kv ≡ replicate P (replicate P (pos 0))) };
++
+     fn default() -> Self {
+         Self::new()
+     }
+ }
+ 
+ /// The C++ static_asserts: every dimension non-zero.
+-const fn dims_ok(dec: usize, enc: usize, e: usize, p: usize) -> bool {
++const fn dims_ok(dec: usize, enc: usize, e: usize, p: usize) -> bool
++    ensures { result ≡ true ↔ (0 < dec) × (0 < enc) × (0 < e) × (0 < p) }
++{
+     dec > 0 && enc > 0 && e > 0 && p > 0
+ }
+ 
+@@ -98,8 +108,17 @@
      weights: &'w [[[i8; P]; E]; 3],
      biases: Option<&'w [[i32; P]; 3]>,
      g: usize,
@@ -29,7 +61,7 @@
  }
  
  impl<const DEC: usize, const ENC: usize, const E: usize, const P: usize>
-@@ -118,7 +129,11 @@
+@@ -118,7 +137,11 @@
          k: &mut [[i8; P]; ENC],
          v: &mut [[i8; P]; ENC],
          kv: &mut [[i8; P]; P],
@@ -42,7 +74,7 @@
          { Self::check_const() };
          let (w_k, b_k) = part(self.weights, self.biases, 1);
          let (w_v, b_v) = part(self.weights, self.biases, 2);
-@@ -154,7 +169,10 @@
+@@ -154,7 +177,10 @@
  
      /// Cross-attend one decoder row `x` against the prefilled `kv`, writing
      /// its projected query to `q` and its output to `out`.
@@ -54,7 +86,7 @@
          { Self::check_const() };
          let (w_q, b_q) = part(self.weights, self.biases, 0);
          if let Some(w_q) = w_q {
-@@ -175,7 +193,15 @@
+@@ -175,7 +201,15 @@
          memory: &[[i8; E]; ENC],
          scratch: &mut QCrossAttentionScratch<DEC, ENC, P>,
          output: &mut [[i8; P]; DEC],
@@ -71,7 +103,27 @@
          let QCrossAttentionScratch { q, k, v, kv } = scratch;
          self.prefill(memory, k, v, kv);
          for (x, (q_row, o_row)) in decoder.iter().zip(q.iter_mut().zip(output.iter_mut())) {
-@@ -278,7 +304,11 @@
+@@ -251,7 +285,9 @@
+ 
+ impl<const DEC: usize, const ENC: usize, const P: usize> QCrossSoftmaxScratch<DEC, ENC, P> {
+     /// All zeros.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures { (result.q ≡ replicate DEC (replicate P (pos 0))) × (result.score ≡ replicate ENC (pos 0)) × (result.attn ≡ replicate ENC (pos 0)) }
++    {
+         Self {
+             q: [[0; P]; DEC],
+             score: [0; ENC],
+@@ -263,6 +299,8 @@
+ impl<const DEC: usize, const ENC: usize, const P: usize> Default
+     for QCrossSoftmaxScratch<DEC, ENC, P>
+ {
++    ghost is_default = { λ it. (it.q ≡ replicate DEC (replicate P (pos 0))) × (it.score ≡ replicate ENC (pos 0)) × (it.attn ≡ replicate ENC (pos 0)) };
++
+     fn default() -> Self {
+         Self::new()
+     }
+@@ -278,7 +316,11 @@
      /// Reset `cache` and fill it with the keys and values of every row of
      /// the encoder `memory`. Run once per encoder output, then
      /// [`query`](Self::query) each decoder token.
@@ -84,7 +136,7 @@
          { Self::check_const() };
          cache.reset();
          let (w_k, b_k) = part(self.weights, self.biases, 1);
-@@ -322,7 +352,21 @@
+@@ -322,7 +364,21 @@
          score: &mut [i8; ENC],
          attn: &mut [i8; ENC],
          out: &mut [i8; P],
@@ -107,7 +159,7 @@
          { Self::check_const() };
          let (w_q, b_q) = part(self.weights, self.biases, 0);
          if let Some(w_q) = w_q {
-@@ -363,7 +407,16 @@
+@@ -363,7 +419,16 @@
          cache: &mut QSoftmaxKvCache<ENC, P>,
          scratch: &mut QCrossSoftmaxScratch<DEC, ENC, P>,
          output: &mut [[i8; P]; DEC],
