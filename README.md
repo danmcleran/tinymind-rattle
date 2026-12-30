@@ -327,6 +327,8 @@ With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on a 16-core machine:
   limited and rounded once where the definition says. So are the deltas that the
   max, average and global average pools hand back. The fast way to add and the
   exact one give the same result.
+  With `f32` or `f64` deltas, the same steps are proved to be a written order of
+  operations, each rounded once.
 - **The FFT is proved.** `QFft1D`, for every power of two up to 2³¹, gives in
   each bin exactly what the textbook's recursive FFT gives, with each rounding
   and saturation. `QRFft1D` does the same for real samples, by packing them in

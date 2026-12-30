@@ -1,0 +1,252 @@
+-- The plane of float input deltas while the outputs give to it, one after another.
+
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌*◌
+from RattleGenerated.Prelude use Bool, Lift, eqb, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, Format
+from RattleIntegers.Integer use pos, ℤ
+from RattleOwnership.References use MutValue
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from Rattle.tinymind.crate.proofs.Convolution use rows_same
+from Rattle.tinymind.crate.proofs.Floating use float_there, scaled_row
+from Rattle.tinymind.crate.proofs.InputDeltas use rows_back
+from Rattle.tinymind.crate.proofs.PlaneState use Shaped, each_of, flat_joined, off_column, off_row, on_both, set_at, set_off
+from Rattle.tinymind.crate.proofs.PlaneSteps use PixelLent
+from Rattle.tinymind.crate.proofs.WeightSteps use at_inside, or_there
+from Rattle.tinymind.specs use Along, At, Each, FloatPlaneBack, TapAt, float_add, float_at, float_eq, float_filter_back, float_mul, float_pixel_back, float_started, fold_placed, tap_lands
+from native.List use get_or, length, set
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- A fold, item by item
+
+pub fold_opened : {A S : Type 0} (step : ℕ → A → S → S) (first first' place : ℕ) (items items' : List A) (x : A) (state : S)
+    → items ≡ x ∷ items' → first' ≡ suc first → place ≡ first → fold_placed step first items state ≡ fold_placed step first' items' (step place x state)
+fold_opened step first first' place items items' x state one next here_ =
+    ap (λ l. fold_placed step first l state) one ∙ ap (λ n. fold_placed step n items' (step first x state)) (sym next) ∙ ap (λ n. fold_placed step first' items' (step n x state)) (sym here_)
+
+pub fold_shut : {A S : Type 0} (step : ℕ → A → S → S) (first : ℕ) (items : List A) (state : S) → items ≡ [] → fold_placed step first items state ≡ state
+fold_shut step first items state empty = ap (λ l. fold_placed step first l state) empty
+
+pub fold_starts : {A S : Type 0} (step : ℕ → A → S → S) (first : ℕ) (items items' : List A) (state : S) → items ≡ items' → first ≡ 0 → fold_placed step first items state ≡ fold_placed step 0 items' state
+fold_starts step first items items' state same none_ = ap (λ l. fold_placed step first l state) same ∙ ap (λ n. fold_placed step n items' state) none_
+
+-- ---- What is still to come for each input
+
+-- An input's delta.
+abbrev pub float_three : {A : Type 0} (f : Format) (real : A → Float) (plane : List (List (List A))) (row column i : ℕ) → Float
+float_three f real plane row column i = float_at f real (get_or (get_or plane row []) column []) i
+
+-- What is still to come makes of each input's delta what it is to be.
+abbrev pub Coming : {A : Type 0} (f : Format) (real : A → Float) (height width channels : ℕ) (goal : ℕ → ℕ → ℕ → Float) (rest : ℕ → ℕ → ℕ → Float → Float) (plane : List (List (List A))) → Type 0
+Coming f real height width channels goal rest plane = (r c i : ℕ) → r < height → c < width → i < channels → rest r c i (float_three f real plane r c i) ≡ goal r c i
+
+pub coming_same : {A : Type 0} (f : Format) (real : A → Float) (height width channels : ℕ) (goal : ℕ → ℕ → ℕ → Float) (rest rest' : ℕ → ℕ → ℕ → Float → Float) (plane : List (List (List A)))
+    → ((r c i : ℕ) (s : Float) → rest r c i s ≡ rest' r c i s) → Coming f real height width channels goal rest plane → Coming f real height width channels goal rest' plane
+coming_same f real height width channels goal rest rest' plane same coming = λ r c i in_r in_c in_i. sym (same r c i (float_three f real plane r c i)) ∙ coming r c i in_r in_c in_i
+
+-- One pixel of the plane is replaced.
+pub float_pixel_set : {A : Type 0} (f : Format) (real : A → Float) (plane plane' : List (List (List A))) (row row' : List (List A)) (pixel pixel' : List A) (r c : ℕ)
+    → At plane r row → At row c pixel → plane' ≡ set plane r row' → row' ≡ set row c pixel' → (ih iw i : ℕ)
+    → ((ih ≡ r) × (iw ≡ c) × (float_three f real plane' ih iw i ≡ float_at f real pixel' i) × (float_three f real plane ih iw i ≡ float_at f real pixel i))
+        ⊎ (((ih ≡ r) × (iw ≡ c) → ⊥) × (float_three f real plane' ih iw i ≡ float_three f real plane ih iw i))
+float_pixel_set {A} f real plane plane' row row' pixel pixel' r c at at' is is' ih iw i = by (eqb ih r) (eqb iw c) refl refl
+  where
+    here_ : ih ≡ r → get_or plane' ih [] ≡ row'
+    here_ same = ap (λ p. get_or p ih []) is ∙ ap (λ k. get_or (set plane r row') k []) same ∙ set_at plane r row row' [] at
+    there_ : ih ≡ r → get_or plane ih [] ≡ row
+    there_ same = ap (λ k. get_or plane k []) same ∙ sym (or_there plane r row [] at)
+    by : (x y : Bool) → eqb ih r ≡ x → eqb iw c ≡ y
+        → ((ih ≡ r) × (iw ≡ c) × (float_three f real plane' ih iw i ≡ float_at f real pixel' i) × (float_three f real plane ih iw i ≡ float_at f real pixel i))
+            ⊎ (((ih ≡ r) × (iw ≡ c) → ⊥) × (float_three f real plane' ih iw i ≡ float_three f real plane ih iw i))
+    by true true one two =
+        let same : ih ≡ r = grind (one) in
+        let same' : iw ≡ c = grind (two) in
+        inl (same , same'
+            , ap (λ l. float_at f real (get_or l iw []) i) (here_ same ∙ is') ∙ ap (λ l. float_at f real l i) (ap (λ k. get_or (set row c pixel') k []) same' ∙ set_at row c pixel pixel' [] at')
+            , ap (λ l. float_at f real (get_or l iw []) i) (there_ same) ∙ ap (λ l. float_at f real l i) (ap (λ k. get_or row k []) same' ∙ sym (or_there row c pixel [] at')))
+    by true false one two =
+        let same : ih ≡ r = grind (one) in
+        let other : iw ≡ c → ⊥ = λ eq. grind (two, eq) in
+        inr ((λ both. other both.1) , ap (λ l. float_at f real (get_or l iw []) i) (here_ same ∙ is') ∙ ap (λ l. float_at f real l i) (set_off row c iw pixel' [] other) ∙ ap (λ l. float_at f real (get_or l iw []) i) (sym (there_ same)))
+    by false y one two =
+        let other : ih ≡ r → ⊥ = λ eq. grind (one, eq) in
+        inr ((λ both. other both.0) , ap (λ l. float_at f real (get_or l iw []) i) (ap (λ p. get_or p ih []) is ∙ set_off plane r ih row' [] other))
+
+-- ---- One tap
+
+-- A tap's step for one input: `own` says whether the filter gives to the input's channel at all.
+abbrev pub float_lands : (own : ℕ → Bool) (top left stride_h stride_w oh ow kh kw r c i : ℕ) → Bool
+float_lands own top left stride_h stride_w oh ow kh kw r c i = cond (own i) (tap_lands top left stride_h stride_w r c oh ow kh kw) false
+
+never : (own : Bool) → cond own false false ≡ false
+never true = refl
+never false = refl
+
+-- A tap that lies on no input changes nothing.
+pub float_tap_kept : {A : Type 0} (f : Format) (real : A → Float) (height width channels : ℕ) (goal : ℕ → ℕ → ℕ → Float) (rest rest' : ℕ → ℕ → ℕ → Float → Float) (plane plane' : List (List (List A)))
+    (own : ℕ → Bool) (top left stride_h stride_w oh ow kh kw : ℕ) (value : ℕ → Float)
+    → ((r c i : ℕ) (s : Float) → rest r c i s ≡ rest' r c i (cond (float_lands own top left stride_h stride_w oh ow kh kw r c i) (float_add f s (value i)) s))
+    → ((r c : ℕ) → r < height → c < width → tap_lands top left stride_h stride_w r c oh ow kh kw ≡ false) → plane' ≡ plane
+    → Coming f real height width channels goal rest plane → Coming f real height width channels goal rest' plane'
+float_tap_kept f real height width channels goal rest rest' plane plane' own top left stride_h stride_w oh ow kh kw value opened off kept coming =
+    subst (Coming f real height width channels goal rest') (sym kept) (λ r c i in_r in_c in_i.
+        let s = float_three f real plane r c i in
+        sym (opened r c i s ∙ ap (λ b. rest' r c i (cond b (float_add f s (value i)) s)) (ap (λ b. cond (own i) b false) (off r c in_r in_c) ∙ never (own i))) ∙ coming r c i in_r in_c in_i)
+
+-- A tap that lies on an input changes its pixel.
+pub float_tap_written : {A : Type 0} (f : Format) (real : A → Float) (height width channels : ℕ) (goal : ℕ → ℕ → ℕ → Float) (rest rest' : ℕ → ℕ → ℕ → Float → Float) (plane plane' : List (List (List A)))
+    (own : ℕ → Bool) (top left stride_h stride_w oh ow kh kw : ℕ) (value : ℕ → Float) (at : ℕ × ℕ) (x : MutValue (List A))
+    → ((r c i : ℕ) (s : Float) → rest r c i s ≡ rest' r c i (cond (float_lands own top left stride_h stride_w oh ow kh kw r c i) (float_add f s (value i)) s))
+    → TapAt (oh * stride_h + kh) (ow * stride_w + kw) top left (some at) → PixelLent plane plane' at.0 at.1 (some x)
+    → ((i : ℕ) → i < channels → float_at f real x.new i ≡ cond (own i) (float_add f (float_at f real x.old i) (value i)) (float_at f real x.old i))
+    → Coming f real height width channels goal rest plane → Coming f real height width channels goal rest' plane'
+float_tap_written {A} f real height width channels goal rest rest' plane plane' own top left stride_h stride_w oh ow kh kw value at x opened (at_row , at_column) (row , row' , there , there' , made , made') taken coming =
+    λ r c i in_r in_c in_i. ap (rest' r c i) (one r c i (float_pixel_set f real plane plane' row row' x.old x.new at.0 at.1 there there' made made' r c i) (taken i in_i)) ∙ sym (opened r c i (float_three f real plane r c i)) ∙ coming r c i in_r in_c in_i
+  where
+    lands : ℕ → ℕ → Bool
+    lands r c = tap_lands top left stride_h stride_w r c oh ow kh kw
+    off : (r c : ℕ) → ((r ≡ at.0) × (c ≡ at.1) → ⊥) → lands r c ≡ false
+    off r c not_ = by (eqb r at.0) refl
+      where
+        by : (b : Bool) → eqb r at.0 ≡ b → lands r c ≡ false
+        by true is = off_column top left stride_h stride_w r c oh ow kh kw (λ same. not_ (grind (is) , omega (same, at_column)))
+        by false is = off_row top left stride_h stride_w r c oh ow kh kw (λ same. let equal : r ≡ at.0 = omega (same, at_row) in absurd (grind (is, equal)))
+    one : (r c i : ℕ)
+        → ((r ≡ at.0) × (c ≡ at.1) × (float_three f real plane' r c i ≡ float_at f real x.new i) × (float_three f real plane r c i ≡ float_at f real x.old i))
+            ⊎ (((r ≡ at.0) × (c ≡ at.1) → ⊥) × (float_three f real plane' r c i ≡ float_three f real plane r c i))
+        → float_at f real x.new i ≡ cond (own i) (float_add f (float_at f real x.old i) (value i)) (float_at f real x.old i)
+        → float_three f real plane' r c i ≡ cond (float_lands own top left stride_h stride_w oh ow kh kw r c i) (float_add f (float_three f real plane r c i) (value i)) (float_three f real plane r c i)
+    one r c i (inr (not_ , kept)) t = kept ∙ ap (λ b. cond b (float_add f (float_three f real plane r c i) (value i)) (float_three f real plane r c i)) (sym (ap (λ b. cond (own i) b false) (off r c not_) ∙ never (own i)))
+    one r c i (inl (is_r , is_c , new_is , old_is)) t =
+        let on = on_both top left stride_h stride_w r c oh ow kh kw (at_row ∙ ap (λ n. top + n) (sym is_r)) (at_column ∙ ap (λ n. left + n) (sym is_c)) in
+        new_is ∙ t ∙ ap (λ s. cond (own i) (float_add f s (value i)) s) (sym old_is)
+            ∙ ap (λ b. cond b (float_add f (float_three f real plane r c i) (value i)) (float_three f real plane r c i)) (whole (own i) ∙ ap (λ b. cond (own i) b false) (sym on))
+      where
+        whole : (b : Bool) → b ≡ cond b true false
+        whole true = refl
+        whole false = refl
+
+-- One channel of the pixel is lent on, and takes the tap's part.
+pub float_one_taken : {A : Type 0} (f : Format) (real : A → Float) (x : MutValue (List A)) (channel : ℕ) (y : MutValue A) (part : Float)
+    → At x.old channel y.old → x.new ≡ set x.old channel y.new → real y.new ≡ float_add f (real y.old) part
+    → (i : ℕ) → float_at f real x.new i ≡ cond (eqb channel i) (float_add f (float_at f real x.old i) part) (float_at f real x.old i)
+float_one_taken {A} f real x channel y part at made is i = by (eqb channel i) refl
+  where
+    put : (xs : List A) (n : ℕ) → At xs n y.old → float_at f real (set xs n y.new) n ≡ real y.new
+    put [] n at = absurd (grind (at))
+    put (z ∷ xs) zero at = refl
+    put (z ∷ xs) (suc n) at = put xs n at
+    aside : (xs : List A) (n k : ℕ) → (n ≡ k → ⊥) → float_at f real (set xs n y.new) k ≡ float_at f real xs k
+    aside [] n k other = refl
+    aside (z ∷ xs) zero zero other = absurd (other refl)
+    aside (z ∷ xs) zero (suc k) other = refl
+    aside (z ∷ xs) (suc n) zero other = refl
+    aside (z ∷ xs) (suc n) (suc k) other = aside xs n k (λ same. other (ap suc same))
+    by : (b : Bool) → eqb channel i ≡ b → float_at f real x.new i ≡ cond b (float_add f (float_at f real x.old i) part) (float_at f real x.old i)
+    by true eq =
+        let same : channel ≡ i = grind (eq) in
+        ap (λ l. float_at f real l i) made ∙ ap (λ k. float_at f real (set x.old channel y.new) k) (sym same) ∙ put x.old channel at ∙ is
+            ∙ ap (λ s. float_add f s part) (sym (float_there f real x.old channel y.old at) ∙ ap (λ k. float_at f real x.old k) same)
+    by false eq = ap (λ l. float_at f real l i) made ∙ aside x.old channel i (λ same. absurd (grind (eq, same)))
+
+-- ---- One output of a pixel after another
+
+pub float_pixel_opened : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → ℕ → Bool) (read : B → ℤ) (first first' place : ℕ) (ds ds' ss ss' : List A) (fs fs' : List (List (List B))) (d s : A) (filter : List (List B)) (sum : Float)
+    → ds ≡ d ∷ ds' → ss ≡ s ∷ ss' → fs ≡ filter ∷ fs' → first' ≡ suc first → place ≡ first
+    → float_pixel_back f real on read first ds ss fs sum
+        ≡ float_pixel_back f real on read first' ds' ss' fs' (cond (float_eq (real d) (of_int f (pos 0))) sum (float_filter_back f (on place) read (float_mul f (real d) (real s)) 0 filter sum))
+float_pixel_opened f real on read first first' place ds ds' ss ss' fs fs' d s filter sum one two three next here_ =
+    ap (λ l. float_pixel_back f real on read first l ss fs sum) one ∙ ap (λ l. float_pixel_back f real on read first (d ∷ ds') l fs sum) two ∙ ap (λ l. float_pixel_back f real on read first (d ∷ ds') (s ∷ ss') l sum) three
+        ∙ ap (λ n. float_pixel_back f real on read n ds' ss' fs' (cond (float_eq (real d) (of_int f (pos 0))) sum (float_filter_back f (on first) read (float_mul f (real d) (real s)) 0 filter sum))) (sym next)
+        ∙ ap (λ n. float_pixel_back f real on read first' ds' ss' fs' (cond (float_eq (real d) (of_int f (pos 0))) sum (float_filter_back f (on n) read (float_mul f (real d) (real s)) 0 filter sum))) (sym here_)
+
+-- Where every filter gives to the same inputs, the place of an output doesn't matter.
+pub float_pixel_moved : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → Bool) (read : B → ℤ) (first first' : ℕ) (ds ss : List A) (fs : List (List (List B))) (sum : Float)
+    → float_pixel_back f real (λ _. on) read first ds ss fs sum ≡ float_pixel_back f real (λ _. on) read first' ds ss fs sum
+float_pixel_moved f real on read first first' [] ss fs sum = refl
+float_pixel_moved f real on read first first' (d ∷ ds) [] fs sum = refl
+float_pixel_moved f real on read first first' (d ∷ ds) (s ∷ ss) [] sum = refl
+float_pixel_moved f real on read first first' (d ∷ ds) (s ∷ ss) (filter ∷ fs) sum = float_pixel_moved f real on read (suc first) (suc first') ds ss fs _
+
+pub float_pixel_shut : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → ℕ → Bool) (read : B → ℤ) (first : ℕ) (ds ss : List A) (fs : List (List (List B))) (sum : Float)
+    → (ds ≡ []) ⊎ ((ss ≡ []) ⊎ (fs ≡ [])) → float_pixel_back f real on read first ds ss fs sum ≡ sum
+float_pixel_shut f real on read first [] ss fs sum ends = refl
+float_pixel_shut f real on read first (d ∷ ds) [] fs sum ends = refl
+float_pixel_shut f real on read first (d ∷ ds) (s ∷ ss) [] sum ends = refl
+float_pixel_shut f real on read first (d ∷ ds) (s ∷ ss) (w ∷ fs) sum ends = absurd (elim ends [ inl it ↦ grind only (it) | inr more ↦ elim more [ inl it ↦ grind only (it) | inr it ↦ grind only (it) ] ])
+
+-- ---- The start and the end
+
+none_there : {A : Type 0} (f : Format) (real : A → Float) (items : List A) → ((k : ℕ) (x : A) → At items k x → real x ≡ of_int f (pos 0)) → (i : ℕ) → float_at f real items i ≡ of_int f (pos 0)
+none_there f real [] all i = refl
+none_there f real (x ∷ items) all zero = all 0 x refl
+none_there f real (x ∷ items) all (suc i) = none_there f real items (λ k y at. all (suc k) y at) i
+
+at_left : {A : Type 0} (xs ys : List A) (k : ℕ) (x : A) → At xs k x → At (xs ++ ys) k x
+at_left [] ys k x at = absurd (grind only (at))
+at_left (y ∷ xs) ys zero x at = at
+at_left (y ∷ xs) ys (suc k) x at = at_left xs ys k x at
+
+moved : (k n : ℕ) → suc (k + n) ≡ k + suc n
+moved k n = omega
+
+at_right : {A : Type 0} (xs ys : List A) (k : ℕ) (x : A) → At ys k x → At (xs ++ ys) (k + length xs) x
+at_right [] ys k x at = subst (λ n. At ys n x) omega at
+at_right {A} (y ∷ xs) ys k x at = subst (λ n. At (y ∷ (xs ++ ys)) n x) (moved k (length xs)) (at_right xs ys k x at)
+
+-- Every value of a plane is among its values one after another.
+all_there : {A : Type 0} (f : Format) (real : A → Float) (plane : List (List (List A))) → ((k : ℕ) (x : A) → At (flattened (flattened plane)) k x → real x ≡ of_int f (pos 0))
+    → (r c i : ℕ) → float_three f real plane r c i ≡ of_int f (pos 0)
+all_there f real [] all r c i = refl
+all_there {A} f real (row ∷ plane) all zero c i = in_row row (λ k x at. all k x (subst (λ l. At l k x) (sym (flat_joined row (flattened plane))) (at_left (flattened row) _ k x at))) c
+  where
+    in_row : (row : List (List A)) → ((k : ℕ) (x : A) → At (flattened row) k x → real x ≡ of_int f (pos 0)) → (c : ℕ) → float_at f real (get_or row c []) i ≡ of_int f (pos 0)
+    in_row [] all c = refl
+    in_row (x ∷ row) all zero = none_there f real x (λ k y at. all k y (at_left x _ k y at)) i
+    in_row (x ∷ row) all (suc c) = in_row row (λ k y at. all (k + length x) y (at_right x _ k y at)) c
+all_there f real (row ∷ plane) all (suc r) c i =
+    all_there f real plane (λ k x at. all (k + length (flattened row)) x (subst (λ l. At l (k + length (flattened row)) x) (sym (flat_joined row (flattened plane))) (at_right (flattened row) _ k x at))) r c i
+
+-- The plane as the outputs find it: as it was, or all 0.
+pub float_plane_cleared : {A : Type 0} (f : Format) (real : A → Float) (Zero : A → Type 0) (accumulate : Bool) (width channels : ℕ) (old new : List (List (List A))) (mid mid' : List (List A)) (items items' : List A)
+    → ((a : A) → Zero a → real a ≡ of_int f (pos 0)) → mid ≡ flattened old → new ≡ rows width (length old) mid' → items ≡ flattened mid → mid' ≡ rows channels (length mid) items'
+    → ((k : ℕ) (r : List (List A)) → At old k r → length r ≡ width) → ((k : ℕ) (x : List A) → At mid k x → length x ≡ channels) → length mid' ≡ length old * width → length items' ≡ length mid * channels
+    → (accumulate ≡ true → items' ≡ items) × (accumulate ≡ false → Each (λ _ _ after. Zero after) 0 items items')
+    → (r c i : ℕ) → float_three f real new r c i ≡ float_started f accumulate (float_three f real old r c i)
+float_plane_cleared f real Zero true width channels old new mid mid' items items' zeros mid_is new_is items_are mid'_is wide deep long long' cleared r c i =
+    ap (λ p. float_three f real p r c i) (new_is ∙ ap (rows width (length old)) (mid'_is ∙ ap (rows channels (length mid)) (cleared.0 refl ∙ items_are) ∙ rows_same channels mid deep ∙ mid_is) ∙ rows_same width old wide)
+float_plane_cleared {A} f real Zero false width channels old new mid mid' items items' zeros mid_is new_is items_are mid'_is wide deep long long' cleared r c i =
+    let back : flattened (flattened new) ≡ items' = ap flattened (ap flattened new_is ∙ rows_back width (length old) mid' long ∙ mid'_is) ∙ rows_back channels (length mid) items' long' in
+    all_there f real new (λ k x at. nothing 0 items items' (cleared.1 refl) k x (subst (λ l. At l k x) back at)) r c i
+  where
+    nothing : (first : ℕ) (xs ys : List A) → Each (λ _ _ after. Zero after) first xs ys → (k : ℕ) (y : A) → At ys k y → real y ≡ of_int f (pos 0)
+    nothing first xs [] each k y at = absurd (grind only (at))
+    nothing first [] (y ∷ ys) each k y' at = absurd each.lower
+    nothing first (x ∷ xs) (y ∷ ys) (is , each) zero y' at = subst (λ v. real v ≡ of_int f (pos 0)) (grind only (at)) (zeros y is)
+    nothing first (x ∷ xs) (y ∷ ys) (is , each) (suc k) y' at = nothing (suc first) xs ys each k y' at
+
+-- Nothing is to come any more: the plane holds what it was to.
+pub float_plane_done : {A : Type 0} (f : Format) (real : A → Float) (accumulate : Bool) (given : ℕ → ℕ → ℕ → Float → Float) (rest : ℕ → ℕ → ℕ → Float → Float) (height width channels : ℕ) (old new plane : List (List (List A)))
+    → Shaped height width channels old → Shaped height width channels plane → new ≡ plane → ((r c i : ℕ) (s : Float) → rest r c i s ≡ s)
+    → Coming f real height width channels (λ r c i. given r c i (float_started f accumulate (float_three f real old r c i))) rest plane
+    → FloatPlaneBack f real accumulate given old new
+float_plane_done {A} f real accumulate given rest height width channels old new plane (tall , wide , deep) shaped' new_is none_ coming =
+    subst (FloatPlaneBack f real accumulate given old) (sym new_is) (made shaped')
+  where
+    read : (plane : List (List (List A))) (r c i : ℕ) (row : List (List A)) (x : List A) (a : A) → At plane r row → At row c x → At x i a → float_three f real plane r c i ≡ real a
+    read plane r c i row x a at at' at'' =
+        ap (λ l. float_at f real (get_or l c []) i) (sym (or_there plane r row [] at)) ∙ ap (λ l. float_at f real l i) (sym (or_there row c x [] at')) ∙ float_there f real x i a at''
+    zero_on : (k : ℕ) → k ≡ 0 + k
+    zero_on k = omega
+    made : Shaped height width channels plane → FloatPlaneBack f real accumulate given old plane
+    made (tall' , wide' , deep') =
+        each_of _ 0 old plane (tall ∙ sym tall') (λ r row row' at at'.
+            each_of _ 0 row row' (wide r row at ∙ sym (wide' r row' at')) (λ c x x' in_ in'.
+                each_of _ 0 x x' (deep r c row x at in_ ∙ sym (deep' r c row' x' at' in')) (λ i a b here_ there_.
+                    sym (read plane r c i row' x' b at' in' there_) ∙ sym (none_ r c i _)
+                        ∙ coming r c i (subst (λ n. r < n) tall (at_inside old r row at)) (subst (λ n. c < n) (wide r row at) (at_inside row c x in_)) (subst (λ n. i < n) (deep r c row x at in_) (at_inside x i a here_))
+                        ∙ ap (λ v. given r c i (float_started f accumulate v)) (read old r c i row x a at in_ here_)
+                        ∙ ap (λ n. given n c i (float_started f accumulate (real a))) (zero_on r) ∙ ap (λ n. given (0 + r) n i (float_started f accumulate (real a))) (zero_on c) ∙ ap (λ n. given (0 + r) (0 + c) n (float_started f accumulate (real a))) (zero_on i))))

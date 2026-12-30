@@ -1,0 +1,217 @@
+-- Training int8 layers with float deltas, for int8/train.rs: every value is taken as its format holds it, with all NaNs made one.
+
+from Rattle.tinymind.crate.proofs.Boxes use mul_plain, on_both
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.tinymind.crate.proofs.InputDeltas use row_at, row_past
+from Rattle.tinymind.crate.proofs.WeightSteps use at_inside, or_there
+from Rattle.tinymind.crate.proofs.WindowSteps use Reached, at_place, past_or
+from Rattle.tinymind.specs use Along, At, Each, FloatPixelBack, TapAt, padded_pixel, float_add, float_at, float_div, float_eq, float_gradient, float_mul, float_nearest, float_part, float_started, float_tap, float_taps, held_float
+from Prim.Native.Nat use suc, zero, ◌+◌
+from RattleGenerated.Prelude use Lift, refl, ⊤, ℕ, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, inl, inr
+from RattleIeee.Convert use of_int, rounded
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, Format, canonicalize, fin, inf, nan
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, of_int-fits
+from RattleSep.Proofs.Ieee.Nan use Canonical, add_canonical, div_canonical, is_nan-round, mul_canonical
+from RattleTriples.Tests use T
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The lemmas up to `fl_whole` are in Impls.antt too: neither file may import the other.
+
+-- A result that is known up to a NaN's bits, as its format holds it
+
+rounded_plain : (f : Format) (x : Float) → rounded f (canonicalize x) ≡ rounded f x
+rounded_plain f (nan _ _ _) = refl
+rounded_plain f (inf _) = refl
+rounded_plain f (fin _ _ _) = refl
+
+plain_if : (x : Float) → Canonical x → canonicalize x ≡ x
+plain_if (nan _ _ _) it = sym (it tt)
+plain_if (inf _) it = refl
+plain_if (fin _ _ _) it = refl
+
+pub held_is : (f : Format) (r x : Float) → T (fits f x) → Canonical x → canonicalize r ≡ x → held_float f r ≡ x
+held_is f r x fx cx it = sym (rounded_plain f r) ∙ ap (rounded f) it ∙ rounded_same f x fx ∙ plain_if x cx
+
+pub fl_sum : (f : Format) (a b r : Float) → canonicalize r ≡ add f a b → held_float f r ≡ float_add f a b
+fl_sum f a b r = held_is f r (add f a b) (add-fits f a b) (add_canonical f a b)
+
+pub fl_product : (f : Format) (a b r : Float) → canonicalize r ≡ mul f a b → held_float f r ≡ float_mul f a b
+fl_product f a b r = held_is f r (mul f a b) (mul-fits f a b) (mul_canonical f a b)
+
+pub fl_quotient : (f : Format) (a b r : Float) → canonicalize r ≡ div f a b → held_float f r ≡ float_div f a b
+fl_quotient f a b r = held_is f r (div f a b) (div-fits f a b) (div_canonical f a b)
+
+-- A whole number is held as it is.
+whole_canonical : (f : Format) (n : ℤ) → Canonical (of_int f n)
+whole_canonical f (pos n) never = absurd (rw (is_nan-round f false n 1) at never)
+whole_canonical f (negsuc n) never = absurd (rw (is_nan-round f true (suc n) 1) at never)
+
+pub fl_whole : (f : Format) (n : ℤ) → held_float f (of_int f n) ≡ of_int f n
+fl_whole f n = rounded_same f (of_int f n) (of_int-fits f n) ∙ plain_if _ (whole_canonical f n)
+
+-- A step in a parameter's own units looks at the product only.
+pub fl_steps : (f : Format) (x y : Float) → T (fits f x) → T (fits f y) → float_nearest f (float_mul f x y) ≡ float_nearest f (float_mul f (held_float f x) (held_float f y))
+fl_steps f x y fx fy = ap (float_nearest f) (sym (on_both (mul f) (mul_plain f) f x y x y fx fy refl refl))
+
+eq_plain : (x y : Float) → eq (canonicalize x) (canonicalize y) ≡ eq x y
+eq_plain (nan _ _ _) y = refl
+eq_plain (inf s) (nan _ _ _) = refl
+eq_plain (inf s) (inf t) = refl
+eq_plain (inf s) (fin _ _ _) = refl
+eq_plain (fin _ _ _) (nan _ _ _) = refl
+eq_plain (fin _ _ _) (inf _) = refl
+eq_plain (fin _ _ _) (fin _ _ _) = refl
+
+pub fl_equal : (f : Format) (x y : Float) → T (fits f x) → T (fits f y) → eq x y ≡ float_eq (held_float f x) (held_float f y)
+fl_equal f x y fx fy = sym (eq_plain x y) ∙ ap (λ v. eq v (canonicalize y)) (sym (rounded_same f x fx)) ∙ ap (λ v. eq (held_float f x) v) (sym (rounded_same f y fy))
+
+-- ---- Reading a list
+
+pub float_there : {A : Type 0} (f : Format) (real : A → Float) (items : List A) (index : ℕ) (x : A) → At items index x → float_at f real items index ≡ real x
+float_there f real [] index x at = absurd (grind only (at))
+float_there f real (y ∷ items) zero x at = ap real (grind (at))
+float_there f real (y ∷ items) (suc index) x at = float_there f real items index x at
+
+pub float_past : {A : Type 0} (f : Format) (real : A → Float) (items : List A) (index : ℕ) → (index < length items → ⊥) → float_at f real items index ≡ of_int f (pos 0)
+float_past f real [] index over = refl
+float_past f real (y ∷ items) zero over = absurd (over omega)
+float_past f real (y ∷ items) (suc index) over = float_past f real items index (λ less. over (omega (less)))
+
+-- A value read through a slice's `get`, with the zero of the type where there is none.
+pub float_read : {A : Type 0} (f : Format) (real : A → Float) (items : List A) (index : ℕ) (got : Option (RefValue A)) (copy : Option A) (default answer : A)
+    → Gets (index < length items) (λ r. At items index r.now) got → copy ≡ elim got [ some x ↦ some x.now | none ↦ none ] → answer ≡ elim copy [ some x ↦ x | none ↦ default ] → real default ≡ of_int f (pos 0)
+    → real answer ≡ float_at f real items index
+float_read f real items index (some x) copy default answer gets copied is zero_ =
+    ap real (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) copied) ∙ sym (float_there f real items index x.now gets.1)
+float_read f real items index none copy default answer gets copied is zero_ =
+    ap real (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) copied) ∙ zero_ ∙ sym (float_past f real items index gets)
+
+pub float_read_two {ℓ} : {A : Type 0} (f : Format) (real : A → Float) (table : List (List A)) (place index : ℕ) (got : Option (RefValue (List A))) (inner : Option (RefValue A)) (copy : Option A) (default answer : A) (Gone : Type ℓ) (Post : RefValue (List A) → Type ℓ)
+    → Gets (place < length table) (λ r. At table place r.now) got
+    → elim got [ | some row ↦ Post row | none ↦ (inner ≡ none) × Gone ]
+    → ((row : RefValue (List A)) → Post row → Gets (index < length row.now) (λ r. At row.now index r.now) inner)
+    → copy ≡ elim inner [ some x ↦ some x.now | none ↦ none ] → answer ≡ elim copy [ some x ↦ x | none ↦ default ] → real default ≡ of_int f (pos 0)
+    → real answer ≡ float_at f real (get_or table place []) index
+float_read_two f real rows place index (some row) inner copy default answer Gone Post gets then reads copied is zero_ =
+    float_read f real row.now index inner copy default answer (reads row then) copied is zero_ ∙ ap (λ r. float_at f real r index) (sym (row_at rows place row.now gets.1))
+float_read_two f real rows place index none inner copy default answer Gone Post gets then reads copied is zero_ =
+    ap real (is ∙ ap (λ (c : Option _). elim c [ some y ↦ y | none ↦ default ]) (copied ∙ ap (λ (c : Option (RefValue _)). elim c [ some y ↦ some y.now | none ↦ none ]) then.0)) ∙ zero_
+        ∙ ap (λ r. float_at f real r index) (sym (row_past rows place gets))
+
+-- ---- One pixel after another
+
+pub gradient_goes : {A : Type 0} (f : Format) (real : A → Float) (zero_point : ℤ) (output index : ℕ) (sum sum' : Float) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ) (delta : A) (read : ℤ)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → At d output delta → At x index read → sum' ≡ float_add f sum (float_mul f (real delta) (of_int f (read -ℤ zero_point)))
+    → float_gradient f real zero_point output index sum' deltas' inputs' ≡ float_gradient f real zero_point output index sum deltas inputs
+gradient_goes f real zero_point output index sum sum' deltas deltas' inputs inputs' d x delta read one two there there' is =
+    ap (λ s. float_gradient f real zero_point output index s deltas' inputs')
+            (is ∙ ap (λ v. float_add f sum (float_mul f v (of_int f (read -ℤ zero_point)))) (sym (float_there f real d output delta there))
+                ∙ ap (λ o. float_part f sum (float_at f real d output) zero_point o) (sym there'))
+        ∙ sym (ap (λ l. float_gradient f real zero_point output index sum l inputs) one ∙ ap (λ l. float_gradient f real zero_point output index sum (d ∷ deltas') l) two)
+
+-- An output for which the weight reads nothing.
+pub gradient_stays : {A : Type 0} (f : Format) (real : A → Float) (zero_point : ℤ) (output index : ℕ) (sum : Float) (deltas deltas' : List (List A)) (inputs inputs' : List (List ℤ)) (d : List A) (x : List ℤ)
+    → deltas ≡ d ∷ deltas' → inputs ≡ x ∷ inputs' → get_elem? x index ≡ none
+    → float_gradient f real zero_point output index sum deltas' inputs' ≡ float_gradient f real zero_point output index sum deltas inputs
+gradient_stays f real zero_point output index sum deltas deltas' inputs inputs' d x one two nothing =
+    ap (λ o. float_gradient f real zero_point output index (float_part f sum (float_at f real d output) zero_point o) deltas' inputs') (sym nothing)
+        ∙ sym (ap (λ l. float_gradient f real zero_point output index sum l inputs) one ∙ ap (λ l. float_gradient f real zero_point output index sum (d ∷ deltas') l) two)
+
+past_none : {A : Type 0} (items : List A) (index : ℕ) → length items ≤ index → get_elem? items index ≡ none
+past_none [] index past = refl
+past_none (x ∷ items) zero past = absurd (omega (past))
+past_none (x ∷ items) (suc index) past = past_none items index (omega (past))
+
+pub padding_read : (rows : List (List (List ℤ))) (top left row column i : ℕ) → TapAt row column top left none → get_elem? (padded_pixel [] rows top left row column) i ≡ none
+padding_read rows top left row column i out = ap (λ p. get_elem? p i) (blank out)
+  where
+    blank : (row < top) ⊎ (column < left) → padded_pixel [] rows top left row column ≡ []
+    blank (inl up) = grind (up)
+    blank (inr aside) = grind (aside)
+
+pub nothing_read : (rows : List (List (List ℤ))) (top left row column : ℕ) (at : ℕ × ℕ) (i : ℕ) → TapAt row column top left (some at) → Reached rows at.0 at.1 i none
+    → get_elem? (padded_pixel [] rows top left row column) i ≡ none
+nothing_read rows top left row column at i (one , two) gone = ap (λ p. get_elem? p i) (at_place [] rows top left row column at.0 at.1 one two) ∙ missing gone
+  where
+    missing : Reached rows at.0 at.1 i none → get_elem? (get_or (get_or rows at.0 []) at.1 []) i ≡ none
+    missing (inl far) = ap (λ l. get_elem? (get_or l at.1 []) i) (past_or rows at.0 [] far)
+    missing (inr (row' , there , inl far)) = ap (λ l. get_elem? (get_or l at.1 []) i) (sym (or_there rows at.0 row' [] there)) ∙ ap (λ l. get_elem? l i) (past_or row' at.1 [] far)
+    missing (inr (row' , there , inr (pixel , there' , far))) =
+        ap (λ l. get_elem? (get_or l at.1 []) i) (sym (or_there rows at.0 row' [] there)) ∙ ap (λ l. get_elem? l i) (sym (or_there row' at.1 pixel [] there')) ∙ past_none pixel i far
+
+pub gradient_ends : {A : Type 0} (f : Format) (real : A → Float) (zero_point : ℤ) (output index : ℕ) (sum : Float) (deltas : List (List A)) (inputs : List (List ℤ))
+    → (deltas ≡ []) ⊎ (inputs ≡ []) → float_gradient f real zero_point output index sum deltas inputs ≡ sum
+gradient_ends f real zero_point output index sum [] inputs ends = refl
+gradient_ends f real zero_point output index sum (d ∷ deltas) [] ends = refl
+gradient_ends f real zero_point output index sum (d ∷ deltas) (x ∷ inputs) ends = absurd (elim ends [ inl it ↦ grind only (it) | inr it ↦ grind only (it) ])
+
+-- ---- One output after another
+
+pub taps_skip : {A : Type 0} (f : Format) (real : A → Float) (index : ℕ) (sum : Float) (ds ds' ss ss' : List A) (ws ws' : List (List ℤ)) (d s : A) (row : List ℤ)
+    → ds ≡ d ∷ ds' → ss ≡ s ∷ ss' → ws ≡ row ∷ ws' → float_eq (real d) (of_int f (pos 0)) ≡ true → float_taps f real index sum ds' ss' ws' ≡ float_taps f real index sum ds ss ws
+taps_skip f real index sum ds ds' ss ss' ws ws' d s row one two three none_ =
+    sym (ap (λ l. float_taps f real index sum l ss ws) one ∙ ap (λ l. float_taps f real index sum (d ∷ ds') l ws) two ∙ ap (λ l. float_taps f real index sum (d ∷ ds') (s ∷ ss') l) three
+        ∙ ap (λ b. float_taps f real index (cond b sum (float_tap f sum (real d) (real s) (get_or row index (pos 0)))) ds' ss' ws') none_)
+
+pub taps_go : {A : Type 0} (f : Format) (real : A → Float) (index : ℕ) (sum sum' : Float) (ds ds' ss ss' : List A) (ws ws' : List (List ℤ)) (d s : A) (row : List ℤ)
+    → ds ≡ d ∷ ds' → ss ≡ s ∷ ss' → ws ≡ row ∷ ws' → float_eq (real d) (of_int f (pos 0)) ≡ false → sum' ≡ float_tap f sum (real d) (real s) (get_or row index (pos 0))
+    → float_taps f real index sum' ds' ss' ws' ≡ float_taps f real index sum ds ss ws
+taps_go f real index sum sum' ds ds' ss ss' ws ws' d s row one two three some_ is =
+    ap (λ v. float_taps f real index v ds' ss' ws') is
+        ∙ sym (ap (λ l. float_taps f real index sum l ss ws) one ∙ ap (λ l. float_taps f real index sum (d ∷ ds') l ws) two ∙ ap (λ l. float_taps f real index sum (d ∷ ds') (s ∷ ss') l) three
+            ∙ ap (λ b. float_taps f real index (cond b sum (float_tap f sum (real d) (real s) (get_or row index (pos 0)))) ds' ss' ws') some_)
+
+pub taps_end : {A : Type 0} (f : Format) (real : A → Float) (index : ℕ) (sum : Float) (ds ss : List A) (ws : List (List ℤ))
+    → (ds ≡ []) ⊎ ((ss ≡ []) ⊎ (ws ≡ [])) → float_taps f real index sum ds ss ws ≡ sum
+taps_end f real index sum [] ss ws ends = refl
+taps_end f real index sum (d ∷ ds) [] ws ends = refl
+taps_end f real index sum (d ∷ ds) (s ∷ ss) [] ends = refl
+taps_end f real index sum (d ∷ ds) (s ∷ ss) (w ∷ ws) ends = absurd (elim ends [ inl it ↦ grind only (it) | inr more ↦ elim more [ inl it ↦ grind only (it) | inr it ↦ grind only (it) ] ])
+
+-- A row of weights times a delta, added to a list of values, as one of them sees it.
+pub scaled_row : {A : Type 0} (f : Format) (real : A → Float) (scaled : Float) (olds : List A) (row : List ℤ) (news : List A)
+    → Along (λ old w new. real new ≡ float_add f (real old) (float_mul f scaled (of_int f w))) olds row news
+    → (index : ℕ) → index < length olds → float_at f real news index ≡ float_add f (float_at f real olds index) (float_mul f scaled (of_int f (get_or row index (pos 0))))
+scaled_row f real scaled [] row news along index inside = absurd (omega (inside))
+scaled_row f real scaled (o ∷ olds) [] news along index inside = absurd along
+scaled_row f real scaled (o ∷ olds) (w ∷ row) [] along index inside = absurd along
+scaled_row f real scaled (o ∷ olds) (w ∷ row) (n ∷ news) (is , along) zero inside = is
+scaled_row f real scaled (o ∷ olds) (w ∷ row) (n ∷ news) (is , along) (suc index) inside = scaled_row f real scaled olds row news along index (omega (inside))
+
+-- What holds at every place of two lists.
+each_seen {ℓ} : {A B : Type 0} (Is : ℕ → A → B → Type ℓ) (first : ℕ) (olds : List A) (news : List B) → length news ≡ length olds
+    → ((index : ℕ) (old : A) (new : B) → At olds index old → At news index new → Is (index + first) old new) → Each Is first olds news
+each_seen Is first [] [] long all = record { lower = record {} }
+each_seen Is first [] (n ∷ news) long all = absurd (omega (long))
+each_seen Is first (o ∷ olds) [] long all = absurd (omega (long))
+each_seen Is first (o ∷ olds) (n ∷ news) long all =
+    (subst (λ k. Is k o n) omega (all 0 o n refl refl) , each_seen Is (suc first) olds news (omega (long)) (λ index old new at at'. subst (λ k. Is k old new) omega (all (suc index) old new at at')))
+
+-- The input deltas of a pixel, seen from its first values, the cleared ones, on.
+pub floats_back : {A : Type 0} (f : Format) (real : A → Float) (Zero : A → Type 0) (accumulate : Bool) (scales : List A) (weights : List (List ℤ)) (olds cleared deltas news : List A)
+    → ((a : A) → Zero a → real a ≡ of_int f (pos 0)) → (accumulate ≡ true → cleared ≡ olds) × (accumulate ≡ false → Each (λ _ _ after. Zero after) 0 olds cleared) → length news ≡ length olds
+    → ((index : ℕ) → index < length olds → float_at f real news index ≡ float_taps f real index (float_at f real cleared index) deltas scales weights)
+    → FloatPixelBack f real accumulate scales weights olds deltas news
+floats_back {A} f real Zero accumulate scales weights olds cleared deltas news zeros starts long all =
+    each_seen (λ i before after. real after ≡ float_taps f real i (float_started f accumulate (real before)) deltas scales weights) 0 olds news long (λ index old new at at'. subst (λ i. real new ≡ float_taps f real i (float_started f accumulate (real old)) deltas scales weights) omega (
+        sym (float_there f real news index new at') ∙ all index (at_inside olds index old at) ∙ ap (λ s. float_taps f real index s deltas scales weights) (begins_ accumulate starts index old at)))
+  where
+    nothing : (first : ℕ) (xs ys : List A) → Each (λ _ _ after. Zero after) first xs ys → (index : ℕ) (x : A) → At xs index x → float_at f real ys index ≡ of_int f (pos 0)
+    nothing first [] ys each index x at = absurd (grind only (at))
+    nothing first (x ∷ xs) [] each index x' at = absurd each.lower
+    nothing first (x ∷ xs) (y ∷ ys) (is , each) zero x' at = zeros y is
+    nothing first (x ∷ xs) (y ∷ ys) (is , each) (suc index) x' at = nothing (suc first) xs ys each index x' at
+    begins_ : (accumulate : Bool) → (accumulate ≡ true → cleared ≡ olds) × (accumulate ≡ false → Each (λ _ _ after. Zero after) 0 olds cleared)
+        → (index : ℕ) (old : A) → At olds index old → float_at f real cleared index ≡ float_started f accumulate (real old)
+    begins_ true starts index old at = ap (λ l. float_at f real l index) (starts.0 refl) ∙ float_there f real olds index old at
+    begins_ false starts index old at = nothing 0 olds cleared (starts.1 refl) index old at

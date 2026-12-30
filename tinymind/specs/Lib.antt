@@ -4923,6 +4923,175 @@ float_sigmoid_slope f y = mul_fl f y (sub_fl f (of_int f (pos 1)) y)
 abbrev pub float_tap : (f : Format) (sum delta scale : Float) (weight : ℤ) → Float
 float_tap f sum delta scale weight = add_fl f sum (mul_fl f (mul_fl f delta scale) (of_int f weight))
 
+-- A float as its format holds it, with every NaN made the same one.
+abbrev pub held_float : (f : Format) (x : Float) → Float
+held_float f x = rounded_fl f x
+
+-- What training needs of a float: what each of its operations gives, rounded once as IEEE 754 says.
+abbrev pub IsTrainFloat : {A : Type 0} (f : Format) (real : A → Float) (Adds Times Steps Multiplies : A → A → A → Type 0)
+    (Moves : A → A → A → A → Type 0) (IsZero : A → Type 0) (Differs : A → A → Bool → Type 0) (Shares : A → ℤ → A → Type 0) → Type 0
+IsTrainFloat {A} f real Adds Times Steps Multiplies Moves IsZero Differs Shares =
+    ((a b r : A) → Adds a b r → real r ≡ float_add f (real a) (real b))
+        × ((a b r : A) → Times a b r → real r ≡ float_mul f (real a) (real b))
+        × ((a b r : A) → Steps a b r → real r ≡ float_mul f (real a) (real b))
+        × ((a b r : A) → Multiplies a b r → real r ≡ float_mul f (real a) (real b))
+        × ((it rate gradient r : A) → Moves it rate gradient r → real r ≡ float_add f (real it) (float_mul f (real rate) (real gradient)))
+        × ((a : A) → IsZero a → real a ≡ of_int f (pos 0))
+        × ((a b : A) (answer : Bool) → Differs a b answer → answer ≡ not (float_eq (real a) (real b)))
+        × ((a r : A) (n : ℤ) → Shares a n r → real r ≡ float_div f (real a) (of_int f n))
+
+-- For a type that is no float, nothing is asked.
+pub no_float : {B : Type 0} → true ≡ false → B
+no_float is = absurd (grind (is))
+
+-- A weight and a bias after a step with float deltas.
+abbrev pub float_weight_after : (f : Format) (weight : ℤ) (step factor : Float) → ℤ
+float_weight_after f weight step factor = clipped (negsuc 126) (pos 127) (weight +ℤ float_nearest f (float_mul f step factor))
+
+abbrev pub float_bias_after : (f : Format) (bias : ℤ) (step inverse_input inverse_weight : Float) → ℤ
+float_bias_after f bias step inverse_input inverse_weight =
+    saturated 32 (bias +ℤ float_nearest f (float_mul f (float_mul f step inverse_input) inverse_weight))
+
+-- The sum of `count` deltas, in order, from 0 on. The code takes each of them times 1.
+abbrev pub float_total : (f : Format) (count : ℕ) (delta : ℕ → Float) → Float
+float_total f zero delta = of_int f (pos 0)
+float_total f (suc count) delta = float_add f (float_total f count delta) (float_mul f (delta count) (of_int f (pos 1)))
+
+-- The step for a sum, which the code adds to a 0.
+abbrev pub float_descended : (f : Format) (rate sum : Float) → Float
+float_descended f rate sum = float_add f (of_int f (pos 0)) (float_mul f rate sum)
+
+-- Every bias after a step with float deltas.
+abbrev pub FloatBiasesTrained : {A : Type 0} (f : Format) (real : A → Float) (pixels : ℕ) (deltas : ℕ → ℕ → Float) (rate inverse_input : Float)
+    (biases : List ℤ) (inverse_weights : List A) (biases_after : List ℤ) → Type 0
+FloatBiasesTrained f real pixels deltas rate inverse_input biases inverse_weights biases_after =
+    Each (λ o it after. after ≡ float_bias_after f it.0 (float_descended f rate (float_total f pixels (λ p. deltas p o))) inverse_input (real it.1))
+        0 (item_pairs biases inverse_weights) biases_after
+
+-- A value of a list as a float; 0 if there is none.
+abbrev pub float_at : {A : Type 0} (f : Format) (real : A → Float) (items : List A) (index : ℕ) → Float
+float_at f real [] index = of_int f (pos 0)
+float_at f real (x ∷ items) zero = real x
+float_at f real (x ∷ items) (suc index) = float_at f real items index
+
+-- One output's part of a weight's gradient: its delta times what the weight reads there, added to `sum`. Where it reads nothing, `sum` stays.
+abbrev pub float_part : (f : Format) (sum delta : Float) (zero_point : ℤ) → Option ℤ → Float
+float_part f sum delta zero_point none = sum
+float_part f sum delta zero_point (some read) = float_add f sum (float_mul f delta (of_int f (read -ℤ zero_point)))
+
+-- What the pixels add to `sum`, the gradient of a weight so far: an output's delta times what the weight reads, one pixel after another.
+abbrev pub float_gradient : {A : Type 0} (f : Format) (real : A → Float) (zero_point : ℤ) (output index : ℕ) (sum : Float) (deltas : List (List A)) (inputs : List (List ℤ)) → Float
+float_gradient f real zero_point output index sum [] inputs = sum
+float_gradient f real zero_point output index sum (d ∷ deltas) [] = sum
+float_gradient f real zero_point output index sum (d ∷ deltas) (x ∷ inputs) =
+    float_gradient f real zero_point output index (float_part f sum (float_at f real d output) zero_point (get_elem? x index)) deltas inputs
+
+-- A weight after a step along the gradient of what it reads, `reads`.
+abbrev pub float_weight_trained : {A : Type 0} (f : Format) (real : A → Float) (rate input_scale : Float) (zero_point : ℤ) (inverse_weights : List A)
+    (deltas : List (List A)) (output index : ℕ) (reads : List (List ℤ)) (weight : ℤ) → ℤ
+float_weight_trained f real rate input_scale zero_point inverse_weights deltas output index reads weight =
+    float_weight_after f weight (float_mul f rate (float_gradient f real zero_point output index (of_int f (pos 0)) deltas reads))
+        (float_mul f input_scale (float_at f real inverse_weights output))
+
+-- The weights after a step: the rows of the trained outputs are stepped, one after another.
+abbrev pub float_weights_trained : {A : Type 0} (f : Format) (real : A → Float) (rate input_scale : Float) (zero_point : ℤ) (inverse_weights : List A)
+    (deltas : List (List A)) (inputs : List (List ℤ)) (outputs : List ℕ) (weights : List (List ℤ)) → List (List ℤ)
+float_weights_trained f real rate input_scale zero_point inverse_weights deltas inputs outputs weights =
+    foldl (λ rows o. set rows o (each_placed (λ i w. float_weight_trained f real rate input_scale zero_point inverse_weights deltas o i inputs w) 0 (get_or rows o [])))
+        weights outputs
+
+-- The filters of a convolution after a step with float deltas. `reads kh kw` is what a filter's tap reads: nothing in the padding.
+abbrev pub float_filters_trained : {A : Type 0} (f : Format) (real : A → Float) (rate input_scale : Float) (zero_point : ℤ) (inverse_weights : List A)
+    (deltas : List (List A)) (reads : ℕ → ℕ → List (List ℤ)) (outputs : List ℕ) (filters : List (List (List (List ℤ)))) → List (List (List (List ℤ)))
+float_filters_trained f real rate input_scale zero_point inverse_weights deltas reads outputs filters =
+    foldl (λ all o. set all o (each_placed (λ kh taps. each_placed (λ kw tap. each_placed
+            (λ i w. float_weight_trained f real rate input_scale zero_point inverse_weights deltas o i (reads kh kw) w) 0 tap) 0 taps) 0 (get_or all o [])))
+        filters outputs
+
+-- The same for a depthwise layer, in which a channel's filter reads only that channel.
+abbrev pub float_channels_trained : {A : Type 0} (f : Format) (real : A → Float) (rate input_scale : Float) (zero_point : ℤ) (inverse_weights : List A)
+    (deltas : List (List A)) (reads : ℕ → ℕ → List (List ℤ)) (outputs : List ℕ) (filters : List (List (List ℤ))) → List (List (List ℤ))
+float_channels_trained f real rate input_scale zero_point inverse_weights deltas reads outputs filters =
+    foldl (λ all c. set all c (each_placed (λ kh taps. each_placed
+            (λ kw w. float_weight_trained f real rate input_scale zero_point inverse_weights deltas c c (reads kh kw) w) 0 taps) 0 (get_or all c [])))
+        filters outputs
+
+-- What the outputs of a pixel make of `sum`, the delta of input `index` so far. An output whose delta is 0 is left out.
+abbrev pub float_taps : {A : Type 0} (f : Format) (real : A → Float) (index : ℕ) (sum : Float) (deltas scales : List A) (weights : List (List ℤ)) → Float
+float_taps f real index sum [] scales weights = sum
+float_taps f real index sum (d ∷ deltas) [] weights = sum
+float_taps f real index sum (d ∷ deltas) (s ∷ scales) [] = sum
+float_taps f real index sum (d ∷ deltas) (s ∷ scales) (row ∷ weights) =
+    float_taps f real index (cond (float_eq (real d) (of_int f (pos 0))) sum (float_tap f sum (real d) (real s) (get_or row index (pos 0)))) deltas scales weights
+
+-- What an input delta starts from: what it was, if the new ones are added to it.
+abbrev pub float_started : (f : Format) (accumulate : Bool) (old : Float) → Float
+float_started f accumulate old = cond accumulate old (of_int f (pos 0))
+
+-- The input deltas of one pixel.
+abbrev pub FloatPixelBack : {A : Type 0} (f : Format) (real : A → Float) (accumulate : Bool) (scales : List A) (weights : List (List ℤ)) (old deltas new : List A) → Type 0
+FloatPixelBack f real accumulate scales weights old deltas new =
+    Each (λ i before after. real after ≡ float_taps f real i (float_started f accumulate (real before)) deltas scales weights) 0 old new
+
+-- What the items of a list make of `state`, one after another. A step knows its item's place, counted from `first`.
+abbrev pub fold_placed : {A S : Type 0} (step : ℕ → A → S → S) (first : ℕ) (items : List A) (state : S) → S
+fold_placed step first [] state = state
+fold_placed step first (x ∷ items) state = fold_placed step (suc first) items (step first x state)
+
+-- What a filter makes of `sum`, an input delta so far, for one output: the output's scaled delta times the weight of each tap that lies on
+-- the input is added. `on` says which taps do, and `read` gives a tap's weight for the input's channel.
+abbrev pub float_filter_back : {B : Type 0} (f : Format) (on : ℕ → ℕ → Bool) (read : B → ℤ) (scaled : Float) (first : ℕ) (filter : List (List B)) (sum : Float) → Float
+float_filter_back f on read scaled =
+    fold_placed (λ kh taps. fold_placed (λ kw tap sum. cond (on kh kw) (float_add f sum (float_mul f scaled (of_int f (read tap)))) sum) 0 taps)
+
+-- The same for all outputs of a pixel, each with its own filter. An output whose delta is 0 is left out.
+abbrev pub float_pixel_back : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → ℕ → Bool) (read : B → ℤ) (first : ℕ)
+    (deltas scales : List A) (filters : List (List (List B))) (sum : Float) → Float
+float_pixel_back f real on read first [] scales filters sum = sum
+float_pixel_back f real on read first (d ∷ deltas) [] filters sum = sum
+float_pixel_back f real on read first (d ∷ deltas) (s ∷ scales) [] sum = sum
+float_pixel_back f real on read first (d ∷ deltas) (s ∷ scales) (filter ∷ filters) sum =
+    float_pixel_back f real on read (suc first) deltas scales filters
+        (cond (float_eq (real d) (of_int f (pos 0))) sum (float_filter_back f (on first) read (float_mul f (real d) (real s)) 0 filter sum))
+
+-- The same for a row of outputs, and for all rows. `on oh ow k` is about output (`oh`, `ow`) of filter `k`.
+abbrev pub float_row_back : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → ℕ → ℕ → Bool) (read : B → ℤ) (scales : List A) (filters : List (List (List B)))
+    (first : ℕ) (pixels : List (List A)) (sum : Float) → Float
+float_row_back f real on read scales filters = fold_placed (λ ow pixel. float_pixel_back f real (on ow) read 0 pixel scales filters)
+
+abbrev pub float_outputs_back : {A B : Type 0} (f : Format) (real : A → Float) (on : ℕ → ℕ → ℕ → ℕ → ℕ → Bool) (read : B → ℤ) (scales : List A) (filters : List (List (List B)))
+    (first : ℕ) (rows : List (List (List A))) (sum : Float) → Float
+float_outputs_back f real on read scales filters = fold_placed (λ oh pixels. float_row_back f real (on oh) read scales filters 0 pixels)
+
+-- The float input deltas of a plane: `given` says what the outputs make of the delta an input starts from.
+abbrev pub FloatPlaneBack : {A : Type 0} (f : Format) (real : A → Float) (accumulate : Bool) (given : ℕ → ℕ → ℕ → Float → Float) (old new : List (List (List A))) → Type 0
+FloatPlaneBack f real accumulate given old new =
+    Each (λ row before after. Each (λ column b a. Each (λ i x y. real y ≡ given row column i (float_started f accumulate (real x))) 0 b a) 0 before after) 0 old new
+
+-- What the outputs of an average pool make of `sum`, an input delta so far: each output whose window holds the input adds its delta divided by
+-- the window's input taps.
+abbrev pub float_average_back : {A : Type 0} (f : Format) (real : A → Float) (height width rows columns stride_h stride_w top left : ℕ) (deltas : List (List (List A))) (row column channel : ℕ) (sum : Float) → Float
+float_average_back f real height width rows columns stride_h stride_w top left deltas row column channel =
+    fold_placed (λ oh pixels. fold_placed (λ ow pixel sum.
+            cond (cond (in_span (pool_first oh stride_h top) (pool_last oh stride_h top rows height) row) (in_span (pool_first ow stride_w left) (pool_last ow stride_w left columns width) column) false)
+                (float_add f sum (float_div f (float_at f real pixel channel)
+                    (of_int f (pos (window_taps (pool_first oh stride_h top) (pool_last oh stride_h top rows height) (pool_first ow stride_w left) (pool_last ow stride_w left columns width))))))
+                sum) 0 pixels) 0 deltas
+
+-- The same for a max pool: each output whose maximum came from the input adds its whole delta.
+abbrev pub float_max_back : {A : Type 0} (f : Format) (real : A → Float) (height width rows columns stride_h stride_w top left : ℕ) (inputs outputs : List (List (List ℤ))) (deltas : List (List (List A))) (row column channel : ℕ) (sum : Float) → Float
+float_max_back f real height width rows columns stride_h stride_w top left inputs outputs deltas row column channel =
+    fold_placed (λ oh pixels. fold_placed (λ ow pixel sum.
+            cond (is_place row column (max_place inputs channel (value (pos 0) outputs oh ow channel)
+                    (pool_first oh stride_h top) (pool_last oh stride_h top rows height) (pool_first ow stride_w left) (pool_last ow stride_w left columns width)))
+                (float_add f sum (float_at f real pixel channel)) sum) 0 pixels) 0 deltas
+
+-- One channel of the pixels asked for has a value added; all else stays.
+abbrev pub FloatRaised : {A : Type 0} (f : Format) (real : A → Float) (height width channels : ℕ) (is : ℕ → ℕ → Bool) (channel : ℕ) (more : Float) (old new : List (List (List A))) → Type 0
+FloatRaised f real height width channels is channel more old new = (row column i : ℕ) → row < height → column < width → i < channels
+    → float_at f real (get_or (get_or new row []) column []) i
+        ≡ cond (cond (is row column) (eqb i channel) false) (float_add f (float_at f real (get_or (get_or old row []) column []) i) more) (float_at f real (get_or (get_or old row []) column []) i)
+
 -- A real number on the int8 grid.
 abbrev pub affine_from_real : (scale : Float) (zero_point qmin qmax : ℤ) (x : Float) → ℤ
 affine_from_real scale zero_point qmin qmax x =

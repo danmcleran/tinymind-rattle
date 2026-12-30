@@ -1825,7 +1825,24 @@ So an infinite product gives the limit, and a NaN gives 0. The proof, `held_half
 
 Twelve breaks were refused. Ten of them for a reason that counts, among them a plain one half, the next smaller float, a limit that is one lower, a negative step that turns positive, and a product that is taken in another order. The other two were refused only because they changed the names that the proof uses, which shows nothing.
 
-Not proved: that the deltas are the derivatives of a loss, or that training makes a network any better. For `f32` and `f64`, the contracts of `input_deltas`, `update_biases` and `update_weights` as a whole say nothing. Only the arithmetic in them has contracts, and the masks.
+**The whole steps** have contracts too: `input_deltas`, `update_biases` and `update_weights` of every layer above, and `input_deltas` of the three pools, for any size and for `f32` as for `f64`. A sum of floats depends on the order it is formed in, so these contracts give the order. An input's delta starts from its old value, or from 0 without `accumulate`. Then the outputs add to it one after another: row by row, then column by column, then filter by filter, and for each of them the taps of its kernel or window that lie on the input, in the same order. Each operation is that of IEEE 754, rounded once:
+
+```
+float_filter_back f on read scaled =
+    fold_placed (λ kh taps. fold_placed (λ kw tap sum. cond (on kh kw) (float_add f sum (float_mul f scaled (of_int f (read tap)))) sum) 0 taps)
+```
+
+This is what one output gives to one input's delta, `sum`. `scaled` is the output's delta times its filter's scale, and `on` says which taps lie on the input. An output whose delta is 0 is left out, which matters if its scale is infinite or a NaN.
+
+- **`update_weights`** forms each weight's gradient this way, pixel by pixel, and `update_biases` each bias's sum. The new weight is rounded and held from -127 to 127 as above, so an infinite gradient or a NaN never leaves a weight outside.
+- **`QAvgPool2D`** divides an output's delta by the number of taps of its window that lie in the plane, before it adds it. `QMaxPool2D` adds the whole delta at the first maximum of the window.
+- **`deltas_fit`, `steps_fit` and `pool_deltas_fit`** always answer yes for a float, so the loop in 64 bits is never entered.
+
+A float is taken as its format holds it, with every NaN made the same one. So the contracts tell whether a result is a NaN, but not which bits it has.
+
+For the convolutions, the depthwise layer and the pools, 11 more changes were tried, six of them false contracts and five of them breaks in the code. All were refused for a reason that counts. Among the false contracts are top and left padding swapped, an average that divides by the whole window at the plane's edge, and a max pool whose sum has its two numbers in the other order. Among the breaks are a row and a column that are swapped, one tap too many, a delta that is multiplied by itself in place of its scale, and an output that is left out because its scale is 0 and not its delta. For the arithmetic and the updates, two more false contracts were refused.
+
+Not proved: that the deltas are the derivatives of a loss, that a float sum is near the exact one, or that training makes a network any better.
 
 ## The trainable network and its inference copy
 
@@ -2373,22 +2390,22 @@ For the changed code, 11 breaks were refused. Three are for the [rounding](#roun
 
 ## How much is covered
 
-Of the 1,336 functions in this copy of tinymind-rs, 1,326 have a contract that says something about their result, or 99%. They hold 99.6% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
+Of the 1,336 functions in this copy of tinymind-rs, 1,328 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,326 of 1,336 (99%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,236 of 1,246 (99%) |
+| All | 1,328 of 1,336 (99%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,238 of 1,246 (99%) |
 | The builders alone | 90 of 90 |
-| Without the builders and what else computes with `f32` or `f64` | 1,171 of 1,181 (99%) |
+| Without the builders and what else computes with `f32` or `f64` | 1,173 of 1,181 (99%) |
 
-The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types: `update_weights`, for one, has one that speaks only of Q formats.
+The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
 
 The count was corrected twice on December 29, 2026. It had missed 42 functions whose contract is that of one of the library's own traits, such as `Add` and `Default`. And it had counted 27 whose contract says nothing for their type: 24 for `f32` and `f64`, and three of a Q-learning network. For a few hours this page therefore said 91% where 89% was right. A third correction, on the same day, added 22 that it had missed, all with a trait's contract: those of the tensor types, and those that a macro writes for the networks of one to eight layers. The 96% that this page gave before was 97%.
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-The ten that have none: six that print a value, two that compare networks, and two that only check sizes when the crate is compiled.
+The eight that have none: six that print a value, and two that compare networks.
 
 ## What is trusted
 
@@ -2396,5 +2413,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **Contracts that say more.** Int8 training with `f32` or `f64` deltas has them only for its arithmetic, and those of the methods that draw weights say little.
+- **Contracts that say more.** Those of the methods that draw weights say little.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.
