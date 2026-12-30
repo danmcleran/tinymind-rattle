@@ -893,7 +893,7 @@ Three things about the results are theorems of their own, in `proofs/Curves.antt
 - **The curves are symmetric.** The sigmoids of an input and of its opposite add up to 1, and tanh is odd. That holds for the rescaled input.
 - Five of the six examples in the functions' documentation come out as written.
 
-That the table holds the right values of the sigmoid is not proved, only that it climbs from 32768 to 65535.
+That the table holds the right values of the sigmoid, and how close the results are to the real functions, is in [the section on the other tables](#the-other-tables-and-what-is-computed-from-them).
 
 Nine breaks were refused: a shift that stops at 29, eight bits of the input in place of nine, a sigmoid limit one too high, a tie that goes the other way below 0, a slope turned around, the sigmoid's steps or its limit for tanh, a tanh that isn't odd, and the wrong constant taken off.
 
@@ -933,7 +933,7 @@ softmax_16_sum : … → value (sum_of (softmax_16 int16x8-softmax_tables-EXP re
 
 A `weight` is e to the power of an input's rescaled distance from the greatest one, which counts 65,536ths of 10. So the theorems take the rescaling as it is, and don't say that the multiplier and the shift fit a model.
 
-For 10 inputs the first bound is at most 60/32,768, or 0.0018. For 1,000 it is up to 0.15, and beyond about 6,500 it says nothing about a share near 1. That growth is mostly real. The table of `exp` ends at −10, where its entry is 2/32,768, and everything lower counts as that. If 999 of 1,000 inputs are far below the greatest one, that one gets 30,884/32,768 where nearly 32,768 is right, and with 20,000 inputs it gets 14,755. TensorFlow Lite has the same table, so this is how it works there too, and not a mistake of the port. The largest error found for up to 100 inputs is larger than for 10, but small: 28.5/32,768.
+For 10 inputs the first bound is at most 60/32,768, or 0.0018. For 1,000 it is up to 0.15, and beyond about 6,500 it says nothing about a share near 1. That growth is mostly real. The table of `exp` ends at −10, where its entry is 2/32,768, and everything lower counts as that. If 999 of 1,000 inputs are far below the greatest one, that one gets 30,884/32,768 where nearly 32,768 is right, and with 20,000 inputs it gets 14,755. TensorFlow Lite has the same table, so this is how it works there too, and not a mistake of the port. The largest errors found are 19/32,768 for 10 inputs, 58 for 30 and 196 for 100, each with one input far above all the others. They come from trying random rows, and aren't proved.
 
 Three false theorems were refused: a bound of 5 for each share and one of 11 for the sum, whatever the number of inputs, and a power within 1 of its true value. The proofs are in [`Shares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Shares.antt), [`WholeShares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/WholeShares.antt) and [`CloseSoftmax.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSoftmax.antt).
 
@@ -967,9 +967,35 @@ The code's comments make some claims that the proof needed, and so confirms:
 
 `exp_on_negative_values` and `one_over_one_plus_x`, which do steps 2 and 4, have contracts of their own, and are proved never to panic for any 32-bit input. No calculation was changed. A closure names its result type, and the check of the row's length is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
-Not proved: how close `exp_near` and `one_over` are to the true values, that the shares add up to 1, or that a larger input never gets a smaller share.
+How close the shares are to the true softmax, and that a larger input never gets a smaller one, is in [the next section](#how-close-the-int8-softmax-is-to-the-true-one). That the shares add up to 1 isn't proved, and they often don't, as it explains.
 
 Forty-two breaks were refused, and so were ten false contracts. Among the breaks are a constant that is off by one in its last digit, two factors that change places, a factor for a bit that is 0, two or four steps of Newton's method, a greatest input that starts at 0, a distance equal to `diff_min` that is left out, and outputs that stop at 126. The false contracts include no panic for a row of 512 inputs or none.
+
+### How close the int8 softmax is to the true one
+
+Here the true share of an input is e to the power of its exponent over the sum of that for all inputs of the row. The exponent is the one the code calculates, at most 0 and in steps of 1/2^26. An input that is below `diff_min` counts for nothing in both.
+
+**Each share is within 1/256 of the true one**, for every row of 1 to 511 inputs and any settings:
+
+```
+softmax_8_near : (multiplier left_shift diff_min : ℤ) (row : List ℤ) (i : ℕ) (x q : ℤ) → ((j : ℕ) (z : ℤ) → At row j z → negsuc 127 ≤ℤ z) → N.◌≤◌ (length row) 511
+    → At row i x → At (softmax_8 multiplier left_shift diff_min row) i q
+    → let shift = min 30 (positive_part left_shift) in let least_ = least_difference shift diff_min in let top = top_of (negsuc 127) row in
+      (y : ℝ) → y * weights_8 multiplier shift least_ top row ≡ weight_8 multiplier shift least_ top x → value q + whole 128 - whole 256 * y ≤± 𝟙
+```
+
+The bound can't be smaller. The largest output, 127, stands for 255/256, so an input with a true share of 1 is off by all of 1/256. Before that limit is applied, a share is within 0.7/256, of which 0.5 is the last rounding. Unlike the bound for int16, this one doesn't grow with the length of the row, because the power has no floor that many inputs could add up at.
+
+Two parts have bounds of their own:
+
+- **The power** is within 1,100/2^31 of e^x, for each of the 2^31 + 1 exponents. The largest error found is 492/2^31, and nearly all of it comes from ending the series after five terms.
+- **The reciprocal**, times the sum it belongs to, is within 17/2^31 of 1. The largest error found is about 10/2^31. Three steps of Newton's method are enough because the first guess is within 1/16, and each step squares the error and adds at most 16/2^31.
+
+**A larger input never gets a smaller share**, in the same row and for any multiplier that isn't negative (`softmax_8_rises`). The power is put together from quarters, and between two quarters it could go up where it should go down. Within a quarter, the terms rise faster than their roundings can take away. For the 127 places where one quarter ends and the next begins, the proof computes the powers on both sides. A last factor of 244 in place of 242 breaks that order.
+
+**The shares often don't add up to 1.** Each one is rounded to 256ths by itself. In a row of 511 equal inputs, each has 1/511, which is rounded to 1/256, so together they are nearly 2. With one input far ahead of 400 others, each of the 400 gets 0. This is so in TensorFlow Lite too.
+
+Four false theorems and a wrong constant were refused: a share within 0.9/256, a power within 400/2^31, a reciprocal within 5/2^31, a 128th quarter that still falls, and 244 for the last factor. The proofs are in [`SeriesSteps.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/SeriesSteps.antt), [`FiveTerms.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/FiveTerms.antt), [`CloseExponential.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseExponential.antt), [`Reciprocal.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Reciprocal.antt), [`CloseReciprocal.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseReciprocal.antt), [`EightShares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/EightShares.antt), [`CloseEights.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseEights.antt) and [`OrderedEights.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/OrderedEights.antt).
 
 ## The int8 LSTM and GRU cells
 

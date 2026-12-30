@@ -320,6 +320,8 @@ With Rattle at `3237c149` and tinymind-rs 0.8.0, on a 16-core machine:
 - **The int8 softmax is proved.** For every row of 1 to 511 inputs and any
   settings, `QSoftmax` gives exactly what a short definition of TensorFlow
   Lite's integer softmax gives, with each rounding and limit. The sum never overflows.
+  Each share is within 1/256 of the true softmax, and a larger input never gets a
+  smaller one.
 - **The int8 LSTM and GRU cells are proved.** `QLstmCell` and `QGruCell`, for
   any number of inputs and units, give every unit exactly what a short
   definition of the step gives. All gates read the state from before the step,

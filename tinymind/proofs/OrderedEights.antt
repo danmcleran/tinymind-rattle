@@ -1,0 +1,197 @@
+-- A larger input of the int8 softmax never gets a smaller share.
+
+from Prim.Native.Nat use log2, min, suc, zero
+from RattleGenerated.Prelude use eqb, inl, inr, leb, refl, ℕ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, modulo, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Nat use div-mul-le_self, le-div_iff_mul-le
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.CloseExponential use series_8, series_8_rises
+from Rattle.tinymind.crate.proofs.Entries use every, every_is
+from Rattle.tinymind.crate.proofs.CloseEights use scale_positive
+from Rattle.tinymind.crate.proofs.Networks use one_at
+from Rattle.tinymind.crate.proofs.Recurrent use mapped_at
+from Rattle.tinymind.crate.proofs.Exponential use near_most, output_of, power_up, product_up, signs
+from Rattle.tinymind.crate.proofs.Rescaling use parts
+from Rattle.tinymind.specs use by_quarters, exp_below, exp_factors, At, clipped, divided, exp_near, high_product, least_difference, one_over, power_below, rounded, softmax_8, sum_of_powers, top_of
+from native.Bits use two-pow-pos
+from native.List use length
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use subst, subst₂, sym
+
+-- ---- Products
+
+floor_rises : (a b : ℤ) → a ≤ℤ b → saturated 32 (floor_div (a +ℤ pos 1073741824) 2147483648) ≤ℤ saturated 32 (floor_div (b +ℤ pos 1073741824) 2147483648)
+floor_rises a b less =
+    let p = parts (a +ℤ pos 1073741824) 2147483648 omega in
+    let q = parts (b +ℤ pos 1073741824) 2147483648 omega in
+    let r = modulo-lt 2147483648 omega (b +ℤ pos 1073741824) in
+    kept (floor_div (a +ℤ pos 1073741824) 2147483648) (floor_div (b +ℤ pos 1073741824) 2147483648) (grind only (integers, p, q, r, less)) where
+    kept : (x y : ℤ) → x ≤ℤ y → saturated 32 x ≤ℤ saturated 32 y
+    kept x y less = grind only (integers, less)
+
+pub product_rises : (a b f : ℤ) → pos 0 ≤ℤ f → a ≤ℤ b → high_product a f ≤ℤ high_product b f
+product_rises a b f up less = floor_rises (a *ℤ f) (b *ℤ f) (let more = signs (b -ℤ a) f (grind only (integers, less)) up in grind only (integers, more))
+
+pub product_rises_right : (f a b : ℤ) → pos 0 ≤ℤ f → a ≤ℤ b → high_product f a ≤ℤ high_product f b
+product_rises_right f a b up less = floor_rises (f *ℤ a) (f *ℤ b) (let more = signs f (b -ℤ a) up (grind only (integers, less)) in grind only (integers, more))
+
+-- ---- Within a quarter
+
+pub series_rises_8 : (x y : ℤ) → negative 268435456 ≤ℤ x → y ≤ℤ pos 268435424 → x +ℤ pos 32 ≤ℤ y → exp_near x ≤ℤ exp_near y
+series_rises_8 x y low high more =
+    let x₁ : x ≤ℤ pos 268435424 = grind only (integers, high, more) in
+    let y₀ : negative 268435456 ≤ℤ y = grind only (integers, low, more) in
+    let less = series_8_rises x y low x₁ y₀ high more in
+    added (product_rises_right (pos 1895147668) (x +ℤ series_8 x) (y +ℤ series_8 y) (grind integers) less) where
+    added : {a b : ℤ} → a ≤ℤ b → pos 1895147668 +ℤ a ≤ℤ pos 1895147668 +ℤ b
+    added less = grind only (integers, less)
+
+-- x for what is left of a quarter: m + 1 of its 2^24 parts.
+abbrev input_at : (m : ℕ) → ℤ
+input_at m = pos (2 ^ 28) -ℤ pos ((m + 1) * 32)
+
+near_falls : (m k : ℕ) → m ≤ k → k < 2 ^ 24 → exp_near (input_at k) ≤ℤ exp_near (input_at m)
+near_falls m k less few = elim ways [
+    | inl is ↦ subst (λ k. exp_near (input_at k) ≤ℤ exp_near (input_at m)) is (itself (exp_near (input_at m)))
+    | inr more ↦ series_rises_8 (input_at k) (input_at m) (grind only (integers, few)) (grind integers) (grind only (integers, more))
+    ] where
+    ways : (m ≡ k) ⊎ (m < k)
+    ways = omega
+    itself : (n : ℤ) → n ≤ℤ n
+    itself n = grind integers
+
+-- ---- Whole quarters
+
+abbrev NoneBelow : (factors : List ℤ) → Type 0
+NoneBelow [] = ⊤
+NoneBelow (f ∷ factors) = (pos 0 ≤ℤ f) × NoneBelow factors
+
+quarters_rise : (q : ℕ) (v w : ℤ) (factors : List ℤ) → NoneBelow factors → v ≤ℤ w → by_quarters q v factors ≤ℤ by_quarters q w factors
+quarters_rise q v w [] all_ less = less
+quarters_rise q v w (f ∷ factors) (up , all_) less = quarters_rise (q / 2) _ _ factors all_ (one (eqb (q % 2) 1)) where
+    one : (odd : Bool) → cond odd (high_product v f) v ≤ℤ cond odd (high_product w f) w
+    one true = product_rises v w f up less
+    one false = less
+
+abbrev at_quarter : (q m : ℕ) → ℤ
+at_quarter q m = by_quarters q (exp_near (input_at m)) exp_factors
+
+within_quarter : (q m k : ℕ) → m ≤ k → k < 2 ^ 24 → at_quarter q k ≤ℤ at_quarter q m
+within_quarter q m k less few = quarters_rise q _ _ exp_factors (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , (grind integers , tt))))))) (near_falls m k less few)
+
+-- From the end of each quarter to the start of the next, by computing both.
+unfoldable end_test : (q : ℕ) → Bool
+end_test q = leb_ℤ (at_quarter (suc q) 0) (at_quarter q 16777215)
+
+all_ends : every end_test 127 ≡ true
+unfolding every end_test
+all_ends = refl
+
+one_end : (q : ℕ) → q < 127 → at_quarter (suc q) 0 ≤ℤ at_quarter q 16777215
+unfolding end_test
+one_end q few = meant _ _ (every_is end_test 127 all_ends q few) where
+    meant : (a b : ℤ) → leb_ℤ a b ≡ true → a ≤ℤ b
+    meant a b is = grind only (integers, is)
+
+chained : (a b c : ℤ) → a ≤ℤ b → b ≤ℤ c → a ≤ℤ c
+chained a b c one two = grind only (integers, one, two)
+
+later_quarter : (k q : ℕ) → suc (k + q) < 128 → at_quarter (suc (k + q)) 0 ≤ℤ at_quarter q 16777215
+later_quarter zero q few = subst (λ n. at_quarter (suc n) 0 ≤ℤ at_quarter q 16777215) (plain q) (one_end q (omega few)) where
+    plain : (q : ℕ) → q ≡ 0 + q
+    plain q = omega
+later_quarter (suc k) q few = subst (λ n. at_quarter (suc n) 0 ≤ℤ at_quarter q 16777215) (turned k q)
+    (chained _ _ _ (one_end (suc (k + q)) (omega few)) (chained _ _ _ (within_quarter (suc (k + q)) 0 16777215 omega omega) (later_quarter k q (omega few)))) where
+    turned : (k q : ℕ) → suc (k + q) ≡ suc k + q
+    turned k q = omega
+
+-- ---- The whole power
+
+parts_fall : (a b : ℕ) → a ≤ b → b < 2 ^ 31 → at_quarter (b / 2 ^ 24) (b % 2 ^ 24) ≤ℤ at_quarter (a / 2 ^ 24) (a % 2 ^ 24)
+parts_fall a b less few = elim (ways a b less few) [
+    | inl (same , later) ↦ subst (λ q. at_quarter q (b % 2 ^ 24) ≤ℤ at_quarter (a / 2 ^ 24) (a % 2 ^ 24)) same (within_quarter (a / 2 ^ 24) (a % 2 ^ 24) (b % 2 ^ 24) later (left b))
+    | inr (k , is , small) ↦ subst (λ q. at_quarter q (b % 2 ^ 24) ≤ℤ at_quarter (a / 2 ^ 24) (a % 2 ^ 24)) (sym is)
+        (chained _ _ _ (within_quarter (suc (k + a / 2 ^ 24)) 0 (b % 2 ^ 24) omega (left b))
+          (chained _ _ _ (later_quarter k (a / 2 ^ 24) small) (within_quarter (a / 2 ^ 24) (a % 2 ^ 24) 16777215 (most a) omega)))
+    ] where
+    left : (n : ℕ) → n % 2 ^ 24 < 2 ^ 24
+    left n = omega
+    most : (n : ℕ) → n % 2 ^ 24 ≤ 16777215
+    most n = omega
+    ways : (a b : ℕ) → a ≤ b → b < 2 ^ 31 → ((a / 2 ^ 24 ≡ b / 2 ^ 24) × (a % 2 ^ 24 ≤ b % 2 ^ 24)) ⊎ ((k : ℕ) × (b / 2 ^ 24 ≡ suc (k + a / 2 ^ 24)) × (suc (k + a / 2 ^ 24) < 128))
+    ways a b less few = elim (which a b less) [ | inl same ↦ inl same | inr more ↦ inr (b / 2 ^ 24 - suc (a / 2 ^ 24) , omega more , omega (more, few)) ] where
+        which : (a b : ℕ) → a ≤ b → ((a / 2 ^ 24 ≡ b / 2 ^ 24) × (a % 2 ^ 24 ≤ b % 2 ^ 24)) ⊎ (a / 2 ^ 24 < b / 2 ^ 24)
+        which a b less = omega less
+
+-- The further below 0, the smaller the power.
+pub power_falls : (a b : ℕ) → a ≤ b → b ≤ 2 ^ 31 → exp_below b ≤ℤ exp_below a
+power_falls zero zero less few = grind integers
+power_falls zero (suc b) less few = chained _ _ _ (parts_fall 0 b omega omega) (near_most (input_at 0) (grind integers) (grind integers)).1
+power_falls (suc a) zero less few = absurd (omega less)
+power_falls (suc a) (suc b) less few = parts_fall a b (omega less) (omega few)
+
+-- ---- A share
+
+divided_rises : (l : ℕ) (a b : ℤ) → pos 0 ≤ℤ a → a ≤ℤ b → divided (pos (4 + l)) a ≤ℤ divided (pos (4 + l)) b
+divided_rises l (pos a) (pos b) up less = nearer (min 31 (4 + l)) (grind only (integers, less)) (rest_ (4 + l) (some_ l) a) (rest_ (4 + l) (some_ l) b) where
+    some_ : (l : ℕ) → 1 ≤ 4 + l
+    some_ l = omega
+    rest_ : (e : ℕ) → 1 ≤ e → (n : ℕ) → divided (pos e) (pos n) ≡ pos ((n + 2 ^ (min 31 e - 1)) / 2 ^ min 31 e)
+    rest_ e more n = grind only (integers, more)
+    nearer : (e : ℕ) → a ≤ b → {c d : ℤ} → c ≡ pos ((a + 2 ^ (e - 1)) / 2 ^ e) → d ≡ pos ((b + 2 ^ (e - 1)) / 2 ^ e) → c ≤ℤ d
+    nearer e few c_is d_is =
+        let less : (a + 2 ^ (e - 1)) / 2 ^ e ≤ (b + 2 ^ (e - 1)) / 2 ^ e =
+                (le-div_iff_mul-le (two-pow-pos e)).1 (lower (div-mul-le_self (a + 2 ^ (e - 1)) (2 ^ e)) few) in
+        grind only (integers, c_is, d_is, less) where
+        lower : {p h : ℕ} → p ≤ a + h → a ≤ b → p ≤ b + h
+        lower one few = omega (one, few)
+divided_rises l (pos a) (negsuc b) up less = absurd (grind only (integers, less))
+divided_rises l (negsuc a) b up less = absurd (grind only (integers, up))
+
+falls_in : (d d' m : ℤ) (shift : ℕ) → pos 0 ≤ℤ m → d ≤ℤ d' → power_below m shift d ≤ℤ power_below m shift d'
+falls_in d d' m shift up less =
+    let more = product_rises (d *ℤ pos (2 ^ shift)) (d' *ℤ pos (2 ^ shift)) m up (scaled d d' (2 ^ shift) less) in
+    power_falls _ _ (opposite _ _ more) (within (d *ℤ pos (2 ^ shift)) m) where
+    scaled : (d d' : ℤ) (n : ℕ) → d ≤ℤ d' → d *ℤ pos n ≤ℤ d' *ℤ pos n
+    scaled d d' n less = let more = signs (d' -ℤ d) (pos n) (grind only (integers, less)) (grind integers) in grind only (integers, more)
+    opposite : (a b : ℤ) → a ≤ℤ b → negative_part b ≤ negative_part a
+    opposite a b less = grind only (integers, less)
+    within : (a m : ℤ) → negative_part (high_product a m) ≤ 2 ^ 31
+    within a m = cut (rounded true 31 (a *ℤ m)) where
+        cut : (z : ℤ) → negative_part (saturated 32 z) ≤ 2 ^ 31
+        cut z = grind integers
+
+-- One output against another of the same row.
+output_rises : (multiplier : ℤ) (shift : ℕ) (least_ top scale : ℤ) (l : ℕ) (x x' : ℤ) → pos 0 ≤ℤ multiplier → pos 0 ≤ℤ scale → x ≤ℤ x'
+    → output_of multiplier shift least_ top scale (pos (4 + l)) x ≤ℤ output_of multiplier shift least_ top scale (pos (4 + l)) x'
+output_rises multiplier shift least_ top scale l x x' up scale_up less =
+    let p = power_below multiplier shift (x -ℤ top) in
+    let p' = power_below multiplier shift (x' -ℤ top) in
+    let more = falls_in (x -ℤ top) (x' -ℤ top) multiplier shift up (grind only (integers, less)) in
+    let v = divided_rises l (high_product scale p) (high_product scale p') (product_up scale p scale_up (power_up multiplier shift (x -ℤ top))) (product_rises_right scale p p' scale_up more) in
+    pick _ _ (counts x x' least_ top less) v where
+    counts : (x x' least_ top : ℤ) → x ≤ℤ x' → leb_ℤ least_ (x -ℤ top) ≡ true → leb_ℤ least_ (x' -ℤ top) ≡ true
+    counts x x' least_ top less is = grind only (integers, less, is)
+    pick : (b b' : Bool) → (b ≡ true → b' ≡ true) → {v v' : ℤ} → v ≤ℤ v'
+        → cond b (clipped (negsuc 127) (pos 127) (v -ℤ pos 128)) (negsuc 127) ≤ℤ cond b' (clipped (negsuc 127) (pos 127) (v' -ℤ pos 128)) (negsuc 127)
+    pick true true both_ less = grind only (integers, less)
+    pick true false both_ less = absurd (false≢true (both_ refl))
+    pick false true both_ less = grind integers
+    pick false false both_ less = grind integers
+
+-- For every row of up to 511 inputs and every multiplier that isn't negative.
+pub softmax_8_rises : (multiplier left_shift diff_min : ℤ) (row : List ℤ) (i j : ℕ) (x x' q q' : ℤ) → pos 0 ≤ℤ multiplier → ((k : ℕ) (z : ℤ) → At row k z → negsuc 127 ≤ℤ z) → length row ≤ 511
+    → At row i x → At row j x' → At (softmax_8 multiplier left_shift diff_min row) i q → At (softmax_8 multiplier left_shift diff_min row) j q' → x ≤ℤ x' → q ≤ℤ q'
+softmax_8_rises multiplier left_shift diff_min row i j x x' q q' up bytes few there there' made made' less =
+    let shift = min 30 (positive_part left_shift) in
+    let least_ = least_difference shift diff_min in
+    let top = top_of (negsuc 127) row in
+    let s = positive_part (sum_of_powers multiplier shift least_ top row) in
+    let scale = one_over (s * 2 ^ (30 - log2 s)) in
+    let output = output_of multiplier shift least_ top scale (pos (4 + log2 s)) in
+    let is : q ≡ output x = one_at (softmax_8 multiplier left_shift diff_min row) i q _ made (mapped_at output row i x there) in
+    let is' : q' ≡ output x' = one_at (softmax_8 multiplier left_shift diff_min row) j q' _ made' (mapped_at output row j x' there') in
+    subst₂ ◌≤ℤ◌ (sym is) (sym is') (output_rises multiplier shift least_ top scale (log2 s) x x' up (scale_positive multiplier left_shift diff_min row i x bytes few there) less)

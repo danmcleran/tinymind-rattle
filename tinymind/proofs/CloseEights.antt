@@ -1,0 +1,295 @@
+-- Each share of the int8 softmax is within 1/256 of the true softmax.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use log2, min, suc, zero, ℕ
+from RattleIntegers.Integer use leb_ℤ, negative, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.CloseExponential use Good, exp_below_near
+from Rattle.tinymind.crate.proofs.CloseReciprocal use one_over_near
+from Rattle.tinymind.crate.proofs.CloseSoftmax use part-pos
+from Rattle.tinymind.crate.proofs.EightShares use eight_near, term_error
+from Rattle.tinymind.crate.proofs.Exponential use high_near, least_within, output_of, power_up, product_up, product_within, signs, sum_some, term
+from Rattle.tinymind.crate.proofs.Networks use one_at
+from Rattle.tinymind.crate.proofs.Powers use sum_scaled
+from Rattle.tinymind.crate.proofs.RealValues use product_near, q31, value_mono, value_plus, value_times
+from Rattle.tinymind.crate.proofs.Recurrent use mapped_at
+from Rattle.tinymind.crate.proofs.SeriesSteps use half, unit
+from Rattle.tinymind.specs use At, clipped, divided, exp_below, high_product, least_difference, nearest, newton, one_over, power_below, rounded, softmax_8, sum_of, sum_of_powers, top_of
+from Rattle.tinymind.specs.Functions use value
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.List use length
+from native.Nat use div-add-mod, div-mul-le_self, mod-lt, pow-add
+from reals.Analysis.Exp use exp, exp-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, not-≤_of_<, reify, ≤_of_<, ≤_refl
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg
+from reals.Field.Strict use <_of_part_of_gap, zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, refute, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use con, follows, var, ◌⊗◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The true softmax
+
+-- The exponent that the code gives an input `d` below the greatest, in 2^26ths.
+abbrev pub exponent_8 : (multiplier : ℤ) (shift : ℕ) (d : ℤ) → ℕ
+exponent_8 multiplier shift d = negative_part (high_product (d *ℤ pos (N.◌^◌ 2 shift)) multiplier)
+
+-- e to that power. An input that is too far below the greatest one counts for nothing.
+abbrev pub weight_8 : (multiplier : ℤ) (shift : ℕ) (least_ top x : ℤ) → ℝ
+weight_8 multiplier shift least_ top x = cond (leb_ℤ least_ (x -ℤ top)) (exp (neg (whole (exponent_8 multiplier shift (x -ℤ top)) * rat (1 // 67108864)))) 𝟘
+
+abbrev pub weights_8 : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) → ℝ
+weights_8 multiplier shift least_ top [] = 𝟘
+weights_8 multiplier shift least_ top (x ∷ row) = weight_8 multiplier shift least_ top x + weights_8 multiplier shift least_ top row
+
+exponent_most : (d m : ℤ) → N.◌≤◌ (negative_part (high_product d m)) 2147483648
+exponent_most d m = cut (rounded true 31 (d *ℤ m)) where
+    cut : (z : ℤ) → N.◌≤◌ (negative_part (saturated 32 z)) 2147483648
+    cut z = grind integers
+
+power_good : (multiplier : ℤ) (shift : ℕ) (d : ℤ) → Good (power_below multiplier shift d) (whole (exponent_8 multiplier shift d) * rat (1 // 67108864))
+power_good multiplier shift d = exp_below_near (exponent_8 multiplier shift d) (exponent_most (d *ℤ pos (N.◌^◌ 2 shift)) multiplier)
+
+-- ---- One term of the sum, which counts 2^19ths
+
+abbrev q19 : ℤ → ℝ
+q19 raw = value raw * rat (1 // 524288)
+
+term_good : (multiplier : ℤ) (shift : ℕ) (least_ top x : ℤ) → (term multiplier shift least_ top x ≤ℤ pos 524288) × (q19 (term multiplier shift least_ top x) - weight_8 multiplier shift least_ top x ≤± term_error)
+term_good multiplier shift least_ top x = pick (leb_ℤ least_ (x -ℤ top)) where
+    pick : (b : Bool) → (cond b (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0) ≤ℤ pos 524288)
+        × (q19 (cond b (divided (pos 12) (power_below multiplier shift (x -ℤ top))) (pos 0)) - cond b (exp (neg (whole (exponent_8 multiplier shift (x -ℤ top)) * rat (1 // 67108864)))) 𝟘 ≤± term_error)
+    pick true =
+        let (most , near) = power_good multiplier shift (x -ℤ top) in
+        let up = power_up multiplier shift (x -ℤ top) in
+        let (a , b , c) = rounded _ up most in
+        (a , go _ _ _ (subst₂ ◌≤◌ (value_times (pos 4096) _) (value_plus _ (pos 2048)) (value_mono _ _ b)) (subst₂ ◌≤◌ refl (value_plus _ (pos 2048) ∙ ap (λ v. v + whole 2048) (value_times (pos 4096) _)) (value_mono _ _ c)) near) where
+        rounded : (e : ℤ) → pos 0 ≤ℤ e → e ≤ℤ pos 2147483648 → (divided (pos 12) e ≤ℤ pos 524288) × (pos 4096 *ℤ divided (pos 12) e ≤ℤ e +ℤ pos 2048) × (e ≤ℤ pos 4096 *ℤ divided (pos 12) e +ℤ pos 2048)
+        rounded (pos n) low high = (grind only (integers, high) , grind integers , grind integers)
+        rounded (negsuc n) low high = absurd (grind only (integers, low))
+        go : (e d w : ℝ) → whole 4096 * d ≤ e + whole 2048 → e ≤ whole 4096 * d + whole 2048 → e * unit - w ≤± whole 1100 * unit → d * rat (1 // 524288) - w ≤± term_error
+        go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k near. (lin (k & near.0) unfold follows in tt , lin (h & near.1) unfold follows in tt)
+    pick false = (grind integers , none_ 𝟘) where
+        none_ : (z : ℝ) → whole 0 * rat (1 // 524288) - 𝟘 ≤± term_error
+        none_ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+
+sum_good : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) → (sum_of (map (term multiplier shift least_ top) row) ≤ℤ pos (N.◌*◌ 524288 (length row)))
+    × (q19 (sum_of (map (term multiplier shift least_ top) row)) - weights_8 multiplier shift least_ top row ≤± whole (length row) * term_error)
+sum_good multiplier shift least_ top [] = (grind integers , none_ 𝟘) where
+    none_ : (z : ℝ) → whole 0 * rat (1 // 524288) - 𝟘 ≤± whole 0 * term_error
+    none_ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+sum_good multiplier shift least_ top (x ∷ row) =
+    let (a , near) = term_good multiplier shift least_ top x in
+    let (b , nears) = sum_good multiplier shift least_ top row in
+    (more _ _ (length row) a b , go _ _ _ _ _ _ _ (value_plus _ _) (whole-suc (length row)) near nears) where
+    more : (t s : ℤ) (n : ℕ) → t ≤ℤ pos 524288 → s ≤ℤ pos (N.◌*◌ 524288 n) → t +ℤ s ≤ℤ pos (N.◌*◌ 524288 (suc n))
+    more t s n a b = grind only (integers, a, b)
+    go : (v t s m n w W : ℝ) → v ≡ t + s → m ≡ n + 𝟙 → t * rat (1 // 524288) - w ≤± term_error → s * rat (1 // 524288) - W ≤± n * term_error → v * rat (1 // 524288) - (w + W) ≤± m * term_error
+    go = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ i j h k. (lin (of_≡ i & of_≡ j & h.0 & k.0) unfold follows in tt , lin (of_≡ i & of_≡ j & h.1 & k.1) unfold follows in tt)
+
+-- ---- The weights
+
+weight-least : (multiplier : ℤ) (shift : ℕ) (least_ top x : ℤ) → 𝟘 ≤ weight_8 multiplier shift least_ top x
+weight-least multiplier shift least_ top x = pick (leb_ℤ least_ (x -ℤ top)) where
+    pick : (b : Bool) → 𝟘 {R = ℝ} ≤ cond b (exp (neg (whole (exponent_8 multiplier shift (x -ℤ top)) * rat (1 // 67108864)))) 𝟘
+    pick true = ≤_of_< _ _ (exp-pos _)
+    pick false = ≤_refl _
+
+weights-least : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) → 𝟘 ≤ weights_8 multiplier shift least_ top row
+weights-least multiplier shift least_ top [] = ≤_refl _
+weights-least multiplier shift least_ top (x ∷ row) = both_ _ _ (weight-least multiplier shift least_ top x) (weights-least multiplier shift least_ top row) where
+    both_ : (a b : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ a + b
+    both_ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+one_weight : (multiplier : ℤ) (shift : ℕ) (least_ top : ℤ) (row : List ℤ) (i : ℕ) (x : ℤ) → At row i x → weight_8 multiplier shift least_ top x ≤ weights_8 multiplier shift least_ top row
+one_weight multiplier shift least_ top [] i x there = absurd (grind only (there))
+one_weight multiplier shift least_ top (y ∷ row) zero x there = subst (λ z. weight_8 multiplier shift least_ top z ≤ weights_8 multiplier shift least_ top (y ∷ row)) (same y x there) (first _ _ (weights-least multiplier shift least_ top row)) where
+    same : (y x : ℤ) → At (y ∷ row) zero x → y ≡ x
+    same y x there = grind only (there)
+    first : (a b : ℝ) → 𝟘 ≤ b → a ≤ a + b
+    first = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+one_weight multiplier shift least_ top (y ∷ row) (suc i) x there = later _ _ _ (weight-least multiplier shift least_ top y) (one_weight multiplier shift least_ top row i x there) where
+    later : (a b w : ℝ) → 𝟘 ≤ a → w ≤ b → w ≤ a + b
+    later = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- ---- The last rounding
+
+-- `v` divided by 16 times 2^l, to nearest.
+last_rounded : (m l : ℕ) → N.◌≤◌ l 27 → (q : ℕ) × (divided (pos (N.◌+◌ 4 l)) (pos m) ≡ pos q) × N.◌≤◌ (N.◌*◌ q (N.◌*◌ 16 (N.◌^◌ 2 l))) (N.◌+◌ m (N.◌*◌ 8 (N.◌^◌ 2 l))) × N.◌≤◌ m (N.◌+◌ (N.◌*◌ q (N.◌*◌ 16 (N.◌^◌ 2 l))) (N.◌*◌ 8 (N.◌^◌ 2 l)))
+last_rounded m l few =
+    let q = N.◌/◌ (N.◌+◌ m (N.◌*◌ 8 (N.◌^◌ 2 l))) (N.◌*◌ 16 (N.◌^◌ 2 l)) in
+    let some_ = two-pow-pos l in
+    let (a , b) = quotient_of (N.◌+◌ m (N.◌*◌ 8 (N.◌^◌ 2 l))) (N.◌*◌ 16 (N.◌^◌ 2 l)) (omega some_) in
+    (q , is , a , omega b) where
+    quotient_of : (a d : ℕ) → N.◌<◌ 0 d → N.◌≤◌ (N.◌*◌ (N.◌/◌ a d) d) a × N.◌≤◌ a (N.◌+◌ (N.◌*◌ (N.◌/◌ a d) d) d)
+    quotient_of a d some_ = let whole_ = div-add-mod a d in let less = mod-lt a some_ in (div-mul-le_self a d , omega (whole_, less))
+    exponent_ : (l : ℕ) → N.◌≤◌ l 27 → min 31 (N.◌+◌ 4 l) ≡ N.◌+◌ 4 l
+    exponent_ l few = omega few
+    four : (l : ℕ) → N.◌≤◌ 1 (N.◌+◌ 4 l)
+    four l = omega
+    nearest_ : (e : ℕ) → N.◌≤◌ 1 e → divided (pos e) (pos m) ≡ nearest (min 31 e) (pos m)
+    nearest_ e some_ = grind only (integers, some_)
+    low : (l : ℕ) → N.◌-◌ (N.◌+◌ 4 l) 1 ≡ N.◌+◌ 3 l
+    low l = omega
+    is : divided (pos (N.◌+◌ 4 l)) (pos m) ≡ pos (N.◌/◌ (N.◌+◌ m (N.◌*◌ 8 (N.◌^◌ 2 l))) (N.◌*◌ 16 (N.◌^◌ 2 l)))
+    is = nearest_ (N.◌+◌ 4 l) (four l)
+        ∙ ap (λ e. pos (N.◌/◌ (N.◌+◌ m (N.◌^◌ 2 (N.◌-◌ e 1))) (N.◌^◌ 2 e))) (exponent_ l few)
+        ∙ ap (λ e. pos (N.◌/◌ (N.◌+◌ m (N.◌^◌ 2 e)) (N.◌^◌ 2 (N.◌+◌ 4 l)))) (low l)
+        ∙ ap₂ (λ a b. pos (N.◌/◌ (N.◌+◌ m a) b)) (pow-add 2 3 l) (pow-add 2 4 l)
+
+-- ---- A share
+
+natural_of : (z : ℤ) → pos 0 ≤ℤ z → z ≡ pos (positive_part z)
+natural_of z up = grind only (integers, up)
+
+sign : (z : ℤ) → 𝟘 ≤ q31 z → pos 0 ≤ℤ z
+sign (pos n) up = grind integers
+sign (negsuc n) up = absurd (no _ _ (whole-suc n) (whole_nonneg ℝ n) up) where
+    no : (m n : ℝ) → m ≡ n + 𝟙 → 𝟘 ≤ n → 𝟘 ≤ neg m * unit → ⊥
+    no = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ is n₀ up. refute (of_≡ is & n₀ & up) unfold follows in tt
+
+-- One output, from the reciprocal `scale`, the power `p` and the shift l. s is the rounded sum, W the true one and w the true power.
+share_near : (counts : Bool) (scale p : ℤ) (l : ℕ) (s W w y n k : ℝ) → N.◌≤◌ l 27 → 𝟘 ≤ q31 scale → scale ≤ℤ pos 2147483647 → pos 0 ≤ℤ p → p ≤ℤ pos 2147483648 → q31 p - w ≤± whole 1100 * unit
+    → 𝟙 ≤ s → 𝟘 ≤ n → n ≤ whole 511 → s - W ≤± n * term_error → 𝟘 < W → 𝟘 ≤ y → y ≤ 𝟙 → y * W ≡ cond counts w 𝟘
+    → 𝟘 ≤ k → k ≤ 𝟙 → k * whole (N.◌^◌ 2 l) ≡ whole 524288 → s * k * q31 scale - 𝟙 ≤± whole 17 * unit
+    → value (cond counts (clipped (negsuc 127) (pos 127) (divided (pos (N.◌+◌ 4 l)) (high_product scale p) -ℤ pos 128)) (negsuc 127)) + whole 128 - whole 256 * y ≤± 𝟙
+share_near false scale p l s W w y n k few R₀ R₁ p₀ p₁ p_near s₁ n₀ n₁ s_near W₀ y₀ y₁ y_is k₀ k₁ k_is R_near =
+    none_ y y₀ (mul_cancel W y 𝟘 (not-≤_of_< _ _ W₀) (flat y W y_is)) where
+    flat : (y W : ℝ) → y * W ≡ 𝟘 → W * y ≤ W * 𝟘
+    flat = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (of_≡ h) unfold follows in tt
+    none_ : (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟘 → neg (whole 128) + whole 128 - whole 256 * y ≤± 𝟙
+    none_ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h k. (lin (h & k) unfold follows in tt , lin (h & k) unfold follows in tt)
+share_near true scale p l s W w y n k few R₀ R₁ p₀ p₁ p_near s₁ n₀ n₁ s_near W₀ y₀ y₁ y_is k₀ k₁ k_is R_near =
+    let r₀ = sign scale R₀ in
+    let v = high_product scale p in
+    let (_ , most) = product_within scale p 2147483647 2147483648 (grind only (integers, r₀)) R₁ (grind only (integers, p₀)) p₁ in
+    let least = signs scale p r₀ p₀ in
+    let v_near = product_near scale p v (high_near scale p (grind only (integers, least)) (grind only (integers, most))) in
+    let v_is = natural_of v (product_up scale p r₀ p₀) in
+    let m = positive_part v in
+    let (q , q_is , a , b) = last_rounded m l few in
+    let near = rounded_near _ _ _ _ k₀ k_is
+          (subst₂ ◌≤◌ (whole-mul q _ ∙ ap (λ d. whole q * d) (whole-mul 16 _)) (whole-add m _ ∙ ap (λ d. whole m + d) (whole-mul 8 _)) (whole_mono ℝ _ _ a))
+          (subst₂ ◌≤◌ refl (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul q _ ∙ ap (λ d. whole q * d) (whole-mul 16 _)) (whole-mul 8 _)) (whole_mono ℝ _ _ b)) in
+    let good = eight_near (q31 p) w s W y n (q31 v) (whole q) k (q31 scale) p_near s₁ n₀ n₁ s_near y₀ y₁ y_is k₀ k₁ R₀ R_near v_near (subst (λ z. whole q - whole 256 * k * q31 z ≤± rat (1 // 2)) (sym v_is) near) in
+    subst (λ d. value (clipped (negsuc 127) (pos 127) (d -ℤ pos 128)) + whole 128 - whole 256 * y ≤± 𝟙) (sym (ap (divided (pos (N.◌+◌ 4 l))) v_is ∙ q_is)) (cut q y y₀ y₁ good) where
+    rounded_near : (q m T k : ℝ) → 𝟘 ≤ k → k * T ≡ whole 524288 → q * (whole 16 * T) ≤ m + whole 8 * T → m ≤ q * (whole 16 * T) + whole 8 * T → q - whole 256 * k * (m * unit) ≤± rat (1 // 2)
+    rounded_near = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ k₀ is h j.
+        (lin (k₀ ✕ j & multiple (var 0) (of_≡ is) & of_≡ is) unfold follows in tt , lin (k₀ ✕ h & multiple (var 0) (of_≡ is) & of_≡ is) unfold follows in tt)
+    cut : (q : ℕ) (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟙 → whole q - whole 256 * y ≤± rat (7 // 10) → value (clipped (negsuc 127) (pos 127) (pos q -ℤ pos 128)) + whole 128 - whole 256 * y ≤± 𝟙
+    cut q y y₀ y₁ near = elim (sides q) [
+        | inl is ↦ subst (λ z. z - whole 256 * y ≤± 𝟙) (ap value (sym is) ∙ value_plus _ (pos 128)) (weaker _ _ near)
+        | inr (is , more) ↦ subst (λ z. value z + whole 128 - whole 256 * y ≤± 𝟙) (sym is) (top_one _ _ y₁ (whole_mono ℝ 256 q more) near)
+        ] where
+        sides : (q : ℕ) → (clipped (negsuc 127) (pos 127) (pos q -ℤ pos 128) +ℤ pos 128 ≡ pos q) ⊎ ((clipped (negsuc 127) (pos 127) (pos q -ℤ pos 128) ≡ pos 127) × N.◌≤◌ 256 q)
+        sides q = grind integers
+        weaker : (q y : ℝ) → q - whole 256 * y ≤± rat (7 // 10) → q - whole 256 * y ≤± 𝟙
+        weaker = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin (h.0) unfold follows in tt , lin (h.1) unfold follows in tt)
+        top_one : (q y : ℝ) → y ≤ 𝟙 → whole 256 ≤ q → q - whole 256 * y ≤± rat (7 // 10) → whole 127 + whole 128 - whole 256 * y ≤± 𝟙
+        top_one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ y₁ more h. (lin (y₁ & more & h.1) unfold follows in tt , lin (more & h.1) unfold follows in tt)
+
+filled : (row : List ℤ) (i : ℕ) (x : ℤ) → At row i x → N.◌<◌ 0 (length row)
+filled [] i x there = absurd (grind only (there))
+filled (y ∷ row) i x there = omega
+
+natural : (sum : ℤ) (n : ℕ) → pos 524288 ≤ℤ sum → sum ≤ℤ pos (N.◌*◌ 524288 n) → N.◌≤◌ n 511 → (sum ≡ pos (positive_part sum)) × N.◌≤◌ 524288 (positive_part sum) × N.◌<◌ (positive_part sum) 268435456
+natural sum n much most few = (grind only (integers, much) , grind only (integers, much) , grind only (integers, much, most, few))
+
+bits : (s : ℕ) → N.◌≤◌ 524288 s → N.◌<◌ s 268435456 → N.◌≤◌ 19 (log2 s) × N.◌≤◌ (log2 s) 27
+bits s much few =
+    let low : N.◌≤◌ (N.◌^◌ 2 (log2 s)) s = log2_self-le s (omega much) in
+    let high : N.◌<◌ s (N.◌^◌ 2 (suc (log2 s))) = lt-log2_self s in
+    (least (log2 s) high much , largest (log2 s) low few) where
+    least : (l : ℕ) → N.◌<◌ s (N.◌^◌ 2 (suc l)) → N.◌≤◌ 524288 s → N.◌≤◌ 19 l
+    least l high much = elim ways [ | inl it ↦ it | inr less ↦ let up = two-pow-le-two-pow (suc l) 19 less in absurd (omega (up, high, much)) ] where
+        ways : N.◌≤◌ 19 l ⊎ N.◌≤◌ (suc l) 19
+        ways = omega
+    largest : (l : ℕ) → N.◌≤◌ (N.◌^◌ 2 l) s → N.◌<◌ s 268435456 → N.◌≤◌ l 27
+    largest l low few = elim ways [ | inl it ↦ it | inr more ↦ let up = two-pow-le-two-pow 28 l more in absurd (omega (up, low, few)) ] where
+        ways : N.◌≤◌ l 27 ⊎ N.◌≤◌ 28 l
+        ways = omega
+
+-- The reciprocal of a row's sum isn't negative.
+pub scale_positive : (multiplier left_shift diff_min : ℤ) (row : List ℤ) (i : ℕ) (x : ℤ) → ((j : ℕ) (z : ℤ) → At row j z → negsuc 127 ≤ℤ z) → N.◌≤◌ (length row) 511 → At row i x
+    → let shift = min 30 (positive_part left_shift) in let s = positive_part (sum_of_powers multiplier shift (least_difference shift diff_min) (top_of (negsuc 127) row) row) in
+      pos 0 ≤ℤ one_over (N.◌*◌ s (N.◌^◌ 2 (N.◌-◌ 30 (log2 s))))
+scale_positive multiplier left_shift diff_min row i x bytes few there =
+    let shift = min 30 (positive_part left_shift) in
+    let least_ = least_difference shift diff_min in
+    let top = top_of (negsuc 127) row in
+    let sum = sum_of (map (term multiplier shift least_ top) row) in
+    let much = sum_some multiplier shift least_ row (least_within shift diff_min).0 (filled row i x there) bytes in
+    let (s_is , s_much , s_few) = natural sum (length row) much (sum_good multiplier shift least_ top row).0 few in
+    let (_ , _ , h₀ , h₁) = sum_scaled (positive_part sum) (omega s_much) (omega s_few) in
+    sign _ (one_over_near _ h₀ h₁).0
+
+-- `y` is the true softmax: the input's weight over the sum of them all. 128 stands for 0, below 0, and each step up for 1/256.
+pub softmax_8_near : (multiplier left_shift diff_min : ℤ) (row : List ℤ) (i : ℕ) (x q : ℤ) → ((j : ℕ) (z : ℤ) → At row j z → negsuc 127 ≤ℤ z) → N.◌≤◌ (length row) 511
+    → At row i x → At (softmax_8 multiplier left_shift diff_min row) i q
+    → let shift = min 30 (positive_part left_shift) in let least_ = least_difference shift diff_min in let top = top_of (negsuc 127) row in
+      (y : ℝ) → y * weights_8 multiplier shift least_ top row ≡ weight_8 multiplier shift least_ top x → value q + whole 128 - whole 256 * y ≤± 𝟙
+softmax_8_near multiplier left_shift diff_min row i x q bytes few there made y y_is =
+    let shift = min 30 (positive_part left_shift) in
+    let least_ = least_difference shift diff_min in
+    let top = top_of (negsuc 127) row in
+    let sum = sum_of (map (term multiplier shift least_ top) row) in
+    let s = positive_part sum in
+    let l = log2 s in
+    let scale = one_over (N.◌*◌ s (N.◌^◌ 2 (N.◌-◌ 30 l))) in
+    let some_ : N.◌<◌ 0 (length row) = filled row i x there in
+    let much = sum_some multiplier shift least_ row (least_within shift diff_min).0 some_ bytes in
+    let (most , sum_near) = sum_good multiplier shift least_ top row in
+    let (s_is , s_much , s_few) = natural sum (length row) much most few in
+    let (l₀ , l₁) = bits s s_much s_few in
+    let (_ , l₂ , h₀ , h₁) = sum_scaled s (omega s_much) (omega s_few) in
+    let (R₀ , R_near) = one_over_near _ h₀ h₁ in
+    let W₀ = above _ _ _ (whole_nonneg ℝ (length row)) (whole_mono ℝ _ 511 few) (value_mono _ _ much) sum_near in
+    let y₀ : 𝟘 ≤ y = part-pos _ _ _ y_is W₀ (weight-least multiplier shift least_ top x) in
+    let y₁ : y ≤ 𝟙 = at_most_one _ _ _ y_is W₀ (one_weight multiplier shift least_ top row i x there) in
+    let q_is : q ≡ output_of multiplier shift least_ top scale (pos (N.◌+◌ 4 l)) x = one_at (softmax_8 multiplier left_shift diff_min row) i q _ made (mapped_at (output_of multiplier shift least_ top scale (pos (N.◌+◌ 4 l))) row i x there) in
+    subst (λ q. value q + whole 128 - whole 256 * y ≤± 𝟙) (sym q_is)
+      (share_near (leb_ℤ least_ (x -ℤ top)) scale (power_below multiplier shift (x -ℤ top)) l (value sum * rat (1 // 524288)) (weights_8 multiplier shift least_ top row) _ y (whole (length row)) (whole (N.◌^◌ 2 (N.◌-◌ 30 l)) * rat (1 // 2048))
+        l₁ R₀ (scale_most (N.◌*◌ s (N.◌^◌ 2 (N.◌-◌ 30 l)))) (power_up multiplier shift (x -ℤ top)) (power_good multiplier shift (x -ℤ top)).0 (power_good multiplier shift (x -ℤ top)).1 (from_one _ (value_mono _ _ much)) (whole_nonneg ℝ _) (whole_mono ℝ _ 511 few) sum_near W₀ y₀ y₁ y_is
+        (scaled_up _ (whole_nonneg ℝ _)) (scaled_one _ (whole_mono ℝ _ 2048 (small_power l l₀ l₂)))
+        (powers _ _ (sym (whole-mul _ _) ∙ ap whole (joined l l₂)))
+        (total _ _ _ _ _ (ap value s_is) (whole-mul s _) R_near)) where
+    shift : ℕ
+    shift = min 30 (positive_part left_shift)
+    small_power : (l : ℕ) → N.◌≤◌ 19 l → N.◌≤◌ l 30 → N.◌≤◌ (N.◌^◌ 2 (N.◌-◌ 30 l)) 2048
+    small_power l low high = two-pow-le-two-pow (N.◌-◌ 30 l) 11 (omega (low, high))
+    joined : (l : ℕ) → N.◌≤◌ l 30 → N.◌*◌ (N.◌^◌ 2 (N.◌-◌ 30 l)) (N.◌^◌ 2 l) ≡ 1073741824
+    joined l high = sym (pow-add 2 (N.◌-◌ 30 l) l) ∙ ap (N.◌^◌ 2) (back l high) where
+        back : (l : ℕ) → N.◌≤◌ l 30 → N.◌+◌ (N.◌-◌ 30 l) l ≡ 30
+        back l high = omega high
+    from_one : (s : ℝ) → whole 524288 ≤ s → 𝟙 ≤ s * rat (1 // 524288)
+    from_one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    scaled_up : (k : ℝ) → 𝟘 ≤ k → 𝟘 ≤ k * rat (1 // 2048)
+    scaled_up = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    scaled_one : (k : ℝ) → k ≤ whole 2048 → k * rat (1 // 2048) ≤ 𝟙
+    scaled_one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    powers : (k t : ℝ) → k * t ≡ whole 1073741824 → k * rat (1 // 2048) * t ≡ whole 524288
+    powers = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (con (1 // 2048)) (of_≡ h)) unfold follows in tt)
+    total : (v s k h R : ℝ) → v ≡ s → h ≡ s * k → whole 2 * (h * unit) * R - 𝟙 ≤± whole 17 * unit → v * rat (1 // 524288) * (k * rat (1 // 2048)) * R - 𝟙 ≤± whole 17 * unit
+    total = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ i j h.
+        (lin (multiple (con (1 // 1073741824) ⊗ var 2 ⊗ var 4) (of_≡ i) & multiple (con (1 // 1073741824) ⊗ var 4) (of_≡ j) & h.0) unfold follows in tt
+          , lin (multiple (con (1 // 1073741824) ⊗ var 2 ⊗ var 4) (of_≡ i) & multiple (con (1 // 1073741824) ⊗ var 4) (of_≡ j) & h.1) unfold follows in tt)
+    -- The sum of the weights is more than 0, because the sum of the rounded powers is at least 1.
+    above : (s W n : ℝ) → 𝟘 ≤ n → n ≤ whole 511 → whole 524288 ≤ s → s * rat (1 // 524288) - W ≤± n * term_error → 𝟘 < W
+    above s W n n₀ n₁ big near = <_of_part_of_gap 2 𝟘 𝟙 𝟘 W (zero-lt-one ℝ) (gap s W n n₀ n₁ big near) where
+        gap : (s W n : ℝ) → 𝟘 ≤ n → n ≤ whole 511 → whole 524288 ≤ s → s * rat (1 // 524288) - W ≤± n * term_error → 𝟙 - 𝟘 ≤ whole 2 * (W - 𝟘)
+        gap = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ n₀ n₁ big near. lin (n₀ & n₁ & big & near.1) unfold follows in tt
+    at_most_one : (y W e : ℝ) → y * W ≡ e → 𝟘 < W → e ≤ W → y ≤ 𝟙
+    at_most_one y W e is W₀ e₁ = mul_cancel W _ _ (not-≤_of_< _ _ W₀) (go y W e is e₁) where
+        go : (y W e : ℝ) → y * W ≡ e → e ≤ W → W * y ≤ W * 𝟙
+        go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    scale_most : (h : ℕ) → one_over h ≤ℤ pos 2147483647
+    scale_most h = cut (newton h (newton h (newton h (pos 1515870810 +ℤ high_product (pos h) (negsuc 1010580539)))) *ℤ pos 2) where
+        cut : (z : ℤ) → saturated 32 z ≤ℤ pos 2147483647
+        cut z = grind integers
