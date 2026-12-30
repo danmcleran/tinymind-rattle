@@ -47,8 +47,10 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `v0.7.0`. Rattle isn't maintained, so check out that commit if a
-later one breaks something. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
+tinymind-rs at `8cbd2310`. Rattle isn't maintained, so check out that commit if a
+later one breaks something. That commit of tinymind-rs comes after 0.7.0, and before
+the next release. For the proofs of 0.7.0 itself, check out the tag
+`tinymind-rs-v0.7.0` here and `v0.7.0` there. `TINYMIND_RS=/path ./sync.sh` points the sync elsewhere.
 
 Rattle's compiler has to be built from source first, which takes four to six hours
 and 32 GiB of memory on x86-64 Linux with AVX2. See
@@ -84,13 +86,13 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs at `8cbd2310`, on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in about six minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 153 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 155 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches
@@ -362,12 +364,12 @@ With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on a 16-core machine:
   stack never overflows and its sums never wrap.
 - **Finding objects with boxes is proved.** `QDetectionPostProcess` turns the
   output of an SSD detector into a list of boxes. In its fast and its regular
-  form, for any size (the regular one up to 2³² scores), it reports exactly what a
-  short definition of decoding, ranking and non-maximum suppression gives. The
-  boxes and scores are floats, and each follows the operations of the code, with
-  their rounding. `boxes_always_valid` is right when it says that no encoding
-  gives an empty box, if the anchors are finite and the tables rise. Without
-  those conditions it can be wrong: two bugs that [are open](upstream/README.md#open).
+  form, for any size that it accepts, it reports exactly what a short definition
+  of decoding, ranking and non-maximum suppression gives. The boxes and scores are
+  floats, and each follows the operations of the code, with their rounding.
+  `boxes_always_valid` is right when it says that no encoding gives an empty box,
+  if each table rises or falls. In 0.7.0 it could be wrong: two bugs that
+  [are fixed since](upstream/README.md#settled-since-070).
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the

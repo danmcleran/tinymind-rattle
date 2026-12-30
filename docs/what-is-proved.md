@@ -1615,21 +1615,22 @@ The box is the one that `decode` is proved to give, with each of its roundings. 
 
 The function looks at only two entries of each table, the first and the last. The proof fills in the rest:
 
-- **What lies between is no worse.** Rounding never changes the order of two numbers, so every half size is at least the narrowest one, and every middle is between the two outermost ones.
+- **What lies between is no worse.** Rounding never changes the order of two numbers, so every half size is between the two outermost ones, and so is every middle. That is so whether a table rises or falls.
 - **One step is enough.** The narrowest half size is at least the distance from the largest middle to the next `f32`. Below that middle the steps are no larger. So adding the half size gives at least the next number, and subtracting it at most the one before, whichever way the result is rounded.
 - **Nothing overflows**, since the largest middle plus the widest half size is finite.
 
-The contract has three conditions, which the function doesn't check:
+The contract has one condition, which the function doesn't check: each of the four tables rises or falls from one end to the other. Those that the builders make are meant to, but that isn't proved.
 
-| Condition | Without it |
+In 0.7.0 the function said yes to some broken models, and the contract had three conditions because of it. tinymind (C++) had the same two bugs ([#466](https://github.com/danmcleran/tinymind/issues/466)). Both are fixed since, but not in a release yet:
+
+| Bug in 0.7.0 | Now |
 |---|---|
-| The middle of every anchor is finite | **A bug**: with a NaN for a middle, 0.7.0 says yes, and every box of that anchor has a NaN in its corners |
-| The four tables rise | **A bug**: a negative size scale gives a table of half sizes that falls. 0.7.0 then takes the widest one for the narrowest and says yes, although some boxes are empty |
-| No half size is below 0 | The builders of the tables take half of an `exp`, which can't be |
+| With a NaN for the middle of an anchor, it said yes, and every box of that anchor had a NaN in its corners | A middle that isn't finite gives a no, and the contract needs no condition about it |
+| A negative size scale gives a table of half sizes that falls. The function took the widest one for the narrowest and said yes, although some boxes were empty | It takes the smaller of the two ends as the narrowest, so the contract allows tables that fall |
 
-Both bugs turned up in this proof's round. tinymind (C++) has them too, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466) and fixed since, but not in a release yet. They matter only for a broken model, but finding those is what the function is for. The first two conditions are there because of them, and will change with the fix.
+The third condition, that no half size is below 0, isn't needed any more either.
 
-Eight breaks were refused, and so were four false contracts. Among the breaks are a distance to the next number that is taken at 0, a last table entry that isn't looked at, a sign that isn't cleared, one axis that isn't checked, and the two axes with each other's tables. The false contracts leave out the condition about finite middles, let the half sizes fall, allow an encoding of 128, and turn the box upside down.
+Ten breaks were refused, and so were three false contracts. Among the breaks are a distance to the next number that is taken at 0, a last table entry that isn't looked at, a sign that isn't cleared, one axis that isn't checked, the wider end taken for the narrower one, and a middle that isn't tested, as in 0.7.0. The false contracts let the half sizes go up and down, allow an encoding of 128, and turn the box upside down.
 
 The lemmas are in [`BoxSizes.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/BoxSizes.antt).
 
@@ -1805,11 +1806,11 @@ Their contracts say which entry holds which value, with every operation and roun
 - **`build_ssm_params`** gives the settings of the state-space layer, for each channel from its own coefficients.
 - **`build_log_spaced_band_edges`** gives edges that grow by a constant factor. Two more facts are proved about them, for every choice of bins: the first and the last edge are the ones asked for, and each edge is above the one before it, so no band is empty.
 - **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives nothing if they don't fit. It takes at most 65,535 bins, and it is proved that 16 bits then hold each start and length. Up to 0.6.3 it took more, and cut them to 16 bits ([#463](https://github.com/danmcleran/tinymind/issues/463)).
-- **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives nothing if a pivot isn't above 0 or no power fits.
+- **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives nothing if a pivot isn't a positive finite number, no power fits, or an offset isn't finite before it is rounded. Both refuse a fit whose scale isn't a positive finite number, or that has a weight that is negative, infinite or a NaN. The first one also refuses a mean that isn't finite on the grid, a variance that isn't positive and finite once it is floored, and a NaN for the least variance. The contracts say exactly when a fit is refused. In 0.7.0 both gave tables for some of these, such as a NaN for a weight.
 
 The contract of `build_gaussian_anomaly` spells out each step of the factorization and the inversion, with its rounding. It doesn't say that the factor times its transpose is near the covariance matrix.
 
-The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt) and [`Curving.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Curving.antt). Those for the last builders are in `Tabling.antt`, `Spacing.antt`, `Filtering.antt` and `Factoring.antt`, next to them. Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
+The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt) and [`Curving.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Curving.antt). Those for the last builders are in `Tabling.antt`, `Spacing.antt`, `Filtering.antt`, `Factoring.antt` and `Refusing.antt`, next to them. Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
 
 Seventy-seven breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, a smallest epsilon of 0, a table that starts one code late, a window whose period is one too short, twiddles that turn the wrong way, a multiplier that is multiplied by four where it should be doubled, a band edge that isn't pushed past the one before it, a filter's band that is one bin short, an inverse that divides by the wrong corner, and a component that takes the first one's weight. Seventeen more were refused only because they changed the names that the proof uses, which shows nothing.
 
@@ -2444,15 +2445,27 @@ tinymind-rs 0.7.0 fixes what the proofs of 0.6.3 and the other two projects had 
 
 For the changed code, 11 breaks were refused. Three are for the [rounding](#rounding-an-f32-to-the-nearest-whole-number). The others are a size check that lets through twice as many classes, for both kinds of indices, or twice as many scores, a check that lets a format without a 1 pass, the least value in place of the largest for 2⁰, the largest value for every power, a target of one half for the class, and a class that is kept in 8 bits. For the last two rows, five more were refused: a size check that lets through one bin too many, or twice as many bins, a single sample of 0 or of 32766, and two samples that are both 1.0.
 
+## Since tinymind-rs 0.7.0
+
+The proofs now follow the changes to tinymind-rs between its releases. They cover commit [`8cbd2310`](https://github.com/danmcleran/tinymind-rs/commit/8cbd2310), and those of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0). Three functions changed, all of which run on the host. Each now refuses input that it used to take:
+
+| Function | For 0.7.0 | Now |
+|---|---|---|
+| [`boxes_always_valid`](#boxes-that-are-never-empty) | Right if every middle is finite, the tables rise and no half size is below 0 | Right if each table rises or falls |
+| [`build_diag_gaussian_anomaly`](#from-real-scales-to-integer-settings) | Gives tables for any fit | Gives tables, or nothing for a fit that can't have any. It is proved which |
+| [`build_gaussian_anomaly`](#from-real-scales-to-integer-settings) | Refuses a pivot that isn't above 0, and a matrix that no power of two fits | Also refuses a scale, a weight, a pivot or an offset that isn't usable |
+
+For the two builders, 14 breaks were refused, and so were three false contracts. Among the breaks are a test for a NaN that looks at the scale instead of the least variance, a test of the first component's variances for every component, a first feature that isn't tested, a pivot or an offset that may be infinite, and offsets that stop at 2²⁹ instead of 2³⁰. The false contracts are that a weight of 0 is refused, that an infinite one isn't, and that an offset is tested without its last product. Two more were refused only because the proof spells those definitions out, which shows nothing. The breaks of the box check are in [its section](#boxes-that-are-never-empty).
+
 ## How much is covered
 
-Of the 1,338 functions in this copy of tinymind-rs, 1,330 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), and two more in the stacks, which [draw their weights another way](what-rattle-needed).
+Of the 1,340 functions in this copy of tinymind-rs, 1,332 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 18 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), and two more in the stacks, which [draw their weights another way](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,330 of 1,338 (99%) |
+| All | 1,332 of 1,340 (99%) |
 | Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,240 of 1,248 (99%) |
-| The builders alone | 90 of 90 |
+| The builders alone | 92 of 92 |
 | Without the builders and what else computes with `f32` or `f64` | 1,159 of 1,167 (99%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.

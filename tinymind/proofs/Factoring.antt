@@ -2,10 +2,11 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
 from Rattle.core.specs.Sequences.Array use indices
 from Rattle.tinymind.crate.proofs.Boxes use Alike, add_plain, div_plain, lt_on, mul_plain, sub_plain
 from Rattle.tinymind.crate.proofs.Curving use minus_on, same_for
-from Rattle.tinymind.specs use column_sum, component_bias, component_offset, gaussian_component, in_steps, ln_fl, log_determinant, factor_row, factor_rows, factor_pivot, factor_side, has_pivots, in_power, inverse_at, inverse_column, joined_parts, largest_abs_from, less_products, nothing_64, packed_rows, power_fl, tri, up_to, whitened_mean, whitening_power, with_part
+from Rattle.tinymind.specs use column_sum, component_bias, component_offset, gaussian_component, in_steps, ln_fl, log_determinant, factor_row, factor_rows, factor_pivot, factor_side, finite_rows, has_pivots, in_power, inverse_at, is_positive, is_weight, inverse_column, joined_parts, largest_abs_from, less_products, nothing_64, packed_rows, power_fl, tri, up_to, whitened_mean, whitening_power, whole_in, with_part
 from RattleIeee.Arithmetic use add, div, mul, sqrt, sub, ties_away, to_whole
 from RattleIeee.Compare use lt
 from RattleIeee.Convert use of_int, to_signed
@@ -120,13 +121,13 @@ factor_rows_long sigma scale extra zero = refl
 factor_rows_long sigma scale extra (suc i) =
     length-append (factor_row sigma scale (factor_rows sigma scale extra i) i i) (_ ∷ []) ∙ omega (factor_row_long sigma scale (factor_rows sigma scale extra i) i i, factor_rows_long sigma scale extra i)
 
-pub pivots_fail : (sigma : List (List Float)) (scale extra : Float) (i count : ℕ) → i < count → lt nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i) ≡ false
+pub pivots_fail : (sigma : List (List Float)) (scale extra : Float) (i count : ℕ) → i < count → is_positive (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i) ≡ false
     → has_pivots sigma scale extra count ≡ false
 pivots_fail sigma scale extra i zero inside no_ = absurd omega
 pivots_fail sigma scale extra i (suc n) inside no_ =
     let cases : (i ≡ n) ⊎ (i < n) = omega in
     elim cases [
-        | inl same ↦ grind only (ap (λ i. lt nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)) (sym same) ∙ no_)
+        | inl same ↦ grind only (ap (λ i. is_positive (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)) (sym same) ∙ no_)
         | inr before ↦ grind only (pivots_fail sigma scale extra i n before no_) ]
 
 -- ---- The inverse
@@ -398,7 +399,7 @@ next_pivot sigma s t extra i is = ap (λ above. factor_pivot sigma s extra above
 
 pivots_scale : (sigma : List (List Float)) (s t extra : Float) (count : ℕ) → Alike s t → has_pivots sigma s extra count ≡ has_pivots sigma t extra count
 pivots_scale sigma s t extra zero is = refl
-pivots_scale sigma s t extra (suc i) is = ap₂ (λ b pivot. b && lt nothing_64 pivot) (pivots_scale sigma s t extra i is) (next_pivot sigma s t extra i is)
+pivots_scale sigma s t extra (suc i) is = ap₂ (λ b pivot. b && is_positive pivot) (pivots_scale sigma s t extra i is) (next_pivot sigma s t extra i is)
 
 log_scale : (sigma : List (List Float)) (s t extra : Float) (count : ℕ) → Alike s t → log_determinant sigma s extra count ≡ log_determinant sigma t extra count
 log_scale sigma s t extra zero is = refl
@@ -418,6 +419,12 @@ mean_scale entry mean s t zero_point power i zero is = refl
 mean_scale entry mean s t zero_point power i (suc j) is =
     ap₂ (λ sum_ steps. add binary64 sum_ (mul binary64 (in_power power (entry i j)) (add binary64 steps (of_int binary64 zero_point)))) (mean_scale entry mean s t zero_point power i j is) (quotient_scale (get_or mean j nothing_64) s t is)
 
+finite_scale : (entry : ℕ → ℕ → Float) (mean : List Float) (s t : Float) (zero_point : ℤ) (power : Float) (count : ℕ) → Alike s t
+    → finite_rows entry mean s zero_point power count ≡ finite_rows entry mean t zero_point power count
+finite_scale entry mean s t zero_point power zero is = refl
+finite_scale entry mean s t zero_point power (suc i) is =
+    ap₂ (λ b total. b && is_finite total) (finite_scale entry mean s t zero_point power i is) (mean_scale entry mean s t zero_point power i (i + 1) is)
+
 mapped_alike : (f g : ℕ → ℤ) (items : List ℕ) → ((i : ℕ) → f i ≡ g i) → map f items ≡ map g items
 mapped_alike f g [] each = refl
 mapped_alike f g (x ∷ items) each = ap₂ (λ x xs. x ∷ xs) (each x) (mapped_alike f g items each)
@@ -429,7 +436,7 @@ component_scale size s t zero_point extra mean sigma weight is =
           let entry = inverse_at l in
           let inverse = packed_rows entry size in
           let n = whitening_power (largest_abs_from nothing_64 inverse) 27 in
-          cond (pivots_ && leb 4 n)
+          cond (is_weight weight && (pivots_ && (leb 4 n && finite_rows entry mean scale zero_point (power_fl n) size)))
               (part_of (map (λ e. to_signed 15 (in_power (power_fl n) e)) inverse) (map (component_offset entry mean scale zero_point (power_fl n)) (up_to size)) (2 * n - 7) (component_bias size weight log_))
               none) in
     let l = factor_rows sigma t extra size in
@@ -437,7 +444,8 @@ component_scale size s t zero_point extra mean sigma weight is =
     let n = whitening_power (largest_abs_from nothing_64 (packed_rows entry size)) 27 in
     ap (λ l. whole l s (has_pivots sigma s extra size) (log_determinant sigma s extra size)) (rows_scale sigma s t extra size is)
         ∙ ap₂ (whole l s) (pivots_scale sigma s t extra size is) (log_scale sigma s t extra size is)
-        ∙ ap (λ offsets. cond (has_pivots sigma t extra size && leb 4 n)
+        ∙ ap₂ (λ rows_ offsets. cond (is_weight weight && (has_pivots sigma t extra size && (leb 4 n && rows_)))
               (part_of (map (λ e. to_signed 15 (in_power (power_fl n) e)) (packed_rows entry size)) offsets (2 * n - 7) (component_bias size weight (log_determinant sigma t extra size))) none)
+              (finite_scale entry mean s t zero_point (power_fl n) size is)
               (mapped_alike (component_offset entry mean s zero_point (power_fl n)) (component_offset entry mean t zero_point (power_fl n)) (up_to size)
-                  (λ i. ap (λ total. to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 total) (of_int binary64 (negsuc 1073741823)) (of_int binary64 (pos 1073741824)))) (mean_scale entry mean s t zero_point (power_fl n) i (i + 1) is)))
+                  (λ i. ap (whole_in (negsuc 1073741823) (pos 1073741824)) (mean_scale entry mean s t zero_point (power_fl n) i (i + 1) is)))

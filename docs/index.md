@@ -25,12 +25,12 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on x86-64 Linux:
+With Rattle at `3237c149` and tinymind-rs at [`8cbd2310`](https://github.com/danmcleran/tinymind-rs/commit/8cbd2310), which comes after 0.7.0 and before the next release, on x86-64 Linux. The proofs of 0.7.0 itself are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0).
 
 | | |
 |---|---|
 | **The whole crate builds proved** | About 40,000 lines, with the `std` feature, in about six minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 153 unit tests pass under Rattle** | The same 153 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **All 155 unit tests pass under Rattle** | The same 155 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, division by a whole number, and saturating multiplication by one never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
@@ -100,7 +100,7 @@ With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on x86-64 Linux:
 | **Anomaly scores are proved, training included** | The k-means and both Gaussian scores and the autoencoder's error are exactly what short definitions give. The trainer moves only the nearest center, by the exact rounded step, and its sums never overflow, however long the stream is. |
 | **Test-time adaptation is proved** | `QTtaAdapter` keeps a convolution's channels where they were on clean data when a sensor drifts, on integers alone. Its statistics, which it takes straight from the input, and the biases and scales that it makes are exactly what short definitions give. The variance is within 2/256 of the exact one, and every function returns. |
 | **Finding objects on a grid is proved** | From a FOMO network's scores, `QFomoDecoder` finds exactly the groups of touching cells of one class, and reports the class, best score, size and center of the strongest ones. For every grid of up to 255 × 255 cells, its stack never overflows and its sums never wrap. |
-| **Finding objects with boxes is proved** | `QDetectionPostProcess`, which turns the output of an SSD detector into a list of boxes, reports exactly what a short definition of decoding, ranking and non-maximum suppression gives, in its fast and its regular form, for any size (the regular one up to 2³² scores). The boxes and scores are floats, and each follows the operations of the code, with their rounding. [`boxes_always_valid`]({{ site.baseurl }}/what-is-proved#boxes-that-are-never-empty) is right when it says that no encoding gives an empty box, if the anchors are finite and the tables rise. |
+| **Finding objects with boxes is proved** | `QDetectionPostProcess`, which turns the output of an SSD detector into a list of boxes, reports exactly what a short definition of decoding, ranking and non-maximum suppression gives, in its fast and its regular form, for any size that it accepts. The boxes and scores are floats, and each follows the operations of the code, with their rounding. [`boxes_always_valid`]({{ site.baseurl }}/what-is-proved#boxes-that-are-never-empty) is right when it says that no encoding gives an empty box, if each table rises or falls. |
 | **A Q table's reads and writes are proved** | A write changes one value and nothing else. |
 | **A dense layer with a palette is proved** | `QDensePalettized` gives what the plain dense layer gives for the decoded weights, for indices of 1 to 7 bits and any size. That includes decoding eight weights at a time from one 64-bit word. |
 | **Layers that copy and pick are proved** | `QEmbedding`, `QSlice`, `QTranspose`, `QResizeNearest2D`, `QReduceMax` and `QArgMax`, of any size, take every value from the right place. `QEmbedding` also reports a token that its table has no row for, and gives the code for 0 there. |
@@ -110,7 +110,7 @@ With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on x86-64 Linux:
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,330 of the copy's 1,338 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,332 of the copy's 1,340 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 

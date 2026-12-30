@@ -5333,18 +5333,17 @@ ValidBox box =
 abbrev pub Rising : (table : List Float) → Type 0
 Rising table = (i j : ℕ) → i ≤ j → j < 256 → le_fl (get_or table i (of_int binary64 (pos 0))) (get_or table j (of_int binary64 (pos 0))) ≡ true
 
--- The tables of a decoder as they are meant: rising, and no half size below 0.
+-- A table whose entries never go up.
+abbrev pub Sinking : (table : List Float) → Type 0
+Sinking table = (i j : ℕ) → i ≤ j → j < 256 → le_fl (get_or table j (of_int binary64 (pos 0))) (get_or table i (of_int binary64 (pos 0))) ≡ true
+
+abbrev pub OneWay : (table : List Float) → Type 0
+OneWay table = Rising table ⊎ Sinking table
+
+-- The tables of a decoder as they are meant: each rises or falls.
 abbrev pub DecodingTables : (params : int8-detection-QDetectionParams) → Type 0
 DecodingTables params =
-    let zero_ = of_int binary64 (pos 0) in
-        Rising params.y_center_table.now × Rising params.x_center_table.now × Rising params.h_half_size_table.now × Rising params.w_half_size_table.now
-            × (le_fl zero_ (get_or params.h_half_size_table.now 0 zero_) ≡ true) × (le_fl zero_ (get_or params.w_half_size_table.now 0 zero_) ≡ true)
-
--- The middle of every anchor is finite.
-abbrev pub FiniteMiddles : (params : int8-detection-QDetectionParams) → Type 0
-FiniteMiddles params =
-    (anchor : ℕ) → anchor < length params.anchors.now
-        → (is_finite (get_or (get_or params.anchors.now anchor []) 0 (of_int binary32 (pos 0))) ≡ true) × (is_finite (get_or (get_or params.anchors.now anchor []) 1 (of_int binary32 (pos 0))) ≡ true)
+    OneWay params.y_center_table.now × OneWay params.x_center_table.now × OneWay params.h_half_size_table.now × OneWay params.w_half_size_table.now
 
 -- The `f32` whose bits are the next number. Infinity and a NaN stay.
 abbrev pub next_single : Float → Float
@@ -5541,7 +5540,38 @@ log_volumes scale least b (variance ∷ variances) = log_volumes scale least (ad
 abbrev pub diagonal_bias : (scale least weight : Float) (variances : List Float) → ℤ
 diagonal_bias scale least weight variances =
     let total = log_volumes (rounded_fl binary64 scale) least (neg_fl (ln_fl weight)) variances in
-    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (mul_fl binary64 total (of_int binary64 (pos 256)))) (of_int binary64 (negsuc 2147483647)) (of_int binary64 (pos 2147483647)))
+    whole_in_word (mul_fl binary64 total (of_int binary64 (pos 256)))
+
+abbrev pub is_positive : (x : Float) → Bool
+is_positive x = lt_fl nothing_64 x && is_finite x
+
+abbrev pub is_weight : (x : Float) → Bool
+is_weight x = le_fl nothing_64 x && is_finite x
+
+-- Whether the first `count` features have tables: a mean that is finite on the grid, and a positive finite variance.
+abbrev pub has_tables : (scale least : Float) (means variances : List Float) (count : ℕ) → Bool
+has_tables scale least means variances zero = true
+has_tables scale least means variances (suc f) =
+    has_tables scale least means variances f
+        && (is_finite (div_fl binary64 (get_or means f nothing_64) scale) && is_positive (floored_steps scale least (get_or variances f nothing_64)))
+
+abbrev pub has_components : (size : ℕ) (scale least : Float) (means variances : List (List Float)) (weights : List Float) (count : ℕ) → Bool
+has_components size scale least means variances weights zero = true
+has_components size scale least means variances weights (suc k) =
+    has_components size scale least means variances weights k
+        && (is_weight (get_or weights k nothing_64) && has_tables scale least (get_or means k []) (get_or variances k []) size)
+
+-- The tables of a fit with a variance for each feature, or none if the fit is refused.
+abbrev pub diagonal_model :
+    (size count : ℕ) (input_scale : Float) (zero_point : ℤ) (least : Float) (means variances : List (List Float)) (weights : List Float)
+    → Option (List (List ℤ) × List (List ℕ) × List ℤ)
+diagonal_model size count input_scale zero_point least means variances weights =
+    let scale = rounded_fl binary64 input_scale in
+    cond (is_positive scale && (not (is_nan least) && has_components size scale least means variances weights count))
+        (some (map (map (mean_code input_scale zero_point)) means
+            , map (map (precision_code input_scale least)) variances
+            , map (λ k. diagonal_bias input_scale least (get_or weights k nothing_64) (get_or variances k [])) (up_to count)))
+        none
 
 -- ---- The filters of a mel filter bank, each with the bins that it covers
 
@@ -5631,7 +5661,7 @@ factor_rows sigma scale extra (suc i) =
 
 abbrev pub has_pivots : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → Bool
 has_pivots sigma scale extra zero = true
-has_pivots sigma scale extra (suc i) = has_pivots sigma scale extra i && lt_fl nothing_64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)
+has_pivots sigma scale extra (suc i) = has_pivots sigma scale extra i && is_positive (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i)
 
 -- The log of the covariance's determinant, in real units.
 abbrev pub log_determinant : (sigma : List (List Float)) (scale extra : Float) (count : ℕ) → Float
@@ -5640,7 +5670,7 @@ log_determinant sigma scale extra (suc i) =
     add_fl binary64 (log_determinant sigma scale extra i)
         (ln_fl (mul_fl binary64 (mul_fl binary64 (factor_pivot sigma scale extra (factor_rows sigma scale extra i) i) scale) scale))
 
--- What the factorization gives: nothing if a pivot is not above 0.
+-- What the factorization gives: nothing if a pivot is not a positive finite number.
 abbrev pub IsFactored : (sigma : List (List Float)) (scale extra : Float) (size : ℕ) (found : Option Float) (l : List Float) → Type 0
 IsFactored sigma scale extra size none l = has_pivots sigma scale extra size ≡ false
 IsFactored sigma scale extra size (some log) l =
@@ -5687,20 +5717,31 @@ abbrev pub component_bias : (size : ℕ) (weight log : Float) → ℤ
 component_bias size weight log =
     let turns = ln_fl (mul_fl binary64 (of_int binary64 (pos 2)) pi_fl) in
     let b = add_fl binary64 (neg_fl (ln_fl weight)) (mul_fl binary64 half_fl (add_fl binary64 (mul_fl binary64 (of_int binary64 (pos size)) turns) log)) in
-    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (mul_fl binary64 b (of_int binary64 (pos 256)))) (of_int binary64 (negsuc 2147483647)) (of_int binary64 (pos 2147483647)))
+    whole_in_word (mul_fl binary64 b (of_int binary64 (pos 256)))
 
 abbrev pub component_offset : (entry : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (power : Float) (i : ℕ) → ℤ
 component_offset entry mean scale zero_point power i =
-    to_signed 31 (clamped_by float_cmp (to_whole ties_away binary64 (whitened_mean entry mean scale zero_point power i (i + 1))) (of_int binary64 (negsuc 1073741823)) (of_int binary64 (pos 1073741824)))
+    whole_in (negsuc 1073741823) (pos 1073741824) (whitened_mean entry mean scale zero_point power i (i + 1))
 
--- One component: the whitening matrix and offsets at the largest power of two that fits, its shift, and the bias.
+abbrev pub finite_rows : (entry : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (power : Float) (count : ℕ) → Bool
+finite_rows entry mean scale zero_point power zero = true
+finite_rows entry mean scale zero_point power (suc i) =
+    finite_rows entry mean scale zero_point power i && is_finite (whitened_mean entry mean scale zero_point power i (i + 1))
+
+-- The offsets of the first `count` rows, if all of them are finite before rounding.
+abbrev pub whitened_offsets : (entry : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (power : Float) (count : ℕ) → Option (List ℤ)
+whitened_offsets entry mean scale zero_point power count =
+    cond (finite_rows entry mean scale zero_point power count) (some (map (component_offset entry mean scale zero_point power) (up_to count))) none
+
+-- One component: the whitening matrix and offsets at the largest power of two that fits, its shift, and the bias. None if
+-- the weight, a pivot or a row's offset is refused, or if no power from 4 on fits.
 abbrev pub gaussian_component :
     (size : ℕ) (scale : Float) (zero_point : ℤ) (extra : Float) (mean : List Float) (sigma : List (List Float)) (weight : Float) → Option (List ℤ × List ℤ × ℕ × ℤ)
 gaussian_component size scale zero_point extra mean sigma weight =
     let entry = inverse_at (factor_rows sigma scale extra size) in
     let inverse = packed_rows entry size in
     let s = whitening_power (largest_abs_from nothing_64 inverse) 27 in
-    cond (has_pivots sigma scale extra size && leb 4 s)
+    cond (is_weight weight && (has_pivots sigma scale extra size && (leb 4 s && finite_rows entry mean scale zero_point (power_fl s) size)))
         (some (map (λ e. to_signed 15 (in_power (power_fl s) e)) inverse
             , map (component_offset entry mean scale zero_point (power_fl s)) (up_to size)
             , 2 * s - 7
@@ -5722,4 +5763,5 @@ abbrev pub gaussian_model :
     (size count : ℕ) (input_scale : Float) (zero_point : ℤ) (extra : Float) (means : List (List Float)) (covariances : List (List (List Float))) (weights : List Float)
     → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
 gaussian_model size count input_scale zero_point extra means covariances weights =
-    joined_parts (λ k. gaussian_component size (rounded_fl binary64 input_scale) zero_point extra (get_or means k []) (get_or covariances k []) (get_or weights k nothing_64)) count
+    let scale = rounded_fl binary64 input_scale in
+    cond (is_positive scale) (joined_parts (λ k. gaussian_component size scale zero_point extra (get_or means k []) (get_or covariances k []) (get_or weights k nothing_64)) count) none

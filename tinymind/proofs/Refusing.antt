@@ -1,0 +1,89 @@
+-- Fits that the Gaussian builders in int8/calibration.rs refuse.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from Rattle.tinymind.crate.proofs.Boxes use Alike, div_plain, lt_on
+from Rattle.tinymind.crate.proofs.Calibrating use whole_plain
+from Rattle.tinymind.crate.proofs.Curving use same_for
+from Rattle.tinymind.crate.proofs.Factoring use mean_agree
+from Rattle.tinymind.crate.proofs.Tabling use floored_on, second_holds
+from Rattle.tinymind.specs use diagonal_model, finite_rows, floored_steps, has_components, has_tables, is_positive, is_weight, nothing_64, up_to, component_offset, whitened_mean, whole_in
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64, canonicalize
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, map, ◌++◌, ◌∷◌, []
+from std.Option use Option, none, some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub finite_on : (x y : Float) → Alike x y → is_finite x ≡ is_finite y
+finite_on x y is = same_for is_finite x y (λ _ _ _ _ _ _. refl) is
+
+pub positive_on : (x y : Float) → Alike x y → is_positive x ≡ is_positive y
+positive_on x y is = ap₂ ◌&&◌ (lt_on nothing_64 x nothing_64 y refl is) (finite_on x y is)
+
+pub whole_alike : (lowest highest n : ℤ) (x y : Float) → n ≡ whole_in lowest highest x → Alike x y → n ≡ whole_in lowest highest y
+whole_alike lowest highest n x y is same = is ∙ whole_plain lowest highest x ∙ ap (whole_in lowest highest) same ∙ sym (whole_plain lowest highest y)
+
+-- A test of every item so far fails once it fails for one.
+pub one_fails : (so_far here : ℕ → Bool) → ((i : ℕ) → so_far (suc i) ≡ (so_far i && here i)) → (i count : ℕ) → i < count → here i ≡ false → so_far count ≡ false
+one_fails so_far here step i zero inside no_ = absurd omega
+one_fails so_far here step i (suc n) inside no_ =
+    let cases : (i ≡ n) ⊎ (i < n) = omega in
+    elim cases [
+        | inl same ↦ step n ∙ (let last : here n ≡ false = ap here (sym same) ∙ no_ in grind only (last))
+        | inr before ↦ step n ∙ (let rest = one_fails so_far here step i n before no_ in grind only (rest)) ]
+
+quotient_on : (x s t : Float) → Alike s t → div binary64 x s ≡ div binary64 x t
+quotient_on x s t is = sym (div_plain binary64 x s) ∙ ap (div binary64 (canonicalize x)) is ∙ div_plain binary64 x t
+
+pub tables_scale : (s t least : Float) (means variances : List Float) (count : ℕ) → Alike s t → has_tables s least means variances count ≡ has_tables t least means variances count
+tables_scale s t least means variances zero is = refl
+tables_scale s t least means variances (suc f) is =
+    ap₂ ◌&&◌ (tables_scale s t least means variances f is)
+        (ap₂ ◌&&◌ (ap is_finite (quotient_on (get_or means f nothing_64) s t is))
+            (positive_on (floored_steps s least (get_or variances f nothing_64)) (floored_steps t least (get_or variances f nothing_64)) (floored_on s t least (get_or variances f nothing_64) is)))
+
+abbrev pub tables_of : (means : List (List ℤ)) (precisions : List (List ℕ)) (biases : List ℤ) → Option (List (List ℤ) × List (List ℕ) × List ℤ)
+tables_of means precisions biases = some (means , precisions , biases)
+
+pub tables_same : {m m' : List (List ℤ)} {p p' : List (List ℕ)} {b b' : List ℤ} → m ≡ m' → p ≡ p' → b ≡ b' → tables_of m p b ≡ tables_of m' p' b'
+tables_same {m} {m'} {p} {p'} {b} {b'} one_ two_ three_ = ap (λ m. tables_of m p b) one_ ∙ ap (λ p. tables_of m' p b) two_ ∙ ap (λ b. tables_of m' p' b) three_
+
+pub either_none : {A : Type 0} (c : Bool) (x : Option A) → none ≡ x → none ≡ cond c x none
+either_none true x is = is
+either_none false x is = refl
+
+pub offsets_none : {A : Type 0} (c : Bool) (x : A) → cond c (some x) none ≡ none → c ≡ false
+offsets_none true x is = absurd (grind only (is))
+offsets_none false x is = refl
+
+pub offsets_some : {A : Type 0} (c : Bool) (x y : A) → cond c (some x) none ≡ some y → (c ≡ true) × (x ≡ y)
+offsets_some true x y is = (refl , grind only (is))
+offsets_some false x y is = absurd (grind only (is))
+
+mapped_after : {A : Type 0} (f : ℕ → A) (start count : ℕ) → map f (indices start (suc count)) ≡ map f (indices start count) ++ (f (start + count) ∷ [])
+mapped_after f start zero = ap (λ n. f n ∷ []) {x = start} {y = start + 0} omega
+mapped_after f start (suc n) =
+    ap (λ rest. f start ∷ rest) (mapped_after f (suc start) n ∙ ap (λ k. map f (indices (suc start) n) ++ (f k ∷ [])) {x = suc start + n} {y = start + suc n} omega)
+
+pub mapped_more : {A : Type 0} (f : ℕ → A) (count : ℕ) → map f (up_to (suc count)) ≡ map f (up_to count) ++ (f count ∷ [])
+mapped_more f count = mapped_after f 0 count ∙ ap (λ k. map f (up_to count) ++ (f k ∷ [])) {x = 0 + count} {y = count} omega
+
+-- Two triangles with entries that are alike have the same offsets.
+pub offsets_agree : (e d : ℕ → ℕ → Float) (mean : List Float) (scale : Float) (zero_point : ℤ) (p q : Float) (count : ℕ) → Alike p q → ((i j : ℕ) → j ≤ i → i < count → Alike (e i j) (d i j))
+    → (finite_rows e mean scale zero_point p count ≡ finite_rows d mean scale zero_point q count)
+        × (map (component_offset e mean scale zero_point p) (up_to count) ≡ map (component_offset d mean scale zero_point q) (up_to count))
+offsets_agree e d mean scale zero_point p q zero power each = (refl , refl)
+offsets_agree e d mean scale zero_point p q (suc i) power each =
+    let (rows_ , offsets_) = offsets_agree e d mean scale zero_point p q i power (λ i j inside below. each i j inside omega) in
+    let total : Alike (whitened_mean e mean scale zero_point p i (i + 1)) (whitened_mean d mean scale zero_point q i (i + 1)) =
+          mean_agree e d mean scale zero_point p q i (i + 1) power (λ j under. each i j (omega under) omega) in
+    (ap₂ ◌&&◌ rows_ (finite_on _ _ total)
+        , mapped_more (component_offset e mean scale zero_point p) i
+            ∙ ap₂ (λ l x. l ++ (x ∷ [])) offsets_
+                (whole_alike (negsuc 1073741823) (pos 1073741824) (component_offset e mean scale zero_point p i) (whitened_mean e mean scale zero_point p i (i + 1)) (whitened_mean d mean scale zero_point q i (i + 1)) refl total)
+            ∙ sym (mapped_more (component_offset d mean scale zero_point q) i))

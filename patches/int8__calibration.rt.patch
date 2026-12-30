@@ -548,33 +548,47 @@
      { assert!(EDGES >= 2, "at least one band") };
      let bands = EDGES - 1;
      if first_bin == 0 || usize::from(end_bin.checked_sub(first_bin)?) < bands {
-@@ -1066,30 +1187,53 @@
+@@ -1073,41 +1194,79 @@
      input_scale: f32,
      input_zero_point: i32,
      min_variance_lsb2: f64,
--) -> ([[i8; F]; K], [[u32; F]; K], [i32; K]) {
+-) -> Option<([[i8; F]; K], [[u32; F]; K], [i32; K])> {
 -    let pi = core::f64::consts::PI;
-+) -> ([[i8; F]; K], [[u32; F]; K], [i32; K])
-+    ensures means_ { result.0 ≡ map (map (specs.mean_code input_scale input_zero_point)) means.now }
-+    ensures precisions { result.1 ≡ map (map (specs.precision_code input_scale min_variance_lsb2)) variances.now }
-+    ensures biases_ { result.2 ≡ map (λ k. specs.diagonal_bias input_scale min_variance_lsb2 (get_or weights.now k specs.nothing_64) (get_or variances.now k [])) (specs.up_to K) }
++) -> Option<([[i8; F]; K], [[u32; F]; K], [i32; K])>
++    ensures { result ≡ specs.diagonal_model F K input_scale input_zero_point min_variance_lsb2 means.now variances.now weights.now }
 +{
      let scale = f64::from(input_scale);
+     if !(scale > 0.0 && scale.is_finite()) || min_variance_lsb2.is_nan() {
+         return None;
+     }
 -    let mut means_out = [[0i8; F]; K];
 -    let mut precision_out = [[0u32; F]; K];
 -    let mut bias_out = [0i32; K];
--    for k in 0..K {
+     for k in 0..K {
+         if !(weights[k] >= 0.0 && weights[k].is_finite()) {
+             return None;
+         }
 -        let mut b = -weights[k].ln();
 -        for f in 0..F {
--            let q = (means[k][f] / scale).round() + f64::from(input_zero_point);
--            means_out[k][f] = round_to_range(q, -128, 127) as i8;
--
+-            let mean_lsb = means[k][f] / scale;
 -            let mut variance_lsb = variances[k][f] / (scale * scale);
 -            if variance_lsb < min_variance_lsb2 {
 -                variance_lsb = min_variance_lsb2;
 -            }
+-            if !(mean_lsb.is_finite() && variance_lsb > 0.0 && variance_lsb.is_finite()) {
+-                return None;
+-            }
+-            let q = mean_lsb.round() + f64::from(input_zero_point);
+-            means_out[k][f] = round_to_range(q, -128, 127) as i8;
 -            let p = (16_777_216.0 / (2.0 * variance_lsb)).round();
 -            precision_out[k][f] = p.clamp(1.0, 4_294_967_295.0) as u32;
+-
+-            b += 0.5 * (2.0 * pi * variance_lsb * scale * scale).ln();
++        if !has_tables(&means[k], &variances[k], scale, min_variance_lsb2) {
++            return None;
+         }
+-        bias_out[k] = round_to_i32(b * 256.0);
+     }
 +    let zero_point = f64::from(input_zero_point);
 +    let means_out = means.map(|row| {
 +        row.map(|mean| round_to_range((mean / scale).round() + zero_point, -128, 127) as i8)
@@ -587,14 +601,26 @@
 +    });
 +    let bias_out = core::array::from_fn(|k| {
 +        let b = add_log_volume(-weights[k].ln(), &variances[k], scale, min_variance_lsb2);
-+        (b * 256.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32
++        round_to_i32(b * 256.0)
 +    });
-+    (means_out, precision_out, bias_out)
-+}
+     Some((means_out, precision_out, bias_out))
+ }
  
--            b += 0.5 * (2.0 * pi * variance_lsb * scale * scale).ln();
--        }
--        bias_out[k] = (b * 256.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
++/// Whether each mean is finite on the grid and each floored variance is a
++/// positive finite number. Part of [`build_diag_gaussian_anomaly`]'s loop
++/// upstream.
++fn has_tables<const F: usize>(means: &[f64; F], variances: &[f64; F], scale: f64, least: f64) -> bool
++    ensures { result ≡ specs.has_tables scale least means.now variances.now F }
++{
++    for f in 0..F {
++        let variance = floored_variance(variances[f], scale, least);
++        if !((means[f] / scale).is_finite() && variance > 0.0 && variance.is_finite()) {
++            return false;
++        }
++    }
++    true
++}
++
 +/// A variance in LSB^2, at least `least`. Part of
 +/// [`build_diag_gaussian_anomaly`]'s loop upstream.
 +fn floored_variance(variance: f64, scale: f64, least: f64) -> f64
@@ -605,8 +631,7 @@
 +        least
 +    } else {
 +        variance_lsb
-     }
--    (means_out, precision_out, bias_out)
++    }
 +}
 +
 +/// `b` and half the log of each `2 pi` times the variance in real units, added
@@ -620,10 +645,12 @@
 +        b += 0.5 * (2.0 * pi * floored_variance(variance, scale, least) * scale * scale).ln();
 +    }
 +    b
- }
- 
++}
++
  /// Build [`QGaussianAnomaly`] tables from a float fit (C++
-@@ -1143,85 +1287,193 @@
+ /// `buildQGaussianAnomaly`). Returns `(whitening, offset, shift, bias)`, or
+ /// `None` if a regularized covariance is not positive definite and finite, a
+@@ -1161,95 +1320,223 @@
      input_scale: f32,
      input_zero_point: i32,
      regularization_lsb2: f64,
@@ -634,6 +661,9 @@
      { assert!(W == F * (F + 1) / 2, "W must be F * (F + 1) / 2") };
 -    let pi = core::f64::consts::PI;
      let scale = f64::from(input_scale);
+     if !(scale > 0.0 && scale.is_finite()) {
+         return None;
+     }
 -    let at = |i: usize, j: usize| i * (i + 1) / 2 + j;
 -    let pow2 = |s: i32| f64::from_bits(((1023 + s) as u64) << 52);
      let mut whitening_out = [[0i16; W]; K];
@@ -669,11 +699,17 @@
 +) -> Option<([i16; W], [i32; F], u8, i32)>
 +    ensures { W ≡ specs.tri F → result ≡ specs.gaussian_component F scale input_zero_point regularization_lsb2 mean.now sigma.now weight }
 +{
++    if !(weight >= 0.0 && weight.is_finite()) {
++        return None;
++    }
 +    let pi = core::f64::consts::PI;
      // Packed lower triangles: L in LSB units, its inverse in 1/LSB.
      let mut l = [0f64; W];
      let mut inv = [0f64; W];
 -    for k in 0..K {
+-        if !(weights[k] >= 0.0 && weights[k].is_finite()) {
+-            return None;
+-        }
 -        let sigma = &covariances[k];
 -        // Cholesky, Sigma / scale^2 + reg I = L L^T.
 -        let mut log_determinant = 0.0; // of the covariance in real units
@@ -687,8 +723,7 @@
 -                    v -= l[at(i, m)] * l[at(j, m)];
 -                }
 -                if i == j {
--                    // Also refuses NaN.
--                    if v.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+-                    if !(v > 0.0 && v.is_finite()) {
 -                        return None;
 -                    }
 -                    l[at(i, i)] = v.sqrt();
@@ -697,29 +732,6 @@
 -                    l[at(i, j)] = v / l[at(j, j)];
 -                }
 -            }
--        }
--        // W = L^-1, lower triangular, by forward substitution per column.
--        for j in 0..F {
--            inv[at(j, j)] = 1.0 / l[at(j, j)];
--            for i in j + 1..F {
--                let mut v = 0.0;
--                for m in j..i {
--                    v += l[at(i, m)] * inv[at(m, j)];
--                }
--                inv[at(i, j)] = -v / l[at(i, i)];
--            }
--        }
--        // One scale for the whole matrix: the largest power of two (up to
--        // 2^30) that keeps every entry in i16.
--        let mut largest = 0.0f64;
--        for &e in &inv {
--            if e.abs() > largest {
--                largest = e.abs();
--            }
--        }
--        let mut s = 30;
--        while s >= 4 && (largest * pow2(s)).round() > 32767.0 {
--            s -= 1;
 +    let log_determinant = factor_covariance(sigma, scale, regularization_lsb2, &mut l)?;
 +    invert_triangle::<F, W>(&l, &mut inv);
 +    // One scale for the whole matrix: the largest power of two (up to
@@ -730,13 +742,9 @@
 +    }
 +    let power = power_of_two(s);
 +    let whitening = inv.map(|e| (e * power).round() as i16);
-+    let offset = core::array::from_fn(|i| {
-+        let limit = 1_073_741_824.0; // 2^30
-+        whitened_mean(&inv, mean, scale, input_zero_point, power, i).round().clamp(-limit, limit) as i32
-+    });
++    let offset = whitened_offsets(&inv, mean, scale, input_zero_point, power)?;
 +    let b = -weight.ln() + 0.5 * (F as f64 * (2.0 * pi).ln() + log_determinant);
-+    let bias = (b * 256.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
-+    Some((whitening, offset, (2 * s - 7) as u8, bias))
++    Some((whitening, offset, (2 * s - 7) as u8, round_to_i32(b * 256.0)))
 +}
 +
 +/// The place of row `i`, column `j` in a packed lower triangle. A closure of
@@ -771,21 +779,27 @@
 +            let v = less_products(&*l, i, j, sigma[i][j] / (scale * scale));
 +            l[packed(i, j)] = v / l[packed(j, j)];
          }
--        if s < 4 {
-+        let v = less_products(&*l, i, i, sigma[i][i] / (scale * scale) + regularization_lsb2);
-+        // Also refuses NaN.
-+        if !(v > 0.0) {
-             return None;
-         }
--        for i in 0..F {
--            let mut o = 0.0;
--            for j in 0..=i {
--                let q = (inv[at(i, j)] * pow2(s)).round();
--                whitening_out[k][at(i, j)] = q as i16;
--                o += q * (means[k][j] / scale + f64::from(input_zero_point));
+-        // W = L^-1, lower triangular, by forward substitution per column.
+-        for j in 0..F {
+-            inv[at(j, j)] = 1.0 / l[at(j, j)];
+-            for i in j + 1..F {
+-                let mut v = 0.0;
+-                for m in j..i {
+-                    v += l[at(i, m)] * inv[at(m, j)];
+-                }
+-                inv[at(i, j)] = -v / l[at(i, i)];
 -            }
--            let limit = 1_073_741_824.0; // 2^30
--            offset_out[k][i] = o.round().clamp(-limit, limit) as i32;
++        let v = less_products(&*l, i, i, sigma[i][i] / (scale * scale) + regularization_lsb2);
++        if !(v > 0.0 && v.is_finite()) {
++            return None;
+         }
+-        // One scale for the whole matrix: the largest power of two (up to
+-        // 2^30) that keeps every entry in i16.
+-        let mut largest = 0.0f64;
+-        for &e in &inv {
+-            if e.abs() > largest {
+-                largest = e.abs();
+-            }
 +        l[packed(i, i)] = v.sqrt();
 +        log_determinant += (v * scale * scale).ln();
 +    }
@@ -817,11 +831,10 @@
 +            let v = column_product(l, &*inv, i, j);
 +            inv[packed(i, j)] = -v / l[packed(i, i)];
          }
--        shift_out[k] = (2 * s - 7) as u8;
--        let b = -weights[k].ln() + 0.5 * (F as f64 * (2.0 * pi).ln() + log_determinant);
--        bias_out[k] = (b * 256.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
-     }
--    Some((whitening_out, offset_out, shift_out, bias_out))
+-        let mut s = 30;
+-        while s >= 4 && (largest * pow2(s)).round() > 32767.0 {
+-            s -= 1;
++    }
 +}
 +
 +/// Row `i` of `l` times column `j` of `inv`, from row `j` to above row `i`.
@@ -842,7 +855,8 @@
 +    for &e in values {
 +        if e.abs() > largest {
 +            largest = e.abs();
-+        }
+         }
+-        if s < 4 {
 +    }
 +    largest
 +}
@@ -857,6 +871,54 @@
 +        s -= 1;
 +    }
 +    s
++}
++
++/// Each row of the rounded whitening matrix times the mean on the grid, or
++/// `None` if one is not finite. Part of [`build_gaussian_anomaly`]'s loop
++/// upstream.
++fn whitened_offsets<const F: usize>(
++    inv: &[f64],
++    mean: &[f64; F],
++    scale: f64,
++    input_zero_point: i32,
++    power: f64,
++) -> Option<[i32; F]>
++    ensures {
++        result
++            ≡ specs.whitened_offsets (λ i j. get_or inv.now (specs.tri i + j) specs.nothing_64) mean.now scale input_zero_point power F
++    }
++{
++    let mut offset = [0i32; F];
++    for i in 0..F {
++        let o = whitened_mean(inv, mean, scale, input_zero_point, power, i);
++        // Every mean enters the row of its own feature, whose diagonal
++        // entry may have rounded to 0: 0 times infinity is a NaN.
++        if !o.is_finite() {
+             return None;
+         }
+-        for i in 0..F {
+-            let mut o = 0.0;
+-            for j in 0..=i {
+-                let q = (inv[at(i, j)] * pow2(s)).round();
+-                whitening_out[k][at(i, j)] = q as i16;
+-                o += q * (means[k][j] / scale + f64::from(input_zero_point));
+-            }
+-            // Every mean enters the row of its own feature, whose diagonal
+-            // entry may have rounded to 0: 0 times infinity is a NaN.
+-            if !o.is_finite() {
+-                return None;
+-            }
+-            let limit = 1 << 30;
+-            offset_out[k][i] = round_to_range(o, -limit, limit);
+-        }
+-        shift_out[k] = (2 * s - 7) as u8;
+-        let b = -weights[k].ln() + 0.5 * (F as f64 * (2.0 * pi).ln() + log_determinant);
+-        bias_out[k] = round_to_i32(b * 256.0);
++        let limit = 1 << 30;
++        offset[i] = round_to_range(o, -limit, limit);
+     }
+-    Some((whitening_out, offset_out, shift_out, bias_out))
++    Some(offset)
 +}
 +
 +/// Row `i` of the rounded whitening matrix times the mean on the grid.
@@ -882,7 +944,7 @@
  }
  
  /// Build a [`QReconstructionError`] from the grids of an autoencoder's input
-@@ -1248,14 +1500,16 @@
+@@ -1276,14 +1563,16 @@
      input_zero_point: T,
      output_scale: f32,
      output_zero_point: T,
@@ -902,7 +964,7 @@
          .then_some(QReconstructionError {
              multiplier: m as i32,
              input_zero_point,
-@@ -1278,7 +1532,9 @@
+@@ -1306,7 +1595,9 @@
  /// ```
  pub fn quantize_int4_per_channel<const C: usize, const N: usize>(
      weights: &[[f32; N]; C],
@@ -913,7 +975,7 @@
      let mut codes = [[0i8; N]; C];
      let mut scales = [0f32; C];
      for ((row, scale), w) in codes.iter_mut().zip(scales.iter_mut()).zip(weights) {
-@@ -1315,7 +1571,9 @@
+@@ -1343,7 +1634,9 @@
      box_scale: f32,
      box_zero_point: i32,
      size_scale: f32,
@@ -924,7 +986,7 @@
      core::array::from_fn(|k| {
          let value = box_scale * offset_from(k as i32 - 128, box_zero_point);
          0.5 * (f64::from(value) / f64::from(size_scale)).exp()
-@@ -1331,7 +1589,9 @@
+@@ -1359,7 +1652,9 @@
      box_scale: f32,
      box_zero_point: i32,
      center_scale: f32,
@@ -935,7 +997,7 @@
      core::array::from_fn(|k| {
          let value = box_scale * offset_from(k as i32 - 128, box_zero_point);
          f64::from(value) / f64::from(center_scale)
-@@ -1349,16 +1609,25 @@
+@@ -1377,16 +1672,25 @@
  /// assert_eq!(detection_score_threshold(1.0 / 256.0, -128, 0.3), -51);
  /// assert_eq!(detection_score_threshold(1.0 / 256.0, -128, 1.0), 128);
  /// ```
@@ -966,7 +1028,7 @@
      let magnitude = if ratio < 0.0 { -ratio } else { ratio };
      let (m, shift) = quantize_multiplier(magnitude);
      // quantize_multiplier's multiplier is 0 or at least 2^30: no overflow.
-@@ -1404,24 +1673,30 @@
+@@ -1432,24 +1736,30 @@
      x_scale: f32,
      s_scale: f32,
      y_scale: f32,
@@ -1013,7 +1075,7 @@
      }
  }
  
-@@ -1442,7 +1717,12 @@
+@@ -1470,7 +1780,12 @@
      wg: &[f32; C],
      bg: &[f32; C],
      x_scale: f32,
@@ -1027,7 +1089,7 @@
      const Q15: f64 = 32768.0;
      let mut gate = SsmCoefficients {
          multiplier: [0; C],
-@@ -1464,7 +1744,9 @@
+@@ -1492,7 +1807,9 @@
  /// Quantize a [`QLayerNorm1D`] `gamma` to Q1.14 (C++ `quantizeLayerNormGamma`):
  /// `round(gamma * 2^14)`, saturated to `i16`. Fills as many entries as both
  /// slices hold.
@@ -1038,7 +1100,7 @@
      for (o, &g) in out.iter_mut().zip(gamma) {
          *o = round_to_range(f64::from(g) * f64::from(1 << 14), -32768, 32767) as i16;
      }
-@@ -1473,7 +1755,9 @@
+@@ -1501,7 +1818,9 @@
  /// Quantize a [`QLayerNorm1D`] `beta` to output codes (C++
  /// `quantizeLayerNormBeta`): `round(beta / output_scale)`. Fills as many
  /// entries as both slices hold.
@@ -1049,7 +1111,7 @@
      for (o, &b) in out.iter_mut().zip(beta) {
          *o = round_to_i32(f64::from(b) / f64::from(output_scale));
      }
-@@ -1483,7 +1767,9 @@
+@@ -1511,7 +1830,9 @@
  /// `buildQLayerNormOutputParams`): [`quantize_multiplier`] of
  /// `1 / (2^28 * output_scale)`, which undoes the Q?.28 of the normalized value
  /// times `gamma`.
@@ -1060,7 +1122,7 @@
      quantize_multiplier(1.0 / (f64::from(1u32 << 28) * f64::from(output_scale)))
  }
  
-@@ -1491,7 +1777,9 @@
+@@ -1519,7 +1840,9 @@
  /// `round(epsilon / input_scale^2)`, at least 1 (also for a scale whose
  /// square is not positive), so a constant row never divides by zero, and at
  /// most `i32::MAX`.
@@ -1071,7 +1133,7 @@
      let s2 = f64::from(input_scale) * f64::from(input_scale);
      if s2 <= 0.0 {
          return 1;
-@@ -1504,14 +1792,21 @@
+@@ -1532,14 +1855,21 @@
  /// `f32`: `out[pos * dim + 2i] = sin(pos / 10000^(2i / dim))` and
  /// `out[pos * dim + 2i + 1] = cos(...)`, for `pos < seq_len` and as many
  /// entries as `out` holds. Quantize it onto the table's grid before use.
@@ -1101,7 +1163,7 @@
      }
  }
  
-@@ -1521,7 +1816,9 @@
+@@ -1549,7 +1879,9 @@
  /// [`softmax_lut_index`](super::softmax_lut_index). Used by
  /// [`QAttentionSoftmax1D`](super::QAttentionSoftmax1D) and
  /// [`QCausalAttentionSoftmax1D`](super::QCausalAttentionSoftmax1D).
@@ -1112,7 +1174,7 @@
      let scale = f64::from(1u32 << 30);
      core::array::from_fn(|idx| {
          let diff = idx as i32 - 255;
-@@ -1533,13 +1830,17 @@
+@@ -1561,13 +1893,17 @@
  
  /// `1 / sqrt(n)` (C++ `qAttentionInvSqrt`), the factor a softmax
  /// attention's score requantizer folds in for a projection width `n`.
@@ -1132,7 +1194,7 @@
      gamma / (variance + epsilon).sqrt()
  }
  
-@@ -1559,7 +1860,9 @@
+@@ -1587,7 +1923,9 @@
      epsilon: f32,
      input_scale: f32,
      output_scale: f32,
@@ -1143,7 +1205,7 @@
      core::array::from_fn(|c| {
          let scale = batch_norm_scale(gamma[c], variance[c], epsilon);
          let ratio = f64::from(scale) * f64::from(input_scale) / f64::from(output_scale);
-@@ -1589,19 +1892,23 @@
+@@ -1617,19 +1955,23 @@
      mean: &[f32; F],
      variance: &[f32; F],
      epsilon: f32,
@@ -1175,7 +1237,7 @@
      }
      true
  }
-@@ -1612,8 +1919,10 @@
+@@ -1640,8 +1982,10 @@
  pub fn build_affine_to_qvalue_int_params<Q: QFormat>(
      scale: f32,
      zero_point: i32,
@@ -1188,7 +1250,7 @@
      let (multiplier, shift) = quantize_multiplier(f64::from(scale) * frac);
      AffineToQValueIntParams {
          multiplier,
-@@ -1631,8 +1940,10 @@
+@@ -1659,8 +2003,10 @@
      zero_point: i32,
      qmin: i32,
      qmax: i32,

@@ -1,19 +1,10 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. Two are [open](#open), both in one function. Fourteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3 and six [in 0.7.0](#settled-in-070). The first five each have a patch that proposed a fix.
-
-## Open
-
-Both are in `boxes_always_valid` in `src/int8/detection.rs`, which is meant to say yes only if no int8 encoding can decode to an empty or non-finite box. Each makes it say yes when that isn't so. They turned up in the round that proved the rest of it. tinymind (C++) has both, up to 29.3, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466). They are fixed there in [#467](https://github.com/danmcleran/tinymind/pull/467), which isn't in a release yet. tinymind-rs 0.7.0 still has both.
-
-- **A NaN for the middle of an anchor.** The function keeps the largest size of the outermost middles with `magnitude > largest`, which is false for a NaN, so the NaN is passed over. With a middle of NaN, 0.7.0 says yes, and `decode` gives a box with `ymin: NaN, ymax: NaN`. The proposed fix refuses a middle that isn't finite.
-- **A negative size scale.** The first entry of a table of half sizes is taken as the narrowest and the last as the widest. With a negative scale, or -0.0, the builder gives a table that falls. With a box scale of 0.05, a size scale of -0.05 and an anchor of size 0.2 at 0.5, 0.7.0 says yes, and encoding 127 decodes to a box from 0.5 to 0.5. The session that works on tinymind (C++) found this one. The proposed fix takes the smaller of the two entries as the narrowest.
-
-The fix still reads only the first and last entry of each table, so it relies on each table rising or falling throughout. Until tinymind-rs has it, [the contract](https://danmcleran.github.io/tinymind-rattle/what-is-proved#boxes-that-are-never-empty) has a condition for each: the middles are finite, and the tables rise.
+What the proofs turned up in tinymind-rs itself. None is open. Sixteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [since then](#settled-since-070), which aren't in a release yet. The first five each have a patch that proposed a fix.
 
 ## Settled
 
-**Eleven of these were bugs.** Average pooling silently gave a wrong result for a very large window or map, and the classification head's softmax did for logits very far apart. The nine without a patch are described [below](#settled-in-063). The other three were corrections to text.
+**Thirteen of these were bugs.** Average pooling silently gave a wrong result for a very large window or map, and the classification head's softmax did for logits very far apart. The eleven without a patch are described [below](#settled-in-063). The other three were corrections to text.
 
 | Patch | File | What | Outcome |
 |---|---|---|---|
@@ -31,6 +22,7 @@ The fix still reads only the first and last entry of each table, so it relies on
 | None | `src/int8/bridge.rs`, `src/int8/train.rs` | **Wrong results.** The conversions through floats didn't round some values to nearest. | Fixed in 0.7.0 |
 | None | `src/int8/calibration.rs` | **A wrong table.** `build_mel_filterbank` cut a band's start and length to 16 bits for more than 65,535 bins. | Refused at compile time since 0.7.0 |
 | None | `src/int8/calibration.rs` | **A wrong value.** `build_hann_window` gave 0 for a periodic window of one sample. | Fixed in 0.7.0 |
+| None | `src/int8/detection.rs` | **Two wrong answers.** `boxes_always_valid` said yes for an anchor with a NaN for its middle, and for a negative size scale that makes some boxes empty. | Fixed since 0.7.0, not in a release yet |
 
 The first four fixes went in as [#235](https://github.com/danmcleran/tinymind-rs/pull/235), and the one for the pools was then replaced by [#237](https://github.com/danmcleran/tinymind-rs/pull/237). The proofs here now cover [that code too](https://danmcleran.github.io/tinymind-rattle/what-is-proved#averages-of-any-size).
 
@@ -69,6 +61,17 @@ The proofs of 0.6.2 didn't refuse any of these. The first two were found by goin
   This turned up while the builder got its contract, which held for at most 65,535 bins and said so. Since 0.7.0 such a size doesn't compile, and the contract needs no condition. tinymind (C++) returns 0 and writes nothing since 29.3, with [PR 464](https://github.com/danmcleran/tinymind/pull/464).
 
 - **`build_hann_window` gave 0 for a periodic window of one sample**, where `torch.hann_window` gives 1. The session that works on tinymind (C++) found it there, and PR 464 fixed it too. The proofs didn't report it: the contract said what the formula gives, so it described the wrong result as it was. Now it says 32767, which stands for 1.0.
+
+## Settled since 0.7.0
+
+Both are in `boxes_always_valid` in `src/int8/detection.rs`, which is meant to say yes only if no int8 encoding can decode to an empty or non-finite box. Each made it say yes when that isn't so. They turned up in the round that proved the rest of it. tinymind (C++) had both, up to 29.3 ([#466](https://github.com/danmcleran/tinymind/issues/466)). They are fixed there in [#467](https://github.com/danmcleran/tinymind/pull/467), and in tinymind-rs in [#324](https://github.com/danmcleran/tinymind-rs/pull/324), commit `8cbd2310`. Neither is in a release yet.
+
+- **A NaN for the middle of an anchor.** The function keeps the largest size of the outermost middles with `magnitude > largest`, which is false for a NaN, so the NaN was passed over. With a middle of NaN, 0.7.0 says yes, and `decode` gives a box with `ymin: NaN, ymax: NaN`. Now a middle that isn't finite gives a no.
+- **A negative size scale.** The first entry of a table of half sizes was taken as the narrowest and the last as the widest. With a negative scale, or -0.0, the builder gives a table that falls. With a box scale of 0.05, a size scale of -0.05 and an anchor of size 0.2 at 0.5, 0.7.0 says yes, and encoding 127 decodes to a box from 0.5 to 0.5. The session that works on tinymind (C++) found this one. Now the smaller of the two entries is taken as the narrowest.
+
+The function still reads only the first and last entry of each table, so [its contract](https://danmcleran.github.io/tinymind-rattle/what-is-proved#boxes-that-are-never-empty) has the condition that each table rises or falls throughout. The two conditions that stood for these bugs are gone.
+
+#324 also makes the two builders for Gaussian anomaly scores refuse a fit that has no usable tables, such as one with a NaN for a weight. The proofs didn't turn that up: their contracts gave the tables that the code made.
 
 ## Not proposed
 
