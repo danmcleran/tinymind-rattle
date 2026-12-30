@@ -1,0 +1,184 @@
+-- The probabilities of a classification head in Q8.8 and Q16.16 are close to the true softmax.
+from RattleGenerated.Prelude use ThisTarget
+mod CloseHeads ⦃this_target : ThisTarget⦄ where
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.crate.proofs.CloseSoftmax use not_above, part-pos
+from Rattle.tinymind.crate.proofs.CloseTables use exp_q16_16_near, exp_q8_8_near
+from Rattle.tinymind.crate.proofs.Fractions use fraction_near
+from Rattle.tinymind.crate.proofs.Instances use exp_q16_16_is, exp_q8_8_is
+from Rattle.tinymind.crate.proofs.Nearness use value-add
+from Rattle.tinymind.crate.proofs.Networks use one_at
+from Rattle.tinymind.crate.proofs.Recurrent use mapped_at
+from Rattle.tinymind.crate.proofs.Softmax use All, IsExp, chance, chances, parts_sum, top_counts, top_least, top_over, total_some
+from Rattle.core.specs.Numbers.Int use quotient
+from Rattle.tinymind.specs use At, exp_q16_16, exp_q8_8, shares_of, softmax_of, sum_of, top_of
+from Rattle.tinymind.specs.Functions use q16_16, q8_8, value
+from native.List use length
+from reals.Analysis.Exp use exp, exp-add, exp-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify, ≤_of_<, ≤_refl
+from reals.Field.Size use whole-mul, whole-suc, whole_mono, whole_nonneg
+from reals.Field.Strict use <_of_same_gap
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use alike, follows, var
+from reals.Solver.Ring use ring
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Integers as real numbers
+
+value_less : (a b : ℤ) → value (a -ℤ b) ≡ value a - value b
+value_less a (pos m) = moved _ _ _ (sym (value-add (a -ℤ pos m) m) ∙ ap value (back a (pos m))) where
+    back : (a b : ℤ) → (a -ℤ b) +ℤ b ≡ a
+    back a b = grind integers
+    moved : (d m a : ℝ) → d + m ≡ a → d ≡ a - m
+    moved = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+value_less a (negsuc m) = ap value (turned a m) ∙ value-add a (suc m) ∙ twice _ _ where
+    turned : (a : ℤ) (m : ℕ) → a -ℤ negsuc m ≡ a +ℤ pos (suc m)
+    turned a m = grind integers
+    twice : (a m : ℝ) → a + m ≡ a - neg m
+    twice = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+value_plus : (a b : ℤ) → value (a +ℤ b) ≡ value a + value b
+value_plus a b = moved _ _ _ (sym (value_less (a +ℤ b) b) ∙ ap value (back a b)) where
+    back : (a b : ℤ) → (a +ℤ b) -ℤ b ≡ a
+    back a b = grind integers
+    moved : (d m a : ℝ) → d - m ≡ a → d ≡ a + m
+    moved = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+value_mono : (a b : ℤ) → a ≤ℤ b → value a ≤ value b
+value_mono a b less = moved _ _ (subst (λ d. d ≤ 𝟘) (value_less a b) (not_above _ (under a b less))) where
+    under : (a b : ℤ) → a ≤ℤ b → a -ℤ b ≤ℤ pos 0
+    under a b less = grind only (integers, less)
+    moved : (a b : ℝ) → a - b ≤ 𝟘 → a ≤ b
+    moved = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+products : (a b c d : ℤ) → pos 0 ≤ℤ a → pos 0 ≤ℤ b → pos 0 ≤ℤ c → pos 0 ≤ℤ d → a *ℤ b ≤ℤ c *ℤ d → value a * value b ≤ value c * value d
+products (pos a) (pos b) (pos c) (pos d) a₀ b₀ c₀ d₀ less = subst₂ ◌≤◌ (whole-mul a b) (whole-mul c d) (whole_mono ℝ _ _ (plain a b c d less)) where
+    plain : (a b c d : ℕ) → pos a *ℤ pos b ≤ℤ pos c *ℤ pos d → N.◌≤◌ (N.◌*◌ a b) (N.◌*◌ c d)
+    plain a b c d less = grind only (integers, less)
+products (negsuc a) b c d a₀ b₀ c₀ d₀ less = absurd (grind only (integers, a₀))
+products (pos a) (negsuc b) c d a₀ b₀ c₀ d₀ less = absurd (grind only (integers, b₀))
+products (pos a) (pos b) (negsuc c) d a₀ b₀ c₀ d₀ less = absurd (grind only (integers, c₀))
+products (pos a) (pos b) (pos c) (negsuc d) a₀ b₀ c₀ d₀ less = absurd (grind only (integers, d₀))
+
+-- ---- The true softmax
+
+-- The sum of e to the power of each logit, where `c` is a step of the format.
+abbrev pub odds : (c : ℝ) (logits : List ℤ) → ℝ
+odds c [] = 𝟘
+odds c (z ∷ logits) = exp (value z * c) + odds c logits
+
+odds-pos : (c : ℝ) (logits : List ℤ) → 𝟘 ≤ odds c logits
+odds-pos c [] = ≤_refl _
+odds-pos c (z ∷ logits) = both_ _ _ (≤_of_< _ _ (exp-pos _)) (odds-pos c logits) where
+    both_ : (a b : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ a + b
+    both_ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+odds-some : (c : ℝ) (first : ℤ) (rest : List ℤ) → 𝟘 < odds c (first ∷ rest)
+odds-some c first rest = <_of_same_gap 𝟘 (exp (value first * c)) 𝟘 _ (exp-pos _) (gap _ _ (odds-pos c rest)) where
+    gap : (a b : ℝ) → 𝟘 ≤ b → 𝟘 + (a - 𝟘) ≤ a + b
+    gap = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- `exp_` is within `t` of the real function on the values up to 0.
+abbrev pub NearExp : (exp_ : ℤ → ℤ) (c t : ℝ) → Type 0
+NearExp exp_ c t = (x : ℤ) → x ≤ℤ pos 0 → value (exp_ x) * c - exp (value x * c) ≤± t
+
+share_near : (exp_ : ℤ → ℤ) (c t : ℝ) → NearExp exp_ c t → (z top : ℤ) → z ≤ℤ top → value (exp_ (z -ℤ top)) * c - exp (value z * c) * exp (neg (value top * c)) ≤± t
+share_near exp_ c t near z top under =
+    subst (λ e. value (exp_ (z -ℤ top)) * c - e ≤± t) (ap exp (ap (λ v. v * c) (value_less z top) ∙ split _ _ _) ∙ exp-add _ _) (near (z -ℤ top) (below z top under)) where
+    below : (z top : ℤ) → z ≤ℤ top → z -ℤ top ≤ℤ pos 0
+    below z top under = grind only (integers, under)
+    split : (z t c : ℝ) → (z - t) * c ≡ z * c + neg (t * c)
+    split = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+shares_near : (exp_ : ℤ → ℤ) (c t : ℝ) → NearExp exp_ c t → (top : ℤ) (logits : List ℤ) → All (λ z. z ≤ℤ top) logits
+    → value (sum_of (map (λ x. exp_ (x -ℤ top)) logits)) * c - odds c logits * exp (neg (value top * c)) ≤± whole (length logits) * t
+shares_near exp_ c t near top [] all_ = none_ _ _ _ where
+    none_ : (c u t : ℝ) → whole 0 * c - 𝟘 * u ≤± whole 0 * t
+    none_ = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+shares_near exp_ c t near top (z ∷ logits) (here , later) =
+    more _ _ _ _ _ _ _ _ _ _ (value_plus _ _) (whole-suc (length logits)) (share_near exp_ c t near z top here) (shares_near exp_ c t near top logits later) where
+    more : (v a b c w W u t n m : ℝ) → v ≡ a + b → m ≡ n + 𝟙 → a * c - w * u ≤± t → b * c - W * u ≤± n * t → v * c - (w + W) * u ≤± m * t
+    more = over (algebra ℝ) 10 _ λ ρ. simp (reify, fold-rat ρ) λ is one h k.
+        (lin (multiple (var 3) (of_≡ is) & multiple (var 7) (of_≡ one) & h.0 & k.0) unfold follows in tt , lin (multiple (var 3) (of_≡ is) & multiple (var 7) (of_≡ one) & h.1 & k.1) unfold follows in tt)
+
+-- ---- A probability
+
+-- `y` is the true softmax of the logit z.
+pub head_near : (exp_ : ℤ → ℤ) (one : ℕ) (c t : ℝ) → IsExp exp_ (pos one) → c * whole one ≡ 𝟙 → 𝟘 ≤ c → 𝟘 ≤ t → NearExp exp_ c t → (logits : List ℤ) (i : ℕ) (z p : ℤ) → At logits i z → At (softmax_of exp_ (pos one) logits) i p
+    → (y : ℝ) → y * odds c logits ≡ exp (value z * c) → value p * c - y ≤± t * (𝟙 + whole (length logits) * y) + c
+head_near exp_ one c t is c_is c₀ t₀ near [] i z p at_z at_p y y_is = absurd (grind only (at_z))
+head_near exp_ one c t is c_is c₀ t₀ near (first ∷ rest) i z p at_z at_p y y_is =
+    let logits = first ∷ rest in
+    let y₀ : 𝟘 ≤ y = part-pos _ _ _ y_is (odds-some c first rest) (≤_of_< _ _ (exp-pos _)) in
+    let top = top_of first rest in
+    let total = sum_of (shares_of exp_ logits) in
+    let share = exp_ (z -ℤ top) in
+    let p_is : p ≡ chance exp_ (pos one) top total z = one_at (map (chance exp_ (pos one) top total) logits) i p _ (subst (λ l. At l i p) (chances exp_ (pos one) top total logits) at_p) (mapped_at (chance exp_ (pos one) top total) logits i z at_z) in
+    let all_ : All (λ x. x ≤ℤ top) logits = (top_least first rest , top_over first rest) in
+    let under = there (λ x. x ≤ℤ top) logits i z all_ at_z in
+    let some_ = total_some exp_ (pos one) first rest is in
+    let big : pos one ≤ℤ total = subst (λ n. n ≤ℤ total) (ap exp_ (itself top) ∙ is.2) (top_counts (λ x. exp_ (x -ℤ top)) first rest (λ n. is.1 (n -ℤ top))) in
+    let parts = parts_sum (pos one) total (share ∷ []) (grind integers) some_ (is.1 _ , record {}) in
+    let q₀ = quotient_least (share *ℤ pos one) total (nonneg_product share one (is.1 _)) some_ in
+    let low = products _ _ _ _ q₀ (weaker total some_) (is.1 _) (grind integers) (subst₂ (λ a b. a *ℤ total ≤ℤ b *ℤ pos one) (alone _) (alone _) parts.0) in
+    let high = products _ _ _ _ (is.1 _) (grind integers) (step_least _ q₀) (weaker total some_) (after _ _ (subst (λ a. share *ℤ pos one +ℤ pos 1 ≤ℤ (a +ℤ pos 1) *ℤ total) (alone (chance exp_ (pos one) top total z)) (subst (λ b. b *ℤ pos one +ℤ pos 1 ≤ℤ ((chance exp_ (pos one) top total z +ℤ pos 0) +ℤ pos 1) *ℤ total) (alone share) parts.1))) in
+    subst (λ q. value q * c - y ≤± t * (𝟙 + whole (length logits) * y) + c) (sym p_is)
+      (fraction_near _ (value share) (value total) (whole one) c t (exp (value z * c)) (odds c logits) (exp (neg (value top * c))) y (whole (length logits)) c_is c₀ t₀ (whole_nonneg ℝ _) y₀ (value_mono _ _ big)
+        low (subst (λ v. value share * whole one ≤ v * value total) (value_plus _ (pos 1) ∙ ap (λ o. value (chance exp_ (pos one) top total z) + o) (one_whole 𝟘)) high)
+        (share_near exp_ c t near z top under) (shares_near exp_ c t near top logits all_) y_is) where
+    itself : (n : ℤ) → n -ℤ n ≡ pos 0
+    itself n = grind integers
+    alone : (n : ℤ) → n +ℤ pos 0 ≡ n
+    alone n = grind integers
+    weaker : (n : ℤ) → pos 0 <ℤ n → pos 0 ≤ℤ n
+    weaker n some_ = grind only (integers, some_)
+    after : (a b : ℤ) → a +ℤ pos 1 ≤ℤ b → a ≤ℤ b
+    after a b less = grind only (integers, less)
+    step_least : (n : ℤ) → pos 0 ≤ℤ n → pos 0 ≤ℤ n +ℤ pos 1
+    step_least n least = grind only (integers, least)
+    nonneg_product : (a : ℤ) (n : ℕ) → pos 0 ≤ℤ a → pos 0 ≤ℤ a *ℤ pos n
+    nonneg_product (pos a) n least = grind integers
+    nonneg_product (negsuc a) n least = absurd (grind only (integers, least))
+    quotient_least : (a t : ℤ) → pos 0 ≤ℤ a → pos 0 <ℤ t → pos 0 ≤ℤ quotient a t
+    quotient_least (pos a) (pos (suc t)) least some_ = grind integers
+    quotient_least (pos a) (pos zero) least some_ = absurd (grind only (integers, some_))
+    quotient_least (pos a) (negsuc t) least some_ = absurd (grind only (integers, some_))
+    quotient_least (negsuc a) t least some_ = absurd (grind only (integers, least))
+    one_whole : (z : ℝ) → whole {R = ℝ} 1 ≡ 𝟙
+    one_whole = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    there : (Is : ℤ → Type 0) (items : List ℤ) (i : ℕ) (z : ℤ) → All Is items → At items i z → Is z
+    there Is [] i z all_ at_z = absurd (grind only (at_z))
+    there Is (x ∷ items) zero z (here , later) at_z = subst Is (first_is at_z) here where
+        first_is : At (x ∷ items) 0 z → x ≡ z
+        first_is at_z = grind only (at_z)
+    there Is (x ∷ items) (suc i) z (here , later) at_z = there Is items i z later at_z
+
+-- In Q8.8 a probability is within 0.01 (1 + n y) and one step of the true one, for n classes. In Q16.16 it is within 0.0025 (1 + n y) and one step.
+pub head_q8_8_near : (logits : List ℤ) (i : ℕ) (z p : ℤ) → At logits i z → At (softmax_of exp_q8_8 (pos 256) logits) i p
+    → (y : ℝ) → y * odds (rat (1 // 256)) logits ≡ exp (q8_8 z) → q8_8 p - y ≤± rat (1 // 100) * (𝟙 + whole (length logits) * y) + rat (1 // 256)
+head_q8_8_near = head_near exp_q8_8 256 (rat (1 // 256)) (rat (1 // 100)) (exp_q8_8_is {0}) (unit 𝟘) (step₀ 𝟘) (some 𝟘) exp_q8_8_near where
+    unit : (z : ℝ) → rat {R = ℝ} (1 // 256) * whole 256 ≡ 𝟙
+    unit = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    step₀ : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 256)
+    step₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+    some : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 100)
+    some = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+pub head_q16_16_near : (logits : List ℤ) (i : ℕ) (z p : ℤ) → At logits i z → At (softmax_of exp_q16_16 (pos 65536) logits) i p
+    → (y : ℝ) → y * odds (rat (1 // 65536)) logits ≡ exp (q16_16 z) → q16_16 p - y ≤± rat (25 // 10000) * (𝟙 + whole (length logits) * y) + rat (1 // 65536)
+head_q16_16_near = head_near exp_q16_16 65536 (rat (1 // 65536)) (rat (25 // 10000)) (exp_q16_16_is {0}) (unit 𝟘) (step₀ 𝟘) (some 𝟘) exp_q16_16_near where
+    unit : (z : ℝ) → rat {R = ℝ} (1 // 65536) * whole 65536 ≡ 𝟙
+    unit = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    step₀ : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 65536)
+    step₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+    some : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (25 // 10000)
+    some = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)

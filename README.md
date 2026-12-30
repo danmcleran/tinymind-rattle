@@ -388,6 +388,9 @@ With Rattle at `3237c149` and tinymind-rs 0.8.0, on a 16-core machine:
 - **The int16 softmax is close to the true one.** Each share is within
   (10 + 5 n y) / 32,768 of the true share y, for n inputs, and the shares add up to
   1 within (11 + n / 2) / 32,768.
+- **The classification head's softmax is close to the true one.** In Q16.16 each
+  probability is within 0.0025 (1 + n y) and one step of the true probability y, for
+  n classes, and in Q8.8 within 0.01 (1 + n y) and one step.
 - **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
   `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
   -6 down. Writing that contract turned up a bug in tinymind-rs, fixed in

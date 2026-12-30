@@ -935,7 +935,7 @@ A `weight` is e to the power of an input's rescaled distance from the greatest o
 
 For 10 inputs the first bound is at most 60/32,768, or 0.0018. For 1,000 it is up to 0.15, and beyond about 6,500 it says nothing about a share near 1. That growth is mostly real. The table of `exp` ends at −10, where its entry is 2/32,768, and everything lower counts as that. If 999 of 1,000 inputs are far below the greatest one, that one gets 30,884/32,768 where nearly 32,768 is right, and with 20,000 inputs it gets 14,755. TensorFlow Lite has the same table, so this is how it works there too, and not a mistake of the port. The largest error found for up to 100 inputs is larger than for 10, but small: 28.5/32,768.
 
-Four false theorems were refused: a weight that counts 65,536ths of 11, a bound of 5 for each share and one of 11 for the sum, whatever the number of inputs, and a power within 1 of its true value. The proofs are in [`Shares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Shares.antt), [`WholeShares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/WholeShares.antt) and [`CloseSoftmax.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSoftmax.antt).
+Three false theorems were refused: a bound of 5 for each share and one of 11 for the sum, whatever the number of inputs, and a power within 1 of its true value. The proofs are in [`Shares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Shares.antt), [`WholeShares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/WholeShares.antt) and [`CloseSoftmax.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSoftmax.antt).
 
 ## Softmax for int8
 
@@ -2087,7 +2087,34 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 
 Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
 
-The table's entries [are the values of `exp`](#the-entries-are-the-values-of-the-functions), and what `softmax_exp` gives is [within 0.01 or 0.0025 of it](#how-close-the-results-are-to-the-real-functions). Not proved: how close the probabilities are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
+The table's entries [are the values of `exp`](#the-entries-are-the-values-of-the-functions), and what `softmax_exp` gives is [within 0.01 or 0.0025 of it](#how-close-the-results-are-to-the-real-functions). How close the probabilities are to the true softmax is in [the next section](#how-close-the-probabilities-are-to-the-true-softmax). Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
+
+### How close the probabilities are to the true softmax
+
+The true softmax of a logit is e to its power over the sum of that for all logits. In both formats, each probability is close to it, for any logits and any number of classes `n` that compiles, where `y` is the true probability:
+
+| | Off by at most |
+|---|---|
+| Q8.8 | 0.01 (1 + n y) + 1/256 |
+| Q16.16 | 0.0025 (1 + n y) + 1/65,536 |
+
+```
+head_q16_16_near : (logits : List ℤ) (i : ℕ) (z p : ℤ) → At logits i z → At (softmax_of exp_q16_16 (pos 65536) logits) i p
+    → (y : ℝ) → y * odds (rat (1 // 65536)) logits ≡ exp (q16_16 z) → q16_16 p - y ≤± rat (25 // 10000) * (𝟙 + whole (length logits) * y) + rat (1 // 65536)
+```
+
+`odds` is the sum of e to the power of each logit. The bound grows with the number of classes, and the error does too, because `softmax_exp` gives 0 from -6 down, where the true value is up to 0.0025. If 99 of 100 classes are each about 6 behind the largest, they get 0 where together they should get about a fifth. The largest errors found in Q16.16:
+
+| Classes | Largest error found | Bound there |
+|---|---|---|
+| 2 | 0.0025 | 0.0075 |
+| 10 | 0.022 | 0.027 |
+| 30 | 0.067 | 0.073 |
+| 100 | 0.195 | 0.204 |
+
+In Q8.8 they are 0.010, 0.037, 0.106 and 0.287, for bounds of 0.016, 0.107, 0.282 and 0.727. These come from trying 50,000 random rows in each format, and aren't proved. The predicted class isn't affected, since it is taken from the logits.
+
+A false theorem was refused, with a bound that doesn't grow with the number of classes. The proofs are in [`Fractions.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fractions.antt) and [`CloseHeads.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseHeads.antt).
 
 ### The dense head
 
