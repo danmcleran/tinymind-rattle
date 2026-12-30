@@ -22,7 +22,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 995 of the 1,420 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 999 of the 1,420 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
@@ -31,10 +31,10 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 | Of the 1,420 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 487 |
+| Never panic, whatever the arguments | 492 |
 | Never panic if the operations of the types they are given don't | 293 |
-| State a condition for returning or for not panicking, or only that they don't panic | 215 |
-| Say nothing about it | 425 |
+| State a condition for returning or for not panicking, or only that they don't panic | 214 |
+| Say nothing about it | 421 |
 
 A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
@@ -43,24 +43,28 @@ The second row is about generic code, such as the networks, the optimizers and Q
 A layer's `forward` function checks its sizes with an `assert!`, which tinymind-rs does when it compiles. These state the same sizes as their condition, so they are proved to return and not to panic for every layer that compiles, except where the list says that there is one more condition:
 
 - the int8 and int16 max, average and global average pools;
+- the int8 dense layers, `QDense` and `QDensePerChannel`, and both batch normalizations;
 - the int8 convolutions, `QConv2D` and `QConv2DPerChannel`, if the values of one row of the input fit a machine word;
 - the int8 depthwise and pointwise layers, if the pixels of a map do;
 - the int16 convolutions and depthwise layers, with 64-bit and with 32-bit biases, if the weights of one filter do, and for 64-bit biases the values of the output;
 - the grouped and dilated convolution, `QConv2DGeneral`;
+- the transposed convolution, if its kernel has at least one row and one column, and if the rows and the columns of the output fit a machine word with the padding added;
 - the int8 layers with packed 4-bit weights, dense, convolution and depthwise, if there are fewer weights than a machine word counts. The two convolutions also have the condition of the int8 layers above;
 - the same three layers with a palette, if the bits of all the indices fit a machine word, with room for eight more indices. The two convolutions have the condition above as well;
-- padding, concatenation, slices, `QResizeNearest2D`, `QReduceMax` and `QArgMax`. Concatenation asks that a map's pixels fit a machine word too, as does the int16 global average pool;
+- both resizing layers;
+- padding, concatenation, slices, `QReduceMax` and `QArgMax`. Concatenation asks that a map's pixels fit a machine word too, as does the int16 global average pool;
 - `QBatchMatMul`, if the entries of a matrix fit a machine word;
 - `QLayerNorm1D`, with 1 to 2³¹ - 1 features;
+- the LSTM and GRU cells and the LSTM over a sequence, for up to 65,793 inputs and as many units, the SVDF layer, for up to 65,793 inputs, and both state-space layers;
 - the five self-attention layers and the two cross-attention layers. The softmax ones ask for at most 2³² rows to attend to, so that the sum of a row's table entries fits 64 bits.
 
 A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer, and 2³² rows are out of reach of the devices that tinymind is for. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
 
-The int8 LSTM, GRU, state-space and SVDF layers are in the third row in another way: their contracts say when they may panic, but not that they return. The transposed convolution is still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+Still in the last row are the layers that work on a tensor of any shape, such as `QAdd` and `QMul`, the int16 softmax, and `QTranspose`. Others are generic functions that call a method that Rattle's library doesn't promise to return.
 
 Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
 
-Twenty-one breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, and an iterator that is asked twice. So were thirty-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, and an attention layer without columns. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
+Twenty-six breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, and a history that is written one past its end. So were forty-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, and an image with one row too many. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -876,6 +880,8 @@ The code computes with `wrapping_mul` and `wrapping_add` on `i32`, and casts the
 
 What the contract says is this formula. That TFLite computes the same isn't proved, but the integration test `layout_sweep` compares the layer with tinymind (C++), and the example in tinymind-rs's documentation is checked against the formula.
 
+The layer always returns and [never panics](#which-functions-never-panic) for the sizes and options that it accepts. For this proof, its loops over the output's rows and columns count to their number, where tinymind-rs counts without an end.
+
 Twelve breaks were refused: a lower pixel past the last one, another offset for half pixels, an upper pixel rounded down, a scale that is rounded down or not aligned to the corners, a weight that is one too large, two weights or two pixels taken for each other, the width used for the height in two places, half the rounding, and a division by 2¹⁹.
 
 ## Int16 addition
@@ -1078,7 +1084,7 @@ The full definitions are `lstm_state`, `lstm_hidden` and `gru_hidden` in [`Lib.a
 - **If the limits cross**, with `qmin` above `qmax`, the result is `qmax`, as in tinymind (C++).
 - **No step overflows and nothing panics**, as long as there are at most 65,793 inputs and as many units, the limit of the dot product.
 
-The LSTM works for any type of cell state that has a conversion to `i32` and back. The contract allows a panic in such a conversion. Those of `i8` and `i16`, the only two types that the crate allows, are proved never to panic and to keep the number.
+Both cells also [always return](#which-functions-never-panic) under that condition. The LSTM works for any type of cell state that has a conversion to `i32` and back. The contract allows a panic in such a conversion. Those of `i8` and `i16`, the only two types that the crate allows, are proved never to panic and to keep the number.
 
 The contract about the cell state asks that the array have as many entries after the call as there are units. For a Rust array that is always so. The condition is there because Rattle doesn't tell the proof how a borrow on the right-hand side of a `zip` ends.
 

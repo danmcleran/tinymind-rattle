@@ -66,12 +66,13 @@
      v.clamp(-128, 127) as i8
  }
  
-@@ -58,7 +91,16 @@
+@@ -58,7 +91,17 @@
      biases: &[i32; HID],
      input_rescale: (i32, i32),
      recurrent_rescale: (i32, i32),
 -) -> [i8; HID] {
 +) -> [i8; HID]
++    total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +    panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +    ensures {
 +        specs.Every
@@ -84,12 +85,15 @@
      let mut pre = [0i8; HID];
      let rows = input_weights.iter().zip(recurrent_weights).zip(biases);
      for (out, ((w_in, w_rec), &bias)) in pre.iter_mut().zip(rows) {
-@@ -191,10 +233,31 @@
+@@ -191,10 +234,35 @@
  impl<const IN: usize, const HID: usize, C: CellStorage> QLstmCell<'_, IN, HID, C> {
      /// One time step: reads `input`, `hidden` (h at t-1) and `cell` (c at t-1),
      /// and leaves h and c at t in `hidden` and `cell`.
 -    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [C; HID]) {
 +    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [C; HID])
++        total_if {
++            (IN ≤ 65793) × (HID ≤ 65793) × ((it : C) → C-CellStorage.widen-total_if this-call it) × ((v : ℤ) → C-CellStorage.narrow-total_if this-call v)
++        }
 +        panics_only_if {
 +            ((65793 < IN) ⊎ (65793 < HID))
 +                ⊎ (((it : C) × C-CellStorage.widen-allows this-call it panic) ⊎ ((v : ℤ) × C-CellStorage.narrow-allows this-call v panic))
@@ -112,13 +116,14 @@
 -        let pre: [[i8; HID]; 4] = core::array::from_fn(|g| {
 +        let pre: [[i8; HID]; 4] = core::array::from_fn(|g: usize| -> [i8; HID]
 +            requires { g < 4 }
++            total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +            panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +            ensures { specs.Every (λ unit made. made ≡ specs.lstm_gate self.now input.now hidden.now g unit) 0 result }
 +        {
              gate_preactivations(
                  input,
                  self.input_zero_point,
-@@ -212,9 +275,9 @@
+@@ -212,9 +280,9 @@
          });
          let [pre_i, pre_f, pre_g, pre_o] = &pre;
  
@@ -131,7 +136,7 @@
          let units = hidden.iter_mut().zip(cell.iter_mut());
          let gates = pre_i.iter().zip(pre_f).zip(pre_g).zip(pre_o);
          for ((h, c), (((&pi, &pf), &pg), &po)) in units.zip(gates) {
-@@ -225,7 +288,7 @@
+@@ -225,7 +293,7 @@
              let g = i32::from(apply_lut(pg, self.tanh_lut));
              let o = i32::from(apply_lut(po, self.sigmoid_lut)) - SIGMOID_ZERO_POINT;
  
@@ -140,12 +145,13 @@
              let scaled_fc = multiply_by_quantized_multiplier(
                  f * (c_prev - cell_zp),
                  self.f_times_c_multiplier,
-@@ -360,9 +423,21 @@
+@@ -360,9 +428,23 @@
  impl<const IN: usize, const HID: usize> QGruCell<'_, IN, HID> {
      /// One time step: reads `input` and `hidden` (h at t-1) and leaves h at t
      /// in `hidden`.
 -    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID]) {
 +    pub fn forward(&self, input: &[i8; IN], hidden: &mut [i8; HID])
++        total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +        ensures {
 +            specs.Every
@@ -158,25 +164,28 @@
 -        let gate = |g: usize, recurrent: &[i8; HID]| {
 +        let gate = |g: usize, recurrent: &[i8; HID]| -> [i8; HID]
 +            requires { g < 3 }
++            total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +            panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +            ensures { specs.Every (λ unit made. made ≡ specs.gru_gate self.now input.now recurrent.now g unit) 0 result }
 +        {
              gate_preactivations(
                  input,
                  self.input_zero_point,
-@@ -378,8 +453,18 @@
+@@ -378,8 +460,20 @@
                  ),
              )
          };
 -        let r = gate(0, hidden).map(|p| apply_lut(p, self.sigmoid_lut));
 -        let z = gate(1, hidden).map(|p| apply_lut(p, self.sigmoid_lut));
 +        let r = gate(0, hidden).map(|p: i8| -> i8
++            total_if { ⊤ }
 +            panics_only_if { ⊥ }
 +            ensures { result ≡ specs.table_value self.now.sigmoid_lut.now p }
 +        {
 +            apply_lut(p, self.sigmoid_lut)
 +        });
 +        let z = gate(1, hidden).map(|p: i8| -> i8
++            total_if { ⊤ }
 +            panics_only_if { ⊥ }
 +            ensures { result ≡ specs.table_value self.now.sigmoid_lut.now p }
 +        {
@@ -185,12 +194,13 @@
  
          // r * h in the hidden grid, the recurrent input of the n gate.
          let mut rh = [0i8; HID];
-@@ -392,7 +477,12 @@
+@@ -392,7 +486,13 @@
              );
              *out = saturate_i8(scaled.saturating_add(h_zp));
          }
 -        let n = gate(2, &rh).map(|p| apply_lut(p, self.tanh_lut));
 +        let n = gate(2, &rh).map(|p: i8| -> i8
++            total_if { ⊤ }
 +            panics_only_if { ⊥ }
 +            ensures { result ≡ specs.table_value self.now.tanh_lut.now p }
 +        {

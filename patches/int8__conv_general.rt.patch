@@ -1,16 +1,17 @@
 --- a/int8/conv_general.rt
 +++ b/int8/conv_general.rt
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,10 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use ◌+ℤ◌ };
 +ghost { from native.List use get_or };
 +ghost { from std.List use [] };
 +ghost { from std.Bool use true };
 +ghost { from Rattle.core.specs.Numbers.Int use saturated };
++ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
  //! The general and transposed int8 convolutions, ported from tinymind (C++)
  //! `cpp/qconvgeneral.hpp` and `cpp/qconvtranspose2d.hpp`: dilation, groups,
  //! depth multipliers and upsampling, the cases the fast convolution layers
-@@ -15,7 +20,11 @@
+@@ -15,7 +21,11 @@
  
  /// `dilation * (kernel - 1) + 1`, the extent of a dilated kernel, or `None`
  /// for a zero kernel or dilation or an overflow.
@@ -23,7 +24,7 @@
      if kernel == 0 || dilation == 0 {
          return None;
      }
-@@ -27,6 +36,7 @@
+@@ -27,6 +37,7 @@
  
  /// Whether an `out`-long output is what a kernel of `extent` at `stride`
  /// makes over `input` padded by `before` and `after`.
@@ -31,7 +32,7 @@
  const fn dilated_window_fits(
      input: usize,
      kernel: usize,
-@@ -35,7 +45,10 @@
+@@ -35,7 +46,10 @@
      before: usize,
      after: usize,
      out: usize,
@@ -43,7 +44,7 @@
      match extent(kernel, dilation) {
          Some(e) => super::conv::window_fits(input, e, stride, before, after, out),
          None => false,
-@@ -43,7 +56,11 @@
+@@ -43,7 +57,11 @@
  }
  
  /// `a * b == c`, without overflowing.
@@ -56,7 +57,7 @@
      match a.checked_mul(b) {
          Some(p) => p == c,
          None => false,
-@@ -167,7 +184,16 @@
+@@ -167,7 +185,16 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -74,23 +75,27 @@
          {
              assert!(
                  GC > 0
-@@ -274,7 +300,9 @@
+@@ -274,7 +301,11 @@
  /// The input index a tap at `kernel` reaches output position `out` from, at
  /// `stride` with `pad` leading padding, if there is one below `size`.
  #[inline]
 -fn source(out: usize, pad: usize, kernel: usize, stride: usize, size: usize) -> Option<usize> {
 +fn source(out: usize, pad: usize, kernel: usize, stride: usize, size: usize) -> Option<usize>
++    total_if { out + pad < 2 ^ usize_bits }
++    panics_only_if { ¬ (out + pad < 2 ^ usize_bits) }
 +    ensures { specs.Source out pad kernel stride size result }
 +{
      let d = (out + pad).checked_sub(kernel)?;
      if d.checked_rem(stride)? != 0 {
          return None;
-@@ -301,7 +329,14 @@
+@@ -301,7 +332,16 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < SH) × (0 < SW) × (0 < H) × (0 < W) × (0 < C) × (0 < F) × (0 < OH) × (0 < OW) × (0 < KH) × (0 < KW) × (div_ceil KH SH * (div_ceil KW SW * C) ≤ 65793) × (OH + PT ≤ 2 ^ usize_bits) × (OW + PL ≤ 2 ^ usize_bits) }
++        panics_only_if { ¬ ((0 < SH) × (0 < SW) × (0 < H) × (0 < W) × (0 < C) × (0 < F) × (0 < OH) × (0 < OW) × (0 < KH) × (0 < KW) × (div_ceil KH SH * (div_ceil KW SW * C) ≤ 65793) × (OH + PT ≤ 2 ^ usize_bits) × (OW + PL ≤ 2 ^ usize_bits)) }
 +        ensures {
 +            specs.Every (λ oy row. specs.Every (λ ox pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
 +                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax

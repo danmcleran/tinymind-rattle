@@ -98,20 +98,21 @@
      /// The state TFLite Micro starts a sequence from: the hidden state at its
      /// zero point (real 0), the cell state 0.
 -    pub fn reset(&self, hidden: &mut [i8; HID], cell: &mut [i16; HID]) {
++    #[total]
 +    pub fn reset(&self, hidden: &mut [i8; HID], cell: &mut [i16; HID])
-+        panics_only_if { ⊥ }
 +        ensures hidden { hidden.new ≡ replicate HID self.now.hidden_zero_point }
 +        ensures cell { cell.new ≡ replicate HID (pos 0) }
 +    {
          hidden.fill(self.hidden_zero_point);
          cell.fill(0);
      }
-@@ -172,7 +220,11 @@
+@@ -172,7 +220,12 @@
      /// One time step: advance the caller-owned `hidden` and `cell` state by
      /// input `x` (for a model that streams; `hidden` is also the step's
      /// output).
 -    pub fn step(&self, x: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [i16; HID]) {
 +    pub fn step(&self, x: &[i8; IN], hidden: &mut [i8; HID], cell: &mut [i16; HID])
++        total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +        ensures state { length cell.new ≡ HID → cell.new ≡ specs.sequence_cells self.now x.now hidden.old 0 cell.old }
 +        ensures output { length cell.new ≡ HID → hidden.new ≡ specs.sequence_hiddens self.now x.now hidden.old 0 cell.new }
@@ -119,12 +120,13 @@
          // Every index below comes from a zip, so no bounds check is left to
          // panic (panic-never builds this at opt-level z, where little inlines).
          let mut gates = [[0i16; HID]; 4];
-@@ -258,7 +310,13 @@
+@@ -258,7 +311,14 @@
      /// Run the whole sequence from the state [`reset`](Self::reset) writes
      /// and write every step's hidden state, `output[t]`, as the TFLite op does
      /// (a Keras LSTM without `return_sequences` reads the last row).
 -    pub fn forward<const T: usize>(&self, x: &[[i8; IN]; T], output: &mut [[i8; HID]; T]) {
 +    pub fn forward<const T: usize>(&self, x: &[[i8; IN]; T], output: &mut [[i8; HID]; T])
++        total_if { (IN ≤ 65793) × (HID ≤ 65793) }
 +        panics_only_if { (65793 < IN) ⊎ (65793 < HID) }
 +        ensures {
 +            length output.new ≡ T
@@ -134,7 +136,7 @@
          let mut hidden = [0i8; HID];
          let mut cell = [0i16; HID];
          self.reset(&mut hidden, &mut cell);
-@@ -271,7 +329,10 @@
+@@ -271,7 +331,10 @@
  
  /// `scaled + zero_point`, saturated to `i8`. Clamped before the addition, as a
  /// rescaled sum can lie at the ends of the `i32` range.
@@ -146,12 +148,18 @@
      let zero_point = i32::from(zero_point);
      (scaled.max(-128 - zero_point).min(127 - zero_point) + zero_point) as i8
  }
-@@ -386,7 +447,18 @@
+@@ -386,7 +449,24 @@
  {
      /// Write TFLite Micro's initial state: the zero point for an `i8` state,
      /// 0 for an `i16` one.
 -    pub fn reset(&self, state: &mut [[S; MEMORY]; FILTERS]) {
 +    pub fn reset(&self, state: &mut [[S; MEMORY]; FILTERS])
++        total_if {
++            (FILTERS * MEMORY < 2 ^ usize_bits)
++                × ((v : ℤ) → S-SvdfState.zero_point-total_if this-call v)
++                × ((it : _) → S-Clone.clone-total_if this-call it)
++                × ((it : S) → S-Drop.drop-total_if this-call it)
++        }
 +        panics_only_if {
 +            (2 ^ usize_bits ≤ FILTERS * MEMORY)
 +                ⊎ ((v : ℤ) × S-SvdfState.zero_point-allows this-call v panic)
@@ -166,12 +174,18 @@
          state
              .as_flattened_mut()
              .fill(S::zero_point(self.state_zero_point));
-@@ -399,7 +471,24 @@
+@@ -399,7 +479,30 @@
          input: &[i8; IN],
          state: &mut [[S; MEMORY]; FILTERS],
          output: &mut [i8; UNITS],
 -    ) {
 +    )
++        total_if {
++            ((0 < IN) × (0 < UNITS) × (0 < RANK) × (0 < MEMORY) × (FILTERS ≡ UNITS * RANK) × (IN ≤ 65793))
++                × ((v : ℤ) → S-SvdfState.zero_point-total_if this-call v)
++                × ((v : ℤ) → S-SvdfState.saturate-total_if this-call v)
++                × ((it : S) → S-SvdfState.widen-total_if this-call it)
++        }
 +        panics_only_if {
 +            (¬ ((0 < IN) × (0 < UNITS) × (0 < RANK) × (0 < MEMORY) × (FILTERS ≡ UNITS * RANK) × (IN ≤ 65793)))
 +                ⊎ ((v : ℤ) × S-SvdfState.zero_point-allows this-call v panic)
@@ -192,7 +206,7 @@
          {
              assert!(
                  IN > 0 && UNITS > 0 && RANK > 0 && MEMORY > 0 && FILTERS == UNITS * RANK,
-@@ -407,7 +496,7 @@
+@@ -407,7 +510,7 @@
              )
          };
          // In the state's range, so that a product of the time step fits `i32`.
@@ -201,7 +215,7 @@
          for (history, weights) in state.iter_mut().zip(self.feature_weights) {
              // Slide the history one place towards the oldest end (a loop, not
              // `copy_within`, whose range check survives where it is not inlined).
-@@ -415,19 +504,26 @@
+@@ -415,19 +518,26 @@
                  history[m - 1] = history[m];
              }
              let acc = dot_with_zero_point(input, weights, self.input_zero_point);

@@ -250,7 +250,7 @@
  
  /// Fewest inputs for which four rows at a time are used (as the C++'s
  /// `DotRows4`): with 8 inputs they made an autoencoder's 8 x 48 layer slower
-@@ -806,24 +876,42 @@
+@@ -806,24 +876,44 @@
      biases: Option<&[i32; OUT]>,
      zero_point: i8,
      requantize: impl Fn(usize, i32) -> i8,
@@ -263,7 +263,8 @@
 +                (output, specs.total zero_point input.now biases output row) made)
 +            0 weights.now result
 +    }
-+    spec { λ run. partial (λ call _ _ _ _ _. panics_only_if ((65793 < IN) ⊎ bounds-panic call)) requires run ensures }
++    total_if { (IN ≤ 65793) × ((output : ℕ) (sum : ℤ) → impl-Fn-Fn.call-total_if this-call (record { now = requantize }) (output, sum)) × ((f : _) → impl-Fn-Drop.drop-total_if this-call f) }
++    panics_only_if { (65793 < IN) ⊎ ((output : ℕ) × (sum : ℤ) × impl-Fn-Fn.call-allows this-call (record { now = requantize }) (output, sum) panic) ⊎ ((f : _) × impl-Fn-Drop.drop-allows this-call f panic) }
 +{
      {
          assert!(
@@ -273,10 +274,11 @@
      };
 -    let bias = |o: usize| biases.map_or(0, |b| b.get(o).copied().unwrap_or(0));
 +    let bias = |o: usize| -> i32
++        total_if { ⊤ }
 +        panics_only_if { ⊥ }
 +        ensures { result ≡ specs.bias_at biases.now o }
 +    {
-+        biases.map_or(0, |b| panics_only_if { ⊥ } { b.get(o).copied().unwrap_or(0) })
++        biases.map_or(0, |b| total_if { ⊤ } panics_only_if { ⊥ } { b.get(o).copied().unwrap_or(0) })
 +    };
      let mut output = [0i8; OUT];
      let (mut outs, mut rows) = (&mut output[..], &weights[..]);
@@ -298,7 +300,7 @@
                      *out = requantize(o, bias(o).saturating_add(sum));
                      o += 1;
                  }
-@@ -832,7 +920,7 @@
+@@ -832,7 +922,7 @@
          rows = rows4.remainder();
          outs = outs4.into_remainder();
      }
@@ -307,7 +309,7 @@
          let sum = dot_with_zero_point(input, row, zero_point);
          *out = requantize(o, bias(o).saturating_add(sum));
          o += 1;
-@@ -842,7 +930,11 @@
+@@ -842,7 +932,11 @@
  
  /// The [`dot_with_zero_point`] of `x` with each of four weight rows (C++ `DotRows4`).
  #[inline(always)]
@@ -320,12 +322,13 @@
      let [w0, w1, w2, w3] = w;
      let [mut a0, mut a1, mut a2, mut a3] = [0i32; 4];
      for ((((&x, &w0), &w1), &w2), &w3) in x.iter().zip(w0).zip(w1).zip(w2).zip(w3) {
-@@ -876,24 +968,43 @@
+@@ -876,24 +970,45 @@
  
  impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { IN ≤ 65793 }
 +        panics_only_if { 65793 < IN }
 +        ensures {
 +            specs.Each
@@ -339,10 +342,10 @@
          let rq = &self.requantizer;
          if rq.one_rounding() {
 -            self.forward_with(input, |acc| rq.apply_one_rounding(acc))
-+            self.forward_with(input, |acc| panics_only_if { ⊥ } { rq.apply_one_rounding(acc) })
++            self.forward_with(input, |acc| total_if { ⊤ } panics_only_if { ⊥ } { rq.apply_one_rounding(acc) })
          } else {
 -            self.forward_with(input, |acc| rq.apply(acc))
-+            self.forward_with(input, |acc| panics_only_if { ⊥ } { rq.apply(acc) })
++            self.forward_with(input, |acc| total_if { ⊤ } panics_only_if { ⊥ } { rq.apply(acc) })
          }
      }
  
@@ -357,7 +360,8 @@
 +                    (specs.total self.now.input_zero_point input.now self.now.biases output row) made)
 +                0 self.now.weights.now result
 +        }
-+        spec { λ run. partial (λ call _ _ _. panics_only_if ((65793 < IN) ⊎ bounds-panic call)) requires run ensures }
++        total_if { (IN ≤ 65793) × ((sum : ℤ) → impl-Fn-Fn.call-total_if this-call (record { now = requantize }) sum) × ((f : _) → impl-Fn-Drop.drop-total_if this-call f) }
++        panics_only_if { (65793 < IN) ⊎ ((sum : ℤ) × impl-Fn-Fn.call-allows this-call (record { now = requantize }) sum panic) ⊎ ((f : _) × impl-Fn-Drop.drop-allows this-call f panic) }
 +    {
          dense_outputs::<FOUR_ROWS, IN, OUT>(
              input,
@@ -365,16 +369,17 @@
              self.biases,
              self.input_zero_point,
 -            |_, acc| requantize(acc),
-+            |_, acc| panics_only_if { impl-Fn-Fn.call-allows this-call requantize acc panic } { requantize(acc) },
++            |_, acc| total_if { impl-Fn-Fn.call-total_if this-call requantize acc } panics_only_if { impl-Fn-Fn.call-allows this-call requantize acc panic } { requantize(acc) },
          )
      }
  }
-@@ -916,7 +1027,16 @@
+@@ -916,7 +1031,17 @@
  
  impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { IN ≤ 65793 }
 +        panics_only_if { 65793 < IN }
 +        ensures {
 +            specs.Each
@@ -387,7 +392,7 @@
          if self.requantizers.iter().all(Requantizer::one_rounding) {
              self.forward_with(input, Requantizer::apply_one_rounding)
          } else {
-@@ -930,26 +1050,44 @@
+@@ -930,26 +1055,45 @@
          &self,
          input: &[i8; IN],
          requantize: impl Fn(&Requantizer, i32) -> i8,
@@ -401,7 +406,8 @@
 +                        (record { now = rq }, (specs.total self.now.input_zero_point input.now self.now.biases output row)) made)
 +                0 self.now.weights.now result
 +        }
-+        spec { λ run. partial (λ call _ _ _. panics_only_if ((65793 < IN) ⊎ bounds-panic call)) requires run ensures }
++        total_if { (IN ≤ 65793) × ((f : _) (rq : _) (sum : ℤ) → impl-Fn-Fn.call-total_if this-call f (rq, sum)) × ((f : _) → impl-Fn-Drop.drop-total_if this-call f) }
++        panics_only_if { (65793 < IN) ⊎ ((f : _) × (rq : _) × (sum : ℤ) × impl-Fn-Fn.call-allows this-call f (rq, sum) panic) ⊎ ((f : _) × impl-Fn-Drop.drop-allows this-call f panic) }
 +    {
          dense_outputs::<FOUR_ROWS, IN, OUT>(
              input,
@@ -409,8 +415,8 @@
              self.biases,
              self.input_zero_point,
 -            |o, acc| self.requantizers.get(o).map_or(0, |rq| requantize(rq, acc)),
-+            |o, acc| panics_only_if { (f : _) × (rq : _) × (sum : ℤ) × impl-Fn-Fn.call-allows this-call f (rq, sum) panic } {
-+                self.requantizers.get(o).map_or(0, |rq| panics_only_if { impl-Fn-Fn.call-allows this-call requantize (rq, acc.now) panic } { requantize(rq, acc) })
++            |o, acc| total_if { (f : _) (rq : _) (sum : ℤ) → impl-Fn-Fn.call-total_if this-call f (rq, sum) } panics_only_if { (f : _) × (rq : _) × (sum : ℤ) × impl-Fn-Fn.call-allows this-call f (rq, sum) panic } {
++                self.requantizers.get(o).map_or(0, |rq| total_if { impl-Fn-Fn.call-total_if this-call requantize (rq, acc.now) } panics_only_if { impl-Fn-Fn.call-allows this-call requantize (rq, acc.now) panic } { requantize(rq, acc) })
 +            },
          )
      }
@@ -436,7 +442,7 @@
      if x < zero_point {
          zero_point
      } else if x > q_six {
-@@ -964,20 +1102,30 @@
+@@ -964,20 +1108,30 @@
  
  /// Index of `x` in an activation lookup table: -128 maps to 0, 0 to 128 and 127
  /// to 255 (C++ `qActivationLUTIndex`).
@@ -470,7 +476,7 @@
      let threshold = ((1u32 << (31 - exponent)) - 1) as i32;
      if x > threshold {
          i32::MAX
-@@ -992,7 +1140,11 @@
+@@ -992,7 +1146,11 @@
  /// `exp_on_negative_values`, C++ `fixedPointExpOnNegativeValues`). A Taylor
  /// series around -1/8 covers the fraction within a quarter; each whole quarter
  /// multiplies in a constant `exp(-2^k)`.
@@ -483,7 +489,7 @@
      const ONE_QUARTER: i32 = 1 << 24;
      // exp(-1/8) in Q0.31.
      const EXP_OF_MINUS_ONE_EIGHTH: i32 = 1_895_147_668;
-@@ -1037,7 +1189,10 @@
+@@ -1037,7 +1195,10 @@
  /// `1 / (1 + a)` for `a` in `[0, 1)`, both in Q0.31, by three Newton-Raphson
  /// steps (gemmlowp `one_over_one_plus_x_for_x_in_0_1`, C++
  /// `fixedPointOneOverOnePlusX`).
@@ -495,7 +501,7 @@
      // (1 + a) / 2, rounded half away from zero; fits i32 for every a.
      let sum = i64::from(a) + i64::from(i32::MAX);
      let half_denominator = ((sum + if sum >= 0 { 1 } else { -1 }) / 2) as i32;
-@@ -1089,7 +1244,11 @@
+@@ -1089,7 +1250,11 @@
      /// Softmax over one row of `N` int8 logits in the input tensor's grid. `N`
      /// must be in `1..512` (a compile error otherwise), as in TFLite: the sum
      /// of the exponentials must fit its Q12.19 accumulator.
@@ -508,7 +514,7 @@
          { assert!(N > 0 && N < 512, "QSoftmax needs 1 to 511 logits per row") };
          const ACCUMULATION_INTEGER_BITS: i32 = 12;
  
-@@ -1101,7 +1260,15 @@
+@@ -1101,7 +1266,15 @@
          // than this limit. Above 0, not even the maximum would count.
          let left_shift = self.input_left_shift.clamp(0, 30) as u32;
          let diff_min = self.diff_min.clamp(-(i32::MAX >> left_shift), 0);
