@@ -1621,7 +1621,7 @@ The function looks at only two entries of each table, the first and the last. Th
 
 The contract has one condition, which the function doesn't check: each of the four tables rises or falls from one end to the other. Those that the builders make are meant to, but that isn't proved.
 
-In 0.7.0 the function said yes to some broken models, and the contract had three conditions because of it. tinymind (C++) had the same two bugs ([#466](https://github.com/danmcleran/tinymind/issues/466)). Both are fixed since, but not in a release yet:
+In 0.7.0 the function said yes to some broken models, and the contract had three conditions because of it. tinymind (C++) had the same two bugs ([#466](https://github.com/danmcleran/tinymind/issues/466)). Both are fixed in tinymind-rs 0.8.0:
 
 | Bug in 0.7.0 | Now |
 |---|---|
@@ -2445,11 +2445,11 @@ tinymind-rs 0.7.0 fixes what the proofs of 0.6.3 and the other two projects had 
 
 For the changed code, 11 breaks were refused. Three are for the [rounding](#rounding-an-f32-to-the-nearest-whole-number). The others are a size check that lets through twice as many classes, for both kinds of indices, or twice as many scores, a check that lets a format without a 1 pass, the least value in place of the largest for 2⁰, the largest value for every power, a target of one half for the class, and a class that is kept in 8 bits. For the last two rows, five more were refused: a size check that lets through one bin too many, or twice as many bins, a single sample of 0 or of 32766, and two samples that are both 1.0.
 
-## Since tinymind-rs 0.7.0
+## The move to tinymind-rs 0.8.0
 
-The proofs now follow the changes to tinymind-rs between its releases. They cover commit [`8cbd2310`](https://github.com/danmcleran/tinymind-rs/commit/8cbd2310), and those of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0). Three functions changed, all of which run on the host. Each now refuses input that it used to take:
+The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0). Three functions changed in 0.8.0, all of which run on the host. Each now refuses input that it used to take:
 
-| Function | For 0.7.0 | Now |
+| Function | For 0.7.0 | For 0.8.0 |
 |---|---|---|
 | [`boxes_always_valid`](#boxes-that-are-never-empty) | Right if every middle is finite, the tables rise and no half size is below 0 | Right if each table rises or falls |
 | [`build_diag_gaussian_anomaly`](#from-real-scales-to-integer-settings) | Gives tables for any fit | Gives tables, or nothing for a fit that can't have any. It is proved which |

@@ -27,7 +27,7 @@ git clone https://github.com/danmcleran/tinymind-rs.git
 git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
-This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `8cbd2310`. Rattle isn't maintained, so check out that commit if a later one breaks something. That commit of tinymind-rs comes after 0.7.0, and before the next release. For the proofs of 0.7.0 itself, check out the tag `tinymind-rs-v0.7.0` in tinymind-rattle and `v0.7.0` in tinymind-rs.
+This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs 0.8.0 (tag `v0.8.0`). Rattle isn't maintained, so check out that commit if a later one breaks something. For the proofs of 0.7.0, check out the tag `tinymind-rs-v0.7.0` in tinymind-rattle and `v0.7.0` in tinymind-rs.
 
 ## Build Rattle's compiler
 
@@ -139,7 +139,7 @@ bazel build //:my_app     # 8 minutes the first time, on 16 cores
 The result is an ordinary x86-64 Linux program. Three limits:
 
 - A crate from crates.io can't just be added: Rattle has to build its source, and may refuse some of it, as it did with this library. A call to C is possible, but Rattle takes the contract that you give it as an axiom, and no theorem covers the program then.
-- A plain Rust project, built with `cargo`, can't import the proved copy. It uses [tinymind-rs](https://github.com/danmcleran/tinymind-rs) itself. The proofs are about a rewritten copy of that code, built by Rattle, and not about what `rustc` makes of it.
+- A plain Rust project, built with `cargo`, can't import the proved copy. It uses [tinymind-rs](https://github.com/danmcleran/tinymind-rs) itself. The proofs are about an adapted copy that keeps more than 90% of its lines of code, built by Rattle, and not about what `rustc` makes of it.
 - The conditions of [the contracts]({{ site.baseurl }}/what-is-proved) are yours to meet.
 
 [Rattle's guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md) has more on contracts and proofs.
