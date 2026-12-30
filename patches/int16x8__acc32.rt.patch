@@ -9,22 +9,24 @@
  //! 16x8 layers with `i32` biases and accumulators (C++ `QDense`,
  //! `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D` with int16
  //! activations, int8 weights and an `int32_t` accumulator, requantized by
-@@ -18,7 +22,9 @@
+@@ -18,7 +22,10 @@
  /// `bias + sum`, held at the ends of `i32`. Only the exact total is held: a
  /// partial sum may leave the range and come back.
  #[inline]
 -fn held(bias: i32, sum: i64) -> i32 {
++#[total]
 +fn held(bias: i32, sum: i64) -> i32
 +    ensures { result ≡ saturated 32 (bias +ℤ sum) }
 +{
      i64::from(bias)
          .saturating_add(sum)
          .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-@@ -27,7 +33,10 @@
+@@ -27,7 +34,11 @@
  /// `bias + sum_i (x[i] - zp) * w[i]`, held at the ends of `i32`. Up to
  /// [`SUM32_TERMS`] products always fit an `i32` without the bias.
  #[inline]
 -pub(crate) fn dot_held<const N: usize>(bias: i32, x: &[i16; N], w: &[i8; N], zp: i32) -> i32 {
++#[total]
 +pub(crate) fn dot_held<const N: usize>(bias: i32, x: &[i16; N], w: &[i8; N], zp: i32) -> i32
 +    requires { (negsuc 32767 ≤ℤ zp) × (zp ≤ℤ pos 32767) }
 +    ensures { result ≡ specs.held_sum bias (specs.dot zp x.now w.now) }
@@ -32,22 +34,24 @@
      if N <= SUM32_TERMS {
          bias.saturating_add(dot32(x, w, zp))
      } else {
-@@ -37,7 +46,9 @@
+@@ -37,7 +48,10 @@
  
  /// `biases[i]`, or 0 without biases.
  #[inline]
 -fn bias_of<const N: usize>(biases: Option<&[i32; N]>, i: usize) -> i32 {
++#[total]
 +fn bias_of<const N: usize>(biases: Option<&[i32; N]>, i: usize) -> i32
 +    ensures { result ≡ specs.bias_at biases i }
 +{
      biases.and_then(|b| b.get(i)).copied().unwrap_or(0)
  }
  
-@@ -69,7 +80,16 @@
+@@ -69,7 +83,17 @@
  
  impl<const IN: usize, const OUT: usize> QDense<'_, IN, OUT> {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT] {
++    #[total]
 +    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT]
 +        ensures {
 +            specs.Each
@@ -61,11 +65,12 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, (y, w)) in out.iter_mut().zip(self.weights).enumerate() {
-@@ -97,7 +117,15 @@
+@@ -97,7 +121,16 @@
  
  impl<const IN: usize, const OUT: usize> QDensePerChannel<'_, IN, OUT> {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT] {
++    #[total]
 +    pub fn forward(&self, input: &[i16; IN]) -> [i16; OUT]
 +        ensures {
 +            specs.Each
@@ -78,7 +83,7 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, ((y, w), rq)) in out
-@@ -133,7 +161,12 @@
+@@ -133,7 +166,12 @@
      stride: (usize, usize),
      pad: (usize, usize),
      requantize: impl Fn(usize, i32) -> i16,
@@ -92,7 +97,7 @@
      let zp = i32::from(zp);
      for (oh, row) in output.iter_mut().enumerate() {
          for (ow, pixel) in row.iter_mut().enumerate() {
-@@ -167,7 +200,7 @@
+@@ -167,7 +205,7 @@
  }
  
  macro_rules! conv_layer {
@@ -101,7 +106,7 @@
          $(#[$doc])*
          #[derive(Clone, Copy, Debug)]
          pub struct $name<
-@@ -213,7 +246,13 @@
+@@ -213,7 +251,13 @@
                  &self,
                  input: &[[[i16; C]; W]; H],
                  output: &mut [[[i16; F]; OW]; OH],
@@ -116,7 +121,7 @@
                  {
                      assert!(
                          C > 0
-@@ -246,7 +285,8 @@
+@@ -246,7 +290,8 @@
      QConv2D,
      requantizer: Requantizer32,
      "Rescales each accumulator to the output tensor's grid.",
@@ -126,7 +131,7 @@
  );
  
  conv_layer!(
-@@ -255,7 +295,8 @@
+@@ -255,7 +300,8 @@
      QConv2DPerChannel,
      requantizers: &'a [Requantizer32; F],
      "`requantizers[f]` rescales filter `f`.",
@@ -136,7 +141,7 @@
  );
  
  /// 16x8 depthwise 2D convolution with an `i32` accumulator, one requantizer
-@@ -304,7 +345,13 @@
+@@ -304,7 +350,13 @@
          &self,
          input: &[[[i16; C]; W]; H],
          output: &mut [[[i16; C]; OW]; OH],

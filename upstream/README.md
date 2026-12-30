@@ -1,12 +1,14 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. [One](#open), about a comment, is open. Sixteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [in 0.8.0](#settled-in-080). The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. [One](#open), about a size check, is open. Seventeen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [in 0.8.0](#settled-in-080) and one [since](#settled-after-080). The first five each have a patch that proposed a fix.
 
 ## Open
 
-- **The comment on `log2_q16` gives too small an error** ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). `src/int8/uncertainty.rs` says that the error is below 4 in units of 1/65,536 and reaches 3.09. The first is right, and [now proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-other-tables-and-what-is-computed-from-them), but it reaches 3.49 for 1,089,415, which gives 1,314,329. tinymind (C++) gives the same results, and its comment on `qLog2Q16` says that the error is below 3. No result is wrong.
+- **Padded pools accept a map without rows or columns** ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). The size checks of the four windowed pools promise that every window holds an input pixel. With padding they also accept an input of 0 rows or 0 columns, where a window holds none. The port then gives -128 for the maximum and 0 for the average. tinymind (C++) had the same gap, and its padded maximum read outside of the empty input. It is being fixed there first. No real model has such a layer.
 
-- **Padded pools accept a map without rows or columns** ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). The size checks of the four windowed pools promise that every window holds an input pixel. With padding they also accept an input of 0 rows or 0 columns, where a window holds none. The port then gives -128 for the maximum and 0 for the average. tinymind (C++) has the same gap, and its padded maximum reads outside of the empty input. No real model has such a layer.
+## Settled after 0.8.0
+
+- **The comment on `log2_q16` gives too small an error** ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). `src/int8/uncertainty.rs` said that the error is below 4 in units of 1/65,536 and reaches 3.09. The first is right, and [now proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-other-tables-and-what-is-computed-from-them), but it reaches 3.49 for 1,089,415, which gives 1,314,329. tinymind (C++) gives the same results, and its comment on `qLog2Q16` said that the error is below 3. No result was wrong. Both comments now say below 4 (tinymind `1f545d7`, tinymind-rs `acb4080f`).
 
 ## Settled
 

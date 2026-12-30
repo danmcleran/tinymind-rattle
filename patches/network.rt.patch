@@ -26,11 +26,12 @@
      fn default() -> Self {
          Self {
              weights: [[Connection::default(); OUT]; IN],
-@@ -119,18 +125,24 @@
+@@ -119,18 +125,27 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// The weights: `weights()[input][neuron]`.
 -    pub fn weights(&self) -> [[V; OUT]; IN] {
++    #[total]
 +    pub fn weights(&self) -> [[V; OUT]; IN]
 +        ensures { result ≡ specs.grid_weights self.now.weights }
 +    {
@@ -39,6 +40,7 @@
  
      /// The bias weights: `bias_weights()[neuron]`.
 -    pub fn bias_weights(&self) -> [V; OUT] {
++    #[total]
 +    pub fn bias_weights(&self) -> [V; OUT]
 +        ensures { result ≡ specs.row_weights self.now.bias }
 +    {
@@ -48,17 +50,19 @@
      /// Replace the weights, laid out as [`weights`](Self::weights) returns
      /// them. The training state (delta weights, gradients) is kept.
 -    pub fn set_weights(&mut self, weights: &[[V; OUT]; IN]) {
++    #[total]
 +    pub fn set_weights(&mut self, weights: &[[V; OUT]; IN])
 +        ensures { self.new ≡ record self.old { weights = specs.laid_over (specs.laid_over specs.put_weight) weights.now self.old.weights } }
 +    {
          for (row, new) in self.weights.iter_mut().zip(weights) {
              for (c, &w) in row.iter_mut().zip(new) {
                  c.weight = w;
-@@ -139,40 +151,56 @@
+@@ -139,40 +154,61 @@
      }
  
      /// Replace the bias weights.
 -    pub fn set_bias_weights(&mut self, weights: &[V; OUT]) {
++    #[total]
 +    pub fn set_bias_weights(&mut self, weights: &[V; OUT])
 +        ensures { self.new ≡ record self.old { bias = specs.laid_over specs.put_weight weights.now self.old.bias } }
 +    {
@@ -69,6 +73,7 @@
  
      /// The neurons' activations from the latest forward pass.
 -    pub fn outputs(&self) -> [V; OUT] {
++    #[total]
 +    pub fn outputs(&self) -> [V; OUT]
 +        ensures { result ≡ self.now.outputs }
 +    {
@@ -78,6 +83,7 @@
  
 +/// C++ `initializeWeights` for the connections of one source: one random draw
 +/// each, in order, then the delta weights zeroed.
++#[total]
 +fn draw_row<V: Scalar, F: FnMut() -> V>(row: &mut [Connection<V>], random_weight: &mut F)
 +    ensures drawn { specs.Drawn F-FnMut.post random_weight.old (specs.row_weights row.new) random_weight.new }
 +{
@@ -106,6 +112,7 @@
 -                c.set_delta_weight(V::zero());
 -            }
 +    /// The connections that start at an input or, after the last, at the bias neuron.
++    #[total]
 +    fn row_mut(&mut self, index: usize) -> Option<&mut [Connection<V>]>
 +        ensures given { specs.RowGiven (specs.dense_rows self.old) (specs.dense_rows self.new) index result }
 +        ensures { (self.new.outputs ≡ self.old.outputs) × (self.new.deltas ≡ self.old.deltas) }
@@ -122,6 +129,7 @@
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order.
 -    fn forward(&mut self, input: &[V; IN]) {
++    #[total]
 +    fn forward(&mut self, input: &[V; IN])
 +        ensures outputs { specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A-Activation.activates input.now (specs.grid_weights self.old.weights) (specs.row_weights self.old.bias) self.new.outputs }
 +        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.deltas ≡ self.old.deltas) }
@@ -129,11 +137,12 @@
          for o in 0..OUT {
              let sum = self.pre_activation(input, o);
              if let Some(out) = self.outputs.get_mut(o) {
-@@ -184,7 +212,11 @@
+@@ -184,7 +220,12 @@
      /// Neuron `o`'s sum before the activation, `1 * bias[o] + (0 + in[0] *
      /// w[0][o] + ...)`. Shared by [`forward`](Self::forward) and
      /// [`NeuralNetwork::output_pre_activations`], so the two agree bit for bit.
 -    fn pre_activation(&self, input: &[V; IN], o: usize) -> V {
++    #[total]
 +    fn pre_activation(&self, input: &[V; IN], o: usize) -> V
 +        ensures {
 +            o < OUT → (one : V) × V-Scalar.is_one one × specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero o one input.now (specs.grid_weights self.now.weights) (specs.row_weights self.now.bias) result
@@ -142,11 +151,12 @@
          // Callers pass o < OUT; the lookups are total anyway so that no
          // bounds-check panic survives when this is not inlined.
          let weight = |c: Option<&Connection<V>>| c.map_or(V::zero(), |c| c.weight);
-@@ -198,7 +230,10 @@
+@@ -198,7 +239,11 @@
      }
  
      /// Output-layer deltas: `(target - out) * A'(out)`.
 -    fn output_deltas(&mut self, targets: &[V; OUT]) {
++    #[total]
 +    fn output_deltas(&mut self, targets: &[V; OUT])
 +        ensures deltas { specs.Matched (λ o out delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives A-Activation.derives target out delta) self.old.outputs self.new.deltas }
 +        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.outputs ≡ self.old.outputs) }
@@ -154,11 +164,12 @@
          for ((delta, &out), &target) in self.deltas.iter_mut().zip(&self.outputs).zip(targets) {
              *delta = target.limited_difference(out) * A::derivative(out);
          }
-@@ -206,7 +241,10 @@
+@@ -206,7 +251,11 @@
  
      /// Hidden-layer deltas from the error the next layer sends back:
      /// `signal * A'(out)`.
 -    fn hidden_deltas(&mut self, signal: &[V; OUT]) {
++    #[total]
 +    fn hidden_deltas(&mut self, signal: &[V; OUT])
 +        ensures deltas { specs.Matched (λ o out delta. (sent : V) → specs.At signal.now o sent → specs.SignalDelta V-Mul.gives A-Activation.derives sent out delta) self.old.outputs self.new.deltas }
 +        ensures rest { (self.new.weights ≡ self.old.weights) × (self.new.bias ≡ self.old.bias) × (self.new.outputs ≡ self.old.outputs) }
@@ -166,12 +177,13 @@
          for ((delta, &out), &s) in self.deltas.iter_mut().zip(&self.outputs).zip(signal) {
              *delta = s * A::derivative(out);
          }
-@@ -214,8 +252,12 @@
+@@ -214,8 +263,13 @@
  
      /// The error this layer sends back to each input: `sum_o w[i][o] *
      /// delta[o]`, summed from zero in neuron order (C++ `calculateAndSetNodeDeltas`).
 -    fn back_signal(&self) -> [V; IN] {
 -        self.weights.map(|row| {
++    #[total]
 +    fn back_signal(&self) -> [V; IN]
 +        ensures { specs.Matched (λ _. specs.SendsBack V-Mul.gives V-AddAssign.gives V-Scalar.is_zero self.now.deltas) self.now.weights result }
 +    {
@@ -181,11 +193,12 @@
              let mut sum = V::zero();
              for (c, &delta) in row.iter().zip(&self.deltas) {
                  sum += c.weight * delta;
-@@ -225,7 +267,11 @@
+@@ -225,7 +279,12 @@
      }
  
      /// `gradient = source output * delta`; the bias input is 1.
 -    fn gradients(&mut self, input: &[V; IN]) {
++    #[total]
 +    fn gradients(&mut self, input: &[V; IN])
 +        ensures weights { specs.GridMoves (specs.GradientOf V-Mul.gives self.old.deltas) input.now self.old.weights self.new.weights }
 +        ensures bias { specs.Matched (λ o old new. (one : V) × V-Scalar.is_one one × specs.GradientOf V-Mul.gives self.old.deltas one o old new) self.old.bias self.new.bias }
@@ -194,7 +207,7 @@
          for (row, &x) in self.weights.iter_mut().zip(input) {
              for (c, &delta) in row.iter_mut().zip(&self.deltas) {
                  c.gradient = x * delta;
-@@ -246,15 +292,19 @@
+@@ -246,15 +305,19 @@
          clip: Option<(V, V)>,
          decay: Option<V>,
          optimizer: &mut Opt,
@@ -217,42 +230,46 @@
      }
  }
  
-@@ -273,6 +323,8 @@
+@@ -273,6 +336,9 @@
  }
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Clone for InferenceDense<V, A, IN, OUT> {
 +    ghost is_clone = { λ it clone. clone ≡ it };
 +
++    #[total]
      fn clone(&self) -> Self {
          *self
      }
-@@ -283,7 +335,9 @@
+@@ -283,7 +349,10 @@
  impl<V, A, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// A layer with these weights, laid out as [`Dense::weights`] and
      /// [`Dense::bias_weights`] return them.
 -    pub const fn new(weights: [[V; OUT]; IN], bias_weights: [V; OUT]) -> Self {
++    #[total]
 +    pub const fn new(weights: [[V; OUT]; IN], bias_weights: [V; OUT]) -> Self
 +        ensures { (result.weights ≡ weights) × (result.bias_weights ≡ bias_weights) }
 +    {
          Self {
              weights,
              bias_weights,
-@@ -295,7 +349,9 @@
+@@ -295,7 +364,10 @@
  impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order, as [`Dense`] computes it.
 -    pub fn forward(&self, input: &[V; IN]) -> [V; OUT] {
++    #[total]
 +    pub fn forward(&self, input: &[V; IN]) -> [V; OUT]
 +        ensures { specs.LayerGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A-Activation.activates input.now self.now.weights self.now.bias_weights result }
 +    {
          let mut out = { let z = V::zero(); [z; OUT] };
          for (o, y) in out.iter_mut().enumerate() {
              let mut sum = V::one() * self.bias_weights[o];
-@@ -312,13 +368,17 @@
+@@ -312,13 +384,19 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// This layer's weights as an [`InferenceDense`].
 -    pub fn to_inference(&self) -> InferenceDense<V, A, IN, OUT> {
++    #[total]
 +    pub fn to_inference(&self) -> InferenceDense<V, A, IN, OUT>
 +        ensures { (result.weights ≡ specs.grid_weights self.now.weights) × (result.bias_weights ≡ specs.row_weights self.now.bias) }
 +    {
@@ -262,13 +279,14 @@
      /// Load the weights of an [`InferenceDense`] of the same shape (the
      /// training state is left as it is).
 -    pub fn set_from(&mut self, from: &InferenceDense<V, A, IN, OUT>) {
++    #[total]
 +    pub fn set_from(&mut self, from: &InferenceDense<V, A, IN, OUT>)
 +        ensures { self.new ≡ record self.old { weights = specs.laid_over (specs.laid_over specs.put_weight) from.now.weights self.old.weights; bias = specs.laid_over specs.put_weight from.now.bias_weights self.old.bias } }
 +    {
          self.set_weights(&from.weights);
          self.set_bias_weights(&from.bias_weights);
      }
-@@ -334,30 +394,73 @@
+@@ -334,30 +412,73 @@
          type Inputs: Copy;
          type Outputs: Copy + AsRef<[Self::Value]>;
  
@@ -360,7 +378,7 @@
      }
  
      /// The forward pass over a tuple of
-@@ -365,7 +468,11 @@
+@@ -365,7 +486,11 @@
      pub trait InferenceLayersImpl {
          type Inputs: Copy;
          type Outputs: Copy;
@@ -373,7 +391,7 @@
      }
  }
  
-@@ -383,132 +490,481 @@
+@@ -383,132 +508,481 @@
  
  impl<T: sealed::InferenceLayersImpl> InferenceLayers for T {}
  
@@ -960,7 +978,7 @@
  
  /// A trainable feed-forward network over a tuple of [`Dense`] layers (C++
  /// `NeuralNetwork<..., HiddenLayers<...>, ...>`). See the [module
-@@ -531,7 +987,15 @@
+@@ -531,7 +1005,15 @@
      /// `random_weight`, in the C++ order: each layer's inputs and then its bias,
      /// from the input side, then one draw per output neuron (the C++ output
      /// neurons own an unused connection whose initialisation consumes a draw).
@@ -977,7 +995,7 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -539,10 +1003,22 @@
+@@ -539,10 +1021,22 @@
  impl<V: Scalar, L: Layers<Value = V> + Default, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// As [`new`](NeuralNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
@@ -1003,11 +1021,12 @@
              random_weight();
          }
          Self {
-@@ -560,23 +1036,31 @@
+@@ -560,23 +1054,35 @@
  
  impl<V: Scalar, L: Layers<Value = V>, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// The optimizer, for example to read [`Adam::timestep`](crate::Adam::timestep).
 -    pub fn optimizer(&self) -> &Opt {
++    #[total]
 +    pub fn optimizer(&self) -> &Opt
 +        ensures { result.now ≡ self.now.optimizer }
 +    {
@@ -1016,6 +1035,7 @@
  
      /// Replace the learning rate (default `2^-2`).
 -    pub fn set_learning_rate(&mut self, rate: V) {
++    #[total]
 +    pub fn set_learning_rate(&mut self, rate: V)
 +        ensures { self.new ≡ record self.old { learning_rate = rate } }
 +    {
@@ -1024,6 +1044,7 @@
  
      /// Replace the momentum rate (default `2^-1`).
 -    pub fn set_momentum_rate(&mut self, rate: V) {
++    #[total]
 +    pub fn set_momentum_rate(&mut self, rate: V)
 +        ensures { self.new ≡ record self.old { momentum_rate = rate } }
 +    {
@@ -1033,17 +1054,19 @@
      /// Replace the acceleration rate, the weight on the delta weight from two
      /// steps back (default `2^-4`).
 -    pub fn set_acceleration_rate(&mut self, rate: V) {
++    #[total]
 +    pub fn set_acceleration_rate(&mut self, rate: V)
 +        ensures { self.new ≡ record self.old { acceleration_rate = rate } }
 +    {
          self.acceleration_rate = rate;
      }
  
-@@ -584,26 +1068,38 @@
+@@ -584,26 +1090,42 @@
      /// the update, or `None` (the default). C++ `GradientClipByValue<ValueType,
      /// I, F>` is `Some((-b, b))` with `b = QValue(I, F)`; the default
      /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
 -    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>) {
++    #[total]
 +    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>)
 +        ensures { self.new ≡ record self.old { gradient_clip = range } }
 +    {
@@ -1054,6 +1077,7 @@
      /// [`set_learning_rate`](Self::set_learning_rate), as a
      /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
 -    pub fn learning_rate(&self) -> V {
++    #[total]
 +    pub fn learning_rate(&self) -> V
 +        ensures { result ≡ self.now.learning_rate }
 +    {
@@ -1063,6 +1087,7 @@
      /// Run one forward pass. Read the result with
      /// [`learned_values`](Self::learned_values).
 -    pub fn feed_forward(&mut self, inputs: &L::Inputs) {
++    #[total]
 +    pub fn feed_forward(&mut self, inputs: &L::Inputs)
 +        ensures layers { L-LayersImpl.runs self.old.layers inputs.now self.new.layers }
 +        ensures rest {
@@ -1076,29 +1101,32 @@
  
      /// The output layer's activations from the latest forward pass.
 -    pub fn learned_values(&self) -> L::Outputs {
++    #[total]
 +    pub fn learned_values(&self) -> L::Outputs
 +        ensures { result ≡ L-LayersImpl.made self.now.layers }
 +    {
          self.layers.outputs()
      }
  
-@@ -615,7 +1111,9 @@
+@@ -615,7 +1137,10 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
 -    pub fn output_pre_activations(&self) -> L::Outputs {
++    #[total]
 +    pub fn output_pre_activations(&self) -> L::Outputs
 +        ensures { L-LayersImpl.sums self.now.layers self.now.inputs result }
 +    {
          self.layers.output_pre_activations(&self.inputs)
      }
  
-@@ -629,20 +1127,69 @@
+@@ -629,20 +1154,76 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
 -    pub fn predicted_class(&self) -> usize {
 -        argmax(self.layers.output_pre_activations(&self.inputs).as_ref())
++    #[total]
 +    pub fn predicted_class(&self) -> usize
 +        ensures { L-LayersImpl.picks self.now.layers self.now.inputs result }
 +    {
@@ -1109,6 +1137,7 @@
      /// `MeanSquaredErrorCalculator`). In a Q format an error that does not fit
      /// is the format's largest value.
 -    pub fn calculate_error(&self, targets: &L::Outputs) -> V {
++    #[total]
 +    pub fn calculate_error(&self, targets: &L::Outputs) -> V
 +        ensures { L-LayersImpl.errs self.now.layers targets.now result }
 +    {
@@ -1116,6 +1145,7 @@
      }
  
 +    /// The layers, to read their weights (`nn.layers().0.weights()`).
++    #[total]
 +    pub fn layers(&self) -> &L
 +        ensures { result.now ≡ self.now.layers }
 +    {
@@ -1123,6 +1153,7 @@
 +    }
 +
 +    /// The layers, to load weights (`nn.layers_mut().0.set_weights(..)`).
++    #[total]
 +    pub fn layers_mut(&mut self) -> &mut L
 +        ensures before { result.old ≡ self.old.layers }
 +        ensures after { self.new ≡ record self.old { layers = result.new } }
@@ -1132,6 +1163,7 @@
 +
 +    /// The trained network as an [`InferenceNetwork`]: the same weights and the
 +    /// same outputs, bit for bit, without the training state.
++    #[total]
 +    pub fn to_inference(&self) -> InferenceNetwork<L::Inference>
 +        ensures { L-LayersImpl.frozen self.now.layers result.layers }
 +    {
@@ -1141,6 +1173,7 @@
 +    /// Load every weight from an inference network of the same shape, for
 +    /// example to keep training shipped weights on the device. The optimizer
 +    /// state and delta weights are left as they are.
++    #[total]
 +    pub fn set_weights(&mut self, from: &InferenceNetwork<L::Inference>)
 +        ensures layers { L-LayersImpl.loads self.old.layers from.now.layers self.new.layers }
 +        ensures rest { self.new ≡ record self.old { layers = self.new.layers } }
@@ -1153,6 +1186,7 @@
      /// One back-propagation step towards `targets` for the latest forward pass
      /// (C++ `ChainBackPropagationPolicy`).
 -    pub fn train(&mut self, targets: &L::Outputs) {
++    #[total]
 +    pub fn train(&mut self, targets: &L::Outputs)
 +        ensures trained {
 +            (lambda factor : Option V) × (stepped : Opt) × Opt-OptimizerImpl.decays self.old.optimizer lambda × specs.FactorOf V-Mul.gives self.old.learning_rate lambda factor
@@ -1167,7 +1201,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -661,29 +1208,6 @@
+@@ -661,29 +1242,6 @@
          // C++ stepLearningRate, after the update.
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
@@ -1197,22 +1231,24 @@
  }
  
  /// An inference-only feed-forward network over a tuple of [`InferenceDense`]
-@@ -731,7 +1255,9 @@
+@@ -731,7 +1289,10 @@
  
  impl<L> InferenceNetwork<L> {
      /// A network over these layers.
 -    pub const fn new(layers: L) -> Self {
++    #[total]
 +    pub const fn new(layers: L) -> Self
 +        ensures { result.layers ≡ layers }
 +    {
          Self { layers }
      }
  }
-@@ -739,7 +1265,9 @@
+@@ -739,7 +1300,10 @@
  impl<L: InferenceLayers> InferenceNetwork<L> {
      /// One forward pass: the output layer's activations. Nothing is kept
      /// between calls.
 -    pub fn feed_forward(&self, inputs: &L::Inputs) -> L::Outputs {
++    #[total]
 +    pub fn feed_forward(&self, inputs: &L::Inputs) -> L::Outputs
 +        ensures { L-InferenceLayersImpl.gives self.now.layers inputs.now result }
 +    {

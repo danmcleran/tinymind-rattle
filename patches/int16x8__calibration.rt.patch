@@ -35,11 +35,12 @@
      const LEFT_SHIFT: i32 = 15;
      let (a_scale, b_scale) = (input_a.0, input_b.0);
      // The C++ comparison, so equal or NaN scales take the same branch.
-@@ -88,12 +98,14 @@
+@@ -88,12 +98,15 @@
  /// function at the knot `-32768 + 128 i`, less half the linear
  /// interpolation's error at the interval's midpoint, as TFLite's
  /// `LUTPopulateInt16` does, but with the samples exactly on the knots.
 -pub fn build_lut(
++#[total]
 +pub fn build_lut<F: Fn(f64) -> f64>(
      input_scale: f64,
      input_zero_point: i32,
@@ -53,7 +54,12 @@
      const STEPS: i32 = 512;
      let inv = 1.0 / output_scale;
      let knot = |i: i32| input_scale * (f64::from(-32768 + 128 * i) - f64::from(input_zero_point));
-@@ -118,7 +130,9 @@
+@@ -114,11 +127,14 @@
+ 
+ /// The int16 sigmoid table (C++ `buildQSigmoidLUT16`); an output scale of
+ /// 2^-15 covers `(0, 1)`.
++#[total]
+ pub fn build_sigmoid_lut(
      input_scale: f64,
      input_zero_point: i32,
      output_scale: f64,
@@ -64,7 +70,12 @@
      build_lut(input_scale, input_zero_point, output_scale, |x| {
          1.0 / (1.0 + (-x).exp())
      })
-@@ -130,7 +144,9 @@
+@@ -126,11 +142,14 @@
+ 
+ /// The int16 tanh table (C++ `buildQTanhLUT16`); an output scale of 2^-15
+ /// covers `(-1, 1)`.
++#[total]
+ pub fn build_tanh_lut(
      input_scale: f64,
      input_zero_point: i32,
      output_scale: f64,
@@ -75,7 +86,7 @@
      build_lut(input_scale, input_zero_point, output_scale, f64::tanh)
  }
  
-@@ -138,38 +154,41 @@
+@@ -138,38 +157,41 @@
  /// spaced `(input_max - input_min) / 512` apart, each less half the linear
  /// interpolation's error at its midpoint, and a 513th at `input_max` (C++
  /// `detail::populateTFLiteLUT16`).
@@ -139,7 +150,7 @@
  }
  
  /// [`QSoftmax`]'s two tables, `(exp, reciprocal)`, built as TFLite's
-@@ -177,7 +196,9 @@
+@@ -177,7 +199,9 @@
  /// `buildQSoftmaxInt16LUTs`): `exp(x)` over `[-10, 0]` and `1 / (1 + x)` over
  /// `[0, 1]`. The layer uses constant copies; this builds them on the host to
  /// check those copies.
@@ -150,7 +161,7 @@
      let range = f64::from(32767 - (-32768));
      (
          populate_tflite_lut(10.0 / range, 32767, 2.0 / range, 0, f64::exp),
-@@ -187,37 +208,40 @@
+@@ -187,37 +211,40 @@
  
  /// TFLite's `LUTPopulateInt16<float>` (C++ `detail::populateTFLiteLUT16`
  /// with `FloatT = float`): [`populate_tflite_lut`] with every step in `f32`.
@@ -212,7 +223,7 @@
  }
  
  /// The tables of [`QSoftmax::forward_micro`], `(exp, reciprocal)`, built as
-@@ -226,7 +250,9 @@
+@@ -226,7 +253,9 @@
  /// populated in `f32`. The layer uses constant copies; this builds them on
  /// the host to check those copies. Being `f32` with the system's `expf`, the
  /// result could depend on the C library; with glibc it equals the copies.
@@ -223,11 +234,12 @@
      let range = (32767 - (-32768)) as f32;
      (
          populate_tflite_lut_f32(10.0 / range, 32767, 2.0 / range, 0, f32::exp),
-@@ -240,24 +266,30 @@
+@@ -240,24 +269,32 @@
  /// sigmoid(i / 24)` less half the linear interpolation's error at the
  /// midpoint of `[i, i + 1]`, rounded half up, and entry 255 is 65535. The
  /// functions use a constant copy; this checks it.
 -pub fn build_sigmoid_int16_table() -> [u16; 256] {
++#[total]
 +pub fn build_sigmoid_int16_table() -> [u16; 256]
 +    ensures { result ≡ map specs.logistic_entry (specs.up_to 256) }
 +{
@@ -260,13 +272,14 @@
  /// TFLite's `CheckedLog2`: `log2(x)` rounded, and whether `x` is within
  /// 1e-3 of that power of two in the log domain, in `f32` as there.
 -fn checked_log2(x: f32) -> (bool, i32) {
++#[total]
 +fn checked_log2(x: f32) -> (bool, i32)
 +    ensures { result ≡ specs.near_power x }
 +{
      let x_log2 = x.ln() * (1.0 / 2.0f32.ln());
      let rounded = x_log2.round();
      // The logarithm of 0 or of an infinity is no `i32` (of a NaN it is 0).
-@@ -272,10 +304,13 @@
+@@ -272,10 +309,13 @@
  /// `0..=max_pot_shift` keeps the exact multiplier `3 << shift`; any other
  /// gets the multiplier that takes the scale to `1 / (3 * 4096)`, doubled
  /// until it exceeds `32767 / 2` and limited to `i32` (0 for a NaN).
@@ -282,7 +295,7 @@
          return (3 << pot_shift, 0);
      }
      let mut m = f64::from(input_scale) * 4096.0 * 3.0;
-@@ -298,7 +333,9 @@
+@@ -298,7 +338,9 @@
  /// assert_eq!(build_sigmoid_int16_params(1.0 / 4096.0), (3, 0)); // exact
  /// assert_eq!(build_sigmoid_int16_params(1.0 / 2048.0), (24576, 12));
  /// ```
@@ -293,7 +306,7 @@
      sigmoid_int16_params(input_scale, 0)
  }
  
-@@ -311,7 +348,9 @@
+@@ -311,7 +353,9 @@
  ///
  /// assert_eq!(build_tanh_int16_params(1.0 / 2048.0), (6, 0)); // exact for TANH
  /// ```
@@ -304,7 +317,7 @@
      sigmoid_int16_params(input_scale, 1)
  }
  
-@@ -320,7 +359,9 @@
+@@ -320,7 +364,9 @@
  /// `buildQSoftmaxInt16Params`): `input_scale * beta / (10 / 65535)`. Pass the
  /// `f32` scale and beta widened to `f64`, as TFLite does, to get its
  /// multiplier exactly.

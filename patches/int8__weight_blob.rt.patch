@@ -16,29 +16,39 @@
  use super::Requantizer;
  
  /// The blob's first four bytes, "TMWB" read little-endian (C++
-@@ -89,7 +98,9 @@
+@@ -89,7 +98,10 @@
  
  impl WeightBlobError {
      /// tinymind (C++)'s name for it (`weightBlobStatusName`).
 -    pub const fn name(self) -> &'static str {
++    #[total]
 +    pub const fn name(self) -> &'static str
 +        ensures { result.now ≡ specs.blob_error_name self }
 +    {
          match self {
              Self::TooSmall => "too small",
              Self::BadMagic => "bad magic",
-@@ -125,7 +136,9 @@
+@@ -104,6 +116,7 @@
+ }
+ 
+ impl core::fmt::Display for WeightBlobError {
++    #[total]
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(self.name())
+     }
+@@ -125,7 +138,10 @@
  
  /// The blob's bytes as `i8`, at compile time: `static BLOB: [i8; N] =
  /// blob_from_bytes(include_bytes!("model.bin"));`.
 -pub const fn blob_from_bytes<const N: usize>(bytes: &[u8; N]) -> [i8; N] {
++#[total]
 +pub const fn blob_from_bytes<const N: usize>(bytes: &[u8; N]) -> [i8; N]
 +    ensures { result ≡ map (λ b. wrapped 8 (pos b)) bytes.now }
 +{
      let mut out = [0i8; N];
      let mut i = 0;
      while i < N {
-@@ -157,7 +170,10 @@
+@@ -157,7 +173,10 @@
  
  /// One byte into a running CRC-32 (inverted state).
  #[inline(always)]
@@ -50,11 +60,12 @@
      let crc = crc ^ u32::from(byte);
      let crc = (crc >> 4) ^ CRC_TABLE[(crc & 15) as usize];
      (crc >> 4) ^ CRC_TABLE[(crc & 15) as usize]
-@@ -165,22 +181,30 @@
+@@ -165,22 +184,34 @@
  
  /// Continue a CRC-32 (IEEE, zlib's) over `data` (C++ `crc32Update`): start
  /// from 0; the result after the last byte is the CRC.
 -pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
++#[total]
 +pub fn crc32_update(crc: u32, data: &[u8]) -> u32
 +    ensures { result ≡ specs.crc_32 crc data.now }
 +{
@@ -63,6 +74,7 @@
  
  /// The CRC-32 (IEEE, zlib's) of `data` (C++ `crc32`).
 -pub fn crc32(data: &[u8]) -> u32 {
++#[total]
 +pub fn crc32(data: &[u8]) -> u32
 +    ensures { result ≡ specs.crc_32 0 data.now }
 +{
@@ -71,6 +83,7 @@
  
  /// [`crc32`] over a blob's `i8` bytes.
 -fn crc32_i8(data: &[i8]) -> u32 {
++#[total]
 +fn crc32_i8(data: &[i8]) -> u32
 +    ensures { result ≡ specs.crc_32 0 (map specs.byte data.now) }
 +{
@@ -79,24 +92,31 @@
  
  /// Little-endian `u32` at `at`, or `None` past the end.
 -fn le32(bytes: &[i8], at: usize) -> Option<u32> {
++#[total]
 +fn le32(bytes: &[i8], at: usize) -> Option<u32>
 +    ensures { Gets (at + 4 ≤ length bytes.now) (λ it. it ≡ of_little_endian (map specs.byte (take 4 (drop at bytes.now)))) result }
 +{
      let b = bytes.get(at..)?.first_chunk::<4>()?;
      Some(u32::from_le_bytes([
          b[0] as u8, b[1] as u8, b[2] as u8, b[3] as u8,
-@@ -188,7 +212,9 @@
+@@ -188,7 +219,10 @@
  }
  
  /// Little-endian `u16` at `at`, or `None` past the end.
 -fn le16(bytes: &[i8], at: usize) -> Option<u32> {
++#[total]
 +fn le16(bytes: &[i8], at: usize) -> Option<u32>
 +    ensures { Gets (at + 2 ≤ length bytes.now) (λ it. it ≡ of_little_endian (map specs.byte (take 2 (drop at bytes.now)))) result }
 +{
      let b = bytes.get(at..)?.first_chunk::<2>()?;
      Some(u32::from(u16::from_le_bytes([b[0] as u8, b[1] as u8])))
  }
-@@ -201,7 +227,9 @@
+@@ -197,11 +231,14 @@
+ /// generated for (`layout_hash`, `payload_size`), in tinymind (C++)'s order
+ /// (`checkWeightBlob`), and return its header. Bytes after the payload are
+ /// ignored, so a blob may sit in a larger flash slot.
++#[total]
+ pub fn check_weight_blob(
      blob: &[i8],
      layout_hash: u32,
      payload_size: u32,
@@ -107,7 +127,7 @@
      let field = |at| le32(blob, at).ok_or(WeightBlobError::TooSmall);
      let header = blob
          .get(..WEIGHT_BLOB_HEADER_SIZE)
-@@ -212,9 +240,10 @@
+@@ -212,9 +249,10 @@
      if crc32_i8(header.get(..28).unwrap_or(&[])) != field(28)? {
          return Err(WeightBlobError::BadHeaderCrc);
      }
@@ -121,22 +141,24 @@
          return Err(WeightBlobError::UnsupportedVersion);
      }
      if field(8)? != layout_hash {
-@@ -241,7 +270,9 @@
+@@ -241,7 +279,10 @@
  }
  
  /// The payload of a checked blob: what follows the header.
 -pub fn payload(blob: &[i8]) -> &[i8] {
++#[total]
 +pub fn payload(blob: &[i8]) -> &[i8]
 +    ensures { result.now ≡ drop 32 blob.now }
 +{
      blob.get(WEIGHT_BLOB_HEADER_SIZE..).unwrap_or(&[])
  }
  
-@@ -254,7 +285,10 @@
+@@ -254,7 +295,11 @@
  
  /// `out.len()` little-endian `i32`s from `offset` (C++ `readInt32s`).
  #[inline(never)]
 -pub fn read_i32s(payload: &[i8], offset: usize, out: &mut [i32]) -> bool {
++#[total]
 +pub fn read_i32s(payload: &[i8], offset: usize, out: &mut [i32]) -> bool
 +    ensures fits { result ≡ cond (eqb (length out.old) 0) true (leb (offset + 4 * length out.old) (length payload.now)) }
 +    ensures read { result ≡ true → out.new ≡ map (λ word. wrapped 32 (pos word)) (specs.words_from 4 payload.now offset (length out.old)) }
@@ -144,11 +166,12 @@
      let mut ok = true;
      for (i, v) in out.iter_mut().enumerate() {
          match le32(payload, offset.wrapping_add(i.wrapping_mul(4))) {
-@@ -268,7 +302,10 @@
+@@ -268,7 +313,11 @@
  /// `out.len()` little-endian `i16`s from `offset` (C++ `readInt16s`: an
  /// SVDF's int16 time weights).
  #[inline(never)]
 -pub fn read_i16s(payload: &[i8], offset: usize, out: &mut [i16]) -> bool {
++#[total]
 +pub fn read_i16s(payload: &[i8], offset: usize, out: &mut [i16]) -> bool
 +    ensures fits { result ≡ cond (eqb (length out.old) 0) true (leb (offset + 2 * length out.old) (length payload.now)) }
 +    ensures read { result ≡ true → out.new ≡ map (λ word. wrapped 16 (pos word)) (specs.words_from 2 payload.now offset (length out.old)) }
@@ -156,11 +179,12 @@
      let mut ok = true;
      for (i, v) in out.iter_mut().enumerate() {
          match le16(payload, offset.wrapping_add(i.wrapping_mul(2))) {
-@@ -282,7 +319,12 @@
+@@ -282,7 +331,13 @@
  /// One little-endian `i32` at `offset`, if it lies in `lo..=hi` (C++
  /// `readInt32`).
  #[inline(never)]
 -pub fn read_i32(payload: &[i8], offset: usize, lo: i32, hi: i32) -> Option<i32> {
++#[total]
 +pub fn read_i32(payload: &[i8], offset: usize, lo: i32, hi: i32) -> Option<i32>
 +    ensures {
 +        let v : ℤ = wrapped 32 (pos (specs.word_from 4 payload.now offset)) in
@@ -170,11 +194,12 @@
      let v = le32(payload, offset)? as i32;
      (lo <= v && v <= hi).then_some(v)
  }
-@@ -290,20 +332,31 @@
+@@ -290,20 +345,34 @@
  /// An `i8` scalar, stored as a little-endian `i32` (C++ `readInt8`), if it
  /// lies in `-128..=127`.
  #[inline(never)]
 -pub fn read_i8(payload: &[i8], offset: usize) -> Option<i8> {
++#[total]
 +pub fn read_i8(payload: &[i8], offset: usize) -> Option<i8>
 +    ensures {
 +        let v : ℤ = wrapped 32 (pos (specs.word_from 4 payload.now offset)) in
@@ -187,6 +212,7 @@
  /// An `f32` stored as its IEEE 754 bits (C++ `readFloat`); 0 past the end.
  #[inline(never)]
 -pub fn read_f32(payload: &[i8], offset: usize) -> f32 {
++#[total]
 +pub fn read_f32(payload: &[i8], offset: usize) -> f32
 +    ensures { result ≡ specs.single_at payload.now offset }
 +{
@@ -197,6 +223,7 @@
  /// layers read as `&[u8]`; the C++ points into the blob instead).
  #[inline(never)]
 -pub fn read_u8s(payload: &[i8], offset: usize, out: &mut [u8]) -> bool {
++#[total]
 +pub fn read_u8s(payload: &[i8], offset: usize, out: &mut [u8]) -> bool
 +    ensures fits { result ≡ leb (offset + length out.old) (length payload.now) }
 +    ensures read { result ≡ true → out.new ≡ map specs.byte (take (length out.old) (drop offset payload.now)) }
@@ -205,11 +232,12 @@
      let Some(src) = payload.get(offset..).and_then(|rest| rest.get(..out.len())) else {
          return false;
      };
-@@ -318,7 +371,13 @@
+@@ -318,7 +387,14 @@
  /// byte of padding (C++ `readRequantizers`). `false` unless every one has a
  /// multiplier >= 0, a shift in `-31..=31` and `qmin <= qmax`.
  #[inline(never)]
 -pub fn read_requantizers(payload: &[i8], offset: usize, out: &mut [Requantizer]) -> bool {
++#[total]
 +pub fn read_requantizers(payload: &[i8], offset: usize, out: &mut [Requantizer]) -> bool
 +    ensures fits {
 +        result ≡ true ↔ (length out.old ≡ 0 ⊎ offset + 12 * length out.old ≤ length payload.now + 1)
@@ -220,7 +248,7 @@
      let mut ok = true;
      for (i, rq) in out.iter_mut().enumerate() {
          let at = offset.wrapping_add(i.wrapping_mul(12));
-@@ -339,14 +398,20 @@
+@@ -339,14 +415,21 @@
              qmin: bytes[1],
              qmax: bytes[2],
          };
@@ -234,6 +262,7 @@
  /// One requantizer at `offset` ([`read_requantizers`]; C++
  /// `readRequantizer`).
 -pub fn read_requantizer(payload: &[i8], offset: usize) -> Option<Requantizer> {
++#[total]
 +pub fn read_requantizer(payload: &[i8], offset: usize) -> Option<Requantizer>
 +    ensures {
 +        Gets ((offset + 11 ≤ length payload.now) × specs.RequantizerInRange (specs.requantizer_from payload.now offset))
@@ -243,11 +272,12 @@
      let mut rq = [Requantizer {
          multiplier: 0,
          shift: 0,
-@@ -358,19 +423,25 @@
+@@ -358,29 +441,44 @@
  }
  
  /// `N` little-endian `i32`s at `offset` ([`read_i32s`] into a new array).
 -pub fn i32_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[i32; N]> {
++#[total]
 +pub fn i32_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[i32; N]>
 +    ensures { result ≡ specs.when (cond (eqb N 0) true (leb (offset + 4 * N) (length payload.now))) (Some (map (λ word. wrapped 32 (pos word)) (specs.words_from 4 payload.now offset N))) }
 +{
@@ -257,6 +287,7 @@
  
  /// `N` little-endian `i16`s at `offset` ([`read_i16s`] into a new array).
 -pub fn i16_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[i16; N]> {
++#[total]
 +pub fn i16_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[i16; N]>
 +    ensures { result ≡ specs.when (cond (eqb N 0) true (leb (offset + 2 * N) (length payload.now))) (Some (map (λ word. wrapped 16 (pos word)) (specs.words_from 2 payload.now offset N))) }
 +{
@@ -266,13 +297,17 @@
  
  /// `N` bytes at `offset` as `u8` ([`read_u8s`] into a new array).
 -pub fn u8_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[u8; N]> {
++#[total]
 +pub fn u8_array<const N: usize>(payload: &[i8], offset: usize) -> Option<[u8; N]>
 +    ensures { result ≡ specs.when (leb (offset + N) (length payload.now)) (Some (map specs.byte (take N (drop offset payload.now)))) }
 +{
      let mut out = [0u8; N];
      read_u8s(payload, offset, &mut out).then_some(out)
  }
-@@ -380,7 +451,12 @@
+ 
+ /// `N` requantizers at `offset` ([`read_requantizers`] into a new array), if
+ /// every one is in range.
++#[total]
  pub fn requantizer_array<const N: usize>(
      payload: &[i8],
      offset: usize,
@@ -286,11 +321,12 @@
      let mut out = [Requantizer {
          multiplier: 0,
          shift: 0,
-@@ -393,7 +469,9 @@
+@@ -393,7 +491,10 @@
  
  /// The `N` bytes at `offset`, borrowed from the blob (an int8 array the
  /// layers read in place).
 -pub fn view_i8<const N: usize>(payload: &[i8], offset: usize) -> Option<&[i8; N]> {
++#[total]
 +pub fn view_i8<const N: usize>(payload: &[i8], offset: usize) -> Option<&[i8; N]>
 +    ensures { Gets (offset + N ≤ length payload.now) (λ it. it.now ≡ take N (drop offset payload.now)) result }
 +{

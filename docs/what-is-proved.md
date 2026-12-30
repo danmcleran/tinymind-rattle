@@ -22,8 +22,27 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. A proof that a function never panics needs a contract such as `#[total]`, which a `.rs` file can't have.
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 853 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
+
+## Which functions never panic
+
+`#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
+
+| Of the 1,418 functions in the files with contracts | Functions |
+|---|---|
+| Never panic, whatever the arguments | 449 |
+| Never panic if the operations of the types they are given don't | 280 |
+| State a condition for returning or for not panicking, or only that they don't panic | 124 |
+| Say nothing about it | 565 |
+
+A function that a macro writes for many types counts once.
+
+The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The operations of the Q formats are proved never to panic if the format is allowed, but as a condition, so Rattle doesn't join the two for a network of `Q8_8`.
+
+Most of the last row can panic as far as Rattle knows. The layers' `forward` functions check their sizes with an `assert!`, which tinymind-rs does when it compiles, and they add and multiply indices that fit a machine word only because the arrays do. A contract would have to list all of that. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+
+Five breaks were refused: a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, and an `assert!` on a type parameter's result.
 
 ## The contracts
 
@@ -1182,7 +1201,7 @@ The last bound can't be higher: the next odd word, 16,777,217, needs 25 bits, wh
 
 Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two theorems that were false for the code of 0.6.3: that the word 8,388,609 comes back unchanged, and that 0.49999997 rounds to 0. Both are true now.
 
-Not proved: that these functions never panic, and that a longer target keeps its other values, as above.
+Not proved: that the four conversions to a Q format and `from_f64_trunc` never panic, and that a longer target keeps its other values, as above.
 
 ### Rounding an f32 to the nearest whole number
 
@@ -2072,7 +2091,7 @@ The largest errors come from trying many inputs, or all of them where there are 
 
 The front end's logarithm is much less exact than the others, though its table is the finest. As in TensorFlow Lite Micro, whose results it reproduces, the code divides the way from one entry to the next by 65,536 where 512 would interpolate. Next to nothing is left of it, so the function hardly interpolates at all.
 
-One wrong comment turned up. The documentation of `log2_q16` says that its error is below 4 in units of 1/65,536, which is now proved, and that it reaches 3.09, which is too little: for 1,089,415 it is 3.49. The C++ says below 3 ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). The code is right in both.
+One wrong comment turned up. The documentation of `log2_q16` said that its error is below 4 in units of 1/65,536, which is now proved, and that it reaches 3.09, which is too little: for 1,089,415 it is 3.49. The C++ said below 3. Both now say below 4 ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). The code was right in both.
 
 The proof of the logarithm's entries puts e^x between two whole numbers over 2⁶⁴ for any x from 0 to 1, from the first 20 terms of the series, and compares m/32 with 2 to the power of an entry plus and less a half. The proofs are in [`Logs.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Logs.antt), [`LogBends.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/LogBends.antt), [`CloseLogs.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseLogs.antt), [`Quarters.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Quarters.antt), [`CloseScores.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseScores.antt), [`Sixteens.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Sixteens.antt) and [`CloseSixteens.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSixteens.antt).
 
@@ -2142,9 +2161,9 @@ head_q16_16_near : (logits : List ℤ) (i : ℕ) (z p : ℤ) → At logits i z �
 | 2 | 0.0025 | 0.0075 |
 | 10 | 0.022 | 0.027 |
 | 30 | 0.067 | 0.073 |
-| 100 | 0.195 | 0.204 |
+| 100 | 0.197 | 0.204 |
 
-In Q8.8 they are 0.010, 0.037, 0.106 and 0.287, for bounds of 0.016, 0.107, 0.282 and 0.727. These come from trying 50,000 random rows in each format, and aren't proved. The predicted class isn't affected, since it is taken from the logits.
+In Q8.8 they are 0.010, 0.037, 0.106 and 0.287, for bounds of 0.016, 0.107, 0.282 and 0.727. These come from rows whose other classes are all equally far behind the largest one, at every distance up to 8, and aren't proved. The predicted class isn't affected, since it is taken from the logits.
 
 A false theorem was refused, with a bound that doesn't grow with the number of classes. The proofs are in [`Fractions.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Fractions.antt) and [`CloseHeads.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseHeads.antt).
 

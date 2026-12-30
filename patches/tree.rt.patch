@@ -23,7 +23,12 @@
      usize::try_from(n).ok().and_then(|i| nodes.get(i))
  }
  
-@@ -102,6 +109,12 @@
+@@ -98,10 +105,17 @@
+ /// value (C++ `walkQTree`). At most `max_nodes` splits are followed, so a cyclic
+ /// pool ends; the node reached then gives its `leaf_value`, as in the C++. An
+ /// index outside `nodes` or `x` ends the walk with 0 (see the module docs).
++#[total]
+ pub fn walk_tree<I, T>(nodes: &[QTreeNode<T>], root: i16, x: &[I], max_nodes: usize) -> i32
  where
      I: Copy + Into<i32>,
      T: Copy + Into<i32>,
@@ -36,22 +41,24 @@
  {
      let mut n = root;
      for _ in 0..max_nodes {
-@@ -125,7 +138,9 @@
+@@ -125,7 +139,10 @@
  
  /// Whether every split in `nodes` reads a feature below `features` and points
  /// at children inside the pool (C++ `qtreePoolIsValid`).
 -const fn pool_is_valid<T>(nodes: &[QTreeNode<T>], features: usize) -> bool {
++#[total]
 +const fn pool_is_valid<T>(nodes: &[QTreeNode<T>], features: usize) -> bool
 +    ensures { result ≡ true ↔ specs.AllAre (specs.LeadsInside features (length nodes.now)) nodes.now }
 +{
      let len = nodes.len();
      let mut i = 0;
      while i < len {
-@@ -154,14 +169,18 @@
+@@ -154,14 +171,19 @@
  
  impl<'a, T, const NODES: usize, const FEATURES: usize> QDecisionTree<'a, T, NODES, FEATURES> {
      /// A tree over the pool `nodes`.
 -    pub const fn new(nodes: &'a [QTreeNode<T>; NODES]) -> Self {
++    #[total]
 +    pub const fn new(nodes: &'a [QTreeNode<T>; NODES]) -> Self
 +        ensures { result.nodes ≡ nodes }
 +    {
@@ -68,7 +75,7 @@
          pool_is_valid(self.nodes, FEATURES)
      }
  
-@@ -169,6 +188,12 @@
+@@ -169,6 +191,12 @@
      pub fn predict<I: Copy + Into<i32>>(&self, x: &[I; FEATURES]) -> i32
      where
          T: Copy + Into<i32>,
@@ -81,11 +88,12 @@
      {
          { assert!(NODES > 0 && FEATURES > 0, "a tree needs nodes and features") };
          walk_tree(self.nodes, 0, x, NODES)
-@@ -207,7 +232,13 @@
+@@ -207,7 +235,14 @@
      /// children inside the pool, every root is inside the pool, and every class
      /// index is below `CLASSES`. A cycle is not detected; it ends as described
      /// in the module docs.
 -    pub const fn is_valid(&self) -> bool {
++    #[total]
 +    pub const fn is_valid(&self) -> bool
 +        ensures {
 +            result ≡ true ↔ specs.AllAre (specs.LeadsInside FEATURES NODES) self.now.nodes.now
@@ -96,7 +104,7 @@
          let mut t = 0;
          while t < TREES {
              let root = self.tree_root[t];
-@@ -226,6 +257,14 @@
+@@ -226,6 +261,14 @@
      pub fn forward<I: Copy + Into<i32>>(&self, x: &[I; FEATURES]) -> [i32; CLASSES]
      where
          T: Copy + Into<i32>,
@@ -111,7 +119,7 @@
      {
          {
              assert!(
-@@ -236,8 +275,12 @@
+@@ -236,8 +279,12 @@
          let mut scores = self.base_score.copied().unwrap_or([0; CLASSES]);
          for (&root, &class) in self.tree_root.iter().zip(self.tree_class) {
              let leaf = walk_tree(self.nodes, root, x, NODES);
@@ -126,7 +134,7 @@
              }
          }
          scores
-@@ -247,6 +290,14 @@
+@@ -247,6 +294,14 @@
      pub fn predict<I: Copy + Into<i32>>(&self, x: &[I; FEATURES]) -> usize
      where
          T: Copy + Into<i32>,
@@ -141,7 +149,7 @@
      {
          let scores = self.forward(x);
          // The running best is carried by value, not re-read by index: panic
-@@ -290,14 +341,26 @@
+@@ -290,14 +345,28 @@
  pub trait CompactRef: Copy + Into<usize> + sealed::Sealed {
      /// The top bit, which marks a reference to the leaf table.
      const LEAF_TAG: usize;
@@ -154,6 +162,7 @@
  impl CompactRef for u8 {
      const LEAF_TAG: usize = 0x80;
 +    ghost tag = { 128 };
++    #[total]
 +    fn leaf_tag() -> usize {
 +        0x80
 +    }
@@ -162,13 +171,14 @@
  impl CompactRef for u16 {
      const LEAF_TAG: usize = 0x8000;
 +    ghost tag = { 32768 };
++    #[total]
 +    fn leaf_tag() -> usize {
 +        0x8000
 +    }
  }
  
  /// One decision tree in packed form, `QTreeCompactEval`'s table (C++
-@@ -364,6 +427,14 @@
+@@ -364,6 +433,14 @@
          T: Copy + Into<i32>,
          R: CompactRef,
          L: Copy + Into<i32>,
@@ -183,7 +193,7 @@
      {
          {
              assert!(
-@@ -371,7 +442,7 @@
+@@ -371,7 +448,7 @@
                  "a tree needs leaves and features"
              )
          };
@@ -192,7 +202,7 @@
          let mut r: usize = self.root.into();
          // The lowest node the walk may visit next: pre-order puts every
          // decision child after its parent, so the index only grows and the
-@@ -402,24 +473,31 @@
+@@ -402,24 +479,31 @@
  /// `is_valid` for each feature and reference type (a `const fn` cannot call
  /// the conversion traits of a generic type).
  macro_rules! impl_compact_is_valid {
@@ -235,7 +245,7 @@
                  let root = self.root as usize;
                  let tag = <$r as CompactRef>::LEAF_TAG;
                  if (root >= tag && root - tag >= LEAVES)
-@@ -431,8 +509,8 @@
+@@ -431,8 +515,8 @@
                  while i < NODES {
                      let n = &self.nodes[i];
                      if n.feature as usize >= FEATURES
@@ -246,7 +256,7 @@
                      {
                          return false;
                      }
-@@ -444,10 +522,10 @@
+@@ -444,10 +528,10 @@
      };
  }
  

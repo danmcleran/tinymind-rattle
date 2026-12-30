@@ -240,7 +240,7 @@
  }
  
  /// Sums in the value type itself: always for a float, and for a Q format
-@@ -308,7 +404,13 @@
+@@ -308,10 +404,19 @@
  
  impl<V: TrainValue> Sums<V> for Direct {
      type Sum = V;
@@ -249,13 +249,19 @@
 +    ghost step_of = { λ rate n. wrapped V-TrainArith.bits (specs.nearest V-TrainArith.frac (rate *ℤ wrapped V-TrainArith.bits n)) };
 +    ghost real_sum = { V-TrainArith.real_of };
 +    ghost float_step = { specs.float_mul V-TrainArith.format };
++    #[total]
 +    fn empty() -> V {
 +        V::zero()
 +    }
++    #[total]
      fn add(sum: V, delta: V, x: i32) -> V {
          sum + sealed::TrainArith::mul_int(delta, x)
      }
-@@ -322,7 +424,13 @@
++    #[total]
+     fn step(learning_rate: V, sum: V) -> V {
+         learning_rate.mul_round_nearest(sum)
+     }
+@@ -322,32 +427,54 @@
  
  impl<V: TrainValue> Sums<V> for Limited {
      type Sum = V::Wide;
@@ -264,13 +270,18 @@
 +    ghost step_of = { λ rate n. specs.descended V-TrainArith.bits V-TrainArith.frac rate (wrapped 64 n) };
 +    ghost real_sum = { V-TrainArith.wide_real };
 +    ghost float_step = { specs.float_descended V-TrainArith.format };
++    #[total]
 +    fn empty() -> V::Wide {
 +        <V as sealed::TrainArith>::empty()
 +    }
++    #[total]
      fn add(sum: V::Wide, delta: V, x: i32) -> V::Wide {
          delta.add_to(x, sum)
      }
-@@ -332,22 +440,35 @@
++    #[total]
+     fn step(learning_rate: V, sum: V::Wide) -> V {
+         V::zero().limited_step(learning_rate, V::limited(sum))
+     }
  }
  
  /// The largest magnitude among `values`, in LSBs.
@@ -310,7 +321,7 @@
      (
          most::<V>(128, taps, 1),
          most::<V>(128, taps, 2),
-@@ -359,11 +480,13 @@
+@@ -359,11 +486,13 @@
  /// `taps` of them times a weight take at most 2^62 of an `i64` (C++
  /// `QTrainWide::tap`'s `most`). A layer in which more weights than an `i64` has
  /// room for read an input does not compile in fixed point.
@@ -326,7 +337,7 @@
          "training: an input feeds too many weights"
      );
      most as i64
-@@ -377,12 +500,20 @@
+@@ -377,12 +506,20 @@
      input_deltas: &[V],
      accumulate: bool,
      limits: (u64, u64, u64),
@@ -350,7 +361,7 @@
      let (written, added, others) = limits;
      if accumulate {
          scaled <= added && largest(input_deltas) <= others
-@@ -401,8 +532,15 @@
+@@ -401,8 +538,15 @@
      window: (usize, usize),
      stride: (usize, usize),
      outputs: (usize, usize),
@@ -368,7 +379,7 @@
          let windows = window.div_ceil(stride);
          if windows < outputs { windows } else { outputs }
      }
-@@ -421,14 +559,22 @@
+@@ -421,14 +565,22 @@
      input_deltas: &[V],
      accumulate: bool,
      windows: usize,
@@ -395,7 +406,7 @@
      } else {
          delta <= most(1)
      }
-@@ -437,9 +583,11 @@
+@@ -437,9 +589,11 @@
  /// The largest delta [`steps_fit`] allows, for sums over `pixels` outputs.
  /// More than 2^24 of them do not compile in fixed point: up to there a sum of
  /// raw deltas (at most 2^31) times inputs (at most 255) fits an `i64`.
@@ -409,7 +420,7 @@
          "training: an output plane may hold at most 2^24 pixels"
      );
      most::<V>(255, pixels, 1)
-@@ -453,8 +601,17 @@
+@@ -453,8 +607,17 @@
      deltas: impl IntoIterator<Item = &'a V>,
      learning_rate: V,
      limit: u64,
@@ -429,11 +440,12 @@
  }
  
  /// `sum[k] += deltas[k]`: the deltas of a tensor that feeds several layers (C++
-@@ -469,7 +626,13 @@
+@@ -469,7 +632,14 @@
  /// add_deltas(&[Q16_16::from_int(2), Q16_16::from_int(30_000)], &mut sum);
  /// assert_eq!(sum, [Q16_16::from_int(3), Q16_16::from_raw(i32::MAX)]);
  /// ```
 -pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V]) {
++#[total]
 +pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V])
 +    ensures {
 +        V-TrainArith.fixed ≡ true → length sum.old ≤ length deltas.now
@@ -444,11 +456,12 @@
      for (s, &d) in sum.iter_mut().zip(deltas) {
          *s = s.limited_add(d);
      }
-@@ -493,14 +656,26 @@
+@@ -493,14 +663,28 @@
  
  /// `bias += round(step / (s_x * s_w))`, the step in real units, saturated to
  /// the `i32` range.
 -fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V) {
++#[total]
 +fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V)
 +    ensures {
 +        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
@@ -463,6 +476,7 @@
  
  /// `weight += round(step * s_x / s_w)`, saturated to `[-127, 127]`.
 -fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V) {
++#[total]
 +fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V)
 +    ensures {
 +        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
@@ -473,13 +487,14 @@
      let value = i64::from(*weight).saturating_add(step.round_product(input_over_weight_scale));
      *weight = value.clamp(-127, 127) as i8;
  }
-@@ -508,19 +683,36 @@
+@@ -508,19 +692,38 @@
  /// Calls `f` with each listed channel below `count`, or with every channel
  /// when `channels` is `None`. A listed channel at or past `count` is
  /// skipped, as in the C++ since tinymind (C++) #341.
 -fn for_each_channel(channels: Option<&[u16]>, count: usize, mut f: impl FnMut(usize)) {
 +// Upstream takes `f` by value: what a function has borrowed is known to end as it was left
 +// only where the function itself was made.
++#[total]
 +fn for_each_channel(channels: Option<&[u16]>, count: usize, f: &mut impl FnMut(usize))
 +    ensures { specs.CalledWith impl-FnMut-FnMut.post f.old (specs.trained_channels channels count) f.new }
 +{
@@ -510,6 +525,7 @@
  
  /// Sets every delta to zero unless `accumulate`.
 -fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool) {
++#[total]
 +fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool)
 +    ensures {
 +        (accumulate ≡ true → deltas.new ≡ deltas.old) × (accumulate ≡ false → specs.Each (λ _ before after. V-Scalar.is_zero after) 0 deltas.old deltas.new)
@@ -518,7 +534,12 @@
      if !accumulate {
          deltas.iter_mut().for_each(|d| *d = V::zero());
      }
-@@ -533,8 +725,14 @@
+@@ -529,12 +732,19 @@
+ /// An input delta from its exact sum, which `sum` adds to what it is given: the
+ /// delta itself with `accumulate`, else nothing. Limited to the format once
+ /// (C++ `QTrainArithmetic::wideInputDeltas`).
++#[total]
+ fn exact_delta<V: TrainValue>(
      delta: &mut V,
      accumulate: bool,
      sum: impl FnOnce(V::Wide) -> V::Wide,
@@ -535,7 +556,12 @@
      let start = if accumulate {
          delta.add_to(1, empty)
      } else {
-@@ -549,7 +747,15 @@
+@@ -545,11 +755,20 @@
+ 
+ /// [`exact_delta`] for every input of a plane; `sum(row, column, channel,
+ /// start)` adds the input's terms.
++#[total]
+ fn exact_deltas<V: TrainValue, const C: usize, const W: usize>(
      input_deltas: &mut [[[V; C]; W]],
      accumulate: bool,
      sum: impl Fn(usize, usize, usize, V::Wide) -> V::Wide,
@@ -552,18 +578,24 @@
      for (ih, row) in input_deltas.iter_mut().enumerate() {
          for (iw, pixel) in row.iter_mut().enumerate() {
              for (c, x) in pixel.iter_mut().enumerate() {
-@@ -563,7 +769,9 @@
+@@ -563,7 +782,10 @@
  /// index plus the leading padding) with tap `tap`, or `None`: the way back from
  /// [`input_tap`] (C++ `detail::qTrainOutputOf`). It may be past the last output.
  #[inline(always)]
 -fn output_of(position: usize, tap: usize, stride: usize) -> Option<usize> {
++#[total]
 +fn output_of(position: usize, tap: usize, stride: usize) -> Option<usize>
 +    ensures { 0 < stride → specs.OutputAt position tap stride result }
 +{
      let start = position.checked_sub(tap)?;
      if start.checked_rem(stride)? != 0 {
          return None;
-@@ -579,7 +787,15 @@
+@@ -575,11 +797,20 @@
+ /// output and deltas are `[pixels][C]`, one requantizer per channel (C++
+ /// `qMaskSaturatedDeltas`, per channel). Pixels past the shorter of the two
+ /// are left alone.
++#[total]
+ pub fn mask_saturated_deltas_per_channel<V: TrainValue, const C: usize>(
      output: &[[i8; C]],
      requantizers: &[Requantizer; C],
      deltas: &mut [[V; C]],
@@ -580,7 +612,12 @@
      for (pixel, d) in output.iter().zip(deltas) {
          for ((&y, rq), d) in pixel.iter().zip(requantizers).zip(d) {
              if y == rq.qmin || y == rq.qmax {
-@@ -595,7 +811,12 @@
+@@ -591,11 +822,17 @@
+ 
+ /// The same for a per-tensor layer: one requantizer for every output (C++
+ /// `qMaskSaturatedDeltas`). Outputs past the shorter slice are left alone.
++#[total]
+ pub fn mask_saturated_deltas<V: TrainValue>(
      output: &[i8],
      requantizer: &Requantizer,
      deltas: &mut [V],
@@ -594,18 +631,19 @@
      mask_clamped_deltas(output, requantizer.qmin, requantizer.qmax, deltas);
  }
  
-@@ -603,7 +824,9 @@
+@@ -603,7 +840,10 @@
  /// `qmax` takes no delta (C++ `qMaskClampedDeltas`). A fused activation's
  /// clamp is the same for every channel of a layer, and a standalone ReLU's
  /// is `(zero point, 127)`.
 -pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V]) {
++#[total]
 +pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V])
 +    ensures { length deltas.old ≤ length output.now → specs.Along (specs.Masked V-Scalar.is_zero qmin qmax) deltas.old output.now deltas.new }
 +{
      for (&y, d) in output.iter().zip(deltas) {
          if y == qmin || y == qmax {
              *d = V::zero();
-@@ -619,7 +842,14 @@
+@@ -619,7 +859,14 @@
      output_deltas: &[[V; OUT]],
      input_deltas: &mut [[V; IN]],
      accumulate: bool,
@@ -621,7 +659,7 @@
      let fits = deltas_fit(
          output_deltas.as_flattened(),
          scales.weight_scales,
-@@ -631,7 +861,7 @@
+@@ -631,7 +878,7 @@
          for (out, inp) in output_deltas.iter().zip(input_deltas) {
              clear(inp, accumulate);
              for ((&d, &s), row) in out.iter().zip(scales.weight_scales).zip(weights) {
@@ -630,7 +668,14 @@
                      continue;
                  }
                  let scaled = d * s;
-@@ -665,13 +895,21 @@
+@@ -659,19 +906,28 @@
+ /// One SGD step on every bias, the gradient of `b[o]` being the sum of its
+ /// deltas over `pixels` (C++ `updateBiases`, every layer). `delta(p, o)` is
+ /// output `o`'s delta at pixel `p`.
++#[total]
+ fn update_biases_with<V: TrainValue, const N: usize>(
+     biases: &mut [i32; N],
+     scales: &QTrainScales<'_, V, N>,
      pixels: usize,
      learning_rate: V,
      delta: impl Fn(usize, usize) -> V,
@@ -654,7 +699,7 @@
          for p in 0..pixels {
              sum = delta(p, o).add_to(1, sum);
          }
-@@ -692,8 +930,17 @@
+@@ -692,8 +948,17 @@
      learning_rate: V,
      channels: Option<&[u16]>,
      limit: u64,
@@ -674,7 +719,7 @@
          let (Some(row), Some(&inverse)) = (weights.get_mut(o), scales.inverse_weight_scales.get(o))
          else {
              return;
-@@ -722,7 +969,8 @@
+@@ -722,11 +987,13 @@
                  o,
              );
          }
@@ -684,7 +729,12 @@
  }
  
  /// The step on one output's weights, with the arithmetic
-@@ -735,10 +983,20 @@
+ /// [`pointwise_update_weights`] chose.
++#[total]
+ fn pointwise_step_channel<S: Sums<V>, V: TrainValue, const IN: usize, const OUT: usize>(
+     row: &mut [i8; IN],
+     input: &[[i8; IN]],
+@@ -735,10 +1002,20 @@
      output_deltas: &[[V; OUT]],
      learning_rate: V,
      o: usize,
@@ -707,7 +757,7 @@
          for (out, x) in output_deltas.iter().zip(input) {
              let (Some(&d), Some(&x)) = (out.get(o), x.get(i)) else {
                  continue;
-@@ -763,7 +1021,13 @@
+@@ -763,7 +1040,13 @@
                  output_deltas: &[V; OUT],
                  input_deltas: &mut [V; IN],
                  accumulate: bool,
@@ -722,7 +772,7 @@
                  pointwise_input_deltas(
                      weights,
                      scales,
-@@ -779,7 +1043,14 @@
+@@ -779,7 +1062,14 @@
                  scales: &QTrainScales<'_, V, OUT>,
                  output_deltas: &[V; OUT],
                  learning_rate: V,
@@ -738,7 +788,7 @@
                  update_biases_with(biases, scales, 1, learning_rate, |_, o| {
                      output_deltas.get(o).copied().unwrap_or(V::zero())
                  });
-@@ -798,7 +1069,15 @@
+@@ -798,7 +1088,15 @@
                  output_deltas: &[V; OUT],
                  learning_rate: V,
                  channels: Option<&[u16]>,
@@ -755,7 +805,7 @@
                  pointwise_update_weights(
                      weights,
                      core::slice::from_ref(input),
-@@ -830,7 +1109,14 @@
+@@ -830,7 +1128,14 @@
                  output_deltas: &[[[V; F]; W]; H],
                  input_deltas: &mut [[[V; C]; W]; H],
                  accumulate: bool,
@@ -771,7 +821,7 @@
                  pointwise_input_deltas(
                      weights,
                      scales,
-@@ -847,7 +1133,14 @@
+@@ -847,7 +1152,14 @@
                  scales: &QTrainScales<'_, V, F>,
                  output_deltas: &[[[V; F]; W]; H],
                  learning_rate: V,
@@ -787,7 +837,7 @@
                  { step_limit::<V>(H * W) };
                  let deltas = output_deltas.as_flattened();
                  update_biases_with(biases, scales, deltas.len(), learning_rate, |p, f| {
-@@ -871,7 +1164,15 @@
+@@ -871,7 +1183,15 @@
                  output_deltas: &[[[V; F]; W]; H],
                  learning_rate: V,
                  channels: Option<&[u16]>,
@@ -804,7 +854,7 @@
                  pointwise_update_weights(
                      weights,
                      input.as_flattened(),
-@@ -898,7 +1199,9 @@
+@@ -898,7 +1218,9 @@
      ow: usize,
      kh: usize,
      kw: usize,
@@ -815,7 +865,7 @@
      let row = (oh * SH + kh).checked_sub(PT)?;
      let column = (ow * SW + kw).checked_sub(PL)?;
      Some((row, column))
-@@ -938,7 +1241,13 @@
+@@ -938,7 +1260,13 @@
                  output_deltas: &[[[V; F]; OW]; OH],
                  input_deltas: &mut [[[V; C]; W]; H],
                  accumulate: bool,
@@ -830,7 +880,7 @@
                  {
                      assert!(
                          window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -954,28 +1263,17 @@
+@@ -954,28 +1282,17 @@
                  );
                  if !fits {
                      let most = { tap_limit::<V>(F * KH * KW) };
@@ -870,7 +920,7 @@
                      });
                      return;
                  }
-@@ -988,7 +1286,7 @@
+@@ -988,7 +1305,7 @@
                          for ((&d, &s), filter) in
                              pixel.iter().zip(scales.weight_scales).zip(weights)
                          {
@@ -879,7 +929,7 @@
                                  continue;
                              }
                              let scaled = d * s;
-@@ -1013,6 +1311,48 @@
+@@ -1013,6 +1330,48 @@
                  }
              }
  
@@ -928,7 +978,7 @@
              /// One SGD step on every bias: the gradient of `b[f]` is the sum
              /// of the filter's deltas over the output plane.
              pub fn update_biases<V: TrainValue, const OH: usize, const OW: usize>(
-@@ -1020,7 +1360,14 @@
+@@ -1020,7 +1379,14 @@
                  scales: &QTrainScales<'_, V, F>,
                  output_deltas: &[[[V; F]; OW]; OH],
                  learning_rate: V,
@@ -944,7 +994,7 @@
                  { step_limit::<V>(OH * OW) };
                  let deltas = output_deltas.as_flattened();
                  update_biases_with(biases, scales, deltas.len(), learning_rate, |p, f| {
-@@ -1051,14 +1398,23 @@
+@@ -1051,14 +1417,23 @@
                  output_deltas: &[[[V; F]; OW]; OH],
                  learning_rate: V,
                  channels: Option<&[u16]>,
@@ -970,7 +1020,7 @@
                      let (Some(filter), Some(&inverse)) =
                          (weights.get_mut(f), scales.inverse_weight_scales.get(f))
                      else {
-@@ -1092,7 +1448,8 @@
+@@ -1092,7 +1467,8 @@
                              f,
                          );
                      }
@@ -980,7 +1030,7 @@
              }
  
              /// The step on one filter's weights, with the arithmetic
-@@ -1112,12 +1469,18 @@
+@@ -1112,12 +1488,18 @@
                  output_deltas: &[[[V; F]; OW]; OH],
                  learning_rate: V,
                  f: usize,
@@ -1001,7 +1051,7 @@
                              for (oh, row) in output_deltas.iter().enumerate() {
                                  for (ow, pixel) in row.iter().enumerate() {
                                      let Some((r, c)) = input_tap::<SH, SW, PT, PL>(oh, ow, kh, kw)
-@@ -1175,7 +1538,13 @@
+@@ -1175,7 +1557,13 @@
          output_deltas: &[[[V; C]; OW]; OH],
          input_deltas: &mut [[[V; C]; W]; H],
          accumulate: bool,
@@ -1016,7 +1066,7 @@
          {
              assert!(
                  window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -1191,23 +1560,17 @@
+@@ -1191,23 +1579,17 @@
          );
          if !fits {
              let most = { tap_limit::<V>(KH * KW) };
@@ -1051,7 +1101,7 @@
              });
              return;
          }
-@@ -1223,7 +1586,7 @@
+@@ -1223,7 +1605,7 @@
                      .zip(weights)
                      .enumerate()
                  {
@@ -1060,7 +1110,7 @@
                          continue;
                      }
                      let scaled = d * s;
-@@ -1246,6 +1609,43 @@
+@@ -1246,6 +1628,43 @@
          }
      }
  
@@ -1104,7 +1154,7 @@
      /// One SGD step on every bias: the gradient of `b[c]` is the sum of the
      /// channel's deltas over the output plane.
      pub fn update_biases<V: TrainValue, const OH: usize, const OW: usize>(
-@@ -1253,7 +1653,14 @@
+@@ -1253,7 +1672,14 @@
          scales: &QTrainScales<'_, V, C>,
          output_deltas: &[[[V; C]; OW]; OH],
          learning_rate: V,
@@ -1120,7 +1170,7 @@
          { step_limit::<V>(OH * OW) };
          let deltas = output_deltas.as_flattened();
          update_biases_with(biases, scales, deltas.len(), learning_rate, |p, c| {
-@@ -1284,14 +1691,23 @@
+@@ -1284,14 +1710,23 @@
          output_deltas: &[[[V; C]; OW]; OH],
          learning_rate: V,
          channels: Option<&[u16]>,
@@ -1146,7 +1196,7 @@
              let (Some(filter), Some(&inverse)) =
                  (weights.get_mut(c), scales.inverse_weight_scales.get(c))
              else {
-@@ -1325,7 +1741,8 @@
+@@ -1325,7 +1760,8 @@
                      c,
                  );
              }
@@ -1156,7 +1206,7 @@
      }
  
      /// The step on one channel's weights, with the arithmetic
-@@ -1345,11 +1762,17 @@
+@@ -1345,11 +1781,17 @@
          output_deltas: &[[[V; C]; OW]; OH],
          learning_rate: V,
          c: usize,
@@ -1176,7 +1226,7 @@
                  for (oh, row) in output_deltas.iter().enumerate() {
                      for (ow, pixel) in row.iter().enumerate() {
                          let Some((r, col)) = input_tap::<SH, SW, PT, PL>(oh, ow, kh, kw) else {
-@@ -1401,7 +1824,13 @@
+@@ -1401,7 +1843,13 @@
          output_deltas: &[[[V; C]; OW]; OH],
          input_deltas: &mut [[[V; C]; W]; H],
          accumulate: bool,
@@ -1191,7 +1241,7 @@
          {
              assert!(
                  padding_fits(PH, PW, PT, PB, PL, PR)
-@@ -1421,15 +1850,11 @@
+@@ -1421,15 +1869,11 @@
          let taken = |oh: usize, ow: usize, c: usize, y: i8| {
              let (ih0, ih1) = pool_window(oh, SH, PT, PH, H);
              let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
@@ -1209,7 +1259,7 @@
                      let y = output
                          .get(oh)
                          .and_then(|y| y.get(ow))
-@@ -1439,10 +1864,10 @@
+@@ -1439,10 +1883,10 @@
                          .and_then(|d| d.get(ow))
                          .and_then(|d| d.get(c));
                      match (y, d) {
@@ -1223,7 +1273,7 @@
                      }
                  })
              });
-@@ -1457,44 +1882,139 @@
+@@ -1457,44 +1901,143 @@
              for (ow, (out, deltas)) in out_row.iter().zip(delta_row).enumerate() {
                  let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
                  for (c, (&y, &d)) in out.iter().zip(deltas).enumerate() {
@@ -1260,6 +1310,7 @@
 +/// `sum` and what the outputs whose windows read the input at `position` (its
 +/// row and column plus the leading padding) give back to it: `share_of` says
 +/// what an output gives, and is asked for some past the last ones.
++#[total]
 +fn exact_pool_delta<V: TrainValue>(
      position: (usize, usize),
      window: (usize, usize),
@@ -1297,6 +1348,7 @@
 +
 +/// The first input of a window (rows `rows.0..rows.1`, columns
 +/// `cols.0..cols.1`), row by row, whose channel `c` is `y`.
++#[total]
 +fn first_equal<const H: usize, const W: usize, const C: usize>(
 +    input: &[[[i8; C]; W]; H],
 +    rows: (usize, usize),
@@ -1320,6 +1372,7 @@
 +/// Adds `d` to channel `c` of the first input of a window whose own channel
 +/// `c` is `y`.
 +#[allow(clippy::too_many_arguments)]
++#[total]
 +fn add_to_first<V: TrainValue, const H: usize, const W: usize, const C: usize>(
 +    input: &[[[i8; C]; W]; H],
 +    input_deltas: &mut [[[V; C]; W]; H],
@@ -1359,6 +1412,7 @@
 +}
 +
 +/// Adds `share` to channel `c` of every input of a window.
++#[total]
 +fn add_to_window<V: TrainValue, const H: usize, const W: usize, const C: usize>(
 +    input_deltas: &mut [[[V; C]; W]; H],
 +    rows: (usize, usize),
@@ -1391,7 +1445,7 @@
  }
  
  /// Shares each output's delta equally among its window's input taps
-@@ -1514,7 +2034,14 @@
+@@ -1514,7 +2057,14 @@
      output_deltas: &[[[V; C]; OW]; OH],
      input_deltas: &mut [[[V; C]; W]; H],
      accumulate: bool,
@@ -1407,7 +1461,7 @@
      let share_of = |oh: usize, ow: usize, c: usize| {
          let (ih0, ih1) = pool_window(oh, stride.0, pad.0, window.0, H);
          let (iw0, iw1) = pool_window(ow, stride.1, pad.1, window.1, W);
-@@ -1532,8 +2059,8 @@
+@@ -1532,8 +2082,8 @@
      );
      if !fits {
          exact_deltas(input_deltas, accumulate, |ih, iw, c, sum| {
@@ -1418,7 +1472,7 @@
              })
          });
          return;
-@@ -1549,13 +2076,7 @@
+@@ -1549,13 +2099,7 @@
              let taps = ((ih1 - ih0) * (iw1 - iw0)) as i32;
              for (c, &d) in deltas.iter().enumerate() {
                  let share = d.div_int(taps);
@@ -1433,7 +1487,7 @@
              }
          }
      }
-@@ -1589,7 +2110,13 @@
+@@ -1589,7 +2133,13 @@
          output_deltas: &[[[V; C]; OW]; OH],
          input_deltas: &mut [[[V; C]; W]; H],
          accumulate: bool,
@@ -1448,7 +1502,7 @@
          {
              assert!(
                  padding_fits(PH, PW, PT, PB, PL, PR)
-@@ -1619,7 +2146,13 @@
+@@ -1619,7 +2169,13 @@
          output_deltas: &[V; C],
          input_deltas: &mut [[[V; C]; W]; H],
          accumulate: bool,
@@ -1463,7 +1517,7 @@
          {
              assert!(
                  H > 0 && W > 0 && C > 0,
-@@ -1671,78 +2204,3 @@
+@@ -1671,78 +2227,3 @@
          assert_eq!(f64::NAN.round_product(1.0), 0);
      }
  }
