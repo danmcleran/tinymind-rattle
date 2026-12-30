@@ -5,7 +5,7 @@
  //! for step, so the tables match the C++ ones on the same platform.
  
 +ghost { from RattleIeee.Float use Float, binary32, binary64, canonicalize };
-+ghost { from RattleIntegers.Integer use pos, ◌≤ℤ◌ };
++ghost { from RattleIntegers.Integer use negsuc, pos, ◌≤ℤ◌ };
 +ghost { from RattleSep.Proofs.Ieee.Class use fits };
 +ghost { from RattleTriples.Tests use T };
 +ghost { from std.List use map };
@@ -13,7 +13,15 @@
  use super::{LUT_SIZE, QAdd, QSoftmax, Requantizer, Requantizer32};
  use crate::int8::calibration::quantize_multiplier;
  
-@@ -30,7 +36,9 @@
+@@ -23,6 +29,7 @@
+ /// let rq = build_requantizer(0.5, 0.25, 0.25, 0, -32768, 32767);
+ /// assert_eq!(rq.apply(1000), 500);
+ /// ```
++#[total]
+ pub fn build_requantizer(
+     input_scale: f32,
+     weight_scale: f32,
+@@ -30,7 +37,9 @@
      output_zero_point: i16,
      qmin: i16,
      qmax: i16,
@@ -24,7 +32,14 @@
      let ratio = (f64::from(input_scale) * f64::from(weight_scale)) / f64::from(output_scale);
      let (multiplier, shift) = quantize_multiplier(ratio);
      Requantizer {
-@@ -52,7 +60,9 @@
+@@ -46,13 +55,16 @@
+ /// `buildQAddParams` with TFLite's int16 left shift of 15): both inputs are
+ /// rescaled to twice the larger input scale, the ratios formed in `f64` from
+ /// the `f32` scales.
++#[total]
+ pub fn build_add(
+     input_a: (f32, i16),
+     input_b: (f32, i16),
      output: (f32, i16),
      qmin: i16,
      qmax: i16,
@@ -35,7 +50,7 @@
      const LEFT_SHIFT: i32 = 15;
      let (a_scale, b_scale) = (input_a.0, input_b.0);
      // The C++ comparison, so equal or NaN scales take the same branch.
-@@ -88,12 +98,15 @@
+@@ -88,12 +100,15 @@
  /// function at the knot `-32768 + 128 i`, less half the linear
  /// interpolation's error at the interval's midpoint, as TFLite's
  /// `LUTPopulateInt16` does, but with the samples exactly on the knots.
@@ -54,7 +69,7 @@
      const STEPS: i32 = 512;
      let inv = 1.0 / output_scale;
      let knot = |i: i32| input_scale * (f64::from(-32768 + 128 * i) - f64::from(input_zero_point));
-@@ -114,11 +127,14 @@
+@@ -114,11 +129,14 @@
  
  /// The int16 sigmoid table (C++ `buildQSigmoidLUT16`); an output scale of
  /// 2^-15 covers `(0, 1)`.
@@ -70,7 +85,7 @@
      build_lut(input_scale, input_zero_point, output_scale, |x| {
          1.0 / (1.0 + (-x).exp())
      })
-@@ -126,11 +142,14 @@
+@@ -126,11 +144,14 @@
  
  /// The int16 tanh table (C++ `buildQTanhLUT16`); an output scale of 2^-15
  /// covers `(-1, 1)`.
@@ -86,11 +101,12 @@
      build_lut(input_scale, input_zero_point, output_scale, f64::tanh)
  }
  
-@@ -138,38 +157,41 @@
+@@ -138,38 +159,43 @@
  /// spaced `(input_max - input_min) / 512` apart, each less half the linear
  /// interpolation's error at its midpoint, and a 513th at `input_max` (C++
  /// `detail::populateTFLiteLUT16`).
 -fn populate_tflite_lut(
++#[total]
 +fn populate_tflite_lut<F: Fn(f64) -> f64>(
      input_scale: f64,
      input_zero_point: i32,
@@ -100,6 +116,7 @@
 -) -> [i16; LUT_SIZE] {
 +    transform: F,
 +) -> [i16; LUT_SIZE]
++    requires in_range { (negsuc 32767 ≤ℤ input_zero_point) × (input_zero_point ≤ℤ pos 32767) × (negsuc 32767 ≤ℤ output_zero_point) × (output_zero_point ≤ℤ pos 32767) }
 +    ensures { (curve : Float → Float) → ((x v made : Float) → T (fits binary64 x) → canonicalize x ≡ canonicalize v → F-Fn.post transform x made → canonicalize made ≡ canonicalize (curve v)) → result ≡ map (specs.tflite_entry binary64 input_scale input_zero_point output_scale output_zero_point curve) (specs.up_to 513) }
 +{
      let input_min = input_scale * f64::from(-32768 - input_zero_point);
@@ -150,22 +167,24 @@
  }
  
  /// [`QSoftmax`]'s two tables, `(exp, reciprocal)`, built as TFLite's
-@@ -177,7 +199,9 @@
+@@ -177,7 +203,10 @@
  /// `buildQSoftmaxInt16LUTs`): `exp(x)` over `[-10, 0]` and `1 / (1 + x)` over
  /// `[0, 1]`. The layer uses constant copies; this builds them on the host to
  /// check those copies.
 -pub fn build_softmax_luts() -> ([i16; LUT_SIZE], [i16; LUT_SIZE]) {
++#[total]
 +pub fn build_softmax_luts() -> ([i16; LUT_SIZE], [i16; LUT_SIZE])
 +    ensures { result ≡ specs.softmax_tables binary64 specs.exp_fl }
 +{
      let range = f64::from(32767 - (-32768));
      (
          populate_tflite_lut(10.0 / range, 32767, 2.0 / range, 0, f64::exp),
-@@ -187,37 +211,40 @@
+@@ -187,37 +216,42 @@
  
  /// TFLite's `LUTPopulateInt16<float>` (C++ `detail::populateTFLiteLUT16`
  /// with `FloatT = float`): [`populate_tflite_lut`] with every step in `f32`.
 -fn populate_tflite_lut_f32(
++#[total]
 +fn populate_tflite_lut_f32<F: Fn(f32) -> f32>(
      input_scale: f32,
      input_zero_point: i32,
@@ -175,6 +194,7 @@
 -) -> [i16; LUT_SIZE] {
 +    transform: F,
 +) -> [i16; LUT_SIZE]
++    requires in_range { (negsuc 32767 ≤ℤ input_zero_point) × (input_zero_point ≤ℤ pos 32767) × (negsuc 32767 ≤ℤ output_zero_point) × (output_zero_point ≤ℤ pos 32767) }
 +    ensures { (curve : Float → Float) → ((x v made : Float) → T (fits binary32 x) → canonicalize x ≡ canonicalize v → F-Fn.post transform x made → canonicalize made ≡ canonicalize (curve v)) → result ≡ map (specs.tflite_entry binary32 input_scale input_zero_point output_scale output_zero_point curve) (specs.up_to 513) }
 +{
      let input_min = input_scale * (-32768 - input_zero_point) as f32;
@@ -223,18 +243,19 @@
  }
  
  /// The tables of [`QSoftmax::forward_micro`], `(exp, reciprocal)`, built as
-@@ -226,7 +253,9 @@
+@@ -226,7 +260,10 @@
  /// populated in `f32`. The layer uses constant copies; this builds them on
  /// the host to check those copies. Being `f32` with the system's `expf`, the
  /// result could depend on the C library; with glibc it equals the copies.
 -pub fn build_softmax_micro_luts() -> ([i16; LUT_SIZE], [i16; LUT_SIZE]) {
++#[total]
 +pub fn build_softmax_micro_luts() -> ([i16; LUT_SIZE], [i16; LUT_SIZE])
 +    ensures { result ≡ specs.softmax_tables binary32 specs.exp_32 }
 +{
      let range = (32767 - (-32768)) as f32;
      (
          populate_tflite_lut_f32(10.0 / range, 32767, 2.0 / range, 0, f32::exp),
-@@ -240,24 +269,32 @@
+@@ -240,24 +277,32 @@
  /// sigmoid(i / 24)` less half the linear interpolation's error at the
  /// midpoint of `[i, i + 1]`, rounded half up, and entry 255 is 65535. The
  /// functions use a constant copy; this checks it.
@@ -279,7 +300,7 @@
      let x_log2 = x.ln() * (1.0 / 2.0f32.ln());
      let rounded = x_log2.round();
      // The logarithm of 0 or of an infinity is no `i32` (of a NaN it is 0).
-@@ -272,10 +309,13 @@
+@@ -272,10 +317,13 @@
  /// `0..=max_pot_shift` keeps the exact multiplier `3 << shift`; any other
  /// gets the multiplier that takes the scale to `1 / (3 * 4096)`, doubled
  /// until it exceeds `32767 / 2` and limited to `i32` (0 for a NaN).
@@ -295,7 +316,7 @@
          return (3 << pot_shift, 0);
      }
      let mut m = f64::from(input_scale) * 4096.0 * 3.0;
-@@ -298,7 +338,9 @@
+@@ -298,7 +346,9 @@
  /// assert_eq!(build_sigmoid_int16_params(1.0 / 4096.0), (3, 0)); // exact
  /// assert_eq!(build_sigmoid_int16_params(1.0 / 2048.0), (24576, 12));
  /// ```
@@ -306,7 +327,7 @@
      sigmoid_int16_params(input_scale, 0)
  }
  
-@@ -311,7 +353,9 @@
+@@ -311,7 +361,9 @@
  ///
  /// assert_eq!(build_tanh_int16_params(1.0 / 2048.0), (6, 0)); // exact for TANH
  /// ```
@@ -317,11 +338,12 @@
      sigmoid_int16_params(input_scale, 1)
  }
  
-@@ -320,7 +364,9 @@
+@@ -320,7 +372,10 @@
  /// `buildQSoftmaxInt16Params`): `input_scale * beta / (10 / 65535)`. Pass the
  /// `f32` scale and beta widened to `f64`, as TFLite does, to get its
  /// multiplier exactly.
 -pub fn build_softmax(input_scale: f64, beta: f64) -> QSoftmax {
++#[total]
 +pub fn build_softmax(input_scale: f64, beta: f64) -> QSoftmax
 +    ensures { result ≡ specs.softmax_16_settings input_scale beta }
 +{

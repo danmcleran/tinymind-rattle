@@ -22,7 +22,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 853 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 912 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
@@ -31,18 +31,31 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 | Of the 1,418 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 449 |
-| Never panic if the operations of the types they are given don't | 280 |
-| State a condition for returning or for not panicking, or only that they don't panic | 124 |
-| Say nothing about it | 565 |
+| Never panic, whatever the arguments | 472 |
+| Never panic if the operations of the types they are given don't | 283 |
+| State a condition for returning or for not panicking, or only that they don't panic | 157 |
+| Say nothing about it | 506 |
 
 A function that a macro writes for many types counts once.
 
 The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The operations of the Q formats are proved never to panic if the format is allowed, but as a condition, so Rattle doesn't join the two for a network of `Q8_8`.
 
-Most of the last row can panic as far as Rattle knows. The layers' `forward` functions check their sizes with an `assert!`, which tinymind-rs does when it compiles, and they add and multiply indices that fit a machine word only because the arrays do. A contract would have to list all of that. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+A layer's `forward` function checks its sizes with an `assert!`, which tinymind-rs does when it compiles. These state the same sizes as their condition, so they are proved to return and not to panic for every layer that compiles, except where the list says that there is one more condition:
 
-Five breaks were refused: a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, and an `assert!` on a type parameter's result.
+- the int8 and int16 max, average and global average pools;
+- the grouped and dilated convolution, `QConv2DGeneral`;
+- the int8 dense layer with packed 4-bit weights, if there are fewer weights than a machine word counts;
+- padding, concatenation, slices, `QResizeNearest2D`, `QReduceMax` and `QArgMax`. Concatenation asks that a map's pixels fit a machine word too, as does the int16 global average pool;
+- `QBatchMatMul`, if the entries of a matrix fit a machine word;
+- `QLayerNorm1D`, with 1 to 2³¹ - 1 features.
+
+A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer.
+
+The other convolutions, attention and the recurrent layers are still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. They add and multiply indices that fit a machine word only because the arrays do, so their conditions are longer. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+
+Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
+
+Ten breaks in the code were refused: a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, and a pool that reads a tap beyond the checked size. So were nine conditions that are too weak: a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, and 65,794 weights where 65,793 are allowed.
 
 ## The contracts
 
@@ -63,7 +76,7 @@ These operations on tinymind's fixed-point Q values are proved to compute the ri
 | `Saturating::mul_int(n)` | The exact product, clamped |
 | `div_int(n)` | The exact quotient, rounded toward zero, then wrapped, or clamped on `Saturating`. Dividing by zero gives the largest value for a positive dividend, the smallest for a negative one, and 0 for 0 |
 
-Three smaller ones have a contract about their result, but not that they never panic: `pow2_neg`, described [below](#training-the-feed-forward-network), `fixed_bits`, the storage width less the fractional bits, and `is_within_zero_tolerance`, which is `true` exactly if the raw value is closer to 0 than 2^(FRAC - 7), or than 2 if there are 8 fractional bits or fewer. For the last two, three breaks and a false contract were refused.
+Three smaller ones have a contract about their result, and don't panic if the format is allowed: `pow2_neg`, described [below](#training-the-feed-forward-network), `fixed_bits`, the storage width less the fractional bits, and `is_within_zero_tolerance`, which is `true` exactly if the raw value is closer to 0 than 2^(FRAC - 7), or than 2 if there are 8 fractional bits or fewer. For the last two, three breaks and a false contract were refused.
 
 Those on `Saturating` hold for either type inside it. All hold in `i32` and `i16`, and for any number of fractional bits: Rattle proves a generic function once, for every `FRAC`, so Q16.16 and Q8.8 are two cases of many.
 
@@ -1201,7 +1214,7 @@ The last bound can't be higher: the next odd word, 16,777,217, needs 25 bits, wh
 
 Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two theorems that were false for the code of 0.6.3: that the word 8,388,609 comes back unchanged, and that 0.49999997 rounds to 0. Both are true now.
 
-Not proved: that the four conversions to a Q format and `from_f64_trunc` never panic, and that a longer target keeps its other values, as above.
+`from_f64_trunc` never panics if the format is allowed. Not proved: that the four conversions to a Q format never panic, and that a longer target keeps its other values, as above.
 
 ### Rounding an f32 to the nearest whole number
 

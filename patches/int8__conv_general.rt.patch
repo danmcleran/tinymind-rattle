@@ -10,7 +10,7 @@
  //! The general and transposed int8 convolutions, ported from tinymind (C++)
  //! `cpp/qconvgeneral.hpp` and `cpp/qconvtranspose2d.hpp`: dilation, groups,
  //! depth multipliers and upsampling, the cases the fast convolution layers
-@@ -15,7 +20,10 @@
+@@ -15,7 +20,11 @@
  
  /// `dilation * (kernel - 1) + 1`, the extent of a dilated kernel, or `None`
  /// for a zero kernel or dilation or an overflow.
@@ -18,11 +18,12 @@
 +#[total]
 +const fn extent(kernel: usize, dilation: usize) -> Option<usize>
 +    ensures { specs.Spread kernel dilation result }
++    ensures fits { 0 < kernel → 0 < dilation → dilation * (kernel - 1) + 1 < 2 ^ usize_bits → result ≡ Some (dilation * (kernel - 1) + 1) }
 +{
      if kernel == 0 || dilation == 0 {
          return None;
      }
-@@ -27,6 +35,7 @@
+@@ -27,6 +36,7 @@
  
  /// Whether an `out`-long output is what a kernel of `extent` at `stride`
  /// makes over `input` padded by `before` and `after`.
@@ -30,18 +31,19 @@
  const fn dilated_window_fits(
      input: usize,
      kernel: usize,
-@@ -35,7 +44,9 @@
+@@ -35,7 +45,10 @@
      before: usize,
      after: usize,
      out: usize,
 -) -> bool {
 +) -> bool
 +    ensures { result ≡ true → specs.AllFitIn (input + before + after) (dilation * (kernel - 1) + 1) stride out }
++    ensures fits { 0 < kernel → 0 < dilation → specs.WindowFits (2 ^ usize_bits) input (dilation * (kernel - 1) + 1) stride before after out → result ≡ true }
 +{
      match extent(kernel, dilation) {
          Some(e) => super::conv::window_fits(input, e, stride, before, after, out),
          None => false,
-@@ -43,7 +54,10 @@
+@@ -43,7 +56,11 @@
  }
  
  /// `a * b == c`, without overflowing.
@@ -49,16 +51,19 @@
 +#[total]
 +const fn product_is(a: usize, b: usize, c: usize) -> bool
 +    ensures { result ≡ true → a * b ≡ c }
++    ensures fits { a * b ≡ c → result ≡ true }
 +{
      match a.checked_mul(b) {
          Some(p) => p == c,
          None => false,
-@@ -167,7 +181,14 @@
+@@ -167,7 +184,16 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < GC) × (0 < G) × (0 < F) × (F % G ≡ 0) × (GC * G ≡ C) × (0 < KH) × (0 < KW) × (KH * KW * GC ≤ 65793) × (0 < DH) × (0 < DW) × specs.WindowFits (2 ^ usize_bits) H (DH * (KH - 1) + 1) SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W (DW * (KW - 1) + 1) SW PL PR OW }
++        panics_only_if { ¬ ((0 < GC) × (0 < G) × (0 < F) × (F % G ≡ 0) × (GC * G ≡ C) × (0 < KH) × (0 < KW) × (KH * KW * GC ≤ 65793) × (0 < DH) × (0 < DW) × specs.WindowFits (2 ^ usize_bits) H (DH * (KH - 1) + 1) SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W (DW * (KW - 1) + 1) SW PL PR OW) }
 +        ensures {
 +            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
 +                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
@@ -69,7 +74,7 @@
          {
              assert!(
                  GC > 0
-@@ -274,7 +295,9 @@
+@@ -274,7 +300,9 @@
  /// The input index a tap at `kernel` reaches output position `out` from, at
  /// `stride` with `pad` leading padding, if there is one below `size`.
  #[inline]
@@ -80,7 +85,7 @@
      let d = (out + pad).checked_sub(kernel)?;
      if d.checked_rem(stride)? != 0 {
          return None;
-@@ -301,7 +324,14 @@
+@@ -301,7 +329,14 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],

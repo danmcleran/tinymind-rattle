@@ -56,12 +56,14 @@
      let byte = *packed.get(index / 2)?;
      Some(sign_extend(if index & 1 == 0 { byte } else { byte >> 4 }))
  }
-@@ -72,7 +89,13 @@
+@@ -72,7 +89,15 @@
  /// assert_eq!(packed, [0x8F, 0x07]);
  /// assert_eq!(unpack_int4(&packed, 2), Some(7));
  /// ```
 -pub fn pack_int4<const N: usize, const PACKED: usize>(values: &[i8; N]) -> [u8; PACKED] {
 +pub fn pack_int4<const N: usize, const PACKED: usize>(values: &[i8; N]) -> [u8; PACKED]
++    total_if { PACKED ≡ (N + 1) / 2 }
++    panics_only_if { ¬ (PACKED ≡ (N + 1) / 2) }
 +    ensures value { result ≡ specs.packed_4 values.now }
 +    ensures kept {
 +        (k : ℕ) → k < N → negsuc 7 ≤ℤ get_or values.now k (pos 0) → get_or values.now k (pos 0) ≤ℤ pos 7
@@ -71,24 +73,27 @@
      { assert!(PACKED == N.div_ceil(2), "PACKED must be (N + 1) / 2") };
      let mut packed = [0u8; PACKED];
      for (b, pair) in packed.iter_mut().zip(values.chunks(2)) {
-@@ -85,7 +108,10 @@
+@@ -85,7 +110,11 @@
  
  /// `sum (x[i] - zp) * w[first + i]` over a packed tensor, in wrapping `i32`.
  #[inline]
 -fn dot_int4<const P: usize>(x: &[i8], packed: &[u8; P], first: usize, zp: i32) -> i32 {
 +fn dot_int4<const P: usize>(x: &[i8], packed: &[u8; P], first: usize, zp: i32) -> i32
 +    ensures { result ≡ wrapped 32 (specs.dot zp x.now (specs.nibbles packed.now first (length x.now))) }
++    total_if { Fits 8 zp × (first + length x.now < 2 ^ usize_bits) }
 +    panics_only_if { ¬ (Fits 8 zp × (first + length x.now < 2 ^ usize_bits)) }
 +{
      let mut acc = 0i32;
      for (i, &v) in x.iter().enumerate() {
          let w = i32::from(nibble(packed, first + i));
-@@ -133,7 +159,15 @@
+@@ -133,7 +162,17 @@
  
  impl<const IN: usize, const OUT: usize, const PACKED: usize> QDenseInt4<'_, IN, OUT, PACKED> {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { (0 < IN) × (0 < OUT) × (IN < 1048576) × (PACKED ≡ (IN * OUT + 1) / 2) × (IN * OUT + 1 < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((0 < IN) × (0 < OUT) × (IN < 1048576) × (PACKED ≡ (IN * OUT + 1) / 2) × (IN * OUT + 1 < 2 ^ usize_bits)) }
 +        ensures {
 +            specs.Each
 +                (λ output rq made. made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
@@ -100,7 +105,7 @@
          {
              assert!(IN > 0 && OUT > 0, "at least one input and one output");
              assert!(IN < 1 << 20, "too many inputs for an i32 row sum");
-@@ -201,7 +235,9 @@
+@@ -201,7 +240,9 @@
  > QConv2DInt4<'_, C, KH, KW, F, PACKED, SH, SW, PT, PB, PL, PR>
  {
      /// Whether the weights are unpacked onto the stack ([`QConv2DInt4`]).
@@ -111,7 +116,7 @@
          F * KH * KW * C <= INT4_UNPACK_MAX_WEIGHTS
      }
  
-@@ -212,7 +248,14 @@
+@@ -212,7 +253,14 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -127,7 +132,7 @@
          {
              assert!(
                  C > 0
-@@ -244,7 +287,14 @@
+@@ -244,7 +292,14 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -143,7 +148,7 @@
          let mut weights = [[[[0i8; C]; KW]; KH]; F];
          let mut k = 0;
          for filter in weights.iter_mut() {
-@@ -272,7 +322,15 @@
+@@ -272,7 +327,15 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
@@ -160,7 +165,7 @@
          let zp = i32::from(self.input_zero_point);
          for (oh, row) in output.iter_mut().enumerate() {
              for (ow, pixel) in row.iter_mut().enumerate() {
-@@ -346,7 +404,9 @@
+@@ -346,7 +409,9 @@
  {
      /// Whether the weights are unpacked onto the stack
      /// ([`QDepthwiseConv2DInt4`]).
@@ -171,7 +176,7 @@
          C * KH * KW <= INT4_UNPACK_MAX_WEIGHTS
      }
  
-@@ -357,7 +417,14 @@
+@@ -357,7 +422,14 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -187,7 +192,7 @@
          {
              assert!(
                  C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -386,7 +453,14 @@
+@@ -386,7 +458,14 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -203,7 +208,7 @@
          let mut weights = [[[0i8; KW]; KH]; C];
          let mut k = 0;
          for channel in weights.iter_mut() {
-@@ -411,7 +485,15 @@
+@@ -411,7 +490,15 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],

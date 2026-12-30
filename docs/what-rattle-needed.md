@@ -82,7 +82,7 @@ outputs: { let z = V::zero(); [z; OUT] },
 
 ## Tests
 
-`rewrite.py` also changes how the integration tests read their goldens. Where a test opens its file as it runs, it compiles it in with `include_str!`, so it needs no files. One test is patched, `transformer_sweep`: it doesn't compare the lines about the sinusoidal position tables. Rattle has a `sin` and a `cos` of its own, and in three of those float tables their last bits differ from the C library's. All the int8 results match. `float_mlp`, which trains float networks with `tanh` and `exp`, is left out for the same reason. `itests/BUILD.bazel` lists the others.
+`rewrite.py` also changes how the integration tests read their goldens. Where a test opens its file as it runs, it compiles it in with `include_str!`, so it needs no files. Two tests are patched. `tta_sweep` builds an array on the heap directly, because Rattle's library can't turn a boxed slice into a boxed array. `transformer_sweep` doesn't compare the lines about the sinusoidal position tables. Rattle has a `sin` and a `cos` of its own, and in three of those float tables their last bits differ from the C library's. All the int8 results match. `float_mlp`, which trains float networks with `tanh` and `exp`, is left out for the same reason. `itests/BUILD.bazel` lists the others.
 
 ## Hand patches
 
