@@ -8,9 +8,9 @@ from Rattle.core.specs.Numbers.Int use saturated, wrapped
 from Rattle.tinymind.specs use IsInt8, PairsInt8, centered_sum
 from Rattle.tinymind.crate.proofs.Gather use product_in
 from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_comm
-from Rattle.core.specs.Traits.Iterator use Drains, Mapping, Maps, Steps
+from Rattle.core.specs.Traits.Iterator use Drains, Mapping, Maps, Steps, Zips
 from native.List use length
-from std.List use List, [], foldl, map, ◌∷◌
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -107,3 +107,39 @@ unmapped steps post value_ f gives before (y ∷ ys) same (next , (x , step , ma
 pub fold_mapped : {A B K : Type 0} (h : K → B → K) (value_ : A → B) (start : K) (xs : List A) → foldl h start (map value_ xs) ≡ foldl (λ k x. h k (value_ x)) start xs
 fold_mapped h value_ start [] = refl
 fold_mapped h value_ start (x ∷ xs) = fold_mapped h value_ (h start (value_ x)) xs
+
+-- ---- A loop over two iterators side by side
+
+-- The sum of the pairs so far, and what the iterators had to give at first: those pairs and what they still give.
+abbrev pub SumOf {ℓ} : {L R : Type 0} (first : Steps {ℓ} L (RefValue ℤ)) (second : Steps {ℓ} R (RefValue ℤ)) (bits : ℕ) (a b : ℤ) (l0 : L) (r0 : R) (l : L) (r : R) (sum : ℤ) → Type ℓ
+SumOf first second bits a b l0 r0 l r sum =
+    (done : List (RefValue ℤ × RefValue ℤ)) × (sum ≡ foldl (product_more bits a b) (pos 0) done)
+        × ((rest : List (RefValue ℤ × RefValue ℤ)) → Drains (Zips first second) (record { left = l; right = r }) rest → Drains (Zips first second) (record { left = l0; right = r0 }) (done ++ rest))
+
+pub abreast_started {ℓ} : {L R : Type 0} (first : Steps {ℓ} L (RefValue ℤ)) (second : Steps {ℓ} R (RefValue ℤ)) (bits : ℕ) (a b : ℤ) (l0 : L) (r0 : R) → SumOf first second bits a b l0 r0 l0 r0 (pos 0)
+abreast_started first second bits a b l0 r0 = ([] , refl , λ rest drains. drains)
+
+one_more_folded : {A B : Type 0} (f : B → A → B) (kept : B) (xs : List A) (y : A) → foldl f kept (xs ++ y ∷ []) ≡ f (foldl f kept xs) y
+one_more_folded f kept [] y = refl
+one_more_folded f kept (x ∷ xs) y = one_more_folded f (f kept x) xs y
+
+joined_first : {A : Type 0} (xs : List A) (y : A) (rest : List A) → xs ++ y ∷ rest ≡ (xs ++ y ∷ []) ++ rest
+joined_first [] y rest = refl
+joined_first (x ∷ xs) y rest = ap (λ l. x ∷ l) (joined_first xs y rest)
+
+nothing_joined : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+nothing_joined [] = refl
+nothing_joined (x ∷ xs) = ap (λ l. x ∷ l) (nothing_joined xs)
+
+pub abreast_more {ℓ} : {L R : Type 0} (first : Steps {ℓ} L (RefValue ℤ)) (second : Steps {ℓ} R (RefValue ℤ)) (bits : ℕ) (a b : ℤ) (l0 : L) (r0 : R) (l l' : L) (r r' : R) (sum after : ℤ) (p : RefValue ℤ × RefValue ℤ)
+    → SumOf first second bits a b l0 r0 l r sum → Zips first second (record { left = l; right = r }) (some p) (record { left = l'; right = r' }) → after ≡ product_more bits a b sum p
+    → SumOf first second bits a b l0 r0 l' r' after
+abreast_more first second bits a b l0 r0 l l' r r' sum after p (done , sum_is , left_) step is =
+    (done ++ p ∷ [] , is ∙ ap (λ s. product_more bits a b s p) sum_is ∙ sym (one_more_folded (product_more bits a b) (pos 0) done p)
+        , λ rest drains. subst (Drains (Zips first second) (record { left = l0; right = r0 })) (joined_first done p rest) (left_ (p ∷ rest) (record { left = l'; right = r' } , step , drains)))
+
+pub abreast_ended {ℓ} : {L R : Type 0} (first : Steps {ℓ} L (RefValue ℤ)) (second : Steps {ℓ} R (RefValue ℤ)) (bits : ℕ) (a b : ℤ) (l0 : L) (r0 : R) (l l' : L) (r r' : R) (sum : ℤ)
+    → SumOf first second bits a b l0 r0 l r sum → Zips first second (record { left = l; right = r }) none (record { left = l'; right = r' })
+    → (pairs : List (RefValue ℤ × RefValue ℤ)) × Drains (Zips first second) (record { left = l0; right = r0 }) pairs × (sum ≡ foldl (product_more bits a b) (pos 0) pairs)
+abreast_ended first second bits a b l0 r0 l l' r r' sum (done , sum_is , left_) step =
+    (done , subst (Drains (Zips first second) (record { left = l0; right = r0 })) (nothing_joined done) (left_ [] (record { left = l'; right = r' } , step)) , sum_is)

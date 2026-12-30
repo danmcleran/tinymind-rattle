@@ -22,19 +22,19 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 970 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 995 of the 1,420 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,418 functions in the files with contracts | Functions |
+| Of the 1,420 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 486 |
+| Never panic, whatever the arguments | 487 |
 | Never panic if the operations of the types they are given don't | 293 |
-| State a condition for returning or for not panicking, or only that they don't panic | 191 |
-| Say nothing about it | 448 |
+| State a condition for returning or for not panicking, or only that they don't panic | 215 |
+| Say nothing about it | 425 |
 
 A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
@@ -51,15 +51,16 @@ A layer's `forward` function checks its sizes with an `assert!`, which tinymind-
 - the same three layers with a palette, if the bits of all the indices fit a machine word, with room for eight more indices. The two convolutions have the condition above as well;
 - padding, concatenation, slices, `QResizeNearest2D`, `QReduceMax` and `QArgMax`. Concatenation asks that a map's pixels fit a machine word too, as does the int16 global average pool;
 - `QBatchMatMul`, if the entries of a matrix fit a machine word;
-- `QLayerNorm1D`, with 1 to 2³¹ - 1 features.
+- `QLayerNorm1D`, with 1 to 2³¹ - 1 features;
+- the five self-attention layers and the two cross-attention layers. The softmax ones ask for at most 2³² rows to attend to, so that the sum of a row's table entries fits 64 bits.
 
-A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
+A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer, and 2³² rows are out of reach of the devices that tinymind is for. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
 
-The transposed convolution, attention and the recurrent layers are still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+The int8 LSTM, GRU, state-space and SVDF layers are in the third row in another way: their contracts say when they may panic, but not that they return. The transposed convolution is still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. Others are generic functions that call a method that Rattle's library doesn't promise to return.
 
 Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
 
-Seventeen breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, and a size check that leaves out one factor. So were twenty conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, and a palette of 256 values. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
+Twenty-one breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, and an iterator that is asked twice. So were thirty-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, and an attention layer without columns. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -1391,7 +1392,7 @@ Entry `k` of the result is entry `reversed bits k` of the input, in the real and
 
 **The softmax table's index.** `softmax_lut_index` gives the difference from the largest value plus 255, cut off at 0, and always an index of the table's 256 entries.
 
-**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `kv_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. `dot_centered`, which the softmax attention layers use too, gives the same. Both hold for whatever the two iterators yield. That the layers pass the right columns is proved in [the section on attention](#attention). Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
+**Products of two columns.** The int8 linear attention layers multiply two matrices column by column. `centered_sum` gives one entry: the sum of the products of two columns, each value less its zero point. It adds up to 33,025 rows in 32 bits, and more in 64 bits, clamped to 32 at the end. The contract says the same for both: for int8 values and zero points, the result is the exact sum, clamped to 32 bits. So the limit in the code is right, and nothing wraps, for up to 2⁴⁷ rows. The softmax attention layers use it too. The contract holds for whatever the two iterators yield, and says that the function returns if both of them run out. That the layers pass the right columns is proved in [the section on attention](#attention). Six breaks were refused, among them a clamp one off at either end, a zero point left out, and a sum that forgets what came before.
 
 Seventeen breaks were refused, with those of `pack_palette_indices` among them: indices packed lowest bit first, one bit late, one place too low in the byte or with a bit cut off, a sample exchanged with itself, every pair exchanged twice, an imaginary part that stays, a real part that is copied one way, a carry that starts one bit low or skips bits, a difference taken the other way round, a clamp at -254, an index one too low, state and action swapped in a read and in a write, a write that keeps the old value, and a future value that is always the first action's.
 
@@ -1830,7 +1831,7 @@ Because the later rows of `input` don't occur in a token's part of either causal
 
 Forty-seven breaks were refused, and so were ten false contracts. Among the breaks are keys and values swapped, a table that is transposed, a head that is placed one off or left out, a greatest score that starts at 0, a half that isn't added before the division, running sums that wrap or start again, a state or a cache that isn't reset, a token that isn't remembered, and scores of earlier tokens that are read again.
 
-Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The contracts ask for at most 2⁴⁷ rows and columns, so that the 64-bit sums can't overflow. The sums that make a row of scores or of the output are held within 32 bits. Up to tinymind-rs 0.4.12 they wrapped, which took more than 33,025 products in one sum.
+Not proved: how close the layers come to attention on real numbers, or that the table holds the values of `exp`. The contracts ask for at most 2⁴⁷ rows and columns, so that the 64-bit sums can't overflow. The sums that make a row of scores or of the output are held within 32 bits. Up to tinymind-rs 0.4.12 they wrapped, which took more than 33,025 products in one sum. All five layers are proved to return, and [never to panic](#which-functions-never-panic).
 
 ## Cross-attention
 
@@ -1853,7 +1854,7 @@ cross_row layer size table x =
 
 Forty breaks were refused, and so were thirteen false contracts. Among the breaks are keys and values swapped, a projection with another one's weights, bias or requantizer, the decoder's zero point for the memory, a cache that isn't reset or gets each row twice, scores against the values, and weights of an earlier row that are summed again. The false contracts include a table that is transposed, a decoder that attends to itself, and a cache longer than its rows. Six more tries were refused only because a fact that the proof names had gone, or over a side condition of the proof, so they don't count here.
 
-The limits are those of self-attention: up to 2⁴⁷ rows and columns, and nothing about how close the layers come to attention on real numbers. The contracts don't say that these functions never panic. tinymind-rs refuses a dimension of 0, or more than 65,793 inputs to a projection, when it is compiled. In the copy here those checks are ordinary assertions, which would panic. As in [the recurrent cells](#the-int8-lstm-and-gru-cells), what is said of `forward`'s output asks that the output array have as many rows after the call as before, which always holds for a Rust array.
+The limits are those of self-attention: up to 2⁴⁷ rows and columns, and nothing about how close the layers come to attention on real numbers. tinymind-rs refuses a dimension of 0, or more than 65,793 inputs to a projection, when it is compiled. In the copy here those checks are ordinary assertions, and [the layers never panic](#which-functions-never-panic) if they hold. As in [the recurrent cells](#the-int8-lstm-and-gru-cells), what is said of `forward`'s output asks that the output array have as many rows after the call as before, which always holds for a Rust array.
 
 ## From real scales to integer settings
 
