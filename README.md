@@ -385,6 +385,9 @@ With Rattle at `3237c149` and tinymind-rs 0.8.0, on a 16-core machine:
   whole number to the real value. Those of the int16 sigmoid and softmax are within
   1.47 of theirs. The base-2 logarithms, the sigmoids, the int16 tanh, and the int16
   softmax's `exp` and reciprocal, all come with a proved bound on their error.
+- **The int16 softmax is close to the true one.** Each share is within
+  (10 + 5 n y) / 32,768 of the true share y, for n inputs, and the shares add up to
+  1 within (11 + n / 2) / 32,768.
 - **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
   `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
   -6 down. Writing that contract turned up a bug in tinymind-rs, fixed in

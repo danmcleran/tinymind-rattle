@@ -1,0 +1,311 @@
+-- Each share of the int16 softmax is close to the true softmax, and the shares add up to about 1.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use log2, min, suc, zero, ℕ
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.crate.proofs.CloseSixteens use exp_16_near, inverse_small, micro_reciprocal_near, tflite_reciprocal_near
+from Rattle.tinymind.crate.proofs.Nearness use value-add
+from Rattle.tinymind.crate.proofs.Powers use Reciprocals, greatest_parts, mapped_at, rescaled_under, sum_scaled, the_reciprocals, the_reciprocals_micro, under_greatest
+from Rattle.tinymind.crate.proofs.Shares use divided, share_after, share_before, total_whole
+from Rattle.tinymind.crate.proofs.WholeShares use Placed, adds, halves, one_of, place_of, placed, power_most, power_nat, power_natural, quotient, reciprocal_nat, share_at, sum_least, sum_most
+from Rattle.tinymind.specs use greatest_of, interpolated, power_of, rescaled, softmax_16, sum_of
+from Rattle.tinymind.specs.Functions use value
+from Rattle.tinymind.types use int16x8-softmax_tables-EXP, int16x8-softmax_tables-RECIPROCAL, int16x8-softmax_tables-RECIPROCAL_MICRO
+from native.Bits use two-pow-pos
+from native.List use get_or, length
+from reals.Analysis.Exp use exp, exp-add, exp-pos, exp_mono
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, not-≤_of_<, reify, ≤_refl, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg
+from reals.Field.Strict use <_of_same_gap, zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The true softmax
+
+not_above : (v : ℤ) → v ≤ℤ pos 0 → value v ≤ 𝟘
+not_above (pos zero) less = ≤_refl _
+not_above (pos (suc n)) less = absurd (grind only (integers, less))
+not_above (negsuc n) less = under _ (whole_nonneg ℝ (suc n)) where
+    under : (a : ℝ) → 𝟘 ≤ a → neg a ≤ 𝟘
+    under = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- e to the power of how far an input is below `top`. The multiplier and the shift turn that distance into 65536ths of 10.
+abbrev pub weight : (multiplier shift top x : ℤ) → ℝ
+weight multiplier shift top x = exp (value (rescaled multiplier shift (x -ℤ top)) * rat (10 // 65536))
+
+abbrev pub weights : (multiplier shift top : ℤ) (row : List ℤ) → ℝ
+weights multiplier shift top [] = 𝟘
+weights multiplier shift top (x ∷ row) = weight multiplier shift top x + weights multiplier shift top row
+
+-- ---- A power
+
+-- The table's inputs are one 65536th of 10 lower, which takes the same factor off every weight.
+less_one : ℝ → ℝ
+less_one w = w * exp (neg (rat (10 // 65536)))
+
+power_near : (multiplier shift top x : ℤ) → pos 0 ≤ℤ multiplier → x ≤ℤ top → whole (power_nat multiplier shift top x) - whole 32768 * less_one (weight multiplier shift top x) ≤± whole 4
+unfolding power_nat less_one
+power_near multiplier shift top x up under =
+    go (rescaled multiplier shift (x -ℤ top)) (rescaled_under multiplier shift (x -ℤ top) up (below x top under)) (power_natural multiplier shift top x up under) where
+    c : ℝ
+    c = rat (10 // 65536)
+    below : (x top : ℤ) → x ≤ℤ top → x -ℤ top ≤ℤ pos 0
+    below x top under = grind only (integers, under)
+    E : ℕ → ℤ
+    E at = interpolated int16x8-softmax_tables-EXP at
+    reached : (d : ℤ) → (negsuc 65534 ≤ℤ d) ⊎ (d ≤ℤ negsuc 65535)
+    reached d = grind integers
+    short : (d : ℤ) → d ≤ℤ pos 0 → N.◌<◌ (positive_part (d +ℤ pos 65535)) 65536
+    short d less = grind only (integers, less)
+    none_ : (d : ℤ) → d ≤ℤ negsuc 65535 → positive_part (d +ℤ pos 65535) ≡ 0
+    none_ d out = grind only (integers, out)
+    out_by : (d : ℤ) → d ≤ℤ negsuc 65535 → d +ℤ pos 65536 ≤ℤ pos 0
+    out_by d out = grind only (integers, out)
+    up_to : (d : ℤ) → negsuc 65534 ≤ℤ d → d +ℤ pos 65535 ≡ pos (positive_part (d +ℤ pos 65535))
+    up_to d in_ = grind only (integers, in_)
+    place : (at d : ℝ) → at ≡ d + whole 65535 → at * rat (10 // 65536) - whole 10 ≡ d * rat (10 // 65536) + neg (rat (10 // 65536))
+    place = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    far : (d : ℝ) → d + whole 65536 ≤ 𝟘 → d * rat (10 // 65536) + neg (rat (10 // 65536)) ≤ whole 0 * rat (10 // 65536) - whole 10
+    far = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    scale : (v p e : ℝ) → v ≡ p → v * rat (1 // 32768) - e ≤± rat (4 // 32768) → p - whole 32768 * e ≤± whole 4
+    scale = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ is h. (lin (of_≡ is & h.0) unfold follows in tt , lin (of_≡ is & h.1) unfold follows in tt)
+    little : (e f : ℝ) → 𝟘 ≤ e → e ≤ f → whole 2 * rat (1 // 32768) - f ≤± rat (4 // 32768) → whole 2 - whole 32768 * e ≤± whole 4
+    little = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e₀ less h. (lin (e₀ & less & h.0 & h.1) unfold follows in tt , lin (e₀ & less & h.0 & h.1) unfold follows in tt)
+    go : (d : ℤ) → d ≤ℤ pos 0 → E (positive_part (d +ℤ pos 65535)) ≡ pos (positive_part (E (positive_part (d +ℤ pos 65535))))
+        → whole (positive_part (E (positive_part (d +ℤ pos 65535)))) - whole 32768 * (exp (value d * c) * exp (neg c)) ≤± whole 4
+    go d less natural_ = subst (λ e. whole (positive_part (E (positive_part (d +ℤ pos 65535)))) - whole 32768 * e ≤± whole 4) (exp-add _ _) (elim (reached d) [
+        | inl in_ ↦
+            subst (λ x. whole (positive_part (E (positive_part (d +ℤ pos 65535)))) - whole 32768 * exp x ≤± whole 4) (place _ _ (sym (ap value (up_to d in_)) ∙ value-add d 65535))
+              (scale _ _ _ (ap value natural_) (exp_16_near (positive_part (d +ℤ pos 65535)) (short d less)))
+        | inr out ↦
+            subst (λ at. whole (positive_part (E at)) - whole 32768 * exp (value d * c + neg c) ≤± whole 4) (sym (none_ d out))
+              (little _ _ (≤_of_< _ _ (exp-pos _)) (exp_mono _ (whole 0 * c - whole 10) (far _ (subst (λ v. v ≤ 𝟘) (value-add d 65536) (not_above _ (out_by d out))))) (exp_16_near 0 omega))
+        ])
+
+-- ---- The sum of the powers
+
+weights_less : (multiplier shift top : ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → greatest_of row ≤ℤ top
+    → whole (adds (power_nat multiplier shift top) row) - whole 32768 * less_one (weights multiplier shift top row) ≤± whole 4 * whole (length row)
+unfolding adds less_one
+weights_less multiplier shift top [] up under = none_ _ where
+    none_ : (u : ℝ) → whole 0 - whole 32768 * (𝟘 * u) ≤± whole 4 * whole 0
+    none_ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+weights_less multiplier shift top (x ∷ row) up under =
+    let (here , later) = greatest_parts x top row under in
+    more _ _ _ _ _ _ _ _ (whole-add _ _) (whole-suc (length row)) (power_near multiplier shift top x up here) (weights_less multiplier shift top row up later) where
+    more : (a p s w W u n m : ℝ) → a ≡ p + s → m ≡ n + 𝟙 → p - whole 32768 * (w * u) ≤± whole 4 → s - whole 32768 * (W * u) ≤± whole 4 * n → a - whole 32768 * ((w + W) * u) ≤± whole 4 * m
+    more = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ is one h k. (lin (of_≡ is & of_≡ one & h.0 & k.0) unfold follows in tt , lin (of_≡ is & of_≡ one & h.1 & k.1) unfold follows in tt)
+
+weights-pos : (multiplier shift top : ℤ) (row : List ℤ) → 𝟘 ≤ weights multiplier shift top row
+weights-pos multiplier shift top [] = ≤_refl _
+weights-pos multiplier shift top (x ∷ row) = both_ _ _ (≤_of_< _ _ (exp-pos _)) (weights-pos multiplier shift top row) where
+    both_ : (a b : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ a + b
+    both_ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+weights-some : (multiplier shift top : ℤ) (row : List ℤ) → N.◌<◌ 0 (length row) → 𝟘 < weights multiplier shift top row
+weights-some multiplier shift top [] some_ = absurd (omega some_)
+weights-some multiplier shift top (x ∷ row) some_ = <_of_same_gap 𝟘 (weight multiplier shift top x) 𝟘 _ (exp-pos _) (gap _ _ (weights-pos multiplier shift top row)) where
+    gap : (a b : ℝ) → 𝟘 ≤ b → 𝟘 + (a - 𝟘) ≤ a + b
+    gap = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+one_weight : (multiplier shift top : ℤ) (row : List ℤ) (i : ℕ) → N.◌<◌ i (length row) → weight multiplier shift top (get_or row i (pos 0)) ≤ weights multiplier shift top row
+one_weight multiplier shift top [] i inside = absurd (omega inside)
+one_weight multiplier shift top (x ∷ row) zero inside = first _ _ (weights-pos multiplier shift top row) where
+    first : (a b : ℝ) → 𝟘 ≤ b → a ≤ a + b
+    first = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+one_weight multiplier shift top (x ∷ row) (suc i) inside = later _ _ _ (≤_of_< _ _ (exp-pos _)) (one_weight multiplier shift top row i (omega inside)) where
+    later : (a b w : ℝ) → 𝟘 ≤ a → w ≤ b → w ≤ a + b
+    later = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+same_least : (n : ℤ) → n ≤ℤ n
+same_least n = grind integers
+
+-- ---- What the shares are made of
+
+-- The table of reciprocals is one of the two.
+abbrev pub OfTheTwo : (reciprocal : List ℤ) → Type 0
+OfTheTwo reciprocal = (reciprocal ≡ int16x8-softmax_tables-RECIPROCAL) ⊎ (reciprocal ≡ int16x8-softmax_tables-RECIPROCAL_MICRO)
+
+they_fall : (reciprocal : List ℤ) → OfTheTwo reciprocal → Reciprocals reciprocal
+they_fall reciprocal one = elim one [ | inl is ↦ subst Reciprocals (sym is) the_reciprocals | inr is ↦ subst Reciprocals (sym is) the_reciprocals_micro ]
+
+they_near : (reciprocal : List ℤ) → OfTheTwo reciprocal → (at : ℕ) → N.◌<◌ at 65536 → (y : ℝ) → y * (𝟙 + whole at * rat (1 // 65536)) ≡ 𝟙 → value (interpolated reciprocal at) * rat (1 // 32768) - y ≤± rat (2 // 32768)
+they_near reciprocal one at few y is = elim one [
+    | inl it ↦ subst (λ t. value (interpolated t at) * rat (1 // 32768) - y ≤± rat (2 // 32768)) (sym it) (tflite_reciprocal_near at few y is)
+    | inr it ↦ subst (λ t. value (interpolated t at) * rat (1 // 32768) - y ≤± rat (2 // 32768)) (sym it) (micro_reciprocal_near at few y is)
+    ]
+
+-- For the sum s: k is 1 / q, w is 1 / z, and r the table's reciprocal.
+abbrev Made : (reciprocal : List ℤ) (s : ℕ) (k w z : ℝ) → Type 1
+Made reciprocal s k w z = let q = whole {R = ℝ} (N.◌^◌ 2 (log2 s)) in let r = whole {R = ℝ} (reciprocal_nat reciprocal s) in
+    (k * q ≡ 𝟙) × (𝟘 ≤ k) × (w * z ≡ 𝟙) × (𝟘 ≤ w) × (w ≤ 𝟙) × (q ≤ whole s) × (whole s ≤ whole 2 * q) × (r - whole 32768 * w ≤± whole 2) × (z * q - whole s ≤± q * rat (1 // 65536))
+
+made : (reciprocal : List ℤ) → OfTheTwo reciprocal → (s : ℕ) → N.◌≤◌ 2 s → N.◌<◌ s 2147483648 → interpolated reciprocal (place_of s) ≡ pos (reciprocal_nat reciprocal s) → (k w z : ℝ) × Made reciprocal s k w z
+made reciprocal one s two few r_is =
+    let (inside , low , high , near , far) = placed s two few in
+    let (k , k_is , k₀ , _) = one_over (whole (N.◌^◌ 2 (log2 s))) (from_one _ (power_one (log2 s))) in
+    let z = 𝟙 + whole (place_of s) * rat (1 // 65536) in
+    let (w , w_is , w₀ , w₁) = one_over z (above _ (whole_nonneg ℝ (place_of s))) in
+    (k , w , z , (k_is , k₀ , w_is , w₀ , w₁ , whole_mono ℝ _ _ low , subst (λ a. whole s ≤ a) (whole-mul 2 _) (whole_mono ℝ _ _ high)
+        , scale _ _ _ (ap value r_is) (they_near reciprocal one (place_of s) inside w w_is)
+        , (left _ _ _ (subst₂ ◌≤◌ (whole-mul 65536 s) (whole-add _ _ ∙ ap (λ a. a + whole (N.◌^◌ 2 (log2 s))) (whole-mul _ _ ∙ ap (λ a. a * whole (N.◌^◌ 2 (log2 s))) (whole-add 65536 _))) (whole_mono ℝ _ _ far))
+          , right _ _ _ (subst₂ ◌≤◌ (whole-mul _ _ ∙ ap (λ a. a * whole (N.◌^◌ 2 (log2 s))) (whole-add 65536 _)) (whole-add _ _ ∙ ap (λ a. a + whole (N.◌^◌ 2 (log2 s))) (whole-mul 65536 s)) (whole_mono ℝ _ _ near))))) where
+    one_over : (z : ℝ) → 𝟙 ≤ z → (y : ℝ) × (y * z ≡ 𝟙) × (𝟘 ≤ y) × (y ≤ 𝟙)
+    one_over z more =
+        let positive : 𝟘 < z = <_of_same_gap 𝟘 𝟙 𝟘 z (zero-lt-one ℝ) (gap z more) in
+        let i = inv z (inr positive) in
+        let is : i * z ≡ 𝟙 = turned i z ∙ mul-inv z (inr positive) in
+        let (low , high) = inverse_small z i more is in (i , is , low , high) where
+        gap : (z : ℝ) → 𝟙 ≤ z → 𝟘 + (𝟙 - 𝟘) ≤ z
+        gap = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+        turned : (a b : ℝ) → a * b ≡ b * a
+        turned = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    power_one : (l : ℕ) → N.◌≤◌ 1 (N.◌^◌ 2 l)
+    power_one l = omega (two-pow-pos l)
+    from_one : (n : ℕ) → N.◌≤◌ 1 n → 𝟙 {R = ℝ} ≤ whole n
+    from_one n some_ = subst (λ a. a ≤ whole n) (one_whole 𝟘) (whole_mono ℝ 1 n some_) where
+        one_whole : (z : ℝ) → whole {R = ℝ} 1 ≡ 𝟙
+        one_whole = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    above : (a : ℝ) → 𝟘 ≤ a → 𝟙 ≤ 𝟙 + a * rat (1 // 65536)
+    above = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    scale : (v p e : ℝ) → v ≡ p → v * rat (1 // 32768) - e ≤± rat (2 // 32768) → p - whole 32768 * e ≤± whole 2
+    scale = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ is h. (lin (of_≡ is & h.0) unfold follows in tt , lin (of_≡ is & h.1) unfold follows in tt)
+    left : (s a q : ℝ) → whole 65536 * s ≤ (whole 65536 + a) * q + q → neg (q * rat (1 // 65536)) ≤ (𝟙 + a * rat (1 // 65536)) * q - s
+    left = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    right : (s a q : ℝ) → (whole 65536 + a) * q ≤ whole 65536 * s + q → (𝟙 + a * rat (1 // 65536)) * q - s ≤ q * rat (1 // 65536)
+    right = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- A quotient times q is within a half of q of p r.
+quotient_near : (p r l : ℕ) → N.◌≤◌ 1 l → whole {R = ℝ} (quotient p r l) * whole (N.◌^◌ 2 l) - whole p * whole r ≤± whole (N.◌^◌ 2 l) * rat (1 // 2)
+quotient_near p r l least = let (up , down) = halves p r l least in
+    go _ _ _ (subst₂ ◌≤◌ (whole-mul 2 _ ∙ ap (λ a. whole 2 * a) (whole-mul _ _)) (whole-add _ _ ∙ ap (λ a. a + whole (N.◌^◌ 2 l)) (whole-mul 2 _ ∙ ap (λ a. whole 2 * a) (whole-mul p r))) (whole_mono ℝ _ _ up))
+             (subst₂ ◌≤◌ (whole-mul 2 _ ∙ ap (λ a. whole 2 * a) (whole-mul p r)) (whole-add _ _ ∙ ap (λ a. a + whole (N.◌^◌ 2 l)) (whole-mul 2 _ ∙ ap (λ a. whole 2 * a) (whole-mul _ _))) (whole_mono ℝ _ _ down)) where
+    go : (a b q : ℝ) → whole 2 * a ≤ whole 2 * b + q → whole 2 * b ≤ whole 2 * a + q → a - b ≤± q * rat (1 // 2)
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. (lin (h & k) unfold follows in tt , lin (h & k) unfold follows in tt)
+
+-- Every input of a row is an int16.
+abbrev pub Row16 : (row : List ℤ) → Type 0
+Row16 row = (i : ℕ) → N.◌<◌ i (length row) → negsuc 32767 ≤ℤ get_or row i (pos 0)
+
+log_least : (s : ℕ) → N.◌≤◌ 32762 s → N.◌<◌ s 2147483648 → N.◌≤◌ 1 (log2 s)
+log_least s big few = (sum_scaled s (omega big) few).0
+
+-- ---- A share
+
+-- 32768 stands for 1. `y` is the true softmax: the input's weight over the sum of them all. Its share is within 10 and 5 n y of 32768 y, for n inputs.
+pub softmax_16_near : (reciprocal : List ℤ) → OfTheTwo reciprocal → (multiplier shift : ℤ) (row : List ℤ) (i : ℕ) → pos 0 ≤ℤ multiplier → Row16 row → N.◌<◌ (length row) 65536 → N.◌<◌ i (length row)
+    → (y : ℝ) → y * weights multiplier shift (greatest_of row) row ≡ weight multiplier shift (greatest_of row) (get_or row i (pos 0))
+    → value (get_or (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row) i (pos 0)) - whole 32768 * y ≤± whole 10 + whole 5 * (whole (length row) * y)
+unfolding less_one
+softmax_16_near reciprocal one multiplier shift row i up fits few inside y y_is =
+    let top = greatest_of row in
+    let x = get_or row i (pos 0) in
+    let s = adds (power_nat multiplier shift top) row in
+    let (all_ , r_is) = share_at reciprocal multiplier shift row (they_fall reciprocal one) up in
+    let big = sum_least multiplier shift row (omega inside) fits in
+    let small : N.◌<◌ s 2147483648 = under _ _ (sum_most multiplier shift top row up (same_least top)) few in
+    let (k , w , z , (k_is , k₀ , w_is , w₀ , w₁ , q_s , s_q , r_near , z_near)) = made reciprocal one s (omega big) small r_is in
+    let p_s = one_of (power_nat multiplier shift top) row i inside in
+    let v = quotient (power_nat multiplier shift top x) (reciprocal_nat reciprocal s) (log2 s) in
+    let y₀ : 𝟘 ≤ y = positive _ _ _ y_is (weights-some multiplier shift top row (omega inside)) (≤_of_< _ _ (exp-pos _)) in
+    let y₁ : y ≤ 𝟙 = most _ _ _ y_is (weights-some multiplier shift top row (omega inside)) (one_weight multiplier shift top row i inside) in
+    subst (λ c. c - whole 32768 * y ≤± whole 10 + whole 5 * (whole (length row) * y)) (sym (ap (λ l. value (get_or l i (pos 0))) all_ ∙ ap value (mapped_at _ row i inside)))
+      (share_after (whole v) _ y _ y₀ y₁ (enough _ _ (whole_nonneg ℝ (length row)) y₀) (cut v)
+        (share_before (whole v) _ _ _ k w z y (less_one (weights multiplier shift top row)) (less_one (weight multiplier shift top x)) (whole s) (whole (length row)) k₀ k_is w₀ w₁ w_is y₀ y₁ (passed _ _ _ _ y_is) (whole_nonneg ℝ _)
+          (whole_nonneg ℝ _) (≤_trans _ _ _ (whole_mono ℝ _ _ p_s) s_q) q_s (whole_mono ℝ 32762 s big) (quotient_near _ _ (log2 s) (log_least s big small)) r_near z_near
+          (power_near multiplier shift top x up (under_greatest row top i (same_least top) inside)) (weights_less multiplier shift top row up (same_least top)))) where
+    under : (s n : ℕ) → N.◌≤◌ s (N.◌*◌ 32767 n) → N.◌<◌ n 65536 → N.◌<◌ s 2147483648
+    under s n most few = omega (most, few)
+    passed : (y W e u : ℝ) → y * W ≡ e → y * (W * u) ≡ e * u
+    passed = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (var 3) (of_≡ h)) unfold follows in tt)
+    enough : (n y : ℝ) → 𝟘 ≤ n → 𝟘 ≤ y → 𝟙 ≤ whole 10 + whole 5 * (n * y)
+    enough = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+    cut : (v : ℕ) → (whole {R = ℝ} (min 32767 v) ≡ whole v) ⊎ (((whole {R = ℝ} v ≤ 𝟘) × (whole {R = ℝ} (min 32767 v) ≡ 𝟘)) ⊎ ((whole {R = ℝ} 32767 ≤ whole v) × (whole {R = ℝ} (min 32767 v) ≡ whole 32767)))
+    cut v = elim (sides v) [ | inl is ↦ inl (ap whole is) | inr (less , is) ↦ inr (inr (whole_mono ℝ _ _ less , ap whole is)) ] where
+        sides : (v : ℕ) → (min 32767 v ≡ v) ⊎ ((N.◌≤◌ 32767 v) × (min 32767 v ≡ 32767))
+        sides v = omega
+    positive : (y W e : ℝ) → y * W ≡ e → 𝟘 < W → 𝟘 ≤ e → 𝟘 ≤ y
+    positive y W e is W₀ e₀ = mul_cancel W _ _ (not-≤_of_< _ _ W₀) (go y W e is e₀) where
+        go : (y W e : ℝ) → y * W ≡ e → 𝟘 ≤ e → W * 𝟘 ≤ W * y
+        go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    most : (y W e : ℝ) → y * W ≡ e → 𝟘 < W → e ≤ W → y ≤ 𝟙
+    most y W e is W₀ e₁ = mul_cancel W _ _ (not-≤_of_< _ _ W₀) (go y W e is e₁) where
+        go : (y W e : ℝ) → y * W ≡ e → e ≤ W → W * y ≤ W * 𝟙
+        go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+
+-- ---- All the shares together
+
+-- Each cut share c is at most U + 1/2, and at least 32767 / 32773 of U - 1/2, where U is p k r.
+abbrev Between : (c U : ℝ) → Type 0
+Between c U = (c ≤ U + rat (1 // 2)) × (rat (32767 // 32773) * (U - rat (1 // 2)) ≤ c)
+
+all_between : (row : List ℤ) (f c : ℤ → ℕ) (u : ℝ) (s : ℕ) → ((x : ℤ) → N.◌≤◌ (f x) s → Between (whole (c x)) (whole (f x) * u)) → N.◌≤◌ (adds f row) s
+    → (whole (adds c row) ≤ whole (adds f row) * u + whole (length row) * rat (1 // 2)) × (rat (32767 // 32773) * (whole (adds f row) * u - whole (length row) * rat (1 // 2)) ≤ whole (adds c row))
+unfolding adds
+all_between [] f c u s each within = none_ _ where
+    none_ : (u : ℝ) → (whole 0 ≤ whole 0 * u + whole 0 * rat (1 // 2)) × (rat (32767 // 32773) * (whole 0 * u - whole 0 * rat (1 // 2)) ≤ whole 0)
+    none_ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+all_between (x ∷ row) f c u s each within =
+    more _ _ _ _ _ _ _ _ _ (whole-add _ _) (whole-add _ _) (whole-suc (length row)) (each x (omega within)) (all_between row f c u s each (omega within)) where
+    more : (a b C p q P u n m : ℝ) → C ≡ a + b → P ≡ p + q → m ≡ n + 𝟙 → (a ≤ p * u + rat (1 // 2)) × (rat (32767 // 32773) * (p * u - rat (1 // 2)) ≤ a)
+        → (b ≤ q * u + n * rat (1 // 2)) × (rat (32767 // 32773) * (q * u - n * rat (1 // 2)) ≤ b)
+        → (C ≤ P * u + m * rat (1 // 2)) × (rat (32767 // 32773) * (P * u - m * rat (1 // 2)) ≤ C)
+    more = over (algebra ℝ) 9 _ λ ρ. simp (reify, fold-rat ρ) λ i j l h k.
+        (lin (of_≡ i & multiple (var 6) (of_≡ j) & of_≡ l & h.0 & k.0) unfold follows in tt , lin (of_≡ i & multiple (var 6) (of_≡ j) & of_≡ l & h.1 & k.1) unfold follows in tt)
+
+sum_is : (c : ℤ → ℕ) (row : List ℤ) → sum_of (map (λ x. pos (c x)) row) ≡ pos (adds c row)
+unfolding adds
+sum_is c [] = refl
+sum_is c (x ∷ row) = ap (λ n. pos (c x) +ℤ n) (sum_is c row) ∙ joined _ _ where
+    joined : (a b : ℕ) → pos a +ℤ pos b ≡ pos (N.◌+◌ a b)
+    joined a b = grind integers
+
+-- The shares add up to 32768, which stands for 1, within 11 and a half for each input.
+pub softmax_16_sum : (reciprocal : List ℤ) → OfTheTwo reciprocal → (multiplier shift : ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → Row16 row → N.◌<◌ (length row) 65536 → N.◌<◌ 0 (length row)
+    → value (sum_of (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row)) - whole 32768 ≤± whole 11 + whole (length row) * rat (1 // 2)
+softmax_16_sum reciprocal one multiplier shift row up fits few some_ =
+    let top = greatest_of row in
+    let f = power_nat multiplier shift top in
+    let s = adds f row in
+    let r = reciprocal_nat reciprocal s in
+    let (all_ , r_is) = share_at reciprocal multiplier shift row (they_fall reciprocal one) up in
+    let big = sum_least multiplier shift row some_ fits in
+    let small : N.◌<◌ s 2147483648 = under _ _ (sum_most multiplier shift top row up (same_least top)) few in
+    let (k , w , z , (k_is , k₀ , w_is , w₀ , w₁ , q_s , s_q , r_near , z_near)) = made reciprocal one s (omega big) small r_is in
+    let c : ℤ → ℕ = λ x. min 32767 (quotient (f x) r (log2 s)) in
+    let u₀ = product k (whole r) k₀ (whole_nonneg ℝ r) in
+    let total = total_whole (whole s * k * whole r) (whole r) _ k w z (whole s) 𝟘 k_is k₀ w_is w₀ w₁ (whole_nonneg ℝ s) s_q r_near z_near (nothing _) in
+    let parts = all_between row f c (k * whole r) s (λ x less. one_between (quotient (f x) r (log2 s)) _ _ _ _ (whole_nonneg ℝ _) u₀ (whole_mono ℝ _ _ less) total
+            (divided _ (whole (f x)) (whole r) _ k k₀ k_is (quotient_near (f x) r (log2 s) (log_least s big small)))) omega in
+    subst (λ n. value n - whole 32768 ≤± whole 11 + whole (length row) * rat (1 // 2)) (sym (ap sum_of all_ ∙ sum_is c row)) (last _ _ _ _ _ (whole_nonneg ℝ (length row)) total parts) where
+    under : (s n : ℕ) → N.◌≤◌ s (N.◌*◌ 32767 n) → N.◌<◌ n 65536 → N.◌<◌ s 2147483648
+    under s n most few = omega (most, few)
+    product : (a b : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ a * b
+    product = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+    nothing : (a : ℝ) → a - a ≤± 𝟘
+    nothing = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+    one_between : (v : ℕ) (p s k r : ℝ) → 𝟘 ≤ p → 𝟘 ≤ k * r → p ≤ s → s * k * r - whole 32768 ≤± 𝟘 + rat (9 // 2) → whole v - p * k * r ≤± rat (1 // 2)
+        → (whole (min 32767 v) ≤ p * (k * r) + rat (1 // 2)) × (rat (32767 // 32773) * (p * (k * r) - rat (1 // 2)) ≤ whole (min 32767 v))
+    one_between v p s k r p₀ u₀ less total near = elim (sides v) [
+        | inl is ↦ subst (λ n. (whole n ≤ p * (k * r) + rat (1 // 2)) × (rat (32767 // 32773) * (p * (k * r) - rat (1 // 2)) ≤ whole n)) (sym is) (kept _ _ _ _ (whole_nonneg ℝ v) near)
+        | inr (more , is) ↦ subst (λ n. (whole n ≤ p * (k * r) + rat (1 // 2)) × (rat (32767 // 32773) * (p * (k * r) - rat (1 // 2)) ≤ whole n)) (sym is) (lost _ _ _ _ _ u₀ less total (whole_mono ℝ _ _ more) near)
+        ] where
+        sides : (v : ℕ) → (min 32767 v ≡ v) ⊎ ((N.◌≤◌ 32767 v) × (min 32767 v ≡ 32767))
+        sides v = omega
+        kept : (v p k r : ℝ) → 𝟘 ≤ v → v - p * k * r ≤± rat (1 // 2) → (v ≤ p * (k * r) + rat (1 // 2)) × (rat (32767 // 32773) * (p * (k * r) - rat (1 // 2)) ≤ v)
+        kept = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ v₀ h. (lin (v₀ & h.0 & h.1) unfold follows in tt , lin (v₀ & h.0 & h.1) unfold follows in tt)
+        lost : (v p s k r : ℝ) → 𝟘 ≤ k * r → p ≤ s → s * k * r - whole 32768 ≤± 𝟘 + rat (9 // 2) → whole 32767 ≤ v → v - p * k * r ≤± rat (1 // 2)
+            → (whole 32767 ≤ p * (k * r) + rat (1 // 2)) × (rat (32767 // 32773) * (p * (k * r) - rat (1 // 2)) ≤ whole 32767)
+        lost = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ u₀ less t more h. (lin (more & h.1) unfold follows in tt , lin (u₀ ✕ less & t.1) unfold follows in tt)
+    last : (C s k r n : ℝ) → 𝟘 ≤ n → s * k * r - whole 32768 ≤± 𝟘 + rat (9 // 2) → (C ≤ s * (k * r) + n * rat (1 // 2)) × (rat (32767 // 32773) * (s * (k * r) - n * rat (1 // 2)) ≤ C)
+        → C - whole 32768 ≤± whole 11 + n * rat (1 // 2)
+    last = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ n₀ t h. (lin (n₀ & t.0 & h.1) unfold follows in tt , lin (n₀ & t.1 & h.0) unfold follows in tt)

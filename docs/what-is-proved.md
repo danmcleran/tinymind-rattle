@@ -912,11 +912,30 @@ Two more facts are theorems in `proofs/Powers.antt`:
 - **A larger input never gets a smaller share**, in the same row and with either table.
 - The greatest input always has the power 32762. A comment in the code says 32767, the table's last entry, but the line stops one step before it. What the comment concludes from it, that the sum has at most 17 leading zeros, holds all the same.
 
-The tables [hold close values](#the-other-tables-and-what-is-computed-from-them), and what is read from them is close to the real functions. Not proved: that the shares add up to 1, or how close they are to the true softmax.
+How close the shares are to the true softmax is in [the next section](#how-close-the-int16-softmax-is-to-the-true-one).
 
 Eight breaks were refused: the distance taken the wrong way round, the table read one step off, the inputs summed in place of their powers, the sum rounded by the wrong amount, its leading bit left on, a last shift one short, the wrong half in the last rounding, and shares cut at 32766.
 
 One loop was changed for this: the row's greatest value was `input.iter().copied().max()`, and Rattle's library doesn't say what `max` returns. [More on such changes]({{ site.baseurl }}/what-rattle-needed#hand-patches).
+
+### How close the int16 softmax is to the true one
+
+The true softmax of an input is e to its power over the sum of that for the whole row. Two theorems compare it with what `QSoftmax` gives, for every row of 1 to 65,535 inputs, either table, every multiplier that isn't negative and every shift. In units of 1/32,768:
+
+- **Each share is within 10 + 5 n y of the true one**, where `n` is the number of inputs and `y` the true share, from 0 to 1.
+- **The shares add up to 1, within 11 + n / 2.**
+
+```
+softmax_16_near : … → y * weights multiplier shift (greatest_of row) row ≡ weight multiplier shift (greatest_of row) (get_or row i (pos 0))
+    → value (get_or (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row) i (pos 0)) - whole 32768 * y ≤± whole 10 + whole 5 * (whole (length row) * y)
+softmax_16_sum : … → value (sum_of (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row)) - whole 32768 ≤± whole 11 + whole (length row) * rat (1 // 2)
+```
+
+A `weight` is e to the power of an input's rescaled distance from the greatest one, which counts 65,536ths of 10. So the theorems take the rescaling as it is, and don't say that the multiplier and the shift fit a model.
+
+For 10 inputs the first bound is at most 60/32,768, or 0.0018. For 1,000 it is up to 0.15, and beyond about 6,500 it says nothing about a share near 1. That growth is mostly real. The table of `exp` ends at −10, where its entry is 2/32,768, and everything lower counts as that. If 999 of 1,000 inputs are far below the greatest one, that one gets 30,884/32,768 where nearly 32,768 is right, and with 20,000 inputs it gets 14,755. TensorFlow Lite has the same table, so this is how it works there too, and not a mistake of the port. The largest error found for up to 100 inputs is larger than for 10, but small: 28.5/32,768.
+
+Four false theorems were refused: a weight that counts 65,536ths of 11, a bound of 5 for each share and one of 11 for the sum, whatever the number of inputs, and a power within 1 of its true value. The proofs are in [`Shares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Shares.antt), [`WholeShares.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/WholeShares.antt) and [`CloseSoftmax.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSoftmax.antt).
 
 ## Softmax for int8
 
@@ -2002,7 +2021,7 @@ What the code computes from these tables is close to the real functions too, for
 | Function | Inputs | Off by at most | Largest error found |
 |---|---|---|---|
 | `log2_q30`, of the log-mel spectrogram and the band energies | every 64-bit number above 0 | 0.00018 | 0.000171 |
-| `log2_q16`, of the uncertainty scores | every 64-bit number above 0 | 4/65,536 | 3.50/65,536 |
+| `log2_q16`, of the uncertainty scores | every 64-bit number above 0 | 4/65,536 | 3.51/65,536 |
 | `sigmoid_q16`, of the uncertainty scores | every one | 0.001 | 0.00075 |
 | The front end's log2 | every 32-bit number above 0 | 0.0036 | 0.0034 |
 | The int16 sigmoid | every one, in units of 1/12,288 | 2/32,768 | 1.05/32,768 |

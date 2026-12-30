@@ -1,0 +1,173 @@
+-- The int16 softmax in natural numbers: its powers, their sum, the sum's leading bits and the shares.
+
+from Prim.Native.Nat use log2, min, suc, zero, ◌%◌, ◌^◌
+from RattleGenerated.Prelude use inl, inr, refl, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.crate.proofs.Powers use Reciprocals, greatest_least, greatest_parts, greatest_power, mapped_at, power_fits, reciprocal_least, sum_scaled, under_greatest
+from Rattle.tinymind.specs use clipped, greatest_of, interpolated, larger, power_of, reciprocal_of, softmax_16, sum_of
+from Rattle.tinymind.types use int16x8-softmax_tables-EXP
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use get_or, length
+from native.Nat use div-add-mod, mod-lt, mul-le-mul, pow-add
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+-- The power of an input.
+unfoldable pub power_nat : (multiplier shift top x : ℤ) → ℕ
+power_nat multiplier shift top x = positive_part (power_of int16x8-softmax_tables-EXP multiplier shift top x)
+
+unfoldable pub adds : (f : ℤ → ℕ) (row : List ℤ) → ℕ
+adds f [] = 0
+adds f (x ∷ row) = f x + adds f row
+
+pub power_natural : (multiplier shift top x : ℤ) → pos 0 ≤ℤ multiplier → x ≤ℤ top → power_of int16x8-softmax_tables-EXP multiplier shift top x ≡ pos (power_nat multiplier shift top x)
+unfolding power_nat
+power_natural multiplier shift top x up under = let (low , _) = power_fits multiplier shift top x up under in natural _ low where
+    natural : (p : ℤ) → pos 2 ≤ℤ p → p ≡ pos (positive_part p)
+    natural p low = grind only (integers, low)
+
+pub power_most : (multiplier shift top x : ℤ) → pos 0 ≤ℤ multiplier → x ≤ℤ top → power_nat multiplier shift top x ≤ 32767
+unfolding power_nat
+power_most multiplier shift top x up under = let (_ , high) = power_fits multiplier shift top x up under in less _ high where
+    less : (p : ℤ) → p ≤ℤ pos 32767 → positive_part p ≤ 32767
+    less p high = grind only (integers, high)
+
+sum_natural : (multiplier shift top : ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → greatest_of row ≤ℤ top
+    → sum_of (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row) ≡ pos (adds (power_nat multiplier shift top) row)
+unfolding adds
+sum_natural multiplier shift top [] up under = refl
+sum_natural multiplier shift top (x ∷ row) up under =
+    let (here , later) = greatest_parts x top row under in
+    ap₂ (λ a b. a +ℤ b) (power_natural multiplier shift top x up here) (sum_natural multiplier shift top row up later) ∙ joined _ _ where
+    joined : (a b : ℕ) → pos a +ℤ pos b ≡ pos (a + b)
+    joined a b = grind integers
+
+pub sum_most : (multiplier shift top : ℤ) (row : List ℤ) → pos 0 ≤ℤ multiplier → greatest_of row ≤ℤ top → adds (power_nat multiplier shift top) row ≤ 32767 * length row
+unfolding adds
+sum_most multiplier shift top [] up under = omega
+sum_most multiplier shift top (x ∷ row) up under =
+    let (here , later) = greatest_parts x top row under in
+    more _ _ _ (power_most multiplier shift top x up here) (sum_most multiplier shift top row up later) where
+    more : (p s n : ℕ) → p ≤ 32767 → s ≤ 32767 * n → p + s ≤ 32767 * suc n
+    more p s n one rest = omega
+
+pub one_of : (f : ℤ → ℕ) (row : List ℤ) (i : ℕ) → i < length row → f (get_or row i (pos 0)) ≤ adds f row
+unfolding adds
+one_of f [] i inside = absurd (omega inside)
+one_of f (x ∷ row) zero inside = omega
+one_of f (x ∷ row) (suc i) inside = let it = one_of f row i (omega inside) in omega it
+
+-- The greatest input is one of them, if none is below what an int16 holds.
+pub greatest_there : (row : List ℤ) → 0 < length row → ((i : ℕ) → i < length row → negsuc 32767 ≤ℤ get_or row i (pos 0)) → (i : ℕ) × (i < length row) × (get_or row i (pos 0) ≡ greatest_of row)
+greatest_there [] some_ fits = absurd (omega some_)
+greatest_there (x ∷ []) some_ fits = (0 , omega , grind (integers, fits 0 omega))
+greatest_there (x ∷ y ∷ row) some_ fits =
+    let (i , inside , is) = greatest_there (y ∷ row) omega (λ i inside. fits (suc i) (omega inside)) in
+    elim (either x (greatest_of (y ∷ row))) [ | inl it ↦ (0 , omega , sym it) | inr it ↦ (suc i , omega inside , is ∙ sym it) ] where
+    either : (a b : ℤ) → (larger a b ≡ a) ⊎ (larger a b ≡ b)
+    either a b = grind integers
+
+pub sum_least : (multiplier shift : ℤ) (row : List ℤ) → 0 < length row → ((i : ℕ) → i < length row → negsuc 32767 ≤ℤ get_or row i (pos 0)) → 32762 ≤ adds (power_nat multiplier shift (greatest_of row)) row
+unfolding power_nat
+sum_least multiplier shift row some_ fits =
+    let (i , inside , is) = greatest_there row some_ fits in
+    subst (λ p. p ≤ adds (power_nat multiplier shift (greatest_of row)) row)
+        (ap (power_nat multiplier shift (greatest_of row)) is ∙ ap positive_part (greatest_power multiplier shift (greatest_of row))) (one_of (power_nat multiplier shift (greatest_of row)) row i inside)
+
+-- ---- The sum's leading bits
+
+-- Where the reciprocal is read.
+unfoldable pub place_of : ℕ → ℕ
+place_of s = min 65535 ((s * 2 ^ (30 - log2 s) + 8192) / 16384 - 65536)
+
+-- 1 + place / 65536 times q is about s.
+abbrev pub Placed : (s q at : ℕ) → Type 0
+Placed s q at = (at < 65536) × (q ≤ s) × (s ≤ 2 * q) × ((65536 + at) * q ≤ 65536 * s + q) × (65536 * s ≤ (65536 + at) * q + q)
+
+pub placed : (s : ℕ) → 2 ≤ s → s < 2 ^ 31 → Placed s (2 ^ log2 s) (place_of s)
+unfolding place_of
+placed s two few =
+    let (one , thirty , low , high) = sum_scaled s two few in
+    let below : 2 ^ log2 s ≤ s = log2_self-le s (omega two) in
+    let above : s < 2 * 2 ^ log2 s = subst (λ n. s < n) grind (lt-log2_self s) in
+    let whole : 2 ^ log2 s * 2 ^ (30 - log2 s) ≡ 2 ^ 30 = sym (pow-add 2 (log2 s) (30 - log2 s)) ∙ ap (λ n. 2 ^ n) {y = 30} (omega thirty) in
+    let (near , far) = read (s * 2 ^ (30 - log2 s)) low high in
+    let at = min 65535 ((s * 2 ^ (30 - log2 s) + 8192) / 16384 - 65536) in
+    (omega , below , omega above , times at s (2 ^ log2 s) (2 ^ (30 - log2 s)) whole near , times_ at s (2 ^ log2 s) (2 ^ (30 - log2 s)) whole far) where
+    read : (n : ℕ) → 2 ^ 30 ≤ n → n < 2 ^ 31 → let at = min 65535 ((n + 8192) / 16384 - 65536) in ((65536 + at) * 16384 ≤ n + 16384) × (n ≤ (65536 + at) * 16384 + 16384)
+    read n low high = (omega (low, high) , omega (low, high))
+    turned : (s q r : ℕ) → q * r ≡ 2 ^ 30 → s * r * q ≡ 16384 * (65536 * s)
+    turned s q r whole = grind only (whole)
+    times : (at s q r : ℕ) → q * r ≡ 2 ^ 30 → (65536 + at) * 16384 ≤ s * r + 16384 → (65536 + at) * q ≤ 65536 * s + q
+    times at s q r whole near = go _ _ _ (sym (grouped at q)) (spread s q r ∙ ap (λ n. n + 16384 * q) (turned s q r whole)) (mul-le-mul near (refl_ q)) where
+        grouped : (at q : ℕ) → (65536 + at) * 16384 * q ≡ 16384 * ((65536 + at) * q)
+        grouped at q = grind
+        spread : (s q r : ℕ) → (s * r + 16384) * q ≡ s * r * q + 16384 * q
+        spread s q r = grind
+        refl_ : (q : ℕ) → q ≤ q
+        refl_ q = omega
+        go : (a s q : ℕ) {b c : ℕ} → 16384 * a ≡ b → c ≡ 16384 * (65536 * s) + 16384 * q → b ≤ c → a ≤ 65536 * s + q
+        go a s q b_is c_is less = omega (b_is, c_is, less)
+    times_ : (at s q r : ℕ) → q * r ≡ 2 ^ 30 → s * r ≤ (65536 + at) * 16384 + 16384 → 65536 * s ≤ (65536 + at) * q + q
+    times_ at s q r whole far = go _ _ _ (sym (turned s q r whole)) (grouped at q) (mul-le-mul far (refl_ q)) where
+        grouped : (at q : ℕ) → ((65536 + at) * 16384 + 16384) * q ≡ 16384 * ((65536 + at) * q) + 16384 * q
+        grouped at q = grind
+        refl_ : (q : ℕ) → q ≤ q
+        refl_ q = omega
+        go : (a s q : ℕ) {b c : ℕ} → 16384 * (65536 * s) ≡ b → c ≡ 16384 * a + 16384 * q → b ≤ c → 65536 * s ≤ a + q
+        go a s q b_is c_is less = omega (b_is, c_is, less)
+
+-- ---- The shares
+
+-- A power times the reciprocal r over 2 to the l, to nearest, and its cut to 32767.
+unfoldable pub quotient : (p r l : ℕ) → ℕ
+quotient p r l = (p * r + 2 ^ (l - 1)) / 2 ^ l
+
+pub halves : (p r l : ℕ) → 1 ≤ l → (2 * (quotient p r l * 2 ^ l) ≤ 2 * (p * r) + 2 ^ l) × (2 * (p * r) ≤ 2 * (quotient p r l * 2 ^ l) + 2 ^ l)
+unfolding quotient
+halves p r zero least = absurd (omega least)
+halves p r (suc l) least = subst (λ k. let d = (p * r + 2 ^ k) / 2 ^ suc l in (2 * (d * 2 ^ suc l) ≤ 2 * (p * r) + 2 ^ suc l) × (2 * (p * r) ≤ 2 * (d * 2 ^ suc l) + 2 ^ suc l)) {x = l} omega (go (p * r) (2 ^ l) (2 ^ suc l) (two-pow-pos l) grind) where
+    parts : (a h q d m : ℕ) → q ≡ 2 * h → q * d + m ≡ a + h → m < q → (2 * (d * q) ≤ 2 * a + q) × (2 * a ≤ 2 * (d * q) + q)
+    parts a h q d m is whole less = let same : q * d ≡ d * q = grind in (omega (is, whole, less, same) , omega (is, whole, less, same))
+    go : (a h q : ℕ) → 0 < h → q ≡ 2 * h → (2 * ((a + h) / q * q) ≤ 2 * a + q) × (2 * a ≤ 2 * ((a + h) / q * q) + q)
+    go a h q some_ is =
+        let whole = div-add-mod (a + h) q in
+        let less : (a + h) % q < q = mod-lt (a + h) (omega (some_, is)) in
+        parts a h q ((a + h) / q) _ is whole less
+
+unfoldable pub reciprocal_nat : (reciprocal : List ℤ) (s : ℕ) → ℕ
+reciprocal_nat reciprocal s = positive_part (interpolated reciprocal (place_of s))
+
+-- Each share.
+pub share_at : (reciprocal : List ℤ) (multiplier shift : ℤ) (row : List ℤ) → Reciprocals reciprocal → pos 0 ≤ℤ multiplier
+    → let f = power_nat multiplier shift (greatest_of row) in let s = adds f row in
+      (softmax_16 int16x8-softmax_tables-EXP reciprocal multiplier shift row ≡ map (λ x. pos (min 32767 (quotient (f x) (reciprocal_nat reciprocal s) (log2 s)))) row)
+        × (interpolated reciprocal (place_of s) ≡ pos (reciprocal_nat reciprocal s))
+unfolding place_of quotient reciprocal_nat
+share_at reciprocal multiplier shift row falls up =
+    let top = greatest_of row in
+    let power = power_of int16x8-softmax_tables-EXP multiplier shift top in
+    let f = power_nat multiplier shift top in
+    let s = adds f row in
+    let least : pos 0 ≤ℤ reciprocal_of reciprocal s = reciprocal_least reciprocal (min 65535 ((s * 2 ^ (30 - log2 s) + 8192) / 16384 - 65536)) falls omega in
+    let r_is : reciprocal_of reciprocal s ≡ pos (positive_part (reciprocal_of reciprocal s)) = natural _ least in
+    let share : ℕ → ℤ → ℤ = λ s p. clipped (pos 0) (pos 32767) (floor_div (p *ℤ reciprocal_of reciprocal s +ℤ pos (2 ^ (log2 s - 1))) (2 ^ log2 s)) in
+    (ap (λ s. map (share s) (map power row)) (ap positive_part (sum_natural multiplier shift top row up (grind integers)))
+        ∙ each row (share s) (λ p. pos (min 32767 ((p * positive_part (reciprocal_of reciprocal s) + 2 ^ (log2 s - 1)) / 2 ^ log2 s))) top (grind integers)
+            (λ p. ap (λ r. clipped (pos 0) (pos 32767) (floor_div (pos p *ℤ r +ℤ pos (2 ^ (log2 s - 1))) (2 ^ log2 s))) r_is ∙ one p _ (2 ^ (log2 s - 1)) (2 ^ log2 s))
+    , r_is) where
+    natural : (p : ℤ) → pos 0 ≤ℤ p → p ≡ pos (positive_part p)
+    natural p low = grind only (integers, low)
+    one : (p r h q : ℕ) → clipped (pos 0) (pos 32767) (floor_div (pos p *ℤ pos r +ℤ pos h) q) ≡ pos (min 32767 ((p * r + h) / q))
+    one p r h q = ap (λ n. clipped (pos 0) (pos 32767) (floor_div n q)) (joined p r h) ∙ cut _ where
+        joined : (p r h : ℕ) → pos p *ℤ pos r +ℤ pos h ≡ pos (p * r + h)
+        joined p r h = grind integers
+        cut : (n : ℕ) → clipped (pos 0) (pos 32767) (pos n) ≡ pos (min 32767 n)
+        cut n = grind integers
+    each : (row : List ℤ) (g : ℤ → ℤ) (h : ℕ → ℤ) (top : ℤ) → greatest_of row ≤ℤ top → ((p : ℕ) → g (pos p) ≡ h p)
+        → map g (map (power_of int16x8-softmax_tables-EXP multiplier shift top) row) ≡ map (λ x. h (power_nat multiplier shift top x)) row
+    each [] g h top under same = refl
+    each (x ∷ row) g h top under same =
+        let (here , later) = greatest_parts x top row under in
+        ap₂ (λ a b. a ∷ b) (ap g (power_natural multiplier shift top x up here) ∙ same _) (each row g h top later same)
