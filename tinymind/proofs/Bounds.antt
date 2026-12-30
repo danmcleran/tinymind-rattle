@@ -15,7 +15,7 @@ from Rattle.tinymind.crate.proofs.Streams use streamed_long
 from Rattle.tinymind.specs use bias_at, column, index_in, nibble_at, nibbles, palette_weight, signed_4, streamed, streamed_filter, streamed_rows
 from Rattle.tinymind.specs use AllAre, At, WindowFits, Fits32, Roomy, depth_row, depth_sum, dot, padded_input, padded_pixel, product_of, row_products, window_sum
 from Rattle.core.specs.Sequences.Slice.Nested use flattened
-from native.List use drop, drop_of_length-le, get_elem?, get_or, length, replicate
+from native.List use length-drop, drop, drop_of_length-le, get_elem?, get_or, length, replicate
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use ap, subst, sym, ◌∙◌
@@ -380,3 +380,59 @@ pub column_exact : (zero_point : ℤ) (inputs : List ℤ) (rows : List (List ℤ
     → wrapped 32 (dot zero_point inputs (column rows at)) ≡ dot zero_point inputs (column rows at)
 column_exact zero_point inputs rows size at zero_good good_x good_w long few =
     held_32 _ (fits_32 size _ few (dot_little zero_point inputs (column rows at) size zero_good good_x (column_good rows at good_w) (column_long rows at ∙ long)))
+
+-- ---- Places in a stream of packed weights
+
+pub plus_none_first : (x : ℤ) → x ≡ pos 0 +ℤ x
+plus_none_first x = grind integers
+
+last_in : (count size at : ℕ) → at < count → at * size + size ≤ count * size
+last_in count size at inside = let it : suc at * size ≤ count * size = native.Nat.mul-le-mul_right size inside in omega (it)
+
+pub by_group : (n KH KW C : ℕ) → n * KH * KW * C ≡ n * (KH * (KW * C))
+by_group n KH KW C = grind (native.Nat.mul_assoc (n * KH) KW C, native.Nat.mul_assoc n KH (KW * C))
+
+pub tap_stream : (F KH KW C f a b : ℕ) → f < F → a < KH → b < KW → f * KH * KW * C + a * (KW * C) + b * C + C ≤ F * KH * KW * C
+tap_stream F KH KW C f a b f_in a_in b_in =
+    let one = last_in KW C b b_in in
+    let two = last_in KH (KW * C) a a_in in
+    let three = last_in F (KH * (KW * C)) f f_in in
+    omega only (one, two, three, by_group f KH KW C, by_group F KH KW C)
+
+pub grown : (a b : ℕ) → 0 < b → a ≤ a * b
+grown a zero some_ = absurd (omega (some_))
+grown a (suc b) some_ = grind
+
+-- Where filter `f` starts, and the products on the way there.
+pub filter_start : (F KH KW C f : ℕ) → f < F → 0 < KH → 0 < KW → 0 < C
+    → (f * KH ≤ F * KH * KW * C) × (f * KH * KW ≤ F * KH * KW * C) × (f * KH * KW * C ≤ F * KH * KW * C)
+filter_start F KH KW C f f_in rows columns channels =
+    let at_ : f * KH * KW * C + 0 * (KW * C) + 0 * C + C ≤ F * KH * KW * C = tap_stream F KH KW C f 0 0 f_in rows columns in
+    let third : f * KH * KW * C ≤ F * KH * KW * C = omega (at_) in
+    let second = grown (f * KH * KW) C channels in
+    let first = grown (f * KH) KW columns in
+    (omega (first, second, third) , omega (second, third) , third)
+
+-- The counter of a loop that unpacks weight by weight.
+pub stream_in : (F KH KW C f a b c k0 k1 k2 k3 : ℕ) → f < F → a < KH → b < KW → c < C
+    → k0 ≡ 0 + f * (KH * (KW * C)) → k1 ≡ k0 + a * (KW * C) → k2 ≡ k1 + b * C → k3 ≡ k2 + c * 1 → k3 + 1 ≤ F * KH * KW * C
+stream_in F KH KW C f a b c k0 k1 k2 k3 f_in a_in b_in c_in is0 is1 is2 is3 =
+    omega only (tap_stream F KH KW C f a b f_in a_in b_in, by_group f KH KW C, is0, is1, is2, is3, c_in)
+
+pub next_pixel : (k first a KW C b : ℕ) → k ≡ first + a * (KW * C) + b * C → k + C ≡ first + a * (KW * C) + (b + 1) * C
+next_pixel k first a KW C b is = grind (is)
+
+pub next_line : (k first a KW C b : ℕ) → b ≡ KW → k ≡ first + a * (KW * C) + b * C → k ≡ first + (a + 1) * (KW * C)
+next_line k first a KW C b all is = grind (is, all)
+
+pub groups_gone : (before after : List ℤ) → after ≡ drop 8 before → length before % 8 ≡ 0 → length after % 8 ≡ 0
+groups_gone before after is even_ = ap (λ xs. length xs % 8) is ∙ ap (λ n. n % 8) (length-drop 8 before) ∙ less (length before) even_
+  where
+    less : (n : ℕ) → n % 8 ≡ 0 → (n - 8) % 8 ≡ 0
+    less n is = omega (is)
+
+-- Where channel `c` of a depthwise layer starts.
+pub channel_start : (C KH KW c : ℕ) → c < C → 0 < KW → (c * KH ≤ C * KH * KW) × (c * KH * KW ≤ C * KH * KW)
+channel_start C KH KW c inside columns =
+    let whole : c * KH * KW ≤ C * KH * KW = native.Nat.mul-le-mul_right KW (native.Nat.mul-le-mul_right KH (omega (inside))) in
+    (omega (whole, grown (c * KH) KW columns) , whole)

@@ -83,12 +83,21 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i16; OUT];
          for (o, ((y, w), rq)) in out
-@@ -133,7 +166,12 @@
+@@ -115,6 +148,7 @@
+ /// The convolution shared by [`QConv2D`] and [`QConv2DPerChannel`]: filter
+ /// `f`'s accumulator, tap by tap, with padded taps adding nothing.
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn conv2d<
+     const C: usize,
+     const KH: usize,
+@@ -133,7 +167,13 @@
      stride: (usize, usize),
      pad: (usize, usize),
      requantize: impl Fn(usize, i32) -> i16,
 -) {
 +)
++    requires inside { ((oh : ℕ) → oh < OH → oh * stride.0 + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * stride.1 + KW < 2 ^ usize_bits) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) }
 +    ensures {
 +        specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. impl-Fn-Fn.post requantize (f ,
 +            specs.conv_sum_32 zp C input.now pad.0 pad.1 biases f (oh * stride.0) (ow * stride.1) (get_or weights.now f [])) made) 0 pixel) 0 row) 0 output.new
@@ -97,7 +106,7 @@
      let zp = i32::from(zp);
      for (oh, row) in output.iter_mut().enumerate() {
          for (ow, pixel) in row.iter_mut().enumerate() {
-@@ -167,7 +205,7 @@
+@@ -167,7 +207,7 @@
  }
  
  macro_rules! conv_layer {
@@ -106,12 +115,14 @@
          $(#[$doc])*
          #[derive(Clone, Copy, Debug)]
          pub struct $name<
-@@ -213,7 +251,13 @@
+@@ -213,7 +253,15 @@
                  &self,
                  input: &[[[i16; C]; W]; H],
                  output: &mut [[[i16; F]; OW]; OH],
 -            ) {
 +            )
++                total_if { (0 < C) × (0 < F) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++                panics_only_if { ¬ ((0 < C) × (0 < F) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +                ensures {
 +                    specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → $rq_of self.now f rq
 +                        → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
@@ -121,7 +132,20 @@
                  {
                      assert!(
                          C > 0
-@@ -246,7 +290,8 @@
+@@ -223,6 +271,12 @@
+                         "the output size does not match the input, kernel, strides and padding, or the layer is invalid"
+                     )
+                 };
++                {
++                    assert!(
++                        KH.checked_mul(KW).and_then(|n| n.checked_mul(C)).is_some(),
++                        "the layer has too many weights per filter"
++                    )
++                };
+                 let $s = self;
+                 conv2d(
+                     input,
+@@ -246,7 +300,8 @@
      QConv2D,
      requantizer: Requantizer32,
      "Rescales each accumulator to the output tensor's grid.",
@@ -131,7 +155,7 @@
  );
  
  conv_layer!(
-@@ -255,7 +300,8 @@
+@@ -255,7 +310,8 @@
      QConv2DPerChannel,
      requantizers: &'a [Requantizer32; F],
      "`requantizers[f]` rescales filter `f`.",
@@ -141,12 +165,14 @@
  );
  
  /// 16x8 depthwise 2D convolution with an `i32` accumulator, one requantizer
-@@ -304,7 +350,13 @@
+@@ -304,7 +360,15 @@
          &self,
          input: &[[[i16; C]; W]; H],
          output: &mut [[[i16; C]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (KH * KW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (KH * KW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        ensures {
 +            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
 +                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax

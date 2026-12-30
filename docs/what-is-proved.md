@@ -22,7 +22,7 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 912 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 970 of the 1,418 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
@@ -31,31 +31,35 @@ The smoke program and the test harness here both get a verdict, and neither rest
 
 | Of the 1,418 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 472 |
-| Never panic if the operations of the types they are given don't | 283 |
-| State a condition for returning or for not panicking, or only that they don't panic | 157 |
-| Say nothing about it | 506 |
+| Never panic, whatever the arguments | 486 |
+| Never panic if the operations of the types they are given don't | 293 |
+| State a condition for returning or for not panicking, or only that they don't panic | 191 |
+| Say nothing about it | 448 |
 
-A function that a macro writes for many types counts once.
+A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
 The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The operations of the Q formats are proved never to panic if the format is allowed, but as a condition, so Rattle doesn't join the two for a network of `Q8_8`.
 
 A layer's `forward` function checks its sizes with an `assert!`, which tinymind-rs does when it compiles. These state the same sizes as their condition, so they are proved to return and not to panic for every layer that compiles, except where the list says that there is one more condition:
 
 - the int8 and int16 max, average and global average pools;
+- the int8 convolutions, `QConv2D` and `QConv2DPerChannel`, if the values of one row of the input fit a machine word;
+- the int8 depthwise and pointwise layers, if the pixels of a map do;
+- the int16 convolutions and depthwise layers, with 64-bit and with 32-bit biases, if the weights of one filter do, and for 64-bit biases the values of the output;
 - the grouped and dilated convolution, `QConv2DGeneral`;
-- the int8 dense layer with packed 4-bit weights, if there are fewer weights than a machine word counts;
+- the int8 layers with packed 4-bit weights, dense, convolution and depthwise, if there are fewer weights than a machine word counts. The two convolutions also have the condition of the int8 layers above;
+- the same three layers with a palette, if the bits of all the indices fit a machine word, with room for eight more indices. The two convolutions have the condition above as well;
 - padding, concatenation, slices, `QResizeNearest2D`, `QReduceMax` and `QArgMax`. Concatenation asks that a map's pixels fit a machine word too, as does the int16 global average pool;
 - `QBatchMatMul`, if the entries of a matrix fit a machine word;
 - `QLayerNorm1D`, with 1 to 2³¹ - 1 features.
 
-A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer.
+A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
 
-The other convolutions, attention and the recurrent layers are still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. They add and multiply indices that fit a machine word only because the arrays do, so their conditions are longer. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+The transposed convolution, attention and the recurrent layers are still in the last row, as is `QResizeBilinear2D`, which counts with an unbounded `i32` range. Others are generic functions that call a method that Rattle's library doesn't promise to return.
 
 Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
 
-Ten breaks in the code were refused: a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, and a pool that reads a tap beyond the checked size. So were nine conditions that are too weak: a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, and 65,794 weights where 65,793 are allowed.
+Seventeen breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, and a size check that leaves out one factor. So were twenty conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, and a palette of 256 values. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -517,7 +521,7 @@ crc_bit c = cond (eqb (c % 2) 1) (bit_xor (c / 2) 3988292384) (c / 2)
 
 A machine's word can have 32 or 64 bits here, and these contracts hold for both. That matters for `palette_index`: it gives `None` if the number of bits in the data doesn't fit a word, which on a 32-bit processor is at 512 MiB, and the contract says so.
 
-These contracts say nothing about panics where a function goes through a closure, because the library's contracts don't. tinymind-rs's Kani proofs cover that for small layers.
+All of these are proved to return, and [never to panic](#which-functions-never-panic) for the sizes that compile. tinymind-rs's Kani proofs cover that for small layers.
 
 Twelve breaks were refused, among them one wrong bit in one table entry, two swapped bytes, a lost sign, swapped halves of a byte, a row that starts one element too far, and a second byte that is left out. The wrong table entry was tried with the same change in the proof's own copy of the table, and then the entry's own computation refuses it.
 
@@ -699,7 +703,7 @@ So every output, at its row, column and channel, is the sum over its window, div
 
 The bound is 2⁴⁸, about 281 trillion pixels, far more than any model has. The code adds up in 32 bits where the sum surely fits, which is up to 16,711,935 pixels, and [in 64 bits past that](#averages-of-any-size).
 
-`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The contracts don't say that the windowed layers never panic. The global one panics only for an empty map.
+`value` gives 0 for a place that is outside of the map, or -128 in the maximum, because the code skips one. In a layer whose sizes fit, which tinymind-rs checks at compile time, there is none. The windowed layers [never panic](#which-functions-never-panic) if their sizes fit. The global one panics only for an empty map.
 
 Each layer is five loops, one inside the other, or three. Once the invariants were right, Rattle's default tactic did nearly all of the steps. What is left, in `proofs/Pooling.antt`, is that the sum doesn't overflow, and that a missing place adds nothing.
 
@@ -1265,7 +1269,7 @@ All of them give what the one specification says.
 
 tinymind-rs turns the two-by-two path off for processors without 32-bit atomic instructions, such as ARMv6-M. [The copy here]({{ site.baseurl }}/what-rattle-needed#hand-patches) has it on, as it is on x86-64. With it off, the other paths do all the pixels.
 
-No loop or calculation of the layer was changed. Besides the contracts, the patch states the result type of a closure and gives the macro that writes the two layers one more argument, which names the part of the contract that differs. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks), as in the other layers.
+No loop or calculation of the layer was changed. Besides the contracts, the patch states the result type of a closure and gives the macro that writes the two layers one more argument, which names the part of the contract that differs. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks), as in the other layers, and has one more line, which asks that the weights of a filter fit a machine word.
 
 Twelve breaks were refused: strides swapped in the copied window and in the layer, a second pixel copied from the first's place, two of the four sums swapped, a second filter with the first's bias or the first's requantizer, an odd filter that gives the second pixel the first's sum, single pixels that start one late or leave out the zero point, paddings swapped in the tap-by-tap path, one window used twice in the two-by-two dot product, and the first filter's requantizer for all filters. Five more were refused only because a fact that the proof names had gone, so they don't count here.
 
@@ -1288,7 +1292,7 @@ The code has two ways to add up:
 
 Both give what the one definition says. The `wrapped 64` in it is there for sums that no real layer has: up to 2⁴⁰ products, which is about a million times a million, it is proved to change nothing.
 
-No line of the code was changed. Besides the contracts, the patch gives the macro that writes the two convolutions one more argument, as [in the 64-bit layers](#convolution-for-int16). The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
+No loop or calculation was changed. Besides the contracts, the patch gives the macro that writes the two convolutions one more argument, and its size check one more line, as [in the 64-bit layers](#convolution-for-int16). The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
 Forty-four breaks were refused, and so were nine false contracts. Among the breaks are a bias that wraps in place of being held, 510 products added in 32 bits, a window's channels left out of the test that picks the accumulator, paddings or strides swapped, a sum that starts at 1, the 32-bit sum used where the 64-bit one belongs, and the first filter's bias or requantizer for all. The false contracts include one that says no sum ever wraps, and one that says 2⁴¹ products are always added exactly. Six more breaks were refused only because a fact that the proof names had gone, so they don't count here.
 
@@ -1366,7 +1370,7 @@ streamed_filter weight first height width channels
 
 This is the filter whose first weight is at `first`. For the 4-bit layers `weight` is `nibble_at packed`, and for the palettized ones it is `palette_weight` with the filter's table.
 
-The palettized contracts assume that one number fits a machine word: the number of bits in all the indices, with room for eight more indices. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes, nor that nothing panics.
+The palettized contracts assume that one number fits a machine word: the number of bits in all the indices, with room for eight more indices. The 4-bit contracts need no such assumption. As in the other packed layers, the contracts don't say that the size check on `PACKED` guarantees enough bytes. All four layers are proved to return, and [never to panic](#which-functions-never-panic).
 
 No loop or calculation of these layers was changed, but the palettized ones call `decode_run`, where [one loop is written differently here]({{ site.baseurl }}/what-rattle-needed#hand-patches). The patches add the contracts, and the size checks are [plain blocks here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 

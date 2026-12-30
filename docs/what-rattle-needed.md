@@ -95,10 +95,15 @@ The same patch rewrites the loops of the int8 dense layer, for the sake of [its 
 - `for (out4, w) in (&mut outs4).zip(&mut rows4)` becomes `while let (Some(out4), Some(w)) = (outs4.next(), rows4.next())`. The code goes on to use what the two iterators have left, and after the `for` the proof has no facts about that.
 - `outs.iter_mut().zip(rows)` becomes `core::iter::zip(outs, rows)`, in the two loops that write outputs. The method borrows the slice once more, and the proof isn't told how that second borrow ends. The function takes the slice itself.
 
-The patch of `int8/conv.rs` does the same to the loops of the pointwise layers: three `for` loops over two chunk iterators become `while let`, and the loops over what is left, and the one that writes four outputs, use `core::iter::zip`. Two more changes there are for [the same proof]({{ site.baseurl }}/what-is-proved#pointwise-convolution):
+The patch of `int8/conv.rs` does the same to the loops of the pointwise layers: three `for` loops over two chunk iterators become `while let`, and the loops over what is left, and the one that writes four outputs, use `core::iter::zip`. Three more changes there are for [the same proof]({{ site.baseurl }}/what-is-proved#pointwise-convolution):
 
 - `pointwise_filter_pair` takes its three pairs apart in its body and not in its parameter list, where Rattle allows no pattern beside a contract.
+- The loop over pairs of filters, which stays as it was, also counts its rounds in a variable, `taken`. A proof that a loop ends needs a number that goes down, and Rattle shows none of an iterator that is only known by its trait.
 - For an image of one pixel, `output.iter_mut().flatten().next()` becomes `output.as_flattened_mut().first_mut()`, and the input's side `input.as_flattened().first()`. Rattle's library doesn't say what a `flatten` that is dropped early leaves in the rows that it didn't reach.
+
+In the same file, `folded_bias` takes a filter's weights as a slice, in place of an iterator, so that its contract can say that it [never panics]({{ site.baseurl }}/what-is-proved#which-functions-never-panic). The callers that hold a filter as nested arrays flatten it.
+
+The size checks of the int8 convolutions, the depthwise and pointwise layers and the int16 convolutions have one more `assert!`, that a product of two or three of their sizes fits a machine word. It is the product that the code computes next, or that a function which it calls computes. A map or a filter for which it doesn't fit is larger than the memory.
 
 The patch of `int8/batchnorm.rs` rewrites its loops for the same reason, from `input.iter().zip(output.iter_mut())` to `core::iter::zip(output, input)`. When a zip ends, the proof is told how the borrows on its left end, but not those on its right, so the output has to come first.
 

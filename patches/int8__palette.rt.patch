@@ -10,7 +10,7 @@
  use super::conv::{tap, window_fits};
  use super::{
      QConv2DPerChannel, QDepthwiseConv2D, Requantizer, dot_with_zero_point, weight_sum_fits,
-@@ -43,7 +46,10 @@
+@@ -43,7 +46,11 @@
  
  /// Bytes needed for `n` palette indices of `bits` bits each (C++
  /// `palettePackedBytes`), saturating where `n * bits` would overflow.
@@ -18,11 +18,12 @@
 +#[total]
 +pub const fn palette_packed_bytes(n: usize, bits: usize) -> usize
 +    ensures { n * bits < 2 ^ usize_bits → n * bits ≤ result * 8 }
++    ensures exact { n * bits < 2 ^ usize_bits → result ≡ (n * bits + 7) / 8 }
 +{
      n.saturating_mul(bits).div_ceil(8)
  }
  
-@@ -60,8 +66,14 @@
+@@ -60,8 +67,14 @@
  /// assert_eq!(palette_index(&packed, 3, 2), Some(7));
  /// assert_eq!(palette_index(&packed, 3, 6), None);
  /// ```
@@ -39,7 +40,7 @@
          return None;
      }
      let last = k.checked_add(1)?.checked_mul(bits)?;
-@@ -74,7 +86,11 @@
+@@ -74,7 +87,11 @@
  /// Index `k` of a packed stream, the bytes past its end read as 0. `bits` is
  /// in `1..=7`.
  #[inline]
@@ -52,12 +53,14 @@
      let bit = k.wrapping_mul(bits);
      let byte = bit / 8;
      let offset = bit % 8;
-@@ -97,7 +113,11 @@
+@@ -97,7 +114,13 @@
  /// ```
  pub fn pack_palette_indices<const BITS: usize, const N: usize, const PACKED: usize>(
      indices: &[u8; N],
 -) -> [u8; PACKED] {
 +) -> [u8; PACKED]
++    total_if { (1 ≤ BITS) × (BITS ≤ 7) × (N * BITS < 2 ^ usize_bits) × (PACKED ≡ (N * BITS + 7) / 8) }
++    panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7) × (N * BITS < 2 ^ usize_bits) × (PACKED ≡ (N * BITS + 7) / 8)) }
 +    ensures {
 +        N * BITS < 2 ^ usize_bits → (k : ℕ) → k < N → specs.index_in result BITS k ≡ get_or indices.now k 0 % 2 ^ BITS
 +    }
@@ -65,7 +68,7 @@
      {
          assert!(
              BITS >= 1 && BITS <= 7,
-@@ -146,7 +166,12 @@
+@@ -146,7 +169,12 @@
      /// The first entry of output channel `channel`'s table. Saturating, so
      /// that a table past the end of `values` stays past it.
      #[inline]
@@ -79,12 +82,14 @@
          if self.per_channel {
              channel.saturating_mul(self.table_stride)
          } else {
-@@ -156,7 +181,13 @@
+@@ -156,7 +184,15 @@
  
      /// Element `k` of the tensor, in output channel `channel`.
      #[inline]
 -    fn weight(&self, channel: usize, k: usize) -> i8 {
 +    fn weight(&self, channel: usize, k: usize) -> i8
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7)) }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → k * BITS < 2 ^ usize_bits
 +                → result ≡ specs.palette_weight self.now.values.now
@@ -94,7 +99,7 @@
          let index = self
              .table(channel)
              .saturating_add(index_at(self.indices, BITS, k));
-@@ -164,7 +195,12 @@
+@@ -164,7 +200,13 @@
      }
  
      /// The indices from element `first` on, one at a time.
@@ -104,16 +109,19 @@
 +        ensures {
 +            first * BITS < 2 ^ usize_bits → specs.Reads self.now.indices.now BITS first result.bytes result.acc result.have
 +        }
++        ensures few { result.have ≤ 8 }
 +    {
          let bit = first.wrapping_mul(BITS);
          let mut bytes = self.indices.get(bit / 8..).unwrap_or(&[]).iter();
          let skip = (bit % 8) as u32;
-@@ -182,7 +218,15 @@
+@@ -182,7 +224,17 @@
      /// Decode `out.len()` consecutive elements from `first` on, all in output
      /// channel `channel` ([`decode_run`]).
      #[inline]
 -    fn decode(&self, channel: usize, first: usize, out: &mut [i8]) {
 +    fn decode(&self, channel: usize, first: usize, out: &mut [i8])
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7)) }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (first + length out.old + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every
@@ -125,12 +133,14 @@
          decode_run::<BITS>(self.indices, self.values, self.table(channel), first, out);
      }
  }
-@@ -205,37 +249,44 @@
+@@ -205,37 +257,46 @@
      table: usize,
      first: usize,
      out: &mut [i8],
 -) {
 +)
++    total_if { (1 ≤ BITS) × (BITS ≤ 7) }
++    panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7)) }
 +    ensures {
 +        1 ≤ BITS → BITS ≤ 7 → (first + length out.old + 8) * BITS < 2 ^ usize_bits
 +            → specs.Every (λ k made. made ≡ specs.palette_weight values.now table indices.now BITS (first + k)) 0 out.new
@@ -177,23 +187,26 @@
          *w = lut[index_at(indices, BITS, tail.wrapping_add(j)) & 127];
      }
  }
-@@ -251,7 +302,14 @@
+@@ -251,7 +312,17 @@
  
  impl<const BITS: usize> BitReader<'_, BITS> {
      #[inline]
 -    fn next(&mut self) -> usize {
 +    fn next(&mut self) -> usize
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) × (self.old.have ≤ 8) }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7) × (self.old.have ≤ 8)) }
 +        ensures {
 +            (packed : List ℕ) (k : ℕ) → 1 ≤ BITS → BITS ≤ 7 → specs.AreBytes packed
 +                → specs.Reads packed BITS k self.old.bytes self.old.acc self.old.have
 +                → (result ≡ specs.index_in packed BITS k)
 +                    × specs.Reads packed BITS (k + 1) self.new.bytes self.new.acc self.new.have
 +        }
++        ensures few { 1 ≤ BITS → BITS ≤ 7 → self.old.have ≤ 8 → self.new.have ≤ 8 }
 +    {
          let bits = BITS as u32;
          if self.have < bits {
              self.acc = (self.acc << 8) | u32::from(self.bytes.next().copied().unwrap_or(0));
-@@ -266,7 +324,10 @@
+@@ -266,7 +337,11 @@
  
  /// The compile-time checks every palettized layer makes on its tensor of `n`
  /// weights.
@@ -201,16 +214,19 @@
 +#[total]
 +const fn palette_fits(bits: usize, n: usize, packed: usize) -> bool
 +    ensures { result ≡ true → (1 ≤ bits) × (bits ≤ 7) }
++    ensures exact { (1 ≤ bits) × (bits ≤ 7) × (n * bits < 2 ^ usize_bits) × (packed ≡ (n * bits + 7) / 8) → result ≡ true }
 +{
      bits >= 1 && bits <= 7 && packed == palette_packed_bytes(n, bits)
  }
  
-@@ -325,7 +386,19 @@
+@@ -325,7 +400,21 @@
      QDensePalettized<'_, IN, OUT, BITS, PACKED>
  {
      /// One forward pass.
 -    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    pub fn forward(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { (0 < IN) × (0 < OUT) × (IN ≤ 65793) × (1 ≤ BITS) × (BITS ≤ 7) × (IN * OUT < 2 ^ usize_bits) × ((IN * OUT + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (IN * OUT * BITS + 7) / 8) }
++        panics_only_if { ¬ ((0 < IN) × (0 < OUT) × (IN ≤ 65793) × (1 ≤ BITS) × (BITS ≤ 7) × (IN * OUT < 2 ^ usize_bits) × ((IN * OUT + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (IN * OUT * BITS + 7) / 8)) }
 +        ensures {
 +            (IN * OUT + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every
@@ -226,12 +242,14 @@
          {
              assert!(IN > 0 && OUT > 0, "at least one input and one output");
              assert!(
-@@ -348,7 +421,20 @@
+@@ -348,7 +437,22 @@
      /// does (the C++ decodes rows in chunks of up to
      /// `TINYMIND_PALETTE_DECODE_MAX_BYTES`; the sums are the same).
      #[inline(never)]
 -    fn forward_decoded(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    fn forward_decoded(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7)) }
 +        requires few { IN ≤ 65793 }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (IN * OUT + 8) * BITS < 2 ^ usize_bits
@@ -248,12 +266,14 @@
          let mut out = [0i8; OUT];
          let mut row = [0i8; IN];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
-@@ -364,7 +450,20 @@
+@@ -364,7 +468,22 @@
      }
  
      /// Decodes each row as it is summed: no buffer.
 -    fn forward_indexed(&self, input: &[i8; IN]) -> [i8; OUT] {
 +    fn forward_indexed(&self, input: &[i8; IN]) -> [i8; OUT]
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) × ((IN * OUT + 8) * BITS < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7) × ((IN * OUT + 8) * BITS < 2 ^ usize_bits)) }
 +        requires few { IN ≤ 65793 }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (IN * OUT + 8) * BITS < 2 ^ usize_bits
@@ -270,23 +290,27 @@
          let zp = i32::from(self.input_zero_point);
          let mut out = [0i8; OUT];
          for (o, (y, rq)) in out.iter_mut().zip(self.requantizers).enumerate() {
-@@ -437,7 +536,9 @@
+@@ -437,7 +556,11 @@
  > QConv2DPalettized<'_, C, KH, KW, F, BITS, PACKED, SH, SW, PT, PB, PL, PR>
  {
      /// Whether the weights are decoded onto the stack ([`QConv2DPalettized`]).
 -    pub const fn decodes_weights() -> bool {
 +    pub const fn decodes_weights() -> bool
++        total_if { (F * KH < 2 ^ usize_bits) × (F * KH * KW < 2 ^ usize_bits) × (F * KH * KW * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((F * KH < 2 ^ usize_bits) × (F * KH * KW < 2 ^ usize_bits) × (F * KH * KW * C < 2 ^ usize_bits)) }
 +        ensures { result ≡ true ↔ F * KH * KW * C ≤ 1024 }
 +    {
          F * KH * KW * C <= PALETTE_DECODE_MAX_WEIGHTS
      }
  
-@@ -448,7 +549,17 @@
+@@ -448,7 +571,19 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (0 < F) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (F * KH * KW * C * BITS + 7) / 8) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (0 < F) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (F * KH * KW * C * BITS + 7) / 8) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        ensures {
 +            (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
@@ -300,12 +324,14 @@
          {
              assert!(
                  C > 0
-@@ -479,7 +590,17 @@
+@@ -479,7 +614,19 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (0 < F) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (0 < F) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq
@@ -319,12 +345,14 @@
          let mut weights = [[[[0i8; C]; KW]; KH]; F];
          for (f, filter) in weights.iter_mut().enumerate() {
              let flat = filter.as_flattened_mut().as_flattened_mut();
-@@ -500,7 +621,18 @@
+@@ -500,7 +647,20 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; F]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (F * KH * KW * C < 2 ^ usize_bits) × ((F * KH * KW * C + 8) * BITS < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        requires few { KH * KW * C ≤ 65793 }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (F * KH * KW * C + 8) * BITS < 2 ^ usize_bits
@@ -339,23 +367,27 @@
          let zp = i32::from(self.input_zero_point);
          for (oh, row) in output.iter_mut().enumerate() {
              for (ow, pixel) in row.iter_mut().enumerate() {
-@@ -577,7 +709,9 @@
+@@ -577,7 +737,11 @@
  {
      /// Whether the weights are decoded onto the stack
      /// ([`QDepthwiseConv2DPalettized`]).
 -    pub const fn decodes_weights() -> bool {
 +    pub const fn decodes_weights() -> bool
++        total_if { (C * KH < 2 ^ usize_bits) × (C * KH * KW < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((C * KH < 2 ^ usize_bits) × (C * KH * KW < 2 ^ usize_bits)) }
 +        ensures { result ≡ true ↔ C * KH * KW ≤ 1024 }
 +    {
          C * KH * KW <= PALETTE_DECODE_MAX_WEIGHTS
      }
  
-@@ -588,7 +722,17 @@
+@@ -588,7 +752,19 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (C * KH * KW * BITS + 7) / 8) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × (PACKED ≡ (C * KH * KW * BITS + 7) / 8) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        ensures {
 +            (C * KH * KW + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
@@ -369,12 +401,14 @@
          {
              assert!(
                  C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
-@@ -616,7 +760,17 @@
+@@ -616,7 +792,19 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
 -    ) {
 +    )
++        total_if { (0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (C * KH * KW + 8) * BITS < 2 ^ usize_bits
 +                → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
@@ -388,12 +422,14 @@
          let mut weights = [[[0i8; KW]; KH]; C];
          for (c, taps) in weights.iter_mut().enumerate() {
              self.weights.decode(c, c * KH * KW, taps.as_flattened_mut());
-@@ -635,7 +789,18 @@
+@@ -635,7 +823,20 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
 -    ) {
 +    )
++        total_if { (1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((1 ≤ BITS) × (BITS ≤ 7) × (C * KH * KW < 2 ^ usize_bits) × ((C * KH * KW + 8) * BITS < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
 +        requires few { KH * KW ≤ 65793 }
 +        ensures {
 +            1 ≤ BITS → BITS ≤ 7 → (C * KH * KW + 8) * BITS < 2 ^ usize_bits
