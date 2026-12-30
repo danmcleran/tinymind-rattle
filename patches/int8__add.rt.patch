@@ -1,18 +1,19 @@
 --- a/int8/add.rt
 +++ b/int8/add.rt
-@@ -3,6 +3,11 @@
+@@ -3,6 +3,12 @@
  //! `cpp/qadd.hpp`.
  //! Re-exported from [`int8`](super).
  
 +ghost { from native.List use get_or, length };
 +ghost { from std.List use List };
 +ghost { from RattleIntegers.Integer use modulo, ℤ, ◌+ℤ◌, ◌-ℤ◌ };
-+ghost { from Rattle.core.specs.Numbers.Int use saturated };
++ghost { from Rattle.core.specs.Numbers.Int use Fits, saturated };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from Rattle.core.specs.Traits.Iterator.Ending use IsFinite };
  use super::{FastRequantizer, Requantizer, multiply_by_quantized_multiplier, saturating_shl};
  
  // The sum of the two rescaled inputs is held at the ends of `i32`, where the C++
-@@ -95,7 +100,8 @@
+@@ -95,7 +101,8 @@
  /// multiply either but counts with the others: the same results, perhaps more
  /// slowly.) On ARMv6-M every form is inlined where it was before this path
  /// existed: 800 bytes more overflow the flash of a 32 KB part.
@@ -22,7 +23,7 @@
  
  /// One input of [`QAdd`], with its parameters checked once instead of for every
  /// value: `scaled_a` or `scaled_b` as a single 64-bit rounding (C++
-@@ -117,17 +123,26 @@
+@@ -117,17 +124,26 @@
      /// `None` where the general path must be taken: a negative multiplier, a
      /// `shift` that multiplies or is above 31, or a left shift that takes a
      /// doubled input past 2^30.
@@ -51,12 +52,14 @@
              || left_shift > 29
              || span > 1 << (29 - left_shift)
          {
-@@ -145,7 +160,14 @@
+@@ -145,7 +161,16 @@
  
      /// The input `x`, less its zero point, shifted left and rescaled.
      #[inline(always)]
 -    pub(crate) fn apply(&self, x: i8) -> i32 {
 +    pub(crate) fn apply(&self, x: i8) -> i32
++        total_if { Fits 32 (x -ℤ self.now.zero_point) }
++        panics_only_if { ¬ Fits 32 (x -ℤ self.now.zero_point) }
 +        ensures {
 +            (zero_point left_shift multiplier shift : ℤ)
 +                → specs.PreparedAdd8 zero_point left_shift multiplier shift self.now.zero_point self.now.scale
@@ -67,7 +70,7 @@
          let doubled = (i32::from(x) - self.zero_point).wrapping_mul(self.scale);
          let negative = ((doubled as u32) >> 31) & self.negative_step;
          let nudge = (u64::from(self.nudge_high.wrapping_sub(negative)) << 32) | 0x8000_0000;
-@@ -161,11 +183,20 @@
+@@ -161,11 +186,21 @@
      ///
      /// Inlined, so that the compiler sees the parameters of a constant layer and
      /// folds the checks and terms that depend on them alone.
@@ -78,6 +81,7 @@
 -    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
 +    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
 +    #[inline(always)]
++    #[total]
 +    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
 +        ensures {
 +            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
@@ -93,7 +97,7 @@
          let out = out.as_flat_mut();
          let n = out.len();
          let triples = out.iter_mut().zip(a.as_flat()).zip(b.as_flat());
-@@ -190,11 +221,19 @@
+@@ -190,11 +225,20 @@
      /// add.forward_in_place(&mut a, &b);
      /// assert_eq!(a, sum);
      /// ```
@@ -104,6 +108,7 @@
 -    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
 +    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
 +    #[inline(always)]
++    #[total]
 +    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
@@ -118,7 +123,7 @@
          let a = a.as_flat_mut();
          let n = a.len();
          self.add_elements(
-@@ -209,11 +248,19 @@
+@@ -209,11 +253,20 @@
      /// `b = a + b` element by element: [`forward`](Self::forward) with its
      /// result written over the second input (see
      /// [`forward_in_place`](Self::forward_in_place)).
@@ -129,6 +134,7 @@
 -    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
 +    // Upstream has this under a `cfg_attr`, which a `.rt` file can't have: on ARMv6-M it isn't inlined.
 +    #[inline(always)]
++    #[total]
 +    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
@@ -143,12 +149,14 @@
          let b = b.as_flat_mut();
          let n = b.len();
          self.add_elements(
-@@ -227,7 +274,16 @@
+@@ -227,7 +280,18 @@
  
      /// The loop over `n` (output slot, a, b) triples that the three forms share.
      #[inline(always)]
 -    fn add_elements<'o>(&self, n: usize, elements: impl Iterator<Item = (&'o mut i8, i8, i8)>) {
++    #[total]
 +    fn add_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, n: usize, elements: I)
++        requires finite { IsFinite I-Iterator.remaining elements }
 +        ensures {
 +            specs.Fills I-Iterator.next_gives
 +                (specs.combined (λ x y. saturated 32 (x +ℤ y))
@@ -161,11 +169,12 @@
          self.combine_elements(n, elements, i32::saturating_add);
      }
  
-@@ -237,12 +293,22 @@
+@@ -237,12 +301,24 @@
      /// here, which callers inline; the rest goes to
      /// [`combine_general`](Self::combine_general).
      #[inline(always)]
 -    fn combine_elements<'o>(
++    #[total]
 +    fn combine_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>, F: Fn(i32, i32) -> i32>(
          &self,
          n: usize,
@@ -175,6 +184,7 @@
 +        elements: I,
 +        combine: F,
 +    )
++        requires finite { IsFinite I-Iterator.remaining elements }
 +        ensures {
 +            (f : ℤ → ℤ → ℤ) → ((x y made : ℤ) → F-Fn.post combine (x, y) made → made ≡ f x y)
 +                → specs.Fills I-Iterator.next_gives
@@ -188,7 +198,7 @@
          if DIRECT {
              if let (Some((a, b)), Some(rq)) = (
                  self.fast_inputs(),
-@@ -259,20 +325,24 @@
+@@ -259,20 +335,26 @@
  
      /// [`combine_elements`](Self::combine_elements) for any parameters, and the
      /// tabulated form.
@@ -203,6 +213,7 @@
 -    fn combine_general<'o>(
 +    // Upstream has this under a `cfg_attr` too: on ARMv6-M it is always inlined.
 +    #[inline(never)]
++    #[total]
 +    fn combine_general<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>, F: Fn(i32, i32) -> i32>(
          &self,
          n: usize,
@@ -212,6 +223,7 @@
 +        elements: I,
 +        combine: F,
 +    )
++        requires finite { IsFinite I-Iterator.remaining elements }
 +        ensures {
 +            (f : ℤ → ℤ → ℤ) → ((x y made : ℤ) → F-Fn.post combine (x, y) made → made ≡ f x y)
 +                → specs.Fills I-Iterator.next_gives
@@ -225,7 +237,7 @@
          if n < TABLE_MIN_ELEMENTS {
              for (o, x, y) in elements {
                  *o = self
-@@ -288,8 +358,14 @@
+@@ -288,8 +370,14 @@
              *ta = self.scaled_a(x);
              *tb = self.scaled_b(x);
          }
@@ -242,7 +254,7 @@
          match FastRequantizer::new(&self.output_requantizer) {
              Some(rq) => {
                  for (o, x, y) in elements {
-@@ -306,7 +382,16 @@
+@@ -306,7 +394,16 @@
  
      /// Both inputs' fast forms, or `None` if either has none.
      #[inline(always)]
@@ -260,7 +272,7 @@
          Some((
              FastAddInput::new(
                  self.input_a_zero_point,
-@@ -326,7 +411,10 @@
+@@ -326,7 +423,10 @@
      /// The first input less its zero point, shifted left and rescaled to the
      /// common scale.
      #[inline]
@@ -272,7 +284,7 @@
          let a_minus_zp = i32::from(a) - i32::from(self.input_a_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(a_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -337,7 +425,10 @@
+@@ -337,7 +437,10 @@
  
      /// The same for the second input.
      #[inline]
@@ -284,7 +296,7 @@
          let b_minus_zp = i32::from(b) - i32::from(self.input_b_zero_point);
          multiply_by_quantized_multiplier(
              saturating_shl(b_minus_zp, self.left_shift.max(0).unsigned_abs()),
-@@ -349,7 +440,10 @@
+@@ -349,7 +452,10 @@
  
  /// Whether a `b` of `nb` elements broadcasts over an `a` of `n`: `nb` above
  /// zero and dividing `n`.
@@ -296,7 +308,7 @@
      nb > 0 && n % nb == 0
  }
  
-@@ -415,7 +509,19 @@
+@@ -415,7 +521,19 @@
  
  impl QAddBroadcast {
      /// The same parameters as a [`QAdd`], whose arithmetic this layer runs.
@@ -317,12 +329,28 @@
          QAdd {
              input_a_zero_point: self.input_a_zero_point,
              input_b_zero_point: self.input_b_zero_point,
-@@ -430,7 +536,17 @@
+@@ -430,7 +548,33 @@
  
      /// `out[i] = a[i] + b[i % NB]`. `out` has `a`'s type; `b`'s size must
      /// divide `a`'s (a compile error otherwise).
 -    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
 +    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat out.new ≡ specs.broadcast
@@ -336,12 +364,38 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -450,7 +566,17 @@
+@@ -444,13 +588,42 @@
+             .zip(a.as_flat())
+             .zip(b.as_flat().iter().cycle());
+         self.as_add()
+-            .add_elements(n, pairs.map(|((o, &x), &y)| (o, x, y)));
++            .add_elements(n, pairs.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0.0 , it.0.1.now , it.1.now) } {
++                let ((o, &x), &y) = it;
++                (o, x, y)
++            }));
+     }
+ 
      /// `a[i] = a[i] + b[i % NB]`: [`forward`](Self::forward) with its result
      /// written over `a`, as a generated model runs an Add whose first input
      /// dies there. Each element is read before it is written.
 -    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
 +    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat a.new ≡ specs.broadcast
@@ -355,7 +409,17 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -519,6 +645,7 @@
+@@ -462,7 +635,8 @@
+         let pairs = a.iter_mut().zip(b.as_flat().iter().cycle());
+         self.as_add().add_elements(
+             n,
+-            pairs.map(|(o, &y)| {
++            pairs.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0 , it.0.old , it.1.now) } {
++                let (o, &y) = it;
+                 let x = *o;
+                 (o, x, y)
+             }),
+@@ -519,6 +693,7 @@
  /// The [`QAdd`] holding a subtraction's parameters, whose element loop the
  /// subtraction runs with `-` for `+`.
  #[allow(clippy::too_many_arguments)]
@@ -363,7 +427,7 @@
  const fn add_with(
      input_a_zero_point: i8,
      input_b_zero_point: i8,
-@@ -528,7 +655,18 @@
+@@ -528,7 +703,18 @@
      input_b_multiplier: i32,
      input_b_shift: i32,
      output_requantizer: Requantizer,
@@ -383,7 +447,7 @@
      QAdd {
          input_a_zero_point,
          input_b_zero_point,
-@@ -542,7 +680,19 @@
+@@ -542,7 +728,19 @@
  }
  
  impl QSub {
@@ -404,11 +468,12 @@
          add_with(
              self.input_a_zero_point,
              self.input_b_zero_point,
-@@ -557,7 +707,17 @@
+@@ -557,7 +755,18 @@
  
      /// `out = a - b` element by element; the three tensors have one type, as
      /// in [`QAdd::forward`].
 -    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    #[total]
 +    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
 +        ensures {
 +            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
@@ -423,11 +488,12 @@
          let out = out.as_flat_mut();
          let n = out.len();
          let triples = out.iter_mut().zip(a.as_flat()).zip(b.as_flat());
-@@ -570,7 +730,17 @@
+@@ -570,7 +779,18 @@
  
      /// `a = a - b`: [`forward`](Self::forward) written over the first input.
      #[inline]
 -    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    #[total]
 +    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
@@ -442,11 +508,12 @@
          let a = a.as_flat_mut();
          let n = a.len();
          let pairs = a.iter_mut().zip(b.as_flat());
-@@ -586,7 +756,17 @@
+@@ -586,7 +806,18 @@
  
      /// `b = a - b`: [`forward`](Self::forward) written over the second input.
      #[inline]
 -    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    #[total]
 +    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
@@ -461,7 +528,7 @@
          let b = b.as_flat_mut();
          let n = b.len();
          let pairs = b.iter_mut().zip(a.as_flat());
-@@ -647,7 +827,19 @@
+@@ -647,7 +878,19 @@
  }
  
  impl<const REVERSED: bool> QSubBroadcast<REVERSED> {
@@ -482,7 +549,7 @@
          add_with(
              self.input_a_zero_point,
              self.input_b_zero_point,
-@@ -661,7 +853,10 @@
+@@ -661,7 +904,10 @@
      }
  
      /// The rescaled operands' difference in the layer's order.
@@ -494,12 +561,28 @@
          if REVERSED {
              sb.saturating_sub(sa)
          } else {
-@@ -672,7 +867,17 @@
+@@ -672,7 +918,33 @@
      /// `out[i] = a[i] - b[i % NB]` (`b[i % NB] - a[i]` when `REVERSED`).
      /// `out` has `a`'s type; `b`'s size must divide `a`'s (a compile error
      /// otherwise).
 -    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
 +    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat out.new ≡ specs.broadcast
@@ -513,12 +596,36 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -690,7 +895,17 @@
+@@ -686,11 +958,40 @@
+             .zip(a.as_flat())
+             .zip(b.as_flat().iter().cycle());
+         self.as_add()
+-            .combine_elements(n, pairs.map(|((o, &x), &y)| (o, x, y)), Self::difference);
++            .combine_elements(n, pairs.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0.0 , it.0.1.now , it.1.now) } {
++                let ((o, &x), &y) = it;
++                (o, x, y)
++            }), Self::difference);
      }
  
      /// [`forward`](Self::forward) written over `a`.
 -    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
 +    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat a.new ≡ specs.broadcast
@@ -532,7 +639,17 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -720,22 +935,35 @@
+@@ -702,7 +1003,8 @@
+         let pairs = a.iter_mut().zip(b.as_flat().iter().cycle());
+         self.as_add().combine_elements(
+             n,
+-            pairs.map(|(o, &y)| {
++            pairs.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0 , it.0.old , it.1.now) } {
++                let (o, &y) = it;
+                 let x = *o;
+                 (o, x, y)
+             }),
+@@ -720,22 +1022,35 @@
  /// `[[i8; C]; W]` or `[[[i8; C]; W]; H]`, read as its elements in memory
  /// order. Sealed: the crate implements it.
  pub trait Tensor: sealed::Sealed {
@@ -571,21 +688,58 @@
      fn as_flat_mut(&mut self) -> &mut [i8] {
          self
      }
-@@ -743,6 +971,8 @@
+@@ -743,26 +1058,48 @@
  
  impl<const W: usize, const C: usize> sealed::Sealed for [[i8; C]; W] {}
  impl<const W: usize, const C: usize> Tensor for [[i8; C]; W] {
+-    fn flat_len() -> usize {
 +    ghost flat = { λ it. flattened it };
 +    ghost elements = { W * C };
-     fn flat_len() -> usize {
++    fn flat_len() -> usize
++        total_if { (W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((W * C < 2 ^ usize_bits)) }
++    {
          W * C
      }
-@@ -756,6 +986,8 @@
+-    fn as_flat(&self) -> &[i8] {
++    fn as_flat(&self) -> &[i8]
++        total_if { (W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened()
+     }
+-    fn as_flat_mut(&mut self) -> &mut [i8] {
++    fn as_flat_mut(&mut self) -> &mut [i8]
++        total_if { (W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened_mut()
+     }
+ }
  
  impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i8; C]; W]; H] {}
  impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i8; C]; W]; H] {
+-    fn flat_len() -> usize {
 +    ghost flat = { λ it. flattened (flattened it) };
 +    ghost elements = { H * W * C };
-     fn flat_len() -> usize {
++    fn flat_len() -> usize
++        total_if { (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) }
++    {
          H * W * C
      }
+-    fn as_flat(&self) -> &[i8] {
++    fn as_flat(&self) -> &[i8]
++        total_if { (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened().as_flattened()
+     }
+-    fn as_flat_mut(&mut self) -> &mut [i8] {
++    fn as_flat_mut(&mut self) -> &mut [i8]
++        total_if { (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened_mut().as_flattened_mut()
+     }
+ }

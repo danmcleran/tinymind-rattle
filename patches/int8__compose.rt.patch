@@ -1,6 +1,6 @@
 --- a/int8/compose.rt
 +++ b/int8/compose.rt
-@@ -4,6 +4,14 @@
+@@ -4,6 +4,15 @@
  //! broadcast), explicit padding and channel concatenation (of two inputs, or
  //! of any number one slice at a time). Re-exported from [`int8`](super).
  
@@ -12,14 +12,16 @@
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
 +ghost { from std.List use map, ◌++◌ };
 +ghost { from RattleIntegers.Integer use ◌-ℤ◌ };
++ghost { from Rattle.core.specs.Traits.Iterator.Ending use IsFinite };
  use super::add::broadcasts;
  use super::{FastRequantizer, Requantizer, Tensor};
  
-@@ -43,7 +51,15 @@
+@@ -43,7 +52,16 @@
  impl QMul {
      /// `out = a * b` element by element. The three tensors have the same type,
      /// so the same shape (see [`Tensor`]).
 -    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    #[total]
 +    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
 +        ensures {
 +            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
@@ -32,11 +34,12 @@
          let triples = out
              .as_flat_mut()
              .iter_mut()
-@@ -67,7 +83,15 @@
+@@ -67,7 +85,16 @@
      /// mul.forward_in_place(&mut a, &b);
      /// assert_eq!(a, product);
      /// ```
 -    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    #[total]
 +    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
 +        ensures {
 +            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
@@ -49,11 +52,12 @@
          let pairs = a.as_flat_mut().iter_mut().zip(b.as_flat());
          self.mul_elements(pairs.map(|(o, &y)| {
              let x = *o;
-@@ -78,7 +102,15 @@
+@@ -78,7 +105,16 @@
      /// `b = a * b` element by element: [`forward`](Self::forward) with its
      /// result written over the second input (see
      /// [`forward_in_place`](Self::forward_in_place)).
 -    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    #[total]
 +    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
 +        ensures {
 +            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
@@ -66,12 +70,18 @@
          let pairs = b.as_flat_mut().iter_mut().zip(a.as_flat());
          self.mul_elements(pairs.map(|(o, &x)| {
              let y = *o;
-@@ -89,7 +121,14 @@
+@@ -89,13 +125,20 @@
      /// The loop over (output slot, a, b) triples shared by every form: the
      /// requantizer prepared once.
      #[inline(always)]
 -    fn mul_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i8, i8, i8)>) {
+-        let (za, zb) = (
+-            i32::from(self.input_a_zero_point),
+-            i32::from(self.input_b_zero_point),
+-        );
++    #[total]
 +    fn mul_elements<'o, I: Iterator<Item = (&'o mut i8, i8, i8)>>(&self, elements: I)
++        requires finite { IsFinite I-Iterator.remaining elements }
 +        ensures {
 +            specs.Fills I-Iterator.next_gives
 +                (specs.multiplied self.now.input_a_zero_point self.now.input_b_zero_point self.now.requantizer.multiplier
@@ -79,10 +89,15 @@
 +                elements
 +        }
 +    {
-         let (za, zb) = (
-             i32::from(self.input_a_zero_point),
-             i32::from(self.input_b_zero_point),
-@@ -146,7 +185,14 @@
++        // Upstream widens both here. The closure's proof needs to see that they are `i8`s.
++        let (za, zb) = (self.input_a_zero_point, self.input_b_zero_point);
+         // |a - zp_a| * |b - zp_b| <= 255 * 255: the product fits an i32.
+-        let products = elements.map(|(o, x, y)| (o, (i32::from(x) - za) * (i32::from(y) - zb)));
++        let products = elements.map(|(o, x, y)| (o, (i32::from(x) - i32::from(za)) * (i32::from(y) - i32::from(zb))));
+         match FastRequantizer::new(&self.requantizer) {
+             Some(rq) => {
+                 for (o, p) in products {
+@@ -146,7 +189,14 @@
  
  impl QMulBroadcast {
      /// The same parameters as a [`QMul`], whose arithmetic this layer runs.
@@ -98,12 +113,28 @@
          QMul {
              input_a_zero_point: self.input_a_zero_point,
              input_b_zero_point: self.input_b_zero_point,
-@@ -156,7 +202,15 @@
+@@ -156,7 +206,31 @@
  
      /// `out[i] = a[i] * b[i % NB]`. `out` has `a`'s type; `b`'s size must
      /// divide `a`'s (a compile error otherwise).
 -    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A) {
 +    pub fn forward<A: Tensor, B: Tensor>(&self, a: &A, b: &B, out: &mut A)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            length (A-Tensor.flat out.old) ≡ length (A-Tensor.flat a.now) → 0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat out.new ≡ specs.broadcast
@@ -115,12 +146,37 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -174,7 +228,15 @@
+@@ -169,12 +243,39 @@
+             .zip(a.as_flat())
+             .zip(b.as_flat().iter().cycle());
+         self.as_mul()
+-            .mul_elements(triples.map(|((o, &x), &y)| (o, x, y)));
++            .mul_elements(triples.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0.0 , it.0.1.now , it.1.now) } {
++                let ((o, &x), &y) = it;
++                (o, x, y)
++            }));
+     }
  
      /// `a[i] = a[i] * b[i % NB]`: [`forward`](Self::forward) with its result
      /// written over `a` (see [`QMul::forward_in_place`]).
 -    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B) {
 +    pub fn forward_in_place<A: Tensor, B: Tensor>(&self, a: &mut A, b: &B)
++        total_if {
++            (1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)
++                × A-Tensor.flat_len-total_if this-call
++                × B-Tensor.flat_len-total_if this-call
++                × ((it : _) → A-Tensor.as_flat_mut-total_if this-call it)
++                × ((it : _) → A-Tensor.as_flat-total_if this-call it)
++                × ((it : _) → B-Tensor.as_flat-total_if this-call it)
++        }
++        panics_only_if {
++            (¬ ((1 ≤ B-Tensor.elements) × (A-Tensor.elements % B-Tensor.elements ≡ 0)))
++                ⊎ A-Tensor.flat_len-allows this-call panic
++                ⊎ B-Tensor.flat_len-allows this-call panic
++                ⊎ ((it : _) × A-Tensor.as_flat_mut-allows this-call it panic)
++                ⊎ ((it : _) × A-Tensor.as_flat-allows this-call it panic)
++                ⊎ ((it : _) × B-Tensor.as_flat-allows this-call it panic)
++        }
 +        ensures {
 +            0 < length (B-Tensor.flat b.now)
 +                → A-Tensor.flat a.new ≡ specs.broadcast
@@ -132,7 +188,17 @@
          {
              assert!(
                  broadcasts(A::flat_len(), B::flat_len()),
-@@ -190,7 +252,11 @@
+@@ -182,7 +283,8 @@
+             )
+         };
+         let pairs = a.as_flat_mut().iter_mut().zip(b.as_flat().iter().cycle());
+-        self.as_mul().mul_elements(pairs.map(|(o, &y)| {
++        self.as_mul().mul_elements(pairs.map(|it| total_if { ⊤ } panics_only_if { ⊥ } ensures { result ≡ (it.0 , it.0.old , it.1.now) } {
++                let (o, &y) = it;
+             let x = *o;
+             (o, x, y)
+         }));
+@@ -190,7 +292,11 @@
  }
  
  /// `a + b + c == d`, without overflowing.
@@ -145,7 +211,7 @@
      match a.checked_add(b) {
          Some(ab) => match ab.checked_add(c) {
              Some(abc) => abc == d,
-@@ -274,7 +340,15 @@
+@@ -274,7 +380,15 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -162,7 +228,7 @@
          {
              assert!(
                  sums_to(H, PT, PB, OH) && sums_to(W, PL, PR, OW),
-@@ -310,7 +384,16 @@
+@@ -310,7 +424,16 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; OC]; OW]; OH],
@@ -180,7 +246,7 @@
          {
              assert!(
                  sums_to(H, PT, PB, OH) && sums_to(W, PL, PR, OW) && sums_to(C, PCF, PCB, OC),
-@@ -322,8 +405,10 @@
+@@ -322,8 +445,10 @@
              for (ow, pixel) in out_row.iter_mut().enumerate() {
                  *pixel = [self.pad_value; OC];
                  if let Some(x) = row.and_then(|r| ow.checked_sub(PL).and_then(|c| r.get(c))) {
@@ -193,7 +259,7 @@
                      }
                  }
              }
-@@ -387,7 +472,16 @@
+@@ -387,7 +512,16 @@
          a: &[[[i8; CA]; W]; H],
          b: &[[[i8; CB]; W]; H],
          out: &mut [[[i8; C]; W]; H],
@@ -211,7 +277,7 @@
          {
              assert!(
                  CA > 0 && CB > 0 && sums_to(CA, CB, 0, C),
-@@ -446,7 +540,11 @@
+@@ -446,7 +580,11 @@
  
  /// Whether a slice of `ci` channels at `offset` fits a `c`-channel output,
  /// with at least one channel.
@@ -224,7 +290,7 @@
      match offset.checked_add(ci) {
          Some(end) => ci > 0 && end <= c,
          None => false,
-@@ -459,7 +557,13 @@
+@@ -459,7 +597,13 @@
          &self,
          input: &[[[i8; CI]; W]; H],
          output: &mut [[[i8; C]; W]; H],
@@ -239,7 +305,7 @@
          {
              assert!(
                  slice_fits(CI, OFFSET, C),
-@@ -471,8 +575,10 @@
+@@ -471,8 +615,10 @@
              .iter_mut()
              .zip(input.as_flattened());
          for (y, x) in pixels {
@@ -252,7 +318,7 @@
              }
          }
      }
-@@ -512,7 +618,13 @@
+@@ -512,7 +658,13 @@
          &self,
          input: &[[[i8; CI]; W]; H],
          output: &mut [[[i8; C]; W]; H],
@@ -267,7 +333,7 @@
          {
              assert!(
                  slice_fits(CI, OFFSET, C),
-@@ -526,7 +638,7 @@
+@@ -526,7 +678,7 @@
              .iter_mut()
              .zip(input.as_flattened());
          for (y, x) in pixels {

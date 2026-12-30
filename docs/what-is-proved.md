@@ -22,19 +22,19 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 999 of the 1,420 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,122 of the 1,421 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,420 functions in the files with contracts | Functions |
+| Of the 1,421 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 492 |
-| Never panic if the operations of the types they are given don't | 293 |
-| State a condition for returning or for not panicking, or only that they don't panic | 214 |
-| Say nothing about it | 421 |
+| Never panic, whatever the arguments | 528 |
+| Never panic if the operations of the types they are given don't | 312 |
+| State a condition for returning or for not panicking, or only that they don't panic | 282 |
+| Say nothing about it | 299 |
 
 A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
@@ -56,15 +56,20 @@ A layer's `forward` function checks its sizes with an `assert!`, which tinymind-
 - `QBatchMatMul`, if the entries of a matrix fit a machine word;
 - `QLayerNorm1D`, with 1 to 2³¹ - 1 features;
 - the LSTM and GRU cells and the LSTM over a sequence, for up to 65,793 inputs and as many units, the SVDF layer, for up to 65,793 inputs, and both state-space layers;
-- the five self-attention layers and the two cross-attention layers. The softmax ones ask for at most 2³² rows to attend to, so that the sum of a row's table entries fits 64 bits.
+- the five self-attention layers and the two cross-attention layers. The softmax ones ask for at most 2³² rows to attend to, so that the sum of a row's table entries fits 64 bits;
+- `QAdd`, `QSub` and `QMul`, their broadcast forms, `QMinMaxBroadcast`, `QPRelu` and the int16 `QAdd`. These work on a tensor of any shape, so for the ones that broadcast it is also assumed that the methods of the two tensor types don't panic. Those of the arrays that the crate allows don't, if the array's values can be counted by a machine word. The positional encoding has that condition too;
+- `QTranspose`, for every size and all 24 orders;
+- the int16 softmax, for up to 65,535 values;
+- `QDetectionPostProcess`, the detector's last step. Its regular form needs a machine word to count the class scores, and one more than `MAX`;
+- the three kinds of decision trees, if the conversions of the numbers that they compare to an `i32` don't panic.
 
 A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer, and 2³² rows are out of reach of the devices that tinymind is for. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
 
-Still in the last row are the layers that work on a tensor of any shape, such as `QAdd` and `QMul`, the int16 softmax, and `QTranspose`. Others are generic functions that call a method that Rattle's library doesn't promise to return.
+So every layer's `forward` says when it returns without a panic. Still in the last row are most of the functions that train an int8 layer, the generic methods of the Q formats that add up a whole row, and generic functions that call a method that Rattle's library doesn't promise to return.
 
 Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
 
-Twenty-six breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, and a history that is written one past its end. So were forty-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, and an image with one row too many. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
+Thirty-two breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, and one that counts it without removing it. So were fifty-four conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, and a softmax of 65,536 values. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -182,7 +187,7 @@ const fn sum(self, rhs: Self) -> Self
 }
 ```
 
-The operator itself has the same contract, except that it doesn't promise to never panic. Rattle's traits have a ghost member, `gives`, that says what an operator returns, and each Q format fills it in. So code that uses `+` on a generic value type can speak of it too.
+The operator itself has the same contract. Rattle's traits have a ghost member, `gives`, that says what an operator returns, and each Q format fills it in. So code that uses `+` on a generic value type can speak of it too.
 
 ### How they are proved
 
@@ -821,7 +826,7 @@ Read `⊎` as "or" and `×` as "and". Either there is no node `n`, and the resul
 
 So the contract covers malformed trees too, which the C++ reads out of bounds for: a child that isn't there, a feature that isn't there, and a cycle, where the walk stops after as many splits as the tree has nodes. `QDecisionTree::predict` is proved to be this walk, from node 0.
 
-The function works for any type of number that converts to an `i32`, and the contract speaks of what the conversion gives. It doesn't promise that the function never panics, since a conversion could.
+The function works for any type of number that converts to an `i32`, and the contract speaks of what the conversion gives. It returns without a panic if the conversions do.
 
 Five breaks were refused: a strict comparison, the children swapped, a leaf's value that is one off, a missing node that gives 1, and a walk that starts at node 1.
 
@@ -1685,6 +1690,8 @@ The definition says nothing of how the code gets there, and so the proof shows t
 - **The largest score of a row** comes from four running maxima, for speed.
 - **The suppression counts how many boxes are left**, to stop early.
 - **The ranking of the regular form** is kept in two arrays by insertion. One of them holds the anchor and the class as a single 32-bit number.
+
+`forward` always returns, and [never panics](#which-functions-never-panic) for the sizes that it accepts, if a machine word can count the class scores and one more than `MAX`. The count of the boxes that are left never goes below 0, whatever the scores are.
 
 With more than 2³² pairs of an anchor and a column, two of them would share a number. The size check now refuses that, and the contract doesn't need a condition any more. Up to 0.6.3 it had one.
 
