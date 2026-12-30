@@ -1627,7 +1627,7 @@ The contract has three conditions, which the function doesn't check:
 | The four tables rise | **A bug**: a negative size scale gives a table of half sizes that falls. 0.7.0 then takes the widest one for the narrowest and says yes, although some boxes are empty |
 | No half size is below 0 | The builders of the tables take half of an `exp`, which can't be |
 
-Both bugs turned up in this proof's round. tinymind (C++) has them too, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466). They matter only for a broken model, but finding those is what the function is for. The first two conditions are there because of them, and will change with the fix.
+Both bugs turned up in this proof's round. tinymind (C++) has them too, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466) and fixed since, but not in a release yet. They matter only for a broken model, but finding those is what the function is for. The first two conditions are there because of them, and will change with the fix.
 
 Eight breaks were refused, and so were four false contracts. Among the breaks are a distance to the next number that is taken at 0, a last table entry that isn't looked at, a sign that isn't cleared, one axis that isn't checked, and the two axes with each other's tables. The false contracts leave out the condition about finite middles, let the half sizes fall, allow an encoding of 128, and turn the box upside down.
 
@@ -1995,7 +1995,7 @@ Up to tinymind-rs 0.4.12, all of this was computed in the format itself. A logit
 
 Twenty-one breaks were refused, among them a bias left out of its sum, a sum that isn't written back, a step that forgets the learning rate or rounds down, an update of the weights only, one that runs twice, a prediction or a returned delta computed after the update, and the target 1 for the next class.
 
-Not proved: that training makes the head any better, or that nothing wraps while it trains. `load_weights` and `clear` are proved to set the weights, but nothing is said of what `initialize_weights` draws. For `f32` and `f64` the contracts say in which order things are added and multiplied. What zero, one, the comparisons, `div_int` and the products of a training step give is [proved for those two](#the-same-for-floats), but the contracts for their `+` and `*` in a network are open.
+Not proved: that training makes the head any better, or that nothing wraps while it trains. `load_weights` and `clear` are proved to set the weights, and `initialize_weights` [to draw them](#drawing-the-weights). For `f32` and `f64` the contracts say in which order things are added and multiplied. What zero, one, the comparisons, `div_int` and the products of a training step give is [proved for those two](#the-same-for-floats), but the contracts for their `+` and `*` in a network are open.
 
 ### The largest value and clipping
 
@@ -2068,7 +2068,7 @@ The code doesn't work connection by connection. It clips every gradient first, t
 
 Twenty-eight breaks were refused, among them a slope that is left out or taken from the other layer, a gradient added to the old one, an input that is missed, bias weights that decay, a weight that is updated twice, two rates swapped, gradients computed before the deltas, and a schedule that moves the rate before the update.
 
-A new network starts with the settings that the documentation says. For this network, the stacks and the recurrent ones, the learning rate is 2⁻², the momentum 2⁻¹ and the acceleration 2⁻⁴, there are no bounds for gradients, and the optimizer is the one that was given. In a Q format, `pow2_neg` is proved to give exactly that power of two, or 0 if it is below the format's resolution. In a format that has no 1, such as Q1.15, 2⁰ is the largest value. The inputs that a new stack remembers are zero. Which weights the generator draws isn't proved. Eight breaks were refused, among them a rate of 2⁻¹, bounds that are set from the start, and a power that is one place off. So was a false contract, that a power below the resolution is one raw unit.
+A new network starts with the settings that the documentation says. For this network, the stacks and the recurrent ones, the learning rate is 2⁻², the momentum 2⁻¹ and the acceleration 2⁻⁴, there are no bounds for gradients, and the optimizer is the one that was given. In a Q format, `pow2_neg` is proved to give exactly that power of two, or 0 if it is below the format's resolution. In a format that has no 1, such as Q1.15, 2⁰ is the largest value. The inputs that a new stack remembers are zero. Its weights are [drawn in order](#drawing-the-weights). Eight breaks were refused, among them a rate of 2⁻¹, bounds that are set from the start, and a power that is one place off. So was a false contract, that a power below the resolution is one raw unit.
 
 `calculate_error` is proved too, for this network, the stacks and the recurrent ones. In a Q format it gives:
 
@@ -2079,7 +2079,7 @@ mean_square up bits frac raw one other =
 
 That is the mean of the squared differences between the targets and the outputs, rounded down, or the format's greatest value if the mean is above that. Each square is without its extra fractional bits, and the sum stops at the greatest `u64`. Up to tinymind-rs 0.4.12 the sum was in the format itself and wrapped: in Q8.8, a target of 16 and an output of 0 gave an error of 0. For `f32` and `f64` the contract says nothing.
 
-Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. The methods that set weights are [proved too](#setting-the-weights), but not those that draw them. The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
+Not proved: that these deltas are the derivatives of the loss, which is calculus on real numbers and outside of what fixed point can say, that training makes a network any better, or that nothing wraps on the way. The methods that set weights are [proved too](#setting-the-weights), and so are [those that draw them](#drawing-the-weights). The [stacks of layers](#training-the-stacks-of-layers) and the [recurrent networks](#training-the-recurrent-networks) are in sections of their own.
 
 ### Training the stacks of layers
 
@@ -2106,13 +2106,36 @@ A macro writes the code for each depth, and the proofs for each depth are made f
 
 Thirty-seven breaks were refused, and so were five false contracts. Among the breaks are a slope left out, a sum sent back that starts at one, a layer fed the wrong outputs, gradients taken after the update, an optimizer step begun twice or too late, hidden layers that don't decay or are updated twice, and two rates swapped.
 
-Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. Of the methods that draw a stack's weights, only this is proved: they leave the neurons' outputs and deltas alone. Which weights they draw is open. `set_weights` is [proved](#setting-the-weights).
+Not proved: what is left open [for the feed-forward network](#training-the-feed-forward-network) is open here too. `set_weights` is [proved](#setting-the-weights), and so is [which weights a new stack draws](#drawing-the-weights).
 
 ### Setting the weights
 
 A network's weights can come from elsewhere, such as a training run on a computer. The methods that set them have contracts in all the networks: `MultilayerPerceptron`, `NeuralNetwork`, `ElmanNetwork`, `LstmNetwork`, `GruNetwork` and the dense head. Each puts every weight in its own place and changes nothing else: not the gradients, the earlier steps, or the outputs. The methods that read weights give them as they are.
 
 Four breaks were refused: biases that are left out, in two places, and weights that are stored as the last step or as the gradient.
+
+### Drawing the weights
+
+A new network draws its weights from a function that the caller gives, such as [glibc's `rand`](#glibcs-rand) scaled to a range. Which weight gets which number matters: a run repeats one of tinymind (C++) only if the numbers go to the same places. So the contracts say it for every network, and for any function:
+
+```
+Drawn Post function [] last = last ≡ function
+Drawn Post function (x ∷ items) last = (next : F) × Post function tt x next × Drawn Post next items last
+```
+
+`Post` is what the caller's function is known to do in one call: from the state `function` it gives `x` and is left in the state `next`. So `Drawn` says that the weights, read in the stated order, are the results of calls that follow each other, with none left out and none in between. The orders are:
+
+- **`MultilayerPerceptron`**: the input neurons, their bias neuron, the hidden neurons, their bias neuron, and the output neurons. Each neuron draws its connections in order.
+- **`ElmanNetwork`**: the same, and then the recurrent neurons.
+- **`LstmNetwork` and `GruNetwork`**: the same as `ElmanNetwork`. A neuron that leads to the cells draws cell by cell, and for each cell gate by gate.
+- **`NeuralNetwork`**: layer by layer, each input's row of weights and then the bias row. Then come as many calls as the last layer has outputs, whose results are thrown away, as in tinymind (C++), where output neurons have weights that nothing uses. The contract says that too, for all eight depths.
+- **The dense head**: output by output. Its biases are zero.
+
+The invariants of most loops look back from the end: if what is left is drawn from here on, then everything is drawn from the start. For the stacks it is the other way round: the rows so far are drawn, and the rest are to come. The invariants and their lemmas are in [`Invariants.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Invariants.antt) and [`Drawing.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Drawing.antt).
+
+Sixteen breaks were refused, among them weights that are set back to zero, a number that is drawn and thrown away, a bias neuron that draws too early or twice, a stack that lends the same row each time, a layer that starts one row late, and one unused draw too few. So were four false contracts: a bias row that comes first, output neurons before the hidden bias, a hidden bias that is left out, and one unused draw more. Two more breaks were refused only because they changed the names that the proof uses, which shows nothing.
+
+Not proved: that the order is the one of tinymind (C++). The definition above comes from the code and its comments, and tests compare whole runs. Nor is anything said of whether the numbers are good ones to start from. That depends on the caller's function. The contracts don't say that drawing never panics, either. Another break showed that: a stack that leaves a layer one row too early was accepted at first, since it then subtracts too much and stops, and gives no wrong weights.
 
 ### The adaptive optimizers
 
@@ -2423,14 +2446,14 @@ For the changed code, 11 breaks were refused. Three are for the [rounding](#roun
 
 ## How much is covered
 
-Of the 1,336 functions in this copy of tinymind-rs, 1,328 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed).
+Of the 1,338 functions in this copy of tinymind-rs, 1,330 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 16 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), and two more in the stacks, which [draw their weights another way](what-rattle-needed).
 
 | | Functions with a contract |
 |---|---|
-| All | 1,328 of 1,336 (99%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,238 of 1,246 (99%) |
+| All | 1,330 of 1,338 (99%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,240 of 1,248 (99%) |
 | The builders alone | 90 of 90 |
-| Without the builders and what else computes with `f32` or `f64` | 1,173 of 1,181 (99%) |
+| Without the builders and what else computes with `f32` or `f64` | 1,159 of 1,167 (99%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
 
@@ -2446,5 +2469,5 @@ The [threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/TH
 
 ## Next
 
-- **Contracts that say more.** Those of the methods that draw weights say little.
+- **Contracts that say more.** Those of Q-learning with a network [promise less](#q-values-from-a-network) than those with a table.
 - **More goldens.** 53 integration tests run. Most of the rest run a whole example and read its output files, which needs Bazel data and `crate_env`.

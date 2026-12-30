@@ -1,9 +1,11 @@
 --- a/network.rt
 +++ b/network.rt
-@@ -79,11 +79,13 @@
+@@ -81,11 +81,15 @@
  //! assert!((nn.learned_values()[0] - 0.6).abs() < 0.1);
  //! ```
  
++ghost { from native.List use length };
++ghost { from std.List use List, ◌++◌ };
 +ghost { from std.Option use Option };
 +
  use core::marker::PhantomData;
@@ -15,7 +17,7 @@
  use crate::qformat::Scalar;
  use crate::training::decay_weights;
  
-@@ -104,6 +106,8 @@
+@@ -106,6 +110,8 @@
  }
  
  impl<V: Scalar, A, const IN: usize, const OUT: usize> Default for Dense<V, A, IN, OUT> {
@@ -24,7 +26,7 @@
      fn default() -> Self {
          Self {
              weights: [[Connection::default(); OUT]; IN],
-@@ -117,18 +121,24 @@
+@@ -119,18 +125,24 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// The weights: `weights()[input][neuron]`.
@@ -52,7 +54,7 @@
          for (row, new) in self.weights.iter_mut().zip(weights) {
              for (c, &w) in row.iter_mut().zip(new) {
                  c.weight = w;
-@@ -137,14 +147,18 @@
+@@ -139,40 +151,56 @@
      }
  
      /// Replace the bias weights.
@@ -73,18 +75,49 @@
          self.outputs
      }
  }
-@@ -153,7 +167,9 @@
-     /// C++ `initializeWeights` for this layer's sources: each input's outgoing
-     /// connections in order (one random draw each, then the delta weights
-     /// zeroed), then the bias neuron's.
+ 
++/// C++ `initializeWeights` for the connections of one source: one random draw
++/// each, in order, then the delta weights zeroed.
++fn draw_row<V: Scalar, F: FnMut() -> V>(row: &mut [Connection<V>], random_weight: &mut F)
++    ensures drawn { specs.Drawn F-FnMut.post random_weight.old (specs.row_weights row.new) random_weight.new }
++{
++    for c in row.iter_mut() {
++        c.weight = random_weight();
++    }
++    for c in row.iter_mut() {
++        c.set_delta_weight(V::zero());
++    }
++}
++
+ impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
+-    /// C++ `initializeWeights` for this layer's sources: each input's outgoing
+-    /// connections in order (one random draw each, then the delta weights
+-    /// zeroed), then the bias neuron's.
 -    fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
-+    fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V)
+-        for row in self
+-            .weights
+-            .iter_mut()
+-            .chain(core::iter::once(&mut self.bias))
+-        {
+-            for c in row.iter_mut() {
+-                c.weight = random_weight();
+-            }
+-            for c in row.iter_mut() {
+-                c.set_delta_weight(V::zero());
+-            }
++    /// The connections that start at an input or, after the last, at the bias neuron.
++    fn row_mut(&mut self, index: usize) -> Option<&mut [Connection<V>]>
++        ensures given { specs.RowGiven (specs.dense_rows self.old) (specs.dense_rows self.new) index result }
 +        ensures { (self.new.outputs ≡ self.old.outputs) × (self.new.deltas ≡ self.old.deltas) }
 +    {
-         for row in self
-             .weights
-             .iter_mut()
-@@ -170,7 +186,10 @@
++        if index < IN {
++            Some(&mut self.weights[index])
++        } else if index == IN {
++            Some(&mut self.bias)
++        } else {
++            None
+         }
+     }
  
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order.
@@ -96,7 +129,7 @@
          for o in 0..OUT {
              let sum = self.pre_activation(input, o);
              if let Some(out) = self.outputs.get_mut(o) {
-@@ -182,7 +201,11 @@
+@@ -184,7 +212,11 @@
      /// Neuron `o`'s sum before the activation, `1 * bias[o] + (0 + in[0] *
      /// w[0][o] + ...)`. Shared by [`forward`](Self::forward) and
      /// [`NeuralNetwork::output_pre_activations`], so the two agree bit for bit.
@@ -109,7 +142,7 @@
          // Callers pass o < OUT; the lookups are total anyway so that no
          // bounds-check panic survives when this is not inlined.
          let weight = |c: Option<&Connection<V>>| c.map_or(V::zero(), |c| c.weight);
-@@ -196,7 +219,10 @@
+@@ -198,7 +230,10 @@
      }
  
      /// Output-layer deltas: `(target - out) * A'(out)`.
@@ -121,7 +154,7 @@
          for ((delta, &out), &target) in self.deltas.iter_mut().zip(&self.outputs).zip(targets) {
              *delta = target.limited_difference(out) * A::derivative(out);
          }
-@@ -204,7 +230,10 @@
+@@ -206,7 +241,10 @@
  
      /// Hidden-layer deltas from the error the next layer sends back:
      /// `signal * A'(out)`.
@@ -133,7 +166,7 @@
          for ((delta, &out), &s) in self.deltas.iter_mut().zip(&self.outputs).zip(signal) {
              *delta = s * A::derivative(out);
          }
-@@ -212,8 +241,12 @@
+@@ -214,8 +252,12 @@
  
      /// The error this layer sends back to each input: `sum_o w[i][o] *
      /// delta[o]`, summed from zero in neuron order (C++ `calculateAndSetNodeDeltas`).
@@ -148,7 +181,7 @@
              let mut sum = V::zero();
              for (c, &delta) in row.iter().zip(&self.deltas) {
                  sum += c.weight * delta;
-@@ -223,7 +256,11 @@
+@@ -225,7 +267,11 @@
      }
  
      /// `gradient = source output * delta`; the bias input is 1.
@@ -161,7 +194,7 @@
          for (row, &x) in self.weights.iter_mut().zip(input) {
              for (c, &delta) in row.iter_mut().zip(&self.deltas) {
                  c.gradient = x * delta;
-@@ -244,15 +281,19 @@
+@@ -246,15 +292,19 @@
          clip: Option<(V, V)>,
          decay: Option<V>,
          optimizer: &mut Opt,
@@ -184,7 +217,7 @@
      }
  }
  
-@@ -271,6 +312,8 @@
+@@ -273,6 +323,8 @@
  }
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Clone for InferenceDense<V, A, IN, OUT> {
@@ -193,7 +226,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -281,7 +324,9 @@
+@@ -283,7 +335,9 @@
  impl<V, A, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// A layer with these weights, laid out as [`Dense::weights`] and
      /// [`Dense::bias_weights`] return them.
@@ -204,7 +237,7 @@
          Self {
              weights,
              bias_weights,
-@@ -293,7 +338,9 @@
+@@ -295,7 +349,9 @@
  impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order, as [`Dense`] computes it.
@@ -215,7 +248,7 @@
          let mut out = { let z = V::zero(); [z; OUT] };
          for (o, y) in out.iter_mut().enumerate() {
              let mut sum = V::one() * self.bias_weights[o];
-@@ -310,13 +357,17 @@
+@@ -312,13 +368,17 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// This layer's weights as an [`InferenceDense`].
@@ -235,7 +268,7 @@
          self.set_weights(&from.weights);
          self.set_bias_weights(&from.bias_weights);
      }
-@@ -332,30 +383,63 @@
+@@ -334,30 +394,73 @@
          type Inputs: Copy;
          type Outputs: Copy + AsRef<[Self::Value]>;
  
@@ -252,10 +285,18 @@
 +        ghost frozen: { Self → Self-Inference → Type 0 };
 +        ghost loads: { Self → Self-Inference → Self → Type 0 };
 +        ghost starts: { Self → Self → Type 0 };
++        ghost rows: { Self → specs.Rows Self-Value };
++        ghost width: { ℕ };
 +
 +        fn zero_inputs() -> Self::Inputs
 +            ensures { is_blank result };
-+        fn initialize(&mut self, random_weight: &mut dyn FnMut() -> Self::Value)
++        /// The connections that start at one input, or at the bias neuron, of
++        /// one layer: each layer's inputs in order and then its bias, layer by
++        /// layer. `None` past the last.
++        // Upstream the trait has `initialize`, which draws all weights from a `&mut dyn FnMut`,
++        // whose contract says nothing of its calls. With this method the constructor draws them.
++        fn row_mut(&mut self, index: usize) -> Option<&mut [super::Connection<Self::Value>]>
++            ensures given { specs.RowGiven (rows self.old) (rows self.new) index result }
 +            ensures { starts self.old self.new };
 +        fn feed_forward(&mut self, inputs: &Self::Inputs)
 +            ensures { runs self.old inputs.now self.new };
@@ -286,7 +327,10 @@
 +            ensures { errs self.now targets.now result };
          /// Number of output neurons: each owns one unused C++ connection whose
          /// initialisation consumes a random draw.
-         const OUTPUTS: usize;
+-        const OUTPUTS: usize;
++        // Upstream it is a constant, whose value a contract can't name.
++        fn output_count() -> usize
++            ensures { result ≡ width };
          /// The same stack as [`InferenceDense`](super::InferenceDense) layers.
          type Inference: InferenceLayersImpl<Inputs = Self::Inputs, Outputs = Self::Outputs>;
 -        fn to_inference(&self) -> Self::Inference;
@@ -316,7 +360,7 @@
      }
  
      /// The forward pass over a tuple of
-@@ -363,7 +447,11 @@
+@@ -365,7 +468,11 @@
      pub trait InferenceLayersImpl {
          type Inputs: Copy;
          type Outputs: Copy;
@@ -329,7 +373,7 @@
      }
  }
  
-@@ -381,132 +469,454 @@
+@@ -383,132 +490,481 @@
  
  impl<T: sealed::InferenceLayersImpl> InferenceLayers for T {}
  
@@ -362,36 +406,43 @@
 +        type Value = V;
 +        type Inputs = [V; $d0];
 +        type Outputs = [V; $dn];
-+        const OUTPUTS: usize = $dn;
  
 -            fn zero_inputs() -> [V; $d0] {
 -                { let z = V::zero(); [z; $d0] }
 -            }
-+        fn zero_inputs() -> [V; $d0] {
-+            { let z = V::zero(); [z; $d0] }
++        fn output_count() -> usize {
++            $dn
 +        }
  
 -            fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
 -                $(self.$idx.initialize(random_weight);)+
 -            }
-+        fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
-+            $(self.$idx.initialize(random_weight);)+
++        fn zero_inputs() -> [V; $d0] {
++            { let z = V::zero(); [z; $d0] }
 +        }
  
 -            fn feed_forward(&mut self, inputs: &[V; $d0]) {
 -                self.$first.forward(inputs);
 -                $(self.$next.forward(&self.$prev.outputs);)*
 -            }
-+        fn feed_forward(&mut self, inputs: &[V; $d0]) {
-+            self.$first.forward(inputs);
-+            $(self.$next.forward(&self.$prev.outputs);)*
++        fn row_mut(&mut self, index: usize) -> Option<&mut [Connection<V>]> {
++            let mut index = index;
++            $(
++                if index <= $din {
++                    return self.$idx.row_mut(index);
++                }
++                index = index - $din - 1;
++            )+
++            let _ = index;
++            None
 +        }
  
 -            fn outputs(&self) -> [V; $dn] {
 -                self.$last.outputs
 -            }
-+        fn outputs(&self) -> [V; $dn] {
-+            self.$last.outputs
++        fn feed_forward(&mut self, inputs: &[V; $d0]) {
++            self.$first.forward(inputs);
++            $(self.$next.forward(&self.$prev.outputs);)*
 +        }
  
 -            fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
@@ -402,6 +453,13 @@
 -                $(let _input = &self.$prev.outputs;)*
 -                core::array::from_fn(|o| self.$last.pre_activation(_input, o))
 -            }
++        fn outputs(&self) -> [V; $dn] {
++            self.$last.outputs
++        }
+ 
+-            fn calculate_error(&self, targets: &[V; $dn]) -> V {
+-                V::mean_squared_error(targets, &self.$last.outputs)
+-            }
 +        fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
 +            // The last layer's input: the network inputs, shadowed by each
 +            // layer's outputs in turn, so the last binding is the layer
@@ -409,13 +467,6 @@
 +            let _input = inputs;
 +            $(let _input = &self.$prev.outputs;)*
 +            core::array::from_fn(|o| self.$last.pre_activation(_input, o))
-+        }
- 
--            fn calculate_error(&self, targets: &[V; $dn]) -> V {
--                V::mean_squared_error(targets, &self.$last.outputs)
--            }
-+        fn predicted_class(&self, inputs: &[V; $d0]) -> usize {
-+            argmax(&self.output_pre_activations(inputs))
 +        }
  
 -            fn train<Opt: Optimizer<V>>(
@@ -443,34 +494,43 @@
 -                self.$last.update(rates, clip, decay, optimizer);
 -                $(self.$lo.update(rates, clip, decay, optimizer);)*
 -            }
++        fn predicted_class(&self, inputs: &[V; $d0]) -> usize {
++            argmax(&self.output_pre_activations(inputs))
++        }
+ 
+-            type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
 +        fn calculate_error(&self, targets: &[V; $dn]) -> V {
 +            V::mean_squared_error(targets, &self.$last.outputs)
 +        }
  
--            type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
-+        type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
- 
 -            fn to_inference(&self) -> Self::Inference {
 -                ($(self.$idx.to_inference(),)+)
 -            }
-+        fn to_inference(&self) -> Self::Inference {
-+            ($(self.$idx.to_inference(),)+)
-+        }
++        type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
  
 -            fn set_from(&mut self, from: &Self::Inference) {
 -                $(self.$idx.set_from(&from.$idx);)+
 -            }
-+        fn set_from(&mut self, from: &Self::Inference) {
-+            $(self.$idx.set_from(&from.$idx);)+
++        fn to_inference(&self) -> Self::Inference {
++            ($(self.$idx.to_inference(),)+)
          }
-+    };
-+}
  
 -        impl<V: Scalar, $($act: Activation<V>,)+ $(const $d: usize,)+> sealed::InferenceLayersImpl
 -            for ($(InferenceDense<V, $act, $din, $dout>,)+)
 -        {
 -            type Inputs = [V; $d0];
 -            type Outputs = [V; $dn];
++        fn set_from(&mut self, from: &Self::Inference) {
++            $(self.$idx.set_from(&from.$idx);)+
++        }
++    };
++}
+ 
+-            fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
+-                let x = self.$first.forward(inputs);
+-                $(let x = self.$next.forward(&x);)*
+-                x
+-            }
 +/// The training step of a stack.
 +macro_rules! trains_fns {
 +    (
@@ -505,12 +565,7 @@
 +        }
 +    };
 +}
- 
--            fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
--                let x = self.$first.forward(inputs);
--                $(let x = self.$next.forward(&x);)*
--                x
--            }
++
 +/// The forward pass of a stack of layers that hold only their weights.
 +macro_rules! inference_fns {
 +    (
@@ -561,6 +616,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net net' };
 +    ghost made = { λ net. net.outputs };
 +    ghost starts = { λ before after. (after.outputs ≡ before.outputs) × (after.deltas ≡ before.deltas) };
++    ghost rows = { λ net. specs.dense_rows net };
++    ghost width = { D1 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one inputs net sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -599,6 +656,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 };
 +    ghost made = { λ net. net.1.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ specs.dense_rows net.1 };
++    ghost width = { D2 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.1.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.0.outputs net.1 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -638,6 +697,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 };
 +    ghost made = { λ net. net.2.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ specs.dense_rows net.2) };
++    ghost width = { D3 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.2.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.1.outputs net.2 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -678,6 +739,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 };
 +    ghost made = { λ net. net.3.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) × (after.3.outputs ≡ before.3.outputs) × (after.3.deltas ≡ before.3.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ (specs.dense_rows net.2 ++ specs.dense_rows net.3)) };
++    ghost width = { D4 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.3.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.2.outputs net.3 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -719,6 +782,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 };
 +    ghost made = { λ net. net.4.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) × (after.3.outputs ≡ before.3.outputs) × (after.3.deltas ≡ before.3.deltas) × (after.4.outputs ≡ before.4.outputs) × (after.4.deltas ≡ before.4.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ (specs.dense_rows net.2 ++ (specs.dense_rows net.3 ++ specs.dense_rows net.4))) };
++    ghost width = { D5 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.4.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.3.outputs net.4 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -761,6 +826,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 };
 +    ghost made = { λ net. net.5.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) × (after.3.outputs ≡ before.3.outputs) × (after.3.deltas ≡ before.3.deltas) × (after.4.outputs ≡ before.4.outputs) × (after.4.deltas ≡ before.4.deltas) × (after.5.outputs ≡ before.5.outputs) × (after.5.deltas ≡ before.5.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ (specs.dense_rows net.2 ++ (specs.dense_rows net.3 ++ (specs.dense_rows net.4 ++ specs.dense_rows net.5)))) };
++    ghost width = { D6 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.5.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.4.outputs net.5 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -804,6 +871,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates net'.5.outputs net.6 net'.6 };
 +    ghost made = { λ net. net.6.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) × (after.3.outputs ≡ before.3.outputs) × (after.3.deltas ≡ before.3.deltas) × (after.4.outputs ≡ before.4.outputs) × (after.4.deltas ≡ before.4.deltas) × (after.5.outputs ≡ before.5.outputs) × (after.5.deltas ≡ before.5.deltas) × (after.6.outputs ≡ before.6.outputs) × (after.6.deltas ≡ before.6.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ (specs.dense_rows net.2 ++ (specs.dense_rows net.3 ++ (specs.dense_rows net.4 ++ (specs.dense_rows net.5 ++ specs.dense_rows net.6))))) };
++    ghost width = { D7 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.6.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.5.outputs net.6 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -848,6 +917,8 @@
 +    ghost runs = { λ net inputs net'. specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A0-Activation.activates inputs net.0 net'.0 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A1-Activation.activates net'.0.outputs net.1 net'.1 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A2-Activation.activates net'.1.outputs net.2 net'.2 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A3-Activation.activates net'.2.outputs net.3 net'.3 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A4-Activation.activates net'.3.outputs net.4 net'.4 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A5-Activation.activates net'.4.outputs net.5 net'.5 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A6-Activation.activates net'.5.outputs net.6 net'.6 × specs.LayerRuns V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one A7-Activation.activates net'.6.outputs net.7 net'.7 };
 +    ghost made = { λ net. net.7.outputs };
 +    ghost starts = { λ before after. (after.0.outputs ≡ before.0.outputs) × (after.0.deltas ≡ before.0.deltas) × (after.1.outputs ≡ before.1.outputs) × (after.1.deltas ≡ before.1.deltas) × (after.2.outputs ≡ before.2.outputs) × (after.2.deltas ≡ before.2.deltas) × (after.3.outputs ≡ before.3.outputs) × (after.3.deltas ≡ before.3.deltas) × (after.4.outputs ≡ before.4.outputs) × (after.4.deltas ≡ before.4.deltas) × (after.5.outputs ≡ before.5.outputs) × (after.5.deltas ≡ before.5.deltas) × (after.6.outputs ≡ before.6.outputs) × (after.6.deltas ≡ before.6.deltas) × (after.7.outputs ≡ before.7.outputs) × (after.7.deltas ≡ before.7.deltas) };
++    ghost rows = { λ net. specs.dense_rows net.0 ++ (specs.dense_rows net.1 ++ (specs.dense_rows net.2 ++ (specs.dense_rows net.3 ++ (specs.dense_rows net.4 ++ (specs.dense_rows net.5 ++ (specs.dense_rows net.6 ++ specs.dense_rows net.7)))))) };
++    ghost width = { D8 };
 +    ghost errs = { λ net targets error. V-Scalar.averages targets net.7.outputs error };
 +    ghost is_blank = { λ inputs. specs.AllAre V-Scalar.is_zero inputs };
 +    ghost picks = { λ net inputs place. (sums : List V) × (specs.LayerSums V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one net.6.outputs net.7 sums) × specs.ArgmaxGives V-Scalar.is_above sums place };
@@ -889,12 +960,15 @@
  
  /// A trainable feed-forward network over a tuple of [`Dense`] layers (C++
  /// `NeuralNetwork<..., HiddenLayers<...>, ...>`). See the [module
-@@ -529,7 +939,12 @@
+@@ -531,7 +987,15 @@
      /// `random_weight`, in the C++ order: each layer's inputs and then its bias,
      /// from the input side, then one draw per output neuron (the C++ output
      /// neurons own an unused connection whose initialisation consumes a draw).
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
++        ensures drawn {
++            (unused : List V) × (last : impl-FnMut) × (length unused ≡ L-LayersImpl.width) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.in_a_row (specs.grid_weights (L-LayersImpl.rows result.layers)) ++ unused) last
++        }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
 +                × (result.gradient_clip ≡ None) × L-LayersImpl.is_blank result.inputs
@@ -903,21 +977,33 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -537,7 +952,12 @@
+@@ -539,10 +1003,22 @@
  impl<V: Scalar, L: Layers<Value = V> + Default, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// As [`new`](NeuralNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
++        ensures drawn {
++            (unused : List V) × (last : impl-FnMut) × (length unused ≡ L-LayersImpl.width) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.in_a_row (specs.grid_weights (L-LayersImpl.rows result.layers)) ++ unused) last
++        }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
 +                × (result.gradient_clip ≡ None) × (result.optimizer ≡ optimizer) × L-LayersImpl.is_blank result.inputs
 +        }
 +    {
          let mut layers = L::default();
-         layers.initialize(&mut random_weight);
-         for _ in 0..L::OUTPUTS {
-@@ -558,23 +978,31 @@
+-        layers.initialize(&mut random_weight);
+-        for _ in 0..L::OUTPUTS {
++        let mut index = 0;
++        while let Some(row) = layers.row_mut(index) {
++            draw_row(row, &mut random_weight);
++            index += 1;
++        }
++        for _ in 0..L::output_count() {
+             random_weight();
+         }
+         Self {
+@@ -560,23 +1036,31 @@
  
  impl<V: Scalar, L: Layers<Value = V>, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// The optimizer, for example to read [`Adam::timestep`](crate::Adam::timestep).
@@ -953,7 +1039,7 @@
          self.acceleration_rate = rate;
      }
  
-@@ -582,26 +1010,38 @@
+@@ -584,26 +1068,38 @@
      /// the update, or `None` (the default). C++ `GradientClipByValue<ValueType,
      /// I, F>` is `Some((-b, b))` with `b = QValue(I, F)`; the default
      /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
@@ -996,7 +1082,7 @@
          self.layers.outputs()
      }
  
-@@ -613,7 +1053,9 @@
+@@ -615,7 +1111,9 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1007,7 +1093,7 @@
          self.layers.output_pre_activations(&self.inputs)
      }
  
-@@ -627,20 +1069,69 @@
+@@ -629,20 +1127,69 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1081,7 +1167,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -659,29 +1150,6 @@
+@@ -661,29 +1208,6 @@
          // C++ stepLearningRate, after the update.
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
@@ -1111,7 +1197,7 @@
  }
  
  /// An inference-only feed-forward network over a tuple of [`InferenceDense`]
-@@ -729,7 +1197,9 @@
+@@ -731,7 +1255,9 @@
  
  impl<L> InferenceNetwork<L> {
      /// A network over these layers.
@@ -1122,7 +1208,7 @@
          Self { layers }
      }
  }
-@@ -737,7 +1207,9 @@
+@@ -739,7 +1265,9 @@
  impl<L: InferenceLayers> InferenceNetwork<L> {
      /// One forward pass: the output layer's activations. Nothing is kept
      /// between calls.

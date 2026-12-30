@@ -4,12 +4,12 @@ What the proofs turned up in tinymind-rs itself. Two are [open](#open), both in 
 
 ## Open
 
-Both are in `boxes_always_valid` in `src/int8/detection.rs`, which is meant to say yes only if no int8 encoding can decode to an empty or non-finite box. Each makes it say yes when that isn't so. They turned up in the round that proved the rest of it. tinymind (C++) has both, up to 29.3, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466).
+Both are in `boxes_always_valid` in `src/int8/detection.rs`, which is meant to say yes only if no int8 encoding can decode to an empty or non-finite box. Each makes it say yes when that isn't so. They turned up in the round that proved the rest of it. tinymind (C++) has both, up to 29.3, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466). They are fixed there in [#467](https://github.com/danmcleran/tinymind/pull/467), which isn't in a release yet. tinymind-rs 0.7.0 still has both.
 
 - **A NaN for the middle of an anchor.** The function keeps the largest size of the outermost middles with `magnitude > largest`, which is false for a NaN, so the NaN is passed over. With a middle of NaN, 0.7.0 says yes, and `decode` gives a box with `ymin: NaN, ymax: NaN`. The proposed fix refuses a middle that isn't finite.
 - **A negative size scale.** The first entry of a table of half sizes is taken as the narrowest and the last as the widest. With a negative scale, or -0.0, the builder gives a table that falls. With a box scale of 0.05, a size scale of -0.05 and an anchor of size 0.2 at 0.5, 0.7.0 says yes, and encoding 127 decodes to a box from 0.5 to 0.5. The session that works on tinymind (C++) found this one. The proposed fix takes the smaller of the two entries as the narrowest.
 
-Until they are fixed, [the contract](https://danmcleran.github.io/tinymind-rattle/what-is-proved#boxes-that-are-never-empty) has a condition for each: the middles are finite, and the tables rise.
+The fix still reads only the first and last entry of each table, so it relies on each table rising or falling throughout. Until tinymind-rs has it, [the contract](https://danmcleran.github.io/tinymind-rattle/what-is-proved#boxes-that-are-never-empty) has a condition for each: the middles are finite, and the tables rise.
 
 ## Settled
 

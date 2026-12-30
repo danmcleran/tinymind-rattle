@@ -1,0 +1,105 @@
+-- Weights that are drawn one after the other: by a neuron, a loop over neurons, and a stack that lends its rows.
+
+from native.List use get_elem?, length, length-append, set
+from RattleOwnership.References use MutValue
+from Rattle.tinymind.specs use Drawn, RowGiven, Rows, dense_rows, gate_rows, grid_weights, gru_weights, in_a_row, layer_weights, lstm_weights, row_weights
+from Rattle.tinymind.types use network-Dense, neuralnet-Connection, neuralnet-Neuron, recurrent-GatedNeuron, recurrent-GruCell, recurrent-LstmCell
+from RattleGenerated.Prelude use refl, ⊤, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub drawn_layer : {A : Type 0} (neurons : List (neuralnet-Neuron A)) → List A
+drawn_layer neurons = in_a_row (layer_weights neurons)
+
+abbrev pub drawn_gates : {A : Type 0} (neurons : List (recurrent-GatedNeuron A)) → List A
+drawn_gates neurons = in_a_row (gate_rows neurons)
+
+abbrev pub drawn_grid : {A : Type 0} (rows : List (List (neuralnet-Connection A))) → List A
+drawn_grid rows = in_a_row (grid_weights rows)
+
+abbrev pub drawn_cells : {A : Type 0} (cells : List (recurrent-LstmCell A)) → List A
+drawn_cells cells = in_a_row (lstm_weights cells)
+
+abbrev pub drawn_gru : {A : Type 0} (cells : List (recurrent-GruCell A)) → List A
+drawn_gru cells = in_a_row (gru_weights cells)
+
+pub end_nothing : {A : Type 0} (xs : List A) → xs ++ [] ≡ xs
+end_nothing [] = refl
+end_nothing (x ∷ xs) = ap (x ∷◌) (end_nothing xs)
+
+pub in_parts : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+in_parts [] ys zs = refl
+in_parts (x ∷ xs) ys zs = ap (x ∷◌) (in_parts xs ys zs)
+
+-- The first row of what is drawn, then the others, then `tail`.
+pub drawn_first {ℓ} : {A : Type 0} (Draws : List A → Type ℓ) (all row rows tail : List A) → all ≡ row ++ rows → Draws (row ++ (rows ++ tail)) → Draws (all ++ tail)
+drawn_first Draws all row rows tail is drawn = subst Draws (sym (ap (λ l. l ++ tail) is ∙ in_parts row rows tail)) drawn
+
+-- One run of draws goes on where another ended.
+pub runs_on {ℓ} : {F A : Type 0} (Post : F → ⊤ → A → F → Type ℓ) (first middle last : F) (xs ys : List A) → Drawn Post first xs middle → Drawn Post middle ys last → Drawn Post first (xs ++ ys) last
+runs_on Post first middle last [] ys drawn more = subst (λ f. Drawn Post f ys last) drawn.lower more
+runs_on Post first middle last (x ∷ xs) ys (next , gives , drawn) more = (next , gives , runs_on Post next middle last xs ys drawn more)
+
+-- A neuron draws its weights, and the ones after it go on from there.
+pub neuron_drawn {ℓ} : {F A : Type 0} (Post : F → ⊤ → A → F → Type ℓ) (first middle last : F) (all row rows tail : List A) → all ≡ row ++ rows → Drawn Post first row middle → Drawn Post middle (rows ++ tail) last
+    → Drawn Post first (all ++ tail) last
+neuron_drawn Post first middle last all row rows tail is drawn more = drawn_first (λ l. Drawn Post first l last) all row rows tail is (runs_on Post first middle last row (rows ++ tail) drawn more)
+
+-- A loop has ended, with nothing left to draw.
+pub all_drawn {ℓ} : {F A X : Type 0} (Post : F → ⊤ → A → F → Type ℓ) (view : List X → List A) (first last : F) (whole all left_ : List X) → view [] ≡ [] → all ≡ whole → left_ ≡ []
+    → ((tail : List A) (end : F) → Drawn Post last (view left_ ++ tail) end → Drawn Post first (view all ++ tail) end) → Drawn Post first (view whole) last
+all_drawn Post view first last whole all left_ nothing same none_ known =
+    subst (λ l. Drawn Post first l last) (end_nothing (view all) ∙ ap view same)
+        (known [] last (subst (λ l. Drawn Post last (l ++ []) last) (sym (ap view none_ ∙ nothing)) (record { lower = refl })))
+
+-- ---- The rows that a stack lends, one at a time
+
+mod _ {A : Type 0} where
+  pub given_first : (before after others : Rows A) (index : ℕ) (result : Option (MutValue (List (neuralnet-Connection A)))) → index < length before
+      → RowGiven before after index result → RowGiven (before ++ others) (after ++ others) index result
+  given_first before after others index none inside given = absurd (grind (inside, given.0))
+  given_first before after others index (some row) inside (front , back , at , is , then_) =
+      (front , back ++ others , at , ap (λ l. l ++ others) is ∙ in_parts front (row.old ∷ back) others , ap (λ l. l ++ others) then_ ∙ in_parts front (row.new ∷ back) others)
+
+  pub given_later : (skipped before after : Rows A) (index place : ℕ) (result : Option (MutValue (List (neuralnet-Connection A)))) → index ≡ length skipped + place
+      → RowGiven before after place result → RowGiven (skipped ++ before) (skipped ++ after) index result
+  given_later skipped before after index place none sum given = (grind (sum, given.0, length-append skipped before) , ap (λ l. skipped ++ l) given.1)
+  given_later skipped before after index place (some row) sum (front , back , at , is , then_) =
+      (skipped ++ front , back , length-append skipped front ∙ ap (λ n. length skipped + n) at ∙ sym sum
+          , ap (λ l. skipped ++ l) is ∙ sym (in_parts skipped front (row.old ∷ back)) , ap (λ l. skipped ++ l) then_ ∙ sym (in_parts skipped front (row.new ∷ back)))
+
+  pub given_as : (before after after' : Rows A) (index : ℕ) (result result' : Option (MutValue (List (neuralnet-Connection A)))) → after ≡ after' → result ≡ result'
+      → RowGiven before after index result → RowGiven before after' index result'
+  given_as before after after' index result result' same_rows same_result given =
+      subst (λ rows. RowGiven before rows index result') same_rows (subst (λ r. RowGiven before after index r) same_result given)
+
+  pub layer_rows : (layer : network-Dense A ⊤) → length (dense_rows layer) ≡ length layer.weights + 1
+  layer_rows layer = length-append layer.weights (layer.bias ∷ [])
+
+  -- The row at an index, with the ones before and after it.
+  pub lent_at : (rows : Rows A) (index : ℕ) (old new : List (neuralnet-Connection A)) → get_elem? rows index ≡ some old
+      → RowGiven rows (set rows index new) index (some (record { old = old; new = new }))
+  lent_at [] index old new is = absurd (grind (is))
+  lent_at (row ∷ rows) zero old new is = ([] , rows , refl , grind (is) , refl)
+  lent_at (row ∷ rows) (suc index) old new is =
+      let (front , back , at , before , after) = lent_at rows index old new is in
+      (row ∷ front , back , ap suc at , ap (row ∷◌) before , ap (row ∷◌) after)
+
+  pub same_front : (xs ys more others : Rows A) → xs ++ more ≡ ys ++ others → length xs ≡ length ys → (xs ≡ ys) × (more ≡ others)
+  same_front [] [] more others is long = (refl , is)
+  same_front [] (y ∷ ys) more others is long = absurd (grind (long))
+  same_front (x ∷ xs) [] more others is long = absurd (grind (long))
+  same_front (x ∷ xs) (y ∷ ys) more others is long =
+      let rest = same_front xs ys more others (grind (is)) (grind (long)) in
+      (grind (is, rest.0) , rest.1)
+
+  -- Nothing is left past the last row.
+  pub whole_front : (all front back : Rows A) → all ≡ front ++ back → length all ≤ length front → front ≡ all
+  whole_front all front [] is long = sym (is ∙ end_nothing front)
+  whole_front all front (row ∷ back) is long = absurd (grind (long, ap length is, length-append front (row ∷ back)))
+
+  pub grid_ends : (front : Rows A) (row : List (neuralnet-Connection A)) → drawn_grid (front ++ (row ∷ [])) ≡ drawn_grid front ++ row_weights row
+  grid_ends [] row = end_nothing (row_weights row)
+  grid_ends (first ∷ front) row = ap (λ l. row_weights first ++ l) (grid_ends front row) ∙ sym (in_parts (row_weights first) (drawn_grid front) (row_weights row))

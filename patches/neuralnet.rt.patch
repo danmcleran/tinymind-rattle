@@ -34,23 +34,27 @@
      fn default() -> Self {
          Self {
              output: V::zero(),
-@@ -68,7 +79,9 @@
+@@ -68,7 +79,10 @@
  impl<V: Scalar, const N: usize> Neuron<V, N> {
      /// C++ `TrainableNeuron::initializeWeights`: one random weight per connection,
      /// in connection order, then zero the delta weights.
 -    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V) {
 +    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V)
 +        ensures { self.new.output ≡ self.old.output }
++        ensures drawn { specs.Drawn impl-FnMut-FnMut.post random_weight.old (specs.row_weights self.new.connections) random_weight.new }
 +    {
          for c in &mut self.connections {
              c.weight = random_weight();
          }
-@@ -124,7 +137,13 @@
+@@ -124,7 +138,16 @@
      ///
      /// The C++ code reaches a static `generateRandomWeight()` policy that reads
      /// global `rand()` state; passing a closure makes that dependency explicit.
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
++        ensures drawn {
++            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output) last
++        }
 +        ensures { V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
@@ -60,12 +64,15 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -139,7 +158,13 @@
+@@ -139,7 +162,16 @@
  {
      /// As [`new`](MultilayerPerceptron::new), trained with `optimizer`, for
      /// example [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
++        ensures drawn {
++            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output) last
++        }
 +        ensures { V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
@@ -75,7 +82,7 @@
          let mut nn = Self {
              input: [Neuron::default(); IN],
              input_bias: Neuron::default(),
-@@ -173,18 +198,24 @@
+@@ -173,18 +205,24 @@
  
      /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
      /// `DefaultNetworkInitializer`).
@@ -103,7 +110,7 @@
          self.acceleration_rate = rate;
      }
  
-@@ -193,20 +224,34 @@
+@@ -193,20 +231,34 @@
      /// `GradientClipByValue<ValueType, I, F>` is `Some((-b, b))` with `b =
      /// QValue(I, F)`, so the default `GradientClipByValue<ValueType>` is
      /// `Some((-1.0, 1.0))`.
@@ -141,7 +148,7 @@
          for (neuron, &value) in self.input.iter_mut().zip(inputs) {
              neuron.output = value;
          }
-@@ -227,7 +272,13 @@
+@@ -227,7 +279,13 @@
      /// [`learned_values`](Self::learned_values), but nothing is stored, so the
      /// next training step still sees the last `feed_forward`. For readers that
      /// hold the network by shared reference (`qlearn::QNetwork::q_value`).
@@ -156,7 +163,7 @@
          let mut hidden = { let z = V::zero(); [z; HID] };
          for (h, out) in hidden.iter_mut().enumerate() {
              let weight = |n: &Neuron<V, HID>| n.connections.get(h).map_or(V::zero(), |c| c.weight);
-@@ -255,7 +306,9 @@
+@@ -255,7 +313,9 @@
  
      /// The output-layer activations from the latest
      /// [`feed_forward`](Self::feed_forward).
@@ -167,7 +174,7 @@
          self.output.map(|n| n.output)
      }
  
-@@ -267,7 +320,12 @@
+@@ -267,7 +327,12 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -181,7 +188,7 @@
          core::array::from_fn(|o| weighted_sum(&self.hidden_bias, &self.hidden, o))
      }
  
-@@ -281,7 +339,12 @@
+@@ -281,7 +346,12 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -195,7 +202,7 @@
          argmax(&self.output_pre_activations())
      }
  
-@@ -290,19 +353,40 @@
+@@ -290,19 +360,40 @@
      /// `getLastHiddenLayer().getOutputValueForNeuron`): the embedding, when
      /// the trained network becomes a frozen model with a
      /// [`head`](crate::head) on top.
@@ -239,7 +246,7 @@
          self.calculate_node_deltas(targets);
          self.calculate_gradients();
          self.update_weights();
-@@ -311,7 +395,21 @@
+@@ -311,7 +402,21 @@
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
  
@@ -262,7 +269,7 @@
          for (neuron, &target) in self.output.iter_mut().zip(targets) {
              let error = target.limited_difference(neuron.output);
              neuron.node_delta = error * O::derivative(neuron.output);
-@@ -328,7 +426,17 @@
+@@ -328,7 +433,17 @@
          // reads them (there is no layer before the input), so they are skipped.
      }
  
@@ -281,7 +288,7 @@
          // Hidden -> output connections, then the hidden bias.
          for h in 0..HID {
              let out = self.hidden[h].output;
-@@ -354,7 +462,20 @@
+@@ -354,7 +469,20 @@
          }
      }
  
@@ -303,7 +310,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -425,27 +546,37 @@
+@@ -425,27 +553,37 @@
      MultilayerPerceptron<V, H, O, IN, HID, OUT, Opt>
  {
      /// The optimizer, for example to read [`Adam::timestep`](crate::Adam::timestep).
@@ -346,7 +353,7 @@
          self.hidden_bias.connections.map(|c| c.weight)
      }
  
-@@ -453,7 +584,9 @@
+@@ -453,7 +591,9 @@
      /// [`input_weights`](Self::input_weights) returns them. Only the weights
      /// change; the training state (delta weights, gradients) is kept, as with
      /// the C++ `setInputLayerWeightForNeuronAndConnection`.
@@ -357,7 +364,7 @@
          for (neuron, row) in self.input.iter_mut().zip(weights) {
              for (c, &w) in neuron.connections.iter_mut().zip(row) {
                  c.weight = w;
-@@ -463,7 +596,9 @@
+@@ -463,7 +603,9 @@
  
      /// Replace the input-layer bias weights (C++
      /// `setInputLayerBiasWeightForConnection`).
@@ -368,7 +375,7 @@
          for (c, &w) in self.input_bias.connections.iter_mut().zip(weights) {
              c.weight = w;
          }
-@@ -471,7 +606,9 @@
+@@ -471,7 +613,9 @@
  
      /// Replace the hidden-to-output weights (C++
      /// `setHiddenLayerWeightForNeuronAndConnection`).
@@ -379,7 +386,7 @@
          for (neuron, row) in self.hidden.iter_mut().zip(weights) {
              for (c, &w) in neuron.connections.iter_mut().zip(row) {
                  c.weight = w;
-@@ -481,7 +618,9 @@
+@@ -481,7 +625,9 @@
  
      /// Replace the hidden-layer bias weights (C++
      /// `setHiddenLayerBiasNeuronWeightForConnection`).
@@ -390,7 +397,7 @@
          for (c, &w) in self.hidden_bias.connections.iter_mut().zip(weights) {
              c.weight = w;
          }
-@@ -489,7 +628,9 @@
+@@ -489,7 +635,9 @@
  
      /// Load every weight from an inference network of the same shape, for
      /// example to fine-tune shipped weights on the device.
@@ -401,7 +408,7 @@
          self.set_input_weights(&from.input_weights);
          self.set_input_bias_weights(&from.input_bias_weights);
          self.set_hidden_weights(&from.hidden_weights);
-@@ -498,7 +639,12 @@
+@@ -498,7 +646,12 @@
  
      /// The trained network as an [`InferencePerceptron`]: the same weights and
      /// the same outputs, bit for bit, without the training state.
@@ -415,7 +422,7 @@
          InferencePerceptron::new(
              self.input_weights(),
              self.input_bias_weights(),
-@@ -566,7 +712,12 @@
+@@ -566,7 +719,12 @@
          input_bias_weights: [V; HID],
          hidden_weights: [[V; OUT]; HID],
          hidden_bias_weights: [V; OUT],
@@ -429,7 +436,7 @@
          Self {
              input_weights,
              input_bias_weights,
-@@ -585,7 +736,12 @@
+@@ -585,7 +743,12 @@
      O: Activation<V>,
  {
      /// One forward pass: the output-layer activations for `inputs`.
@@ -443,7 +450,7 @@
          // The same sums, in the same order, as the trainable network: the bias
          // neuron's output (1) times its weight, plus the layer sum from zero.
          let mut hidden = { let z = V::zero(); [z; HID] };
-@@ -618,6 +774,8 @@
+@@ -618,6 +781,8 @@
  impl<V: Copy, H, O, const IN: usize, const HID: usize, const OUT: usize> Clone
      for InferencePerceptron<V, H, O, IN, HID, OUT>
  {
@@ -452,7 +459,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -664,7 +822,12 @@
+@@ -664,7 +829,12 @@
      bias: &Neuron<V, C>,
      layer: &[Neuron<V, C>; N],
      target: usize,
@@ -466,7 +473,7 @@
      // Callers pass target < C. The lookup is total anyway (an out-of-range
      // target would read 0), because when this function is not inlined, as at
      // opt-level s and z, the compiler cannot see the callers' bound and would
-@@ -681,10 +844,12 @@
+@@ -681,10 +851,12 @@
  
  /// The first index of the largest value (later equal values lose, as in C++
  /// `getPredictedClass`); 0 for an empty slice. A NaN never wins a comparison.
@@ -481,7 +488,7 @@
              best = o;
          }
      }
-@@ -699,9 +864,12 @@
+@@ -699,9 +871,12 @@
  /// `GradientClipByValue`), applied to weights and bias weights alike.
  pub(crate) fn update_connection<V: Scalar>(
      c: &mut Connection<V>,
@@ -496,7 +503,7 @@
      let gradient = match clip {
          Some(range) => clip_gradient(c.gradient, range),
          None => c.gradient,
-@@ -721,10 +889,13 @@
+@@ -721,10 +896,13 @@
  /// C++ `GradientClipByValue::clip`: two tests, max first, so a range with
  /// `min > max` gives `max` for large gradients and `min` for small ones rather
  /// than panicking as `clamp` would.
@@ -513,7 +520,7 @@
          min
      } else {
          gradient
-@@ -789,7 +960,6 @@
+@@ -789,7 +967,6 @@
          same_outputs::<Q16_16, Relu, Sigmoid, 4, 8, 3>(wide_q, 4);
      }
  
