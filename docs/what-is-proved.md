@@ -1928,7 +1928,7 @@ Besides contracts, two things in the copy differ from tinymind-rs here. The numb
 
 For `f32` and `f64` there are no tables. There, `Tanh` is proved to give the [`tanh`](#from-real-scales-to-integer-settings) of Rattle's library, `Sigmoid` to give 1 / (1 + exp(-x)) in that order, with each operation rounded once, and both slopes to be formed from the output as the C++ does. Four breaks of these were refused: `exp` in place of `tanh`, a sigmoid of -x, and two wrong slopes.
 
-Not proved: how close the interpolation comes to tanh and the sigmoid between two entries. That the entries themselves are right is in the next section.
+That the entries are right, and how close the results come to the real functions, is in the next two sections.
 
 ### The entries are the values of the functions
 
@@ -1951,6 +1951,30 @@ From this and the contracts above it follows that `Tanh`, `Sigmoid` and `softmax
 The proof never computes with a rounded number. It puts e^(1/8) between two whole numbers over 2⁶⁴, from the first terms of the series and a bound on the rest. Its powers follow, with each product rounded outward. At the 96 inputs all three functions are fractions in such a power, so each entry comes down to comparing whole numbers, which AnTT does for the whole table. The proofs are in [`PowersOfE.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/PowersOfE.antt) and [`Entries.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Entries.antt), and the definitions in [`Functions.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Functions.antt).
 
 Six breaks were refused, one in each table: an entry that is too large or too small by one. The check alone, run on 115 more such entries, refused all of them.
+
+### How close the results are to the real functions
+
+For every input, of the whole range of the format, the result is close to the real function's value:
+
+| | In Q8.8, off by at most | In Q16.16, off by at most |
+|---|---|---|
+| `Tanh` | 0.01 | 0.002 |
+| `Sigmoid` | 0.01 | 0.003 |
+| `softmax_exp`, for inputs up to 0 | 0.01 | 0.0025 |
+
+This holds in the wrapping, the saturating and the round-up formats alike. One step of Q8.8 is about 0.004, so 0.01 is two and a half steps. As a theorem:
+
+```
+tanh_q8_8_near : (up : Bool) (x : ℤ) → q8_8 (tanh_q8_8 up x) - tanh (q8_8 x) ≤± rat (1 // 100)
+```
+
+`q8_8` turns a raw value into the real number that it stands for, `a ≤± b` says that `a` lies between `-b` and `b`, and `tanh_q8_8` is what the contract of `Tanh::activate` says the result is.
+
+These bounds can't be much smaller. Tried on every input, the largest errors are 0.0082 and 0.0015 for `Tanh`, 0.0072 and 0.0028 for `Sigmoid`, and 0.0074 and 0.0025 for `softmax_exp`. In Q16.16 hardly any of it is rounding: tanh bends most between two entries 1/8 apart, while the sigmoid and `exp` are off most past the ends of theirs, at ±6, where the result no longer changes.
+
+The proof bounds how far each function bends away from its tangent within 1/8, which bounds what a straight line between two entries can miss. To that it adds one step for the entries and one for the rounding. It is in [`Bends.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Bends.antt), [`Nearness.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Nearness.antt) and [`CloseTables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseTables.antt).
+
+Six false theorems were refused: the same six with bounds a little below the largest errors.
 
 ### Relu
 
@@ -1993,7 +2017,7 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 
 Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
 
-The table's entries [are the values of `exp`](#the-entries-are-the-values-of-the-functions). Not proved: how close the interpolation comes to `exp` between them, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
+The table's entries [are the values of `exp`](#the-entries-are-the-values-of-the-functions), and what `softmax_exp` gives is [within 0.01 or 0.0025 of it](#how-close-the-results-are-to-the-real-functions). Not proved: how close the probabilities are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
 
 ### The dense head
 
