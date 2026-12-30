@@ -84,6 +84,113 @@ To work around something Rattle refuses, edit `tinymind/src/FILE`, then
 `tinymind/src`, so save first. For faster iteration on compile errors, set
 `proved = False` in the BUILD files.
 
+## Use the proved library in your own project
+
+A project that Rattle builds for x86-64 Linux can import this library, much as a
+Rust project imports a crate, and then be proved together with it. There is no
+package to download: Bazel takes the library from your checkout. So go through
+[Setup](#setup) and run `./sync.sh` first, which writes the sources. They aren't
+in this repository, so Bazel's `git_override` doesn't work here.
+
+Put your project next to the three repositories, for example in `work/my_app`:
+
+`MODULE.bazel`
+
+```python
+module(name = "my_app")
+
+bazel_dep(name = "rattle")
+local_path_override(module_name = "rattle", path = "../rattle/rattle")
+
+bazel_dep(name = "tinymind_rattle")
+local_path_override(module_name = "tinymind_rattle", path = "../tinymind-rattle")
+```
+
+`BUILD.bazel`
+
+```python
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "my_app",
+    proved = True,
+    deps = [
+        "@rattle//library/std",
+        "@tinymind_rattle//tinymind",
+    ],
+)
+```
+
+`src/main.rs`
+
+```rust
+mod draws;
+
+fn main() {
+    println!("{}", draws::first_draw(1));
+}
+```
+
+With `proved = True` the program is proved memory safe and free of undefined
+behavior, and so is the library under it. What it computes needs contracts of your
+own, in a `.rt` file. They can build on the library's contracts and definitions:
+
+`src/draws.rt`
+
+```rust
+use tinymind::rand::GlibcRand;
+
+ghost { from RattleIntegers.Integer use pos };
+ghost { from Rattle.tinymind.specs use rand };
+
+/// The first number that glibc's `rand` gives after `srand(seed)`.
+pub fn first_draw(seed: u32) -> i32
+    ensures { result ≡ pos (rand seed 0) }
+{
+    let mut rng = GlibcRand::new(seed);
+    rng.next_i32()
+}
+```
+
+If Rattle can't prove a contract by itself, it prints the goal and its name, and
+you answer it. Here the contracts of `new` and `next_i32` are enough:
+
+`proofs/Lib.antt`
+
+```
+from RattleGenerated.Prelude use ThisTarget
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.my_app.crate.needs use draws-first_draw-returns-goal
+
+pub draws-first_draw-returns {𝓁} : draws-first_draw-returns-goal {𝓁}
+draws-first_draw-returns known = (known.next_i32.ensures.value known.args.seed 0 known.new-rng.ensures.value).0
+```
+
+Then build and run it:
+
+```sh
+bazel build //:my_app     # 8 minutes the first time, on 16 cores
+./bazel-bin/my_app        # 1804289383, as glibc's rand() gives after srand(1)
+```
+
+The result is an ordinary x86-64 Linux program. Three limits:
+
+- A crate from crates.io can't just be added: Rattle has to build its source, and
+  may refuse some of it, as it did with this library. A call to C is possible, but
+  Rattle takes the contract that you give it as an axiom, and no theorem covers the
+  program then.
+- A plain Rust project, built with `cargo`, can't import the proved copy. It uses
+  [tinymind-rs](https://github.com/danmcleran/tinymind-rs) itself. The proofs are
+  about a rewritten copy of that code, built by Rattle, and not about what `rustc`
+  makes of it.
+- The conditions of [the contracts](https://danmcleran.github.io/tinymind-rattle/what-is-proved)
+  are yours to meet.
+
+[Rattle's guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md)
+has more on contracts and proofs.
+
 ## Results
 
 With Rattle at `3237c149` and tinymind-rs at `8cbd2310`, on a 16-core machine:
