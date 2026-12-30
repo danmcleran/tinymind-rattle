@@ -1,0 +1,744 @@
+-- When a half size is at least the distance to the next float at the largest center, no box is empty, though all is rounded.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from RattleFloats.Ieee use Float, Format, add, binary32, binary64, down, up, fin, fits, inf, le, low, lt, mul, nan, of_bits, of_fields, odd, prec, rounded, sub, to_bits, with_sign
+from RattleFloats.Proofs.Bounds use T_of_true, finite_between, true_of_T, val_mono, val_strict
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-neg, Multiple_finer, fl-val, zero_or_step
+from RattleFloats.Proofs.FloatOps use Gives, HasVal-of_HasValue, abs_val, Made, add_made, le_iff, lt_iff, mul_made, val-zero, round_gives, rounded_made, sub_made
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Held use Held, Held-neg, Held-of_Multiple, Held-power, InBinade, abs_cases, Multiple_of_larger, binade, full, full_is, half, half_large, Multiple-abs, Multiple-nat
+from RattleFloats.Proofs.Rounding use abs-fl, fl-fl, fl-neg, fl_mono, step-suc, step_mono, step_pos
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, step, val
+from RattleSep.Proofs.Floats use rounded_same
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, of_bits-fits, to_bits-lt
+from RattleSep.Proofs.Ieee.Compare use finite_abs_le
+from RattleSep.Proofs.Ieee.Exact use odd_sign
+from RattleSep.Proofs.Ieee.Order use round_mono
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from RattleIntegers.Integer use pos, ℤ
+from native.Bool use eqb, leb
+use native.Nat as NatL
+use RattleSep.Proofs.Ieee.Class as Class
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from Rattle.tinymind.specs use Rising, half_of, middle_of, next_single, wide_entry
+from Rattle.tinymind.crate.proofs.Boxes use Alike, add_is, le_on, lt_on, sub_on
+from RattleFloats.Proofs.Narrowing use widened
+from RattleIeee.Arithmetic use sum, unlike
+from RattleSep.Proofs.Ieee.Class use is_sign_negative-with_sign
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from Rattle.tinymind.types use int8-detection-QDetectionParams
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use canonicalize, is_nan, is_sign_negative
+from RattleIntegers.Integer use negsuc, positive_part, ◌+ℤ◌, ◌≤ℤ◌
+from native.Bits use bit_and-two-pow-sub-one
+from Prim.Native.Nat use bit_and
+from RattleOwnership.References use RefValue
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+below_or : (a b : ℕ) → N.◌<◌ a b ⊎ N.◌≤◌ b a
+below_or a b = omega
+
+self : (x : ℚ) → x ≤ x
+self x = lin tt (reify atom) unfold follows in tt
+
+-- ---- Sizes of rounded values
+
+abs_signed : (s : Bool) (a c : ℕ) → abs (signed s (a // c)) ≡ a // c
+abs_signed false a c = Ord.abs_of_nonneg ℚ_algebra _ (QL.//_nonneg a c)
+abs_signed true a c = Ord.abs-neg ℚ_algebra _ ∙ Ord.abs_of_nonneg ℚ_algebra _ (QL.//_nonneg a c)
+
+unsigned : (s : Bool) (x : Float) → IsFinite x → IsFinite (with_sign s x)
+unsigned s (fin _ _ _) _ = tt
+unsigned s (inf _) never = absurd never
+unsigned s (nan _ _ _) never = absurd never
+
+forth : (x : Float) → IsFinite x → Class.IsFinite x
+unfolding Class.is_finite
+forth (fin _ _ _) _ = tt
+forth (inf _) never = absurd never
+forth (nan _ _ _) never = absurd never
+
+back : (x : Float) → Class.IsFinite x → IsFinite x
+unfolding Class.is_finite
+back (fin _ _ _) _ = tt
+back (inf _) never = absurd never
+back (nan _ _ _) never = absurd never
+
+-- What is no larger rounds to something finite, if the larger one does.
+pub smaller_finite : (f : Format) (r q : Float) (x y : ℚ) → Made f r x → Made f q y → abs x ≤ abs y → IsFinite q → IsFinite r
+smaller_finite f r q x y (s , a , c , C , r_is , x_is) (t , b , d , D , q_is , y_is) less fine =
+    let order : a // c ≤ b // d = subst₂ ◌≤◌ (ap abs x_is ∙ abs_signed s a c) (ap abs y_is ∙ abs_signed t b d) less in
+    let crossed : N.◌≤◌ (N.◌*◌ a d) (N.◌*◌ b c) = (//_le_iff a c b d C D).0 order in
+    let big : IsFinite (RattleFloats.Ieee.round f false b d) = subst IsFinite (ap (with_sign false) q_is ∙ with_sign-round false f t b d) (unsigned false q fine) in
+    let under = round_mono f a c b d C D crossed in
+    back r (finite_abs_le r _ (forth _ big) (subst (λ z. T (le z (RattleFloats.Ieee.round f false b d))) (sym (ap (with_sign false) r_is ∙ with_sign-round false f s a c)) under))
+
+pub made_value : (f : Format) (r : Float) (x : ℚ) → Made f r x → IsFinite r → val r ≡ fl f x
+made_value f r x (s , a , c , C , r_is , x_is) fine =
+    let gives : Gives f r x = subst₂ (Gives f) (sym r_is) (sym x_is) (round_gives f s a c C) in (gives (inr fine)).1
+
+size_between : (a x b : ℚ) → a ≤ x → x ≤ b → (abs x ≤ abs a) ⊎ (abs x ≤ abs b)
+size_between a x b low_ high = elim (abs_cases x) [
+    | inl (_ , is) ↦ inr (lin (is & high & Ord.≤-abs ℚ_algebra b) (reify atom) unfold follows in tt)
+    | inr (_ , is) ↦ inl (lin (is & low_ & Ord.neg-≤-abs ℚ_algebra a) (reify atom) unfold follows in tt)
+  ]
+
+-- What lies between two values rounds to between what they round to.
+pub made_between : (f : Format) (p r q : Float) (a x b : ℚ) → Made f p a → Made f r x → Made f q b → a ≤ x → x ≤ b → IsFinite p → IsFinite q
+    → IsFinite r × val p ≤ val r × val r ≤ val q × val r ≡ fl f x
+made_between f p r q a x b p_made r_made q_made low_ high p_fine q_fine =
+    let fine : IsFinite r = elim (size_between a x b low_ high) [
+        | inl less ↦ smaller_finite f r p x a r_made p_made less p_fine
+        | inr less ↦ smaller_finite f r q x b r_made q_made less q_fine ] in
+    let p_is = made_value f p a p_made p_fine in
+    let r_is = made_value f r x r_made fine in
+    let q_is = made_value f q b q_made q_fine in
+    (fine , subst₂ ◌≤◌ (sym p_is) (sym r_is) (fl_mono f a x low_) , subst₂ ◌≤◌ (sym r_is) (sym q_is) (fl_mono f x b high) , r_is)
+
+-- ---- Bits
+
+-- The number of least steps that a pattern's exponent and digits stand for.
+abbrev count : (e t : ℕ) → ℕ
+count zero t = t
+count (suc x) t = N.◌*◌ (N.◌+◌ 8388608 t) (2 ^ x)
+
+odd_value : (q k : ℕ) → HasVal (odd 24 false q k 149) (N.◌*◌ q (2 ^ k) // (2 ^ 149))
+odd_value q k = HasVal-of_HasValue _ false _ _ (pow_pos 149) (odd_sign 24 false q k 149)
+
+fields_value : (e t : ℕ) → IsFinite (of_fields binary32 false e t) → HasVal (of_fields binary32 false e t) (count e t // (2 ^ 149))
+fields_value zero t _ = subst (λ n. HasVal (odd 24 false t 0 149) (n // (2 ^ 149))) (NatL.mul-one t) (odd_value t 0)
+fields_value (suc x) t fine = by_test (eqb (suc x) 255) refl fine
+  where
+    by_test : (b : Bool) → eqb (suc x) 255 ≡ b → IsFinite (of_fields binary32 false (suc x) t) → HasVal (of_fields binary32 false (suc x) t) (count (suc x) t // (2 ^ 149))
+    by_test false off _ = rw off (odd_value (N.◌+◌ 8388608 t) x)
+    by_test true on fine = absurd (special (eqb t 0) (rw on at fine))
+      where
+        special : (z : Bool) → IsFinite (cond z (inf false) (nan false (leb 4194304 t) (N.◌%◌ t 4194304))) → ⊥
+        special true never = never
+        special false never = never
+
+pattern_value : (b e t : ℕ) → N.◌<◌ b 2147483648 → b ≡ N.◌+◌ (N.◌*◌ e 8388608) t → N.◌<◌ t 8388608 → IsFinite (of_bits binary32 b) → HasVal (of_bits binary32 b) (count e t // (2 ^ 149))
+pattern_value b e t small is few fine =
+    let sign : leb 2147483648 b ≡ false = grind_qf in
+    let e_is : N.◌/◌ (N.◌%◌ b 2147483648) 8388608 ≡ e = omega in
+    let t_is : N.◌%◌ b 8388608 ≡ t = omega in
+    let there : of_bits binary32 b ≡ of_fields binary32 false e t = rw (sign , e_is , t_is) refl in
+    subst (λ z. HasVal z (count e t // (2 ^ 149))) (sym there) (fields_value e t (subst IsFinite there fine))
+
+count_next : (e t : ℕ) → N.◌<◌ (N.◌+◌ t 1) 8388608 → N.◌<◌ (count e t) (count e (N.◌+◌ t 1))
+count_next zero t _ = omega
+count_next (suc x) t _ = omega (pow_pos x)
+
+count_carried : (e t : ℕ) → N.◌+◌ t 1 ≡ 8388608 → N.◌<◌ (count e t) (count (suc e) 0)
+count_carried zero t is = omega
+count_carried (suc x) t is = omega (is , pow_pos x , NatL.pow-suc 2 x , ap (λ n. N.◌*◌ (N.◌+◌ 8388608 n) (2 ^ x)) {x = t} {y = 8388607} omega)
+
+more_steps : (m n : ℕ) → N.◌<◌ m n → m // (2 ^ 149) < n // (2 ^ 149)
+more_steps m n less back = NatL.lt_irrefl _ (NatL.lt_of_lt_of_le less (NatL.le_of_mul-le-mul_right ((//_le_iff n (2 ^ 149) m (2 ^ 149) (pow_pos 149) (pow_pos 149)).0 back) (pow_pos 149)))
+
+-- The float with the next pattern is larger.
+pub next_larger : (x : Float) → T (fits binary32 x) → IsFinite x → N.◌<◌ (to_bits binary32 x) 2147483648
+    → IsFinite (of_bits binary32 (N.◌+◌ (to_bits binary32 x) 1)) → val x < val (of_bits binary32 (N.◌+◌ (to_bits binary32 x) 1))
+next_larger x held fine small next_fine =
+    let b = to_bits binary32 x in
+    let e = N.◌/◌ b 8388608 in
+    let t = N.◌%◌ b 8388608 in
+    let is : of_bits binary32 b ≡ x = of_bits-to_bits binary32 x held in
+    let (_ , now) = pattern_value b e t small omega omega (subst IsFinite (sym is) fine) in
+    let here : val x ≡ count e t // (2 ^ 149) = ap val (sym is) ∙ now in
+    elim (below_or (N.◌+◌ t 1) 8388608) [
+      | inl inside ↦
+          let (_ , then) = pattern_value (N.◌+◌ b 1) e (N.◌+◌ t 1) (below_top b e t small omega inside) omega inside next_fine in
+          subst₂ ◌<◌ (sym here) (sym then) (more_steps _ _ (count_next e t inside))
+      | inr over ↦
+          let last : N.◌+◌ t 1 ≡ 8388608 = omega in
+          elim (below_or (N.◌+◌ b 1) 2147483648) [
+            | inl below ↦
+                let (_ , then) = pattern_value (N.◌+◌ b 1) (suc e) 0 below omega omega next_fine in
+                subst₂ ◌<◌ (sym here) (sym then) (more_steps _ _ (count_carried e t last))
+            | inr top_ ↦ absurd (not_top b small top_ (subst IsFinite (sym is) fine)) ]
+    ]
+  where
+    below_top : (b e t : ℕ) → N.◌<◌ b 2147483648 → b ≡ N.◌+◌ (N.◌*◌ e 8388608) t → N.◌<◌ (N.◌+◌ t 1) 8388608 → N.◌<◌ (N.◌+◌ b 1) 2147483648
+    below_top b e t small is inside = omega
+    not_top : (b : ℕ) → N.◌<◌ b 2147483648 → N.◌≤◌ 2147483648 (N.◌+◌ b 1) → IsFinite (of_bits binary32 b) → ⊥
+    not_top b small top_ fine = subst (λ n. IsFinite (of_bits binary32 n)) {x = b} {y = 2147483647} omega fine
+
+-- ---- One step up and one step down
+
+-- A larger float is at least one step away, in the steps of the smaller one.
+pub step_apart : (f : Format) (k : ℕ) (x y : ℚ) → InBinade f k x → Held f x → Held f y → 𝟘 ≤ x → x < y → step f k ≤ y - x
+step_apart f k x y at x_held y_held some less =
+    let x_abs = Ord.abs_of_nonneg ℚ_algebra x some in
+    let up_ : x ≤ y = lin less (reify atom) unfold follows in tt in
+    let y_abs = Ord.abs_of_nonneg ℚ_algebra y (QL.≤_trans 𝟘 x y some up_) in
+    let far : Multiple f k y = Multiple_of_larger f k x y at y_held (subst₂ ◌≤◌ (sym x_abs) (sym y_abs) up_) in
+    let near : Multiple f k x = Multiple_of_larger f k x x at x_held (self _) in
+    let gap : 𝟘 ≤ y - x = lin up_ (reify atom) unfold follows in tt in
+    elim (zero_or_step f k (y - x) (Multiple-add f k y (neg x) far (Multiple-neg f k x near))) [
+      | inl none_ ↦ absurd (less (lin none_ (reify atom) unfold follows in tt))
+      | inr some_ ↦ subst (step f k ≤◌) (Ord.abs_of_nonneg ℚ_algebra _ gap) some_ ]
+
+-- The steps of a smaller value are no longer.
+finer : (f : Format) (j k : ℕ) (c l : ℚ) → InBinade f j c → InBinade f k l → abs c ≤ abs l → step f j ≤ step f k
+finer f j k c l (_ , big) (short , _) less = elim big [
+    | inl is ↦ subst (λ i. step f i ≤ step f k) (sym is) (step_mono f 0 k omega)
+    | inr half_ ↦ elim (below_or k j) [
+        | inr fine ↦ step_mono f j k fine
+        | inl more ↦
+            let grown = Ord.mul_mono ℚ_algebra _ _ _ (half_nonneg f) (step_mono f (suc k) j more) in
+            absurd (short (lin (grown & half_ & less & halved (full f) (half f) (step f k) (step f (suc k)) (full_is f) (step-suc f k)) (reify atom) unfold follows in tt)) ] ]
+  where
+    halved : (p h s t : ℚ) → p ≡ nat 2 * h → t ≡ nat 2 * s → p * s ≡ h * t
+    halved p h s t p_is t_is = lin (multiple s p_is & multiple h t_is) (reify atom) unfold follows in tt
+    half_nonneg : (f : Format) → 𝟘 ≤ half f
+    half_nonneg f = QL.//_nonneg _ 1
+
+-- A value moved by at least the step at `l`, which is no smaller, rounds to a larger one.
+pub moved_up : (f : Format) (k : ℕ) (c l h : ℚ) → Held f c → InBinade f k l → abs c ≤ abs l → step f k ≤ h → c < fl f (c + h)
+moved_up f k c l h held at less far back =
+    let (j , (short , big)) = binade f c in
+    let s = step f j in
+    let little : s ≤ step f k = finer f j k c l (short , big) at less in
+    let whole_ : Multiple f j c = Multiple_of_larger f j c c (short , big) held (self _) in
+    let one : Multiple f j s = (1 , 0 , ring (reify atom) unfold alike in tt) in
+    let next = c + s in
+    let small : abs next ≤ full f * s = in_steps j whole_ short in
+    let there : Held f next = Held-of_Multiple f j next (Multiple-add f j c s whole_ one) small in
+    let reach_ : next ≤ fl f (c + h) = subst (◌≤ fl f (c + h)) there (fl_mono f next (c + h) (lin (little & far) (reify atom) unfold follows in tt)) in
+    step_pos f j (lin (reach_ & back) (reify atom) unfold follows in tt)
+  where
+    in_steps : (j : ℕ) → Multiple f j c → abs c < full f * step f j → abs (c + step f j) ≤ full f * step f j
+    in_steps j many short =
+        let s = step f j in
+        let whole_ : Multiple f j (full f * s) = Multiple-nat f j (2 ^ prec f) in
+        let some : (full f * s - abs c ≡ 𝟘) ⊎ (s ≤ abs (full f * s - abs c)) = zero_or_step f j _ (Multiple-add f j _ (neg (abs c)) whole_ (Multiple-neg f j _ (Multiple-abs f j c many))) in
+        let room : 𝟘 ≤ full f * s - abs c = lin short (reify atom) unfold follows in tt in
+        elim some [
+          | inl none_ ↦ absurd (short (lin none_ (reify atom) unfold follows in tt))
+          | inr some_ ↦
+              let left_ : s ≤ full f * s - abs c = subst (s ≤◌) (Ord.abs_of_nonneg ℚ_algebra _ room) some_ in
+              Ord.abs-≤ ℚ_algebra (c + s) (full f * s) (lin (left_ & Ord.≤-abs ℚ_algebra c) (reify atom) unfold follows in tt)
+                  (lin (left_ & Ord.neg-≤-abs ℚ_algebra c & step_pos f j) (reify atom) unfold follows in tt) ]
+
+pub moved_down : (f : Format) (k : ℕ) (c l h : ℚ) → Held f c → InBinade f k l → abs c ≤ abs l → step f k ≤ h → fl f (c - h) < c
+moved_down f k c l h held at less far =
+    let up_ = moved_up f k (neg c) l h (Held-neg f c held) at (subst (◌≤ abs l) (sym (Ord.abs-neg ℚ_algebra c)) less) far in
+    let other : fl f (neg c + h) ≡ neg (fl f (c - h)) = ap (fl f) (turned c h) ∙ fl-neg f (c - h) in
+    let up' : neg c < neg (fl f (c - h)) = subst (neg c <◌) other up_ in
+    lin up' (reify atom) unfold follows in tt
+  where
+    turned : (c h : ℚ) → neg c + h ≡ neg (c - h)
+    turned c h = ring (reify atom) unfold alike in tt
+
+-- ---- What must be finite, if a result is
+
+rounded_from : (f : Format) (x : Float) → IsFinite (rounded f x) → IsFinite x
+rounded_from f (fin _ _ _) _ = tt
+rounded_from f (inf _) never = never
+rounded_from f (nan _ _ _) never = never
+
+mul_from : (f : Format) (x y : Float) → IsFinite (mul f x y) → IsFinite x × IsFinite y
+mul_from f (fin _ _ _) (fin _ _ _) _ = (tt , tt)
+mul_from f (fin _ m _) (inf _) fine = grind (fine)
+mul_from f (fin _ _ _) (nan _ _ _) never = absurd never
+mul_from f (inf _) (fin _ m _) fine = grind (fine)
+mul_from f (inf _) (inf _) never = absurd never
+mul_from f (inf _) (nan _ _ _) never = absurd never
+mul_from f (nan _ _ _) y never = absurd never
+
+add_from : (f : Format) (x y : Float) → IsFinite (add f x y) → IsFinite x × IsFinite y
+add_from f (fin _ _ _) (fin _ _ _) _ = (tt , tt)
+add_from f (fin _ _ _) (inf _) never = absurd never
+add_from f (fin _ _ _) (nan _ _ _) never = absurd never
+add_from f (inf _) (fin _ _ _) never = absurd never
+add_from f (inf s) (inf t) fine = grind (fine)
+add_from f (inf _) (nan _ _ _) never = absurd never
+add_from f (nan _ _ _) y never = absurd never
+
+-- The next float is finite, if its distance is at most something finite. It is never minus infinity.
+next_from : (u l n : Float) → (u ≡ inf true → ⊥) → IsFinite l → IsFinite n → le (sub binary32 u l) n ≡ true → IsFinite u
+next_from (fin _ _ _) l n _ _ _ _ = tt
+next_from (inf true) l n not_low _ _ _ = absurd (not_low refl)
+next_from (inf false) (fin _ _ _) (fin _ _ _) _ _ _ under = grind (under)
+next_from (inf false) (inf _) n _ never _ _ = absurd never
+next_from (inf false) (nan _ _ _) n _ never _ _ = absurd never
+next_from (inf false) (fin _ _ _) (inf _) _ _ never _ = absurd never
+next_from (inf false) (fin _ _ _) (nan _ _ _) _ _ never _ = absurd never
+next_from (nan _ _ _) l n _ _ _ under = grind (under)
+
+plus_only : (n : ℕ) → N.◌<◌ n 2147483648 → of_bits binary32 n ≡ inf true → ⊥
+plus_only n small is =
+    let sign : leb 2147483648 n ≡ false = grind_qf in
+    fields_plus (N.◌/◌ (N.◌%◌ n 2147483648) 8388608) (N.◌%◌ n 8388608) (ap (λ s. of_fields binary32 s (N.◌/◌ (N.◌%◌ n 2147483648) 8388608) (N.◌%◌ n 8388608)) (sym sign) ∙ is)
+  where
+    fields_plus : (e t : ℕ) → of_fields binary32 false e t ≡ inf true → ⊥
+    fields_plus zero zero is = grind (is)
+    fields_plus zero (suc t) is = grind (is)
+    fields_plus (suc x) t is = grind (is)
+
+fl_zero : (f : Format) → fl f 𝟘 ≡ 𝟘
+fl_zero f = lin (fl-neg f 𝟘 & ap (fl f) (none_ 𝟘 refl)) (reify atom) unfold follows in tt
+  where
+    none_ : (z : ℚ) → z ≡ 𝟘 → neg z ≡ z
+    none_ z is = lin is (reify atom) unfold follows in tt
+
+scaled_less : (a b s : ℚ) → 𝟘 ≤ a → a ≤ b → abs (a * s) ≤ abs (b * s)
+scaled_less a b s some less =
+    let more : 𝟘 ≤ b = QL.≤_trans 𝟘 a b some less in
+    subst₂ ◌≤◌ (ap (λ x. x * abs s) (sym (Ord.abs_of_nonneg ℚ_algebra a some)) ∙ sym (Ord.abs-mul ℚ_algebra a s))
+        (ap (λ x. x * abs s) (sym (Ord.abs_of_nonneg ℚ_algebra b more)) ∙ sym (Ord.abs-mul ℚ_algebra b s))
+        (Ord.mul_mono ℚ_algebra a b (abs s) (Ord.abs_nonneg ℚ_algebra s) less)
+
+fl_less : (f : Format) (x y : ℚ) → abs x ≤ abs y → abs (fl f x) ≤ abs (fl f y)
+fl_less f x y less = subst₂ ◌≤◌ (sym (abs-fl f x)) (sym (abs-fl f y)) (fl_mono f _ _ less)
+
+-- ---- One axis of a box
+
+-- `t` are entries of the half sizes' table, `c` of the centers', each the first, any, and the last. `s` is the anchor's size, `m` its middle.
+abbrev pub half_at : (t s : Float) → Float
+half_at t s = rounded binary32 (mul binary64 t s)
+
+abbrev pub middle_at : (c s m : Float) → Float
+middle_at c s m = rounded binary32 (add binary64 (mul binary64 c s) m)
+
+-- The half size of any encoding lies between the narrowest and the widest.
+halves_between : (t0 t t1 s : Float) → le (fin false 0 (pos 0)) t0 ≡ true → le t0 t ≡ true → le t t1 ≡ true → le t0 t1 ≡ true
+    → lt (fin false 0 (pos 0)) (half_at t0 s) ≡ true → IsFinite (half_at t1 s)
+    → 𝟘 < val s × IsFinite (half_at t0 s) × IsFinite (half_at t s) × val (half_at t0 s) ≤ val (half_at t s) × val (half_at t s) ≤ val (half_at t1 s)
+halves_between t0 t t1 s from_zero low_ high all some wide =
+    let zero_ : Float = fin false 0 (pos 0) in
+    let p0 = mul binary64 t0 s in
+    let p = mul binary64 t s in
+    let p1 = mul binary64 t1 s in
+    let p1_fine = rounded_from binary32 p1 wide in
+    let (t1_fine , s_fine) = mul_from binary64 t1 s p1_fine in
+    let t0_fine = finite_between zero_ t1 t0 tt t1_fine from_zero all in
+    let t_fine = finite_between t0 t1 t t0_fine t1_fine low_ high in
+    let nothing : val zero_ ≡ 𝟘 = val-zero false (pos 0) in
+    let v0 : 𝟘 ≤ val t0 = subst (◌≤ val t0) nothing (val_mono zero_ t0 tt t0_fine from_zero) in
+    let v = val_mono t0 t t0_fine t_fine low_ in
+    let v1 = val_mono t t1 t_fine t1_fine high in
+    let v01 = val_mono t0 t1 t0_fine t1_fine all in
+    let made0 = mul_made binary64 t0 s t0_fine s_fine in
+    let made = mul_made binary64 t s t_fine s_fine in
+    let made1 = mul_made binary64 t1 s t1_fine s_fine in
+    let less = scaled_less (val t0) (val t1) (val s) v0 v01 in
+    let p0_fine = smaller_finite binary64 p0 p1 _ _ made0 made1 less p1_fine in
+    let p0_is = made_value binary64 p0 _ made0 p0_fine in
+    let p1_is = made_value binary64 p1 _ made1 p1_fine in
+    let less' : abs (val p0) ≤ abs (val p1) = subst₂ ◌≤◌ (ap abs (sym p0_is)) (ap abs (sym p1_is)) (fl_less binary64 _ _ less) in
+    let n_made = rounded_made binary32 p0 p0_fine in
+    let n_fine = smaller_finite binary32 (half_at t0 s) (half_at t1 s) _ _ n_made (rounded_made binary32 p1 p1_fine) less' wide in
+    let n_is : val (half_at t0 s) ≡ fl binary32 (val p0) = made_value binary32 (half_at t0 s) _ n_made n_fine in
+    let n_some : 𝟘 < val (half_at t0 s) = subst (◌< val (half_at t0 s)) nothing (val_strict zero_ (half_at t0 s) tt n_fine some) in
+    let size_ : 𝟘 < val s = λ no_size.
+        let down_ : val t0 * val s ≤ 𝟘 = turned (val t0) (val s) (Ord.mul_mono ℚ_algebra (val s) 𝟘 (val t0) v0 no_size) in
+        let down64 : val p0 ≤ 𝟘 = subst₂ ◌≤◌ (sym p0_is) (fl_zero binary64) (fl_mono binary64 _ _ down_) in
+        n_some (subst₂ ◌≤◌ (sym n_is) (fl_zero binary32) (fl_mono binary32 _ _ down64)) in
+    let grows : (a b : ℚ) → a ≤ b → a * val s ≤ b * val s = λ a b up_. Ord.mul_mono ℚ_algebra a b (val s) (lin size_ (reify atom) unfold follows in tt) up_ in
+    let (p_fine , p_low , p_high , _) = made_between binary64 p0 p p1 _ _ _ made0 made made1 (grows _ _ v) (grows _ _ v1) p0_fine p1_fine in
+    let (h_fine , h_low , h_high , _) = made_between binary32 (half_at t0 s) (half_at t s) (half_at t1 s) _ _ _ n_made (rounded_made binary32 p p_fine) (rounded_made binary32 p1 p1_fine) p_low p_high n_fine wide in
+    (size_ , n_fine , h_fine , h_low , h_high)
+  where
+    turned : (a s : ℚ) → s * a ≤ 𝟘 * a → a * s ≤ 𝟘
+    turned a s it = lin it (reify atom) unfold follows in tt
+
+-- The middle of any encoding lies between the outermost ones.
+middles_between : (c0 c c1 s m : Float) → le c0 c ≡ true → le c c1 ≡ true → 𝟘 < val s → IsFinite (middle_at c0 s m) → IsFinite (middle_at c1 s m)
+    → IsFinite (middle_at c s m) × val (middle_at c0 s m) ≤ val (middle_at c s m) × val (middle_at c s m) ≤ val (middle_at c1 s m) × Held binary32 (val (middle_at c s m))
+middles_between c0 c c1 s m low_ high size_ fine0 fine1 =
+    let q0 = mul binary64 c0 s in
+    let q = mul binary64 c s in
+    let q1 = mul binary64 c1 s in
+    let a0_fine = rounded_from binary32 (add binary64 q0 m) fine0 in
+    let a1_fine = rounded_from binary32 (add binary64 q1 m) fine1 in
+    let (q0_fine , m_fine) = add_from binary64 q0 m a0_fine in
+    let (q1_fine , _) = add_from binary64 q1 m a1_fine in
+    let (c0_fine , s_fine) = mul_from binary64 c0 s q0_fine in
+    let (c1_fine , _) = mul_from binary64 c1 s q1_fine in
+    let c_fine = finite_between c0 c1 c c0_fine c1_fine low_ high in
+    let grows : (a b : ℚ) → a ≤ b → a * val s ≤ b * val s = λ a b up_. Ord.mul_mono ℚ_algebra a b (val s) (lin size_ (reify atom) unfold follows in tt) up_ in
+    let (q_fine , q_low , q_high , _) = made_between binary64 q0 q q1 _ _ _ (mul_made binary64 c0 s c0_fine s_fine) (mul_made binary64 c s c_fine s_fine) (mul_made binary64 c1 s c1_fine s_fine)
+        (grows _ _ (val_mono c0 c c0_fine c_fine low_)) (grows _ _ (val_mono c c1 c_fine c1_fine high)) q0_fine q1_fine in
+    let shifts : (a b d : ℚ) → a ≤ b → a + d ≤ b + d = λ a b d up_. lin up_ (reify atom) unfold follows in tt in
+    let (a_fine , a_low , a_high , _) = made_between binary64 (add binary64 q0 m) (add binary64 q m) (add binary64 q1 m) _ _ _ (add_made binary64 q0 m q0_fine m_fine) (add_made binary64 q m q_fine m_fine)
+        (add_made binary64 q1 m q1_fine m_fine) (shifts _ _ _ q_low) (shifts _ _ _ q_high) a0_fine a1_fine in
+    let (fine , low' , high' , is) = made_between binary32 (middle_at c0 s m) (middle_at c s m) (middle_at c1 s m) _ _ _ (rounded_made binary32 _ a0_fine) (rounded_made binary32 _ a_fine)
+        (rounded_made binary32 _ a1_fine) a_low a_high fine0 fine1 in
+    (fine , low' , high' , ap (fl binary32) is ∙ fl-fl binary32 _ ∙ sym is)
+
+-- The step at `l` is at most the distance to the next float, as it is computed.
+step_below : (l n : Float) → T (fits binary32 l) → IsFinite l → IsFinite n → N.◌<◌ (to_bits binary32 l) 2147483647 → 𝟘 ≤ val l
+    → le (sub binary32 (of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1)) l) n ≡ true → (k : ℕ) × InBinade binary32 k (val l) × step binary32 k ≤ val n
+step_below l n l_fits l_fine n_fine small some under =
+    let u = of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1) in
+    let u_fits = of_bits-fits binary32 (N.◌+◌ (to_bits binary32 l) 1) in
+    let next_small : N.◌<◌ (N.◌+◌ (to_bits binary32 l) 1) 2147483648 = omega (small) in
+    let u_fine = next_from u l n (plus_only (N.◌+◌ (to_bits binary32 l) 1) next_small) l_fine n_fine under in
+    let larger = next_larger l l_fits l_fine (omega (small)) u_fine in
+    let (k , at) = binade binary32 (val l) in
+    let apart = step_apart binary32 k (val l) (val u) at (fl-val binary32 l l_fits l_fine) (fl-val binary32 u u_fits u_fine) some larger in
+    let s = sub binary32 u l in
+    let made = sub_made binary32 u l u_fine l_fine in
+    let gap : 𝟘 ≤ val u - val l = lin larger (reify atom) unfold follows in tt in
+    let top_ : 𝟘 ≤ val u = lin (larger & some) (reify atom) unfold follows in tt in
+    let less : abs (val u - val l) ≤ abs (val u) = subst₂ ◌≤◌ (sym (Ord.abs_of_nonneg ℚ_algebra _ gap)) (sym (Ord.abs_of_nonneg ℚ_algebra _ top_)) (lin some (reify atom) unfold follows in tt) in
+    let s_fine = smaller_finite binary32 s (rounded binary32 u) _ _ made (rounded_made binary32 u u_fine) less (finite_again u u_fits u_fine) in
+    let s_is = made_value binary32 s _ made s_fine in
+    let one : fl binary32 (step binary32 k) ≡ step binary32 k = subst (Held binary32) (single (step binary32 k)) (Held-power binary32 0 k) in
+    let reach_ : step binary32 k ≤ val s = subst₂ ◌≤◌ one (sym s_is) (fl_mono binary32 _ _ apart) in
+    (k , at , QL.≤_trans _ _ _ reach_ (val_mono s n s_fine n_fine under))
+  where
+    finite_again : (u : Float) → T (fits binary32 u) → IsFinite u → IsFinite (rounded binary32 u)
+    finite_again u u_fits u_fine = subst IsFinite (sym (rounded_same binary32 u u_fits)) (plain u u_fine)
+      where
+        plain : (u : Float) → IsFinite u → IsFinite (RattleFloats.Ieee.canonicalize u)
+        plain (fin _ _ _) _ = tt
+        plain (inf _) never = absurd never
+        plain (nan _ _ _) never = absurd never
+    single : (s : ℚ) → nat (2 ^ 0) * s ≡ s
+    single s = ring (reify atom) unfold alike in tt
+
+pub axis_holds : (t0 t t1 c0 c c1 s m l : Float) → le (fin false 0 (pos 0)) t0 ≡ true → le t0 t ≡ true → le t t1 ≡ true → le t0 t1 ≡ true → le c0 c ≡ true → le c c1 ≡ true
+    → lt (fin false 0 (pos 0)) (half_at t0 s) ≡ true → IsFinite (half_at t1 s) → IsFinite (middle_at c0 s m) → IsFinite (middle_at c1 s m)
+    → T (fits binary32 l) → IsFinite l → N.◌<◌ (to_bits binary32 l) 2147483647 → abs (val (middle_at c0 s m)) ≤ val l → abs (val (middle_at c1 s m)) ≤ val l
+    → IsFinite (add binary32 l (half_at t1 s)) → le (sub binary32 (of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1)) l) (half_at t0 s) ≡ true
+    → let low_ = sub binary32 (middle_at c s m) (half_at t s) in let high = add binary32 (middle_at c s m) (half_at t s) in
+        IsFinite low_ × IsFinite high × (lt low_ high ≡ true)
+axis_holds t0 t t1 c0 c c1 s m l from_zero t_low t_high t_all c_low c_high some wide fine0 fine1 l_fits l_fine small under0 under1 all_fine under =
+    let (size_ , n_fine , h_fine , h_low , h_high) = halves_between t0 t t1 s from_zero t_low t_high t_all some wide in
+    let (mid_fine , mid_low , mid_high , held) = middles_between c0 c c1 s m c_low c_high size_ fine0 fine1 in
+    let mid = middle_at c s m in
+    let h = half_at t s in
+    let w = half_at t1 s in
+    let l_some : 𝟘 ≤ val l = QL.≤_trans _ _ _ (Ord.abs_nonneg ℚ_algebra _) under0 in
+    let l_abs = Ord.abs_of_nonneg ℚ_algebra (val l) l_some in
+    let within : abs (val mid) ≤ val l = Ord.abs-≤ ℚ_algebra (val mid) (val l) (lin (mid_high & Ord.≤-abs ℚ_algebra (val (middle_at c1 s m)) & under1) (reify atom) unfold follows in tt)
+        (lin (mid_low & Ord.neg-≤-abs ℚ_algebra (val (middle_at c0 s m)) & under0) (reify atom) unfold follows in tt) in
+    let (k , at , one) = step_below l (half_at t0 s) l_fits l_fine n_fine small l_some under in
+    let far : step binary32 k ≤ val h = QL.≤_trans _ _ _ one h_low in
+    let h_some : 𝟘 ≤ val h = lin (far & step_pos binary32 k) (reify atom) unfold follows in tt in
+    let sum_some : 𝟘 ≤ val l + val w = lin (l_some & h_some & h_high) (reify atom) unfold follows in tt in
+    let sum_abs = Ord.abs_of_nonneg ℚ_algebra _ sum_some in
+    let a_ = Ord.≤-abs ℚ_algebra (val mid) in
+    let b_ = Ord.neg-≤-abs ℚ_algebra (val mid) in
+    let up_less : abs (val mid + val h) ≤ abs (val l + val w) = subst (abs (val mid + val h) ≤◌) (sym sum_abs)
+        (Ord.abs-≤ ℚ_algebra _ _ (lin (a_ & within & h_high) (reify atom) unfold follows in tt) (lin (b_ & within & h_high & h_some) (reify atom) unfold follows in tt)) in
+    let down_less : abs (val mid - val h) ≤ abs (val l + val w) = subst (abs (val mid - val h) ≤◌) (sym sum_abs)
+        (Ord.abs-≤ ℚ_algebra _ _ (lin (a_ & within & h_high & h_some) (reify atom) unfold follows in tt) (lin (b_ & within & h_high) (reify atom) unfold follows in tt)) in
+    let all_made = add_made binary32 l w l_fine wide in
+    let up_made = add_made binary32 mid h mid_fine h_fine in
+    let down_made = sub_made binary32 mid h mid_fine h_fine in
+    let up_fine = smaller_finite binary32 (add binary32 mid h) (add binary32 l w) _ _ up_made all_made up_less all_fine in
+    let down_fine = smaller_finite binary32 (sub binary32 mid h) (add binary32 l w) _ _ down_made all_made down_less all_fine in
+    let in_l : abs (val mid) ≤ abs (val l) = subst (abs (val mid) ≤◌) (sym l_abs) within in
+    let above = moved_up binary32 k (val mid) (val l) (val h) held at in_l far in
+    let below_ = moved_down binary32 k (val mid) (val l) (val h) held at in_l far in
+    let up_is = made_value binary32 (add binary32 mid h) _ up_made up_fine in
+    let down_is = made_value binary32 (sub binary32 mid h) _ down_made down_fine in
+    let apart : val (sub binary32 mid h) < val (add binary32 mid h) = subst₂ ◌<◌ (sym down_is) (sym up_is) (lin (above & below_) (reify atom) unfold follows in tt) in
+    (down_fine , up_fine , true_of_T _ ((lt_iff _ _ down_fine up_fine).1 apart))
+
+-- ---- What the code has checked
+
+abbrev pub InByte : ℤ → Type 0
+InByte v = (negsuc 127 ≤ℤ v) × (v ≤ℤ pos 127)
+
+-- No pair of encodings gives an empty side, for an anchor of this size and middle.
+abbrev pub AxisValid : (halves centers : List Float) (size middle : Float) → Type 0
+AxisValid halves centers size middle =
+    Rising halves → le (of_int binary64 (pos 0)) (get_or halves 0 (of_int binary64 (pos 0))) ≡ true → Rising centers → is_finite middle ≡ true
+        → (v w : ℤ) → InByte v → InByte w
+        → let c = middle_of centers v size middle in let h = half_of halves w size in
+            (is_finite (sub binary32 c h) ≡ true) × (is_finite (add binary32 c h) ≡ true) × (lt (sub binary32 c h) (add binary32 c h) ≡ true)
+
+abbrev pub anchor_entry : List Float → ℕ → Float
+anchor_entry row k = get_or row k (of_int binary32 (pos 0))
+
+abbrev pub RowValid : (params : int8-detection-QDetectionParams) (row : List Float) → Type 0
+RowValid params row =
+    AxisValid params.h_half_size_table.now params.y_center_table.now (anchor_entry row 2) (anchor_entry row 0)
+        × AxisValid params.w_half_size_table.now params.x_center_table.now (anchor_entry row 3) (anchor_entry row 1)
+
+abbrev pub RowsValid : (params : int8-detection-QDetectionParams) (rows : List (List Float)) → Type 0
+RowsValid params rows = (k : ℕ) → N.◌<◌ k (length rows) → RowValid params (get_or rows k [])
+
+-- A middle is no larger than `l` in size, if it is a number.
+abbrev pub NoLarger : (l x : Float) → Type 0
+NoLarger l x = is_nan x ≡ false → le (with_sign false x) l ≡ true
+
+-- The largest size so far, of the outermost middles. `left_` holds the table entries that are still to come.
+abbrev pub LargestSoFar : (l : Float) (left_ centers : List Float) (size middle : Float) → Type 0
+LargestSoFar l left_ centers size middle =
+    (is_sign_negative l ≡ false) × (is_nan l ≡ false)
+        × ((left_ ≡ wide_entry centers (negsuc 127) ∷ wide_entry centers (pos 127) ∷ [])
+            ⊎ (((left_ ≡ wide_entry centers (pos 127) ∷ []) × NoLarger l (middle_of centers (negsuc 127) size middle))
+                ⊎ ((left_ ≡ []) × NoLarger l (middle_of centers (negsuc 127) size middle) × NoLarger l (middle_of centers (pos 127) size middle))))
+
+finite_yes : (x : Float) → is_finite x ≡ true → IsFinite x
+finite_yes (fin _ _ _) _ = tt
+finite_yes (inf _) is = grind (is)
+finite_yes (nan _ _ _) is = grind (is)
+
+yes_finite : (x : Float) → IsFinite x → is_finite x ≡ true
+yes_finite (fin _ _ _) _ = refl
+yes_finite (inf _) never = absurd never
+yes_finite (nan _ _ _) never = absurd never
+
+finite_plain : (x y : Float) → Alike x y → IsFinite x → IsFinite y
+finite_plain (fin _ _ _) (fin _ _ _) _ _ = tt
+finite_plain (fin _ _ _) (inf _) same _ = grind (same)
+finite_plain (fin _ _ _) (nan _ _ _) same _ = grind (same)
+finite_plain (inf _) y _ never = absurd never
+finite_plain (nan _ _ _) y _ never = absurd never
+
+-- ---- The size of a float, by its bits
+
+odd_unsigned : (d : ℕ) (s : Bool) (q k l : ℕ) → with_sign false (odd d s q k l) ≡ odd d false q k l
+odd_unsigned d s zero k l = refl
+odd_unsigned d s (suc q) k l = refl
+
+fields_unsigned : (s : Bool) (e t : ℕ) → of_fields binary32 false e t ≡ with_sign false (of_fields binary32 s e t)
+fields_unsigned s zero t = sym (odd_unsigned 24 s t 0 149)
+fields_unsigned s (suc x) t = by_test (eqb (suc x) 255) (eqb t 0)
+  where
+    by_test : (a b : Bool) → cond a (cond b (inf false) (nan false (leb 4194304 t) (N.◌%◌ t 4194304))) (odd 24 false (N.◌+◌ 8388608 t) x 149)
+        ≡ with_sign false (cond a (cond b (inf s) (nan s (leb 4194304 t) (N.◌%◌ t 4194304))) (odd 24 s (N.◌+◌ 8388608 t) x 149))
+    by_test true true = refl
+    by_test true false = refl
+    by_test false b = sym (odd_unsigned 24 s (N.◌+◌ 8388608 t) x 149)
+
+odd_kept : (d : ℕ) (s : Bool) (q k l : ℕ) → is_sign_negative (odd d s q k l) ≡ s
+odd_kept d s zero k l = refl
+odd_kept d s (suc q) k l = refl
+
+fields_sign : (s : Bool) (e t : ℕ) → is_sign_negative (of_fields binary32 s e t) ≡ s
+fields_sign s zero zero = refl
+fields_sign s zero (suc t) = refl
+fields_sign s (suc x) t = by_test (eqb (suc x) 255) (eqb t 0)
+  where
+    by_test : (a b : Bool) → is_sign_negative (cond a (cond b (inf s) (nan s (leb 4194304 t) (N.◌%◌ t 4194304))) (odd 24 s (N.◌+◌ 8388608 t) x 149)) ≡ s
+    by_test true true = refl
+    by_test true false = refl
+    by_test false b = odd_kept 24 s (N.◌+◌ 8388608 t) x 149
+
+-- Without the first bit, a float is its size.
+size_by_bits : (c : Float) → T (fits binary32 c) → of_bits binary32 (bit_and (to_bits binary32 c) 2147483647) ≡ with_sign false c
+size_by_bits c c_fits =
+    let b = to_bits binary32 c in
+    let small : N.◌<◌ (N.◌%◌ b 2147483648) 2147483648 = omega in
+    let sign : leb 2147483648 (N.◌%◌ b 2147483648) ≡ false = grind_qf in
+    let e_is : N.◌/◌ (N.◌%◌ (N.◌%◌ b 2147483648) 2147483648) 8388608 ≡ N.◌/◌ (N.◌%◌ b 2147483648) 8388608 = omega in
+    let t_is : N.◌%◌ (N.◌%◌ b 2147483648) 8388608 ≡ N.◌%◌ b 8388608 = omega in
+    let there : of_bits binary32 (N.◌%◌ b 2147483648) ≡ of_fields binary32 false (N.◌/◌ (N.◌%◌ b 2147483648) 8388608) (N.◌%◌ b 8388608) = rw (sign , e_is , t_is) refl in
+    ap (of_bits binary32) (bit_and-two-pow-sub-one 31 b) ∙ there ∙ fields_unsigned (leb 2147483648 b) (N.◌/◌ (N.◌%◌ b 2147483648) 8388608) (N.◌%◌ b 8388608)
+        ∙ ap (with_sign false) (of_bits-to_bits binary32 c c_fits)
+
+-- A finite float with a plus sign has a pattern below the last of its half.
+plus_small : (l : Float) → T (fits binary32 l) → IsFinite l → is_sign_negative l ≡ false → N.◌<◌ (to_bits binary32 l) 2147483647
+plus_small l l_fits l_fine sign =
+    let b = to_bits binary32 l in
+    let is = of_bits-to_bits binary32 l l_fits in
+    let test : leb 2147483648 b ≡ false = sym (fields_sign (leb 2147483648 b) (N.◌/◌ (N.◌%◌ b 2147483648) 8388608) (N.◌%◌ b 8388608)) ∙ ap is_sign_negative is ∙ sign in
+    let low_ : N.◌<◌ b 2147483648 = grind (test) in
+    let other : b ≡ 2147483647 → ⊥ = λ last. subst (λ n. IsFinite (of_bits binary32 n)) last (subst IsFinite (sym is) l_fine) in
+    omega (low_ , other)
+
+-- ---- Order of sizes
+
+mod _ where
+  -- What isn't above is at most, for sizes that are numbers.
+  not_above : (l x : Float) → is_nan l ≡ false → is_nan x ≡ false → lt l x ≡ false → le x l ≡ true
+  not_above (nan _ _ _) x never _ _ = grind (never)
+  not_above (inf _) (nan _ _ _) _ never _ = grind (never)
+  not_above (inf false) (inf false) _ _ _ = refl
+  not_above (inf false) (inf true) _ _ _ = refl
+  not_above (inf true) (inf false) _ _ is = grind (is)
+  not_above (inf true) (inf true) _ _ _ = refl
+  not_above (inf false) (fin _ _ _) _ _ _ = refl
+  not_above (inf true) (fin _ _ _) _ _ is = grind (is)
+  not_above (fin _ _ _) (nan _ _ _) _ never _ = grind (never)
+  not_above (fin _ _ _) (inf false) _ _ is = grind (is)
+  not_above (fin _ _ _) (inf true) _ _ _ = refl
+  not_above (fin s m e) (fin t n d) _ _ is =
+      let l = fin s m e in let x = fin t n d in
+      true_of_T _ ((le_iff x l tt tt).1 (at_most (val x) (val l) (λ less. never_both (lt l x) is ((lt_iff l x tt tt).1 less))))
+    where
+      at_most : (a b : ℚ) → (b < a → ⊥) → a ≤ b
+      at_most a b never = elim (QL.≤_dec a b) [ | inl yes_ ↦ yes_ | inr not_ ↦ absurd (never not_) ]
+      never_both : (b : Bool) → b ≡ false → T b → ⊥
+      never_both true is _ = grind (is)
+      never_both false _ never = never
+
+  up_to_next : (x l n : Float) → le x l ≡ true → lt l n ≡ true → le x n ≡ true
+  up_to_next (nan _ _ _) l n is _ = grind (is)
+  up_to_next x (nan _ _ _) n _ is = grind (is)
+  up_to_next x l (nan _ _ _) _ is = grind (is)
+  up_to_next (inf true) l (inf t) _ _ = grind
+  up_to_next (inf true) l (fin _ _ _) _ _ = refl
+  up_to_next (inf false) (inf t) n one two = grind (one, two)
+  up_to_next (inf false) (fin _ _ _) n one _ = grind (one)
+  up_to_next (fin _ _ _) l (inf false) _ _ = refl
+  up_to_next (fin _ _ _) l (inf true) _ two = grind (two)
+  up_to_next (fin _ _ _) (inf t) (fin _ _ _) one two = grind (one, two)
+  up_to_next (fin s m e) (fin t n d) (fin u i j) one two =
+      true_of_T _ ((le_iff (fin s m e) (fin u i j) tt tt).1 (lin (val_mono (fin s m e) (fin t n d) tt tt one & val_strict (fin t n d) (fin u i j) tt tt two) (reify atom) unfold follows in tt))
+
+same_size : (x : Float) → is_nan x ≡ false → le x x ≡ true
+same_size (nan _ _ _) never = grind (never)
+same_size (inf false) _ = refl
+same_size (inf true) _ = refl
+same_size (fin s m e) _ = true_of_T _ ((le_iff (fin s m e) (fin s m e) tt tt).1 (self _))
+
+number_of_less : (l x : Float) → lt l x ≡ true → is_nan x ≡ false
+number_of_less l (fin _ _ _) _ = refl
+number_of_less l (inf _) _ = refl
+number_of_less (nan _ _ _) (nan _ _ _) is = grind (is)
+number_of_less (inf _) (nan _ _ _) is = grind (is)
+number_of_less (fin _ _ _) (nan _ _ _) is = grind (is)
+
+plain_number : (c v : Float) → Alike c v → is_nan v ≡ false → c ≡ v
+plain_number (fin _ _ _) (fin _ _ _) same _ = same
+plain_number (fin _ _ _) (inf _) same _ = same
+plain_number (inf _) (fin _ _ _) same _ = same
+plain_number (inf _) (inf _) same _ = same
+plain_number c (nan _ _ _) _ never = grind (never)
+plain_number (nan _ _ _) (fin _ _ _) same _ = grind (same)
+plain_number (nan _ _ _) (inf _) same _ = grind (same)
+
+unsigned_number : (x : Float) → is_nan (with_sign false x) ≡ is_nan x
+unsigned_number (fin _ _ _) = refl
+unsigned_number (inf _) = refl
+unsigned_number (nan _ _ _) = refl
+
+-- One more middle `v`, which the code has as `c`, is looked at.
+pub larger_next : (l c v magnitude l' : Float) (bits : ℕ) → T (fits binary32 c) → Alike c v → bits ≡ to_bits binary32 c → magnitude ≡ of_bits binary32 (bit_and bits 2147483647)
+    → ((lt l magnitude ≡ true) × (l' ≡ magnitude)) ⊎ ((lt l magnitude ≡ false) × (l' ≡ l)) → is_sign_negative l ≡ false → is_nan l ≡ false
+    → (is_sign_negative l' ≡ false) × (is_nan l' ≡ false) × NoLarger l' v × ((x : Float) → NoLarger l x → NoLarger l' x)
+larger_next l c v magnitude l' bits c_fits same bits_are is (inl (above , new)) sign number =
+    let size_ : magnitude ≡ with_sign false c = is ∙ ap (λ b. of_bits binary32 (bit_and b 2147483647)) bits_are ∙ size_by_bits c c_fits in
+    let l_is : l' ≡ with_sign false c = new ∙ size_ in
+    let l_number : is_nan l' ≡ false = ap is_nan new ∙ number_of_less l magnitude above in
+    (ap is_sign_negative l_is ∙ is_sign_negative-with_sign false c , l_number
+        , (λ v_number. ap (λ z. le (with_sign false z) l') (sym (plain_number c v same v_number)) ∙ ap (λ z. le z l') (sym l_is) ∙ same_size l' l_number)
+        , (λ x under x_number. ap (le (with_sign false x)) new ∙ up_to_next (with_sign false x) l magnitude (under x_number) above))
+larger_next l c v magnitude l' bits c_fits same bits_are is (inr (below_ , new)) sign number =
+    let size_ : magnitude ≡ with_sign false c = is ∙ ap (λ b. of_bits binary32 (bit_and b 2147483647)) bits_are ∙ size_by_bits c c_fits in
+    (ap is_sign_negative new ∙ sign , ap is_nan new ∙ number
+        , (λ v_number.
+            let c_is = plain_number c v same v_number in
+            let c_number : is_nan (with_sign false c) ≡ false = unsigned_number c ∙ ap is_nan c_is ∙ v_number in
+            ap (λ z. le (with_sign false z) l') (sym c_is) ∙ ap (le (with_sign false c)) new ∙ not_above l (with_sign false c) number c_number (ap (lt l) (sym size_) ∙ below_))
+        , (λ x under x_number. ap (le (with_sign false x)) new ∙ under x_number))
+
+-- ---- What the checks of one axis mean
+
+mul_number : (a s : Float) → is_nan a ≡ false → IsFinite s → 𝟘 < val s → is_nan (mul binary64 a s) ≡ false
+mul_number (nan _ _ _) s never _ _ = grind (never)
+mul_number a (inf _) _ never _ = absurd never
+mul_number a (nan _ _ _) _ never _ = absurd never
+mul_number (fin s m e) (fin t n d) _ _ _ = is_nan-round binary64 (unlike s t) (N.◌*◌ (N.◌*◌ m (up e)) (N.◌*◌ n (up d))) (N.◌*◌ (down e) (down d))
+mul_number (inf s) (fin t zero d) _ _ some = absurd (some (lin (val-zero t d) (reify atom) unfold follows in tt))
+mul_number (inf s) (fin t (suc n) d) _ _ _ = grind
+
+add_number : (a m : Float) → is_nan a ≡ false → IsFinite m → is_nan (add binary64 a m) ≡ false
+add_number (nan _ _ _) m never _ = grind (never)
+add_number a (inf _) _ never = absurd never
+add_number a (nan _ _ _) _ never = absurd never
+add_number (inf _) (fin _ _ _) _ _ = refl
+add_number (fin s m e) (fin t n d) _ _ = sum_number s (N.◌*◌ (N.◌*◌ m (up e)) (down d)) t (N.◌*◌ (N.◌*◌ n (up d)) (down e)) (N.◌*◌ (down e) (down d))
+  where
+    sum_number : (s : Bool) (a : ℕ) (t : Bool) (b c : ℕ) → is_nan (sum binary64 s a t b c) ≡ false
+    sum_number s a t b c = grind (is_nan-round binary64)
+
+rounded_number : (a : Float) → is_nan a ≡ false → is_nan (rounded binary32 a) ≡ false
+rounded_number (nan _ _ _) never = never
+rounded_number (inf _) _ = refl
+rounded_number (fin s m e) _ = is_nan-round binary32 s (N.◌*◌ m (up e)) (down e)
+
+next_is : (l : Float) → IsFinite l → next_single l ≡ of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1)
+next_is (fin _ _ _) _ = refl
+next_is (inf _) never = absurd never
+next_is (nan _ _ _) never = absurd never
+
+pub axis_checked : (halves centers : List Float) (size middle n w l u spacing sum_ : Float)
+    → T (fits binary32 middle) → T (fits binary32 l) → T (fits binary32 u) → T (fits binary32 w)
+    → Alike n (half_of halves (negsuc 127) size) → Alike w (half_of halves (pos 127) size) → LargestSoFar l [] centers size middle
+    → Alike u (next_single l) → canonicalize spacing ≡ sub binary32 (rounded binary32 u) (rounded binary32 l) → canonicalize sum_ ≡ add binary32 (rounded binary32 l) (rounded binary32 w)
+    → lt (of_int binary32 (pos 0)) n ≡ true → le spacing n ≡ true → is_finite w ≡ true → is_finite sum_ ≡ true
+    → AxisValid halves centers size middle
+axis_checked halves centers size middle n w l u spacing sum_ mid_fits l_fits u_fits w_fits n_is w_is (l_sign , l_number , inl never) u_is spacing_is sum_is some far wide all_ = absurd (grind only (never))
+axis_checked halves centers size middle n w l u spacing sum_ mid_fits l_fits u_fits w_fits n_is w_is (l_sign , l_number , inr (inl never)) u_is spacing_is sum_is some far wide all_ = absurd (grind only (never.0))
+axis_checked halves centers size middle n w l u spacing sum_ mid_fits l_fits u_fits w_fits n_is w_is (l_sign , l_number , inr (inr (_ , under0 , under1))) u_is spacing_is sum_is some far wide all_ =
+    λ rises from_zero climbs mid_fine v w' in_v in_w.
+    let zero_ = of_int binary64 (pos 0) in
+    let s = rounded binary64 size in
+    let m = rounded binary64 middle in
+    let t0 = wide_entry halves (negsuc 127) in
+    let t = wide_entry halves w' in
+    let t1 = wide_entry halves (pos 127) in
+    let c0 = wide_entry centers (negsuc 127) in
+    let c = wide_entry centers v in
+    let c1 = wide_entry centers (pos 127) in
+    let place_v : N.◌≤◌ (positive_part (v +ℤ pos 128)) 255 = grind (in_v) in
+    let place_w : N.◌≤◌ (positive_part (w' +ℤ pos 128)) 255 = grind (in_w) in
+    let sum_at : canonicalize sum_ ≡ add binary32 l (half_at t1 s) = add_is binary32 l w l (half_at t1 s) l_fits w_fits refl w_is sum_ sum_is in
+    let sum_fine : IsFinite (add binary32 l (half_at t1 s)) = finite_same sum_ _ sum_at (finite_yes sum_ all_) in
+    let l_fine = (add_from binary32 l (half_at t1 s) sum_fine).0 in
+    let wide' : IsFinite (half_at t1 s) = (add_from binary32 l (half_at t1 s) sum_fine).1 in
+    let some' : lt (fin false 0 (pos 0)) (half_at t0 s) ≡ true = sym (lt_on (of_int binary32 (pos 0)) n (fin false 0 (pos 0)) (half_at t0 s) refl n_is) ∙ some in
+    let (size_ , _ , _ , _ , _) = halves_between t0 t t1 s from_zero (rises 0 _ omega omega) (rises _ 255 place_w omega) (rises 0 255 omega omega) some' wide' in
+    let s_fine = (mul_from binary64 t1 s (rounded_from binary32 (mul binary64 t1 s) wide')).1 in
+    let m_fine : IsFinite m = subst IsFinite (sym (widened middle mid_fits)) (finite_same' middle (finite_yes middle mid_fine)) in
+    let number : (e : Float) → is_nan e ≡ false → is_nan (middle_at e s m) ≡ false = λ e e_number. rounded_number _ (add_number _ m (mul_number e s e_number s_fine size_) m_fine) in
+    let at0 = under0 (number c0 (of_same c0 (climbs 0 0 omega omega))) in
+    let at1 = under1 (number c1 (of_same c1 (climbs 255 255 omega omega))) in
+    let fine0 : IsFinite (middle_at c0 s m) = back _ (finite_abs_le _ l (forth l l_fine) (T_of_true _ at0)) in
+    let fine1 : IsFinite (middle_at c1 s m) = back _ (finite_abs_le _ l (forth l l_fine) (T_of_true _ at1)) in
+    let u_at : Alike u (of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1)) = u_is ∙ ap canonicalize (next_is l l_fine) in
+    let spacing_at : Alike spacing (sub binary32 (of_bits binary32 (N.◌+◌ (to_bits binary32 l) 1)) l) = sub_on binary32 u l _ l u_fits l_fits u_at refl spacing spacing_is in
+    let far' = sym (le_on spacing n _ (half_at t0 s) spacing_at n_is) ∙ far in
+    let (low_ , high , apart) = axis_holds t0 t t1 c0 c c1 s m l from_zero (rises 0 _ omega omega) (rises _ 255 place_w omega) (rises 0 255 omega omega)
+        (climbs 0 _ omega omega) (climbs _ 255 place_v omega) some' wide' fine0 fine1 l_fits l_fine (plus_small l l_fits l_fine l_sign) (sized _ l fine0 l_fine at0) (sized _ l fine1 l_fine at1) sum_fine far' in
+    (yes_finite _ low_ , yes_finite _ high , apart)
+  where
+    finite_same : (x y : Float) → canonicalize x ≡ y → IsFinite x → IsFinite y
+    finite_same (fin _ _ _) y is _ = subst IsFinite is tt
+    finite_same (inf _) y _ never = absurd never
+    finite_same (nan _ _ _) y _ never = absurd never
+    finite_same' : (x : Float) → IsFinite x → IsFinite (canonicalize x)
+    finite_same' x = finite_same x (canonicalize x) refl
+    of_same : (x : Float) → le x x ≡ true → is_nan x ≡ false
+    of_same (fin _ _ _) _ = refl
+    of_same (inf _) _ = refl
+    of_same (nan _ _ _) is = grind (is)
+    sized : (x l : Float) → IsFinite x → IsFinite l → le (with_sign false x) l ≡ true → abs (val x) ≤ val l
+    sized x l x_fine l_fine is = let (fine , value) = abs_val x x_fine in subst (◌≤ val l) value (val_mono (with_sign false x) l fine l_fine is)
+
+-- The rows that are left are valid, so this one and those are.
+pub valid_next : (params : int8-detection-QDetectionParams) (rows rest : List (List Float)) (row : List Float) → rows ≡ row ∷ rest → RowValid params row → RowsValid params rest → RowsValid params rows
+valid_next params rows rest row is one all_ zero _ = subst (λ l. RowValid params (get_or l 0 [])) (sym is) one
+valid_next params rows rest row is one all_ (suc k) inside =
+    let inside' : N.◌<◌ (suc k) (length (row ∷ rest)) = subst (λ l. N.◌<◌ (suc k) (length l)) is inside in
+    subst (λ l. RowValid params (get_or l (suc k) [])) (sym is) (all_ k (omega (inside')))
+
+-- An axis, by the names that the anchor's row and the tables have for it.
+pub axis_as : (halves centers halves' centers' : RefValue (List Float)) (size middle size' middle' : Float) → halves ≡ halves' → centers ≡ centers' → size' ≡ size → middle' ≡ middle
+    → AxisValid halves.now centers.now size middle → AxisValid halves'.now centers'.now size' middle'
+axis_as halves centers halves' centers' size middle size' middle' halves_are centers_are size_is middle_is it =
+    subst (λ (m : Float). AxisValid halves'.now centers'.now size' m) (sym middle_is)
+        (subst (λ (s : Float). AxisValid halves'.now centers'.now s middle) (sym size_is)
+            (subst (λ (c : RefValue (List Float)). AxisValid halves'.now c.now size middle) centers_are
+                (subst (λ (h : RefValue (List Float)). AxisValid h.now centers.now size middle) halves_are it)))

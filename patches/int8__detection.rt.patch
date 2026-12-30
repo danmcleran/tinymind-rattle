@@ -5,8 +5,8 @@
  //! `MAX` is never ranked back in) and needs no arithmetic in a type.
  
 +ghost { from RattleIeee.Float use canonicalize };
-+ghost { from native.List use length, replicate, take };
-+ghost { from RattleIntegers.Integer use pos, ℤ };
++ghost { from native.List use get_or, length, replicate, take };
++ghost { from RattleIntegers.Integer use negsuc, pos, ℤ, ◌≤ℤ◌ };
 +
  /// A decoded box, corners as TensorFlow Lite reports them (C++
  /// `QDetectionBox`).
@@ -83,7 +83,7 @@
      table
          .get((i32::from(v) + 128) as usize)
          .copied()
-@@ -268,15 +285,22 @@
+@@ -269,15 +286,22 @@
  > QDetectionPostProcess<'_, NB, NCB, NC, MAX, REGULAR, DPC, STRIDE>
  {
      /// Columns before the reported classes: 1 with a background column.
@@ -109,7 +109,7 @@
          assert!(
              NB > 0 && NB <= 65535,
              "1 to 65535 anchors (indices are 16-bit)"
-@@ -308,7 +332,13 @@
+@@ -309,7 +333,13 @@
          class_scores: &[[i8; NCB]; NB],
          out: &mut QDetections<MAX>,
          scratch: &mut QDetectionScratch<NB, MAX>,
@@ -124,7 +124,7 @@
          { Self::check() };
          scratch.is_decoded = [false; NB];
          let count = if REGULAR {
-@@ -332,7 +362,9 @@
+@@ -333,7 +363,9 @@
  
      /// The box TFLite Micro decodes for `anchor` (C++ `decode`): a zero box
      /// for an anchor past `NB`.
@@ -135,7 +135,7 @@
          { Self::check() };
          let (Some(e), Some(a)) = (box_encodings.get(anchor), self.params.anchors.get(anchor))
          else {
-@@ -360,7 +392,9 @@
+@@ -361,7 +393,9 @@
      ///
      /// The subtraction is held at the ends of `i32`, which only a zero point
      /// near them (outside the C++ contract) can reach.
@@ -146,7 +146,7 @@
          // A zero point near the `i32` rails overflows in the C++ (undefined
          // there). The importers write int8 ones.
          self.params.score_scale
-@@ -381,7 +415,15 @@
+@@ -382,7 +416,15 @@
          box_encodings: &[[i8; STRIDE]; NB],
          anchor: usize,
          scratch: &mut QDetectionScratch<NB, MAX>,
@@ -163,7 +163,7 @@
          match (
              scratch.is_decoded.get_mut(anchor),
              scratch.decoded.get_mut(anchor),
-@@ -406,7 +448,10 @@
+@@ -407,7 +449,10 @@
          anchor: usize,
          b: &mut QDetectionBox,
          ar: &mut f32,
@@ -175,7 +175,7 @@
          *b = self.decode(box_encodings, anchor);
          *ar = area(b);
      }
-@@ -414,13 +459,24 @@
+@@ -415,13 +460,24 @@
      /// TFLite Micro's `NonMaxSuppressionSingleClassHelper` over `score(i)`
      /// for each anchor, at most `max_detections` kept, into
      /// `scratch.selected`; returns how many were kept.
@@ -203,7 +203,7 @@
          let threshold = self.params.score_threshold;
          let mut num_candidates = 0;
          for i in 0..NB {
-@@ -506,7 +562,13 @@
+@@ -507,7 +563,13 @@
          class_scores: &[[i8; NCB]; NB],
          out: &mut QDetections<MAX>,
          scratch: &mut QDetectionScratch<NB, MAX>,
@@ -218,7 +218,7 @@
          for (best, row) in scratch.best_score.iter_mut().zip(class_scores) {
              // The largest score, over four running maxima so that the
              // comparisons do not wait on each other (as the C++).
-@@ -514,7 +576,9 @@
+@@ -515,7 +577,9 @@
              let first = classes.first().copied().unwrap_or(0);
              let mut m = [first; 4];
              let mut quads = classes.chunks_exact(4);
@@ -229,7 +229,7 @@
                  if let [a, b, c, d] = *q {
                      m[0] = m[0].max(a);
                      m[1] = m[1].max(b);
-@@ -569,7 +633,14 @@
+@@ -570,7 +634,14 @@
          class_scores: &[[i8; NCB]; NB],
          out: &mut QDetections<MAX>,
          scratch: &mut QDetectionScratch<NB, MAX>,
@@ -245,18 +245,23 @@
          let score_of = |anchor: usize, column: usize| {
              class_scores
                  .get(anchor)
-@@ -650,7 +721,9 @@
+@@ -651,7 +722,14 @@
      /// be conservative. Run it on the host.
      // `!(a > b)` is true for NaN too, as the C++ tests it.
      #[allow(clippy::neg_cmp_op_on_partial_ord)]
 -    pub fn boxes_always_valid(&self) -> bool {
 +    pub fn boxes_always_valid(&self) -> bool
 +        ensures threshold { result ≡ true → specs.ThresholdInRange self.now.params }
++        ensures valid {
++            result ≡ true → specs.DecodingTables self.now.params → specs.FiniteMiddles self.now.params
++                → (codes : List (List ℤ)) → length codes ≡ NB → ((i j : ℕ) → (negsuc 127 ≤ℤ get_or (get_or codes i []) j (pos 0)) × (get_or (get_or codes i []) j (pos 0) ≤ℤ pos 127))
++                → (anchor : ℕ) → anchor < NB → specs.ValidBox (specs.decoded_box self.now.params codes anchor)
++        }
 +    {
          let p = &self.params;
          if !(p.iou_threshold > 0.0 && p.iou_threshold <= 1.0) {
              return false;
-@@ -691,7 +764,9 @@
+@@ -692,7 +770,9 @@
  
  /// The next `f32` toward +infinity of a value that is not negative (C++
  /// `std::nextafter(x, inf)`; `f32::next_up` needs Rust 1.86).

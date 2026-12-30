@@ -1594,11 +1594,44 @@ The definition says nothing of how the code gets there, and so the proof shows t
 
 With more than 2³² pairs of an anchor and a column, two of them would share a number. The size check now refuses that, and the contract doesn't need a condition any more. Up to 0.6.3 it had one.
 
-`boxes_always_valid` tells beforehand whether any encoding can give an empty box. Of it, only one part is proved: if it says yes, the overlap limit is above 0 and at most 1. That it is right about the boxes would need a proof about floating-point rounding, and that is left out.
+`boxes_always_valid` tells beforehand whether any encoding can give an empty box, so that `forward` doesn't have to look. [Its proof](#boxes-that-are-never-empty) has a section of its own.
 
 Thirty-one breaks were refused, and so were two false contracts. Among the breaks are a box whose height comes from the width's table, an overlap that counts one area twice, a sort that starts with the lowest score, a tie that goes to the later class, a neighbor that the suppression skips, one detection too many per class, a class number subtracted the wrong way around, a box from the last call that is taken for a new one, and an entry past the count that isn't cleared. The false contracts are that the regular form always finds fewer than `MAX`, and that the overlap limit is below 1.
 
 Not proved: that these numbers are those of TensorFlow Lite Micro, whose code isn't part of this, or how close the floats are to real numbers. The proofs are in [`Boxes.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Boxes.antt), [`Ranking.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Ranking.antt), [`Suppressing.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Suppressing.antt), [`Reporting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Reporting.antt) and [`Selecting.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Selecting.antt).
+
+### Boxes that are never empty
+
+A box is a middle and half a size, and its corners are the middle less the half size and the middle plus it. In floats that can go wrong: next to a large middle, a small half size is rounded away, and the box is empty. `boxes_always_valid` checks a decoder once, on the host. If it says yes, then this is proved for all 256⁴ encodings of every anchor:
+
+```
+abbrev pub ValidBox : (box : int8-detection-QDetectionBox) → Type 0
+ValidBox box =
+    (is_finite box.ymin ≡ true) × (is_finite box.xmin ≡ true) × (is_finite box.ymax ≡ true) × (is_finite box.xmax ≡ true)
+        × (lt_fl box.ymin box.ymax ≡ true) × (lt_fl box.xmin box.xmax ≡ true)
+```
+
+The box is the one that `decode` is proved to give, with each of its roundings. A yes also means that the overlap limit is above 0 and at most 1. That a no is right isn't proved, and the code says that it may be too careful.
+
+The function looks at only two entries of each table, the first and the last. The proof fills in the rest:
+
+- **What lies between is no worse.** Rounding never changes the order of two numbers, so every half size is at least the narrowest one, and every middle is between the two outermost ones.
+- **One step is enough.** The narrowest half size is at least the distance from the largest middle to the next `f32`. Below that middle the steps are no larger. So adding the half size gives at least the next number, and subtracting it at most the one before, whichever way the result is rounded.
+- **Nothing overflows**, since the largest middle plus the widest half size is finite.
+
+The contract has three conditions, which the function doesn't check:
+
+| Condition | Without it |
+|---|---|
+| The middle of every anchor is finite | **A bug**: with a NaN for a middle, 0.7.0 says yes, and every box of that anchor has a NaN in its corners |
+| The four tables rise | **A bug**: a negative size scale gives a table of half sizes that falls. 0.7.0 then takes the widest one for the narrowest and says yes, although some boxes are empty |
+| No half size is below 0 | The builders of the tables take half of an `exp`, which can't be |
+
+Both bugs turned up in this proof's round. tinymind (C++) has them too, and they are reported there as [#466](https://github.com/danmcleran/tinymind/issues/466). They matter only for a broken model, but finding those is what the function is for. The first two conditions are there because of them, and will change with the fix.
+
+Eight breaks were refused, and so were four false contracts. Among the breaks are a distance to the next number that is taken at 0, a last table entry that isn't looked at, a sign that isn't cleared, one axis that isn't checked, and the two axes with each other's tables. The false contracts leave out the condition about finite middles, let the half sizes fall, allow an encoding of 128, and turn the box upside down.
+
+The lemmas are in [`BoxSizes.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/BoxSizes.antt).
 
 ## Finding anomalies
 

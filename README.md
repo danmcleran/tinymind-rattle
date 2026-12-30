@@ -363,8 +363,11 @@ With Rattle at `3237c149` and tinymind-rs at `v0.7.0`, on a 16-core machine:
 - **Finding objects with boxes is proved.** `QDetectionPostProcess` turns the
   output of an SSD detector into a list of boxes. In its fast and its regular
   form, for any size (the regular one up to 2³² scores), it reports exactly what a
-  short definition of decoding, ranking and non-maximum suppression gives. The boxes and scores are floats, and
-  each follows the operations of the code, with their rounding.
+  short definition of decoding, ranking and non-maximum suppression gives. The
+  boxes and scores are floats, and each follows the operations of the code, with
+  their rounding. `boxes_always_valid` is right when it says that no encoding
+  gives an empty box, if the anchors are finite and the tables rise. Without
+  those conditions it can be wrong: two bugs that [are open](upstream/README.md#open).
 - **A Q table's reads and writes are proved**, and so are the packing of palette
   indices and the softmax table's index.
 - **A dense layer with a palette is proved.** `QDensePalettized` gives what the
