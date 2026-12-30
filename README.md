@@ -47,9 +47,9 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `acb4080f`, which is 0.8.0 with a few comments changed. Rattle isn't
-maintained, so check out that commit if a later one breaks something. For the
-release itself, check out `f692697` here and the tag `v0.8.0` there, and for 0.7.0
+tinymind-rs at `4ba29b7a`, a few commits after 0.8.0. Rattle isn't maintained, so
+check out that commit if a later one breaks something. For the release itself,
+check out `f692697` here and the tag `v0.8.0` there, and for 0.7.0
 `tinymind-rs-v0.7.0` here and `v0.7.0` there. `TINYMIND_RS=/path ./sync.sh` points
 the sync elsewhere.
 
@@ -194,8 +194,8 @@ has more on contracts and proofs.
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `acb4080f`, 0.8.0 with a few comments
-changed, on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs at `4ba29b7a`, a few commits after 0.8.0,
+on a 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in about six minutes
   once Rattle's own library is checked (about three more the first time).

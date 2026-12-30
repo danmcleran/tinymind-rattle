@@ -25,7 +25,7 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at [`acb4080f`](https://github.com/danmcleran/tinymind-rs/commit/acb4080f), which is [0.8.0](https://github.com/danmcleran/tinymind-rs/releases/tag/v0.8.0) with a few comments changed, on x86-64 Linux. The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0).
+With Rattle at `3237c149` and tinymind-rs at [`4ba29b7a`](https://github.com/danmcleran/tinymind-rs/commit/4ba29b7a), on x86-64 Linux. That is [0.8.0](https://github.com/danmcleran/tinymind-rs/releases/tag/v0.8.0) with a few comments changed and one size check made stricter. The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0).
 
 | | |
 |---|---|

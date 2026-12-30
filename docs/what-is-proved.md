@@ -727,7 +727,7 @@ The average has the sum over the same part of the input, divided by the number o
 ensures occupied { specs.Occupied H PH SH PT OH × specs.Occupied W PW SW PL OW }
 ```
 
-`Occupied` says that each window starts before it ends, once both are held within the input. It has one condition, that the input isn't empty. Without that, the proof was refused, and rightly so: with padding, the size check accepts an input of 0 rows, where no window has a pixel. The port then gives -128 for the maximum and 0 for the average, and tinymind (C++) reads outside of the input ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). No real model has such a layer. A size check that forgets the padding below the input was refused too.
+`Occupied` says that each window starts before it ends, once both are held within the input. For 0.8.0 the proof was refused, and rightly so: with padding, its size check accepts an input of 0 rows, where no window has a pixel. The port then gives -128 for the maximum and 0 for the average, and tinymind (C++) read outside of the input ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). No real model has such a layer. Since then both refuse it, and `Occupied` needs no condition. A size check that forgets the padding below the input was refused too, and so were three more changes: a check without the columns, one that reads the rows for the columns, and a condition for not panicking that allows an empty input.
 
 ### The same with 16-bit values
 

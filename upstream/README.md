@@ -1,13 +1,10 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. [One](#open), about a size check, is open. Seventeen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [in 0.8.0](#settled-in-080) and one [since](#settled-after-080). The first five each have a patch that proposed a fix.
-
-## Open
-
-- **Padded pools accept a map without rows or columns** ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). The size checks of the four windowed pools promise that every window holds an input pixel. With padding they also accept an input of 0 rows or 0 columns, where a window holds none. The port then gives -128 for the maximum and 0 for the average. tinymind (C++) had the same gap, and its padded maximum read outside of the empty input. It is being fixed there first. No real model has such a layer.
+What the proofs turned up in tinymind-rs itself. None is open. Eighteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070), two [in 0.8.0](#settled-in-080) and two [since](#settled-after-080). The first five each have a patch that proposed a fix.
 
 ## Settled after 0.8.0
 
+- **Padded pools accepted a map without rows or columns** ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). The size checks of the four windowed pools promise that every window holds an input pixel. With padding they also accepted an input of 0 rows or 0 columns, where a window holds none. The port then gave -128 for the maximum and 0 for the average. tinymind (C++) had the same gap, and its padded maximum read outside of the empty input. No real model has such a layer. Such sizes don't compile any more (tinymind `3c7bf92`, tinymind-rs `4ba29b7a`), and [the contract](https://danmcleran.github.io/tinymind-rattle/what-is-proved#with-padding) says without a condition that each window has a pixel.
 - **The comment on `log2_q16` gives too small an error** ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). `src/int8/uncertainty.rs` said that the error is below 4 in units of 1/65,536 and reaches 3.09. The first is right, and [now proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-other-tables-and-what-is-computed-from-them), but it reaches 3.49 for 1,089,415, which gives 1,314,329. tinymind (C++) gives the same results, and its comment on `qLog2Q16` said that the error is below 3. No result was wrong. Both comments now say below 4 (tinymind `1f545d7`, tinymind-rs `acb4080f`).
 
 ## Settled
