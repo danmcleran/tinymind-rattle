@@ -1,6 +1,10 @@
 # Ledger of proposed changes to tinymind-rs
 
-What the proofs turned up in tinymind-rs itself. None is open. Sixteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [in 0.8.0](#settled-in-080). The first five each have a patch that proposed a fix.
+What the proofs turned up in tinymind-rs itself. [One](#open), about a comment, is open. Sixteen are settled: four in 0.4.9, one in 0.4.12, three in 0.6.3, six [in 0.7.0](#settled-in-070) and two [in 0.8.0](#settled-in-080). The first five each have a patch that proposed a fix.
+
+## Open
+
+- **The comment on `log2_q16` gives too small an error** ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). `src/int8/uncertainty.rs` says that the error is below 4 in units of 1/65,536 and reaches 3.09. The first is right, and [now proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-other-tables-and-what-is-computed-from-them), but it reaches 3.49 for 1,089,415, which gives 1,314,329. tinymind (C++) gives the same results, and its comment on `qLog2Q16` says that the error is below 3. No result is wrong.
 
 ## Settled
 

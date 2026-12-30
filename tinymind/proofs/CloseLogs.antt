@@ -1,0 +1,437 @@
+-- How close the base-2 logarithms of int8/mel.rs, int8/uncertainty.rs and int8/microfrontend.rs are to the true one.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use log2, suc, zero, ℕ
+from Rattle.tinymind.specs.Functions use IsNearest, binary_log, ln2, ln2-pos
+from Rattle.tinymind.crate.proofs.LogBends use Log₂, bend_32, bend_64, interpolated, is_log, ln2_large, ln2_small, only_log, raised
+from Rattle.tinymind.crate.proofs.Logs use l₀
+from native.Bool use leb
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Nat use add-mul-div_left, div-mul-le_self, lt-div-mul-add, mul-le-mul_right, mul-lt-mul_of_pos_right, div-lt_iff_lt-mul, le-div_iff_mul-le, pow-suc, pow-add, pow-le-pow_right
+from reals.Analysis.Exp use exp, exp-add, exp-zero, exp_lower, exp_reflects
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, mul-pos, mul_nonneg, not-≤_of_<, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-pos, whole-suc, whole_mono, whole_nonneg, ≤_of_≡, ◌≺◌
+from reals.Field.Strict use <_of_same_gap, inv-pos, whole-suc-pos, zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use ◌&&◌, Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+from_test : (a b : ℕ) → leb a b ≡ true → N.◌≤◌ a b
+from_test a b is = grind only (is)
+
+power-pos : (e : ℕ) → 𝟘 < whole {R = ℝ} (N.◌^◌ 2 e)
+power-pos e = subst (λ n. 𝟘 < whole {R = ℝ} n) (back _ (two-pow-pos e)) (whole-suc-pos ℝ (N.◌-◌ (N.◌^◌ 2 e) 1)) where
+    back : (n : ℕ) → N.◌<◌ 0 n → suc (N.◌-◌ n 1) ≡ n
+    back n some = omega
+
+-- x over the greatest power of 2 in it.
+pub scaled_down : (x : ℕ) → 𝟘 < whole {R = ℝ} x → (y : ℝ) × (whole (N.◌^◌ 2 (log2 x)) * y ≡ whole x) × (𝟘 < y)
+scaled_down x h =
+    let i = inv (whole {R = ℝ} (N.◌^◌ 2 (log2 x))) (inr (power-pos (log2 x))) in
+    (whole x * i , go (whole x) _ i (mul-inv (whole {R = ℝ} (N.◌^◌ 2 (log2 x))) (inr (power-pos (log2 x)))) , mul-pos _ _ h (inv-pos _ (inr (power-pos (log2 x))) (power-pos (log2 x)))) where
+    go : (n s i : ℝ) → s * i ≡ 𝟙 → s * (n * i) ≡ n
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (var 0) (of_≡ h)) unfold follows in tt)
+
+pub parted : (x : ℕ) (h : 𝟘 < whole x) (y : ℝ) (k : 𝟘 < y) → whole (N.◌^◌ 2 (log2 x)) * y ≡ whole x → binary_log (whole x) h ≡ whole (log2 x) + binary_log y k
+parted x h y k is = only_log _ _ (whole x) (is_log _ h) (raised (log2 x) _ y (is_log y k) ∙ is)
+
+-- ---- log2_q30
+
+-- The number moved up so that its highest bit is bit 63.
+moved : (x : ℕ) → N.◌<◌ 0 x → N.◌<◌ x (N.◌^◌ 2 64) → (N.◌≤◌ (N.◌^◌ 2 63) (N.◌*◌ x (N.◌^◌ 2 (N.◌-◌ 63 (log2 x))))) × (N.◌<◌ (N.◌*◌ x (N.◌^◌ 2 (N.◌-◌ 63 (log2 x)))) (N.◌^◌ 2 64))
+        × (N.◌*◌ (N.◌^◌ 2 (log2 x)) (N.◌^◌ 2 (N.◌-◌ 63 (log2 x))) ≡ N.◌^◌ 2 63)
+moved x some few =
+    let e = log2 x in
+    let small : N.◌≤◌ e 63 = elim (either e) [
+            | inl way ↦ way
+            | inr way ↦ absurd (never _ (N.◌^◌ 2 e) x (pow-le-pow_right {n = 2} (from_test 1 2 refl) way) (log2_self-le x some) few)
+        ] in
+    let whole_ : N.◌*◌ (N.◌^◌ 2 e) (N.◌^◌ 2 (N.◌-◌ 63 e)) ≡ N.◌^◌ 2 63 = sym (pow-add 2 e (N.◌-◌ 63 e)) ∙ ap (N.◌^◌ 2) (sum e small) in
+    let twice : N.◌*◌ (N.◌^◌ 2 (suc e)) (N.◌^◌ 2 (N.◌-◌ 63 e)) ≡ N.◌^◌ 2 64 = sym (pow-add 2 (suc e) (N.◌-◌ 63 e)) ∙ ap (N.◌^◌ 2) (sum' e small) in
+    (subst (λ n. N.◌≤◌ n (N.◌*◌ x (N.◌^◌ 2 (N.◌-◌ 63 e)))) whole_ (mul-le-mul_right (N.◌^◌ 2 (N.◌-◌ 63 e)) (log2_self-le x some))
+      , subst (λ n. N.◌<◌ (N.◌*◌ x (N.◌^◌ 2 (N.◌-◌ 63 e))) n) twice (mul-lt-mul_of_pos_right (lt-log2_self x) (two-pow-pos (N.◌-◌ 63 e)))
+      , whole_) where
+    either : (e : ℕ) → N.◌≤◌ e 63 ⊎ N.◌≤◌ 64 e
+    either e = omega
+    never : (a p x : ℕ) → N.◌≤◌ a p → N.◌≤◌ p x → N.◌<◌ x a → ⊥
+    never a p x h k l = omega
+    sum : (e : ℕ) → N.◌≤◌ e 63 → N.◌+◌ e (N.◌-◌ 63 e) ≡ 63
+    sum e small = omega
+    sum' : (e : ℕ) → N.◌≤◌ e 63 → N.◌+◌ (suc e) (N.◌-◌ 63 e) ≡ 64
+    sum' e small = omega
+
+-- Its parts: the entry, how far to the next in 2^32nds, and what is left.
+parts : (n : ℕ) → N.◌≤◌ (N.◌^◌ 2 63) n → N.◌<◌ n (N.◌^◌ 2 64)
+    → n ≡ N.◌+◌ (N.◌^◌ 2 63) (N.◌+◌ (N.◌*◌ (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 58)) 32) (N.◌^◌ 2 58)) (N.◌+◌ (N.◌*◌ (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 26)) (N.◌^◌ 2 32)) (N.◌^◌ 2 26)) (N.◌%◌ n (N.◌^◌ 2 26))))
+parts n low high = omega
+
+-- 1 and `k` 32nds.
+abbrev pub at_32 : (k : ℕ) → ℝ
+at_32 k = 𝟙 + whole k * rat (1 // 32)
+
+abbrev pub log_30 : (entry : ℕ → ℕ) (x : ℕ) → ℕ
+log_30 entry x =
+    let n = N.◌*◌ x (N.◌^◌ 2 (N.◌-◌ 63 (log2 x))) in
+    let k = N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 58)) 32 in
+    N.◌+◌ (N.◌*◌ (log2 x) (N.◌^◌ 2 30)) (N.◌+◌ (entry k) (N.◌/◌ (N.◌*◌ (N.◌-◌ (entry (N.◌+◌ k 1)) (entry k)) (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 26)) (N.◌^◌ 2 32))) (N.◌^◌ 2 32)))
+
+above_1 : (k r : ℝ) → 𝟘 ≤ k → 𝟘 ≤ r → 𝟘 + (𝟙 - 𝟘) ≤ 𝟙 + k * r
+above_1 = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+pub at_32-pos : (k : ℕ) → 𝟘 < at_32 k
+at_32-pos k = <_of_same_gap 𝟘 𝟙 𝟘 _ (zero-lt-one ℝ) (above_1 (whole k) _ (whole_nonneg ℝ k) (small 𝟘)) where
+    small : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 32)
+    small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+apart : (entry : ℕ → ℕ) (k : ℕ) {most : ℕ} → N.◌≤◌ (entry k) (entry (suc k)) → N.◌≤◌ (entry (suc k)) (N.◌+◌ (entry k) most)
+    → (entry (suc k) ≡ N.◌+◌ (entry k) (N.◌-◌ (entry (N.◌+◌ k 1)) (entry k))) × N.◌≤◌ (N.◌-◌ (entry (N.◌+◌ k 1)) (entry k)) most
+apart entry k {most} up near = subst (λ j. (entry (suc k) ≡ N.◌+◌ (entry k) (N.◌-◌ (entry j) (entry k))) × N.◌≤◌ (N.◌-◌ (entry j) (entry k)) most) (one k) (go _ _ most up near) where
+    one : (k : ℕ) → suc k ≡ N.◌+◌ k 1
+    one k = omega
+    go : (a b m : ℕ) → N.◌≤◌ a b → N.◌≤◌ b (N.◌+◌ a m) → (b ≡ N.◌+◌ a (N.◌-◌ b a)) × N.◌≤◌ (N.◌-◌ b a) m
+    go a b m up near = (omega , omega)
+
+pub log_30_near : (entry : ℕ → ℕ) → ((k : ℕ) → N.◌<◌ k 33 → (h : 𝟘 < at_32 k) → IsNearest (N.◌^◌ 2 30) (binary_log (at_32 k) h) (entry k))
+    → ((k : ℕ) → N.◌<◌ k 32 → N.◌≤◌ (entry k) (entry (suc k)) × N.◌≤◌ (entry (suc k)) (N.◌+◌ (entry k) (N.◌^◌ 2 26)))
+    → (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → N.◌<◌ x (N.◌^◌ 2 64) → whole (log_30 entry x) * rat (1 // 1073741824) - binary_log (whole x) h ≤± rat (18 // 100000)
+log_30_near entry right rises x h some few =
+    let p = N.◌^◌ 2 (N.◌-◌ 63 (log2 x)) in
+    let n = N.◌*◌ x p in
+    let (low , high , whole_) = moved x some few in
+    let k = N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 58)) 32 in
+    let f = N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 26)) (N.◌^◌ 2 32) in
+    let g = N.◌%◌ n (N.◌^◌ 2 26) in
+    let d = N.◌-◌ (entry (N.◌+◌ k 1)) (entry k) in
+    let m = N.◌/◌ (N.◌*◌ d f) (N.◌^◌ 2 32) in
+    let k₁ : N.◌<◌ k 32 = small_k n in
+    let (up , near) = rises k k₁ in
+    let (next , d₁) = apart entry k up near in
+    let (y , y_is , y₀) = scaled_down x h in
+    let θ = (whole f * whole (N.◌^◌ 2 26) + whole g) * rat (1 // 288230376151711744) in
+    let y_at : y ≡ at_32 k + θ * rat (1 // 32) =
+        place _ _ _ _ _ _ _ y_is (sym (whole-mul _ p) ∙ ap whole whole_) (sym (whole-mul x p) ∙ ap whole (parts n low high) ∙ spread k f g) in
+    let part : whole m - (whole (entry (suc k)) - whole (entry k)) * θ ≤± rat (65 // 64) =
+        cut (whole m) (whole d) (whole f) (whole g) _ _ (sym (ap whole next ∙ whole-add (entry k) d)) (whole_nonneg ℝ d) (whole_nonneg ℝ g)
+          (whole_mono ℝ d _ d₁) (whole_mono ℝ g _ (small_g n))
+          (subst₂ ◌≤◌ (whole-mul m _) (whole-mul d f) (whole_mono ℝ _ _ (div-mul-le_self (N.◌*◌ d f) (N.◌^◌ 2 32))))
+          (subst₂ ◌≤◌ (whole-mul d f) (whole-add _ _ ∙ ap (λ z. z + whole (N.◌^◌ 2 32)) (whole-mul m _)) (whole_mono ℝ _ _ (under (N.◌*◌ d f)))) in
+    let θ₀ : 𝟘 ≤ θ = low_θ _ _ (whole_nonneg ℝ f) (whole_nonneg ℝ g) in
+    let θ₁ : θ ≤ 𝟙 = high_θ _ _ (whole_mono ℝ f _ (small_f n)) (whole_mono ℝ g _ (small_g n)) in
+    let a₀ = at_32-pos k in let b₀ = at_32-pos (suc k) in
+    let near' = interpolated (whole (N.◌^◌ 2 30)) θ (whole (entry k)) (whole (entry (suc k))) (whole m) (binary_log _ a₀) (binary_log y y₀) (binary_log _ b₀) _ _ (whole_nonneg ℝ _) θ₀ θ₁
+        (right k (weaker k k₁) a₀) (right (suc k) (more k k₁) b₀) part
+        (bend_32 θ (at_32 k) _ _ _ θ₀ θ₁ (at_least_1 (whole k) (whole_nonneg ℝ k)) (is_log _ a₀) (is_log y y₀ ∙ y_at) (is_log _ b₀ ∙ ap (λ z. 𝟙 + z * rat (1 // 32)) (whole-suc k) ∙ step (whole k))) in
+    last _ _ _ _ _ _ (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul (log2 x) _) (whole-add (entry k) m)) (parted x h y y₀ y_is) near' where
+    small_k : (n : ℕ) → N.◌<◌ (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 58)) 32) 32
+    small_k n = omega
+    small_f : (n : ℕ) → N.◌≤◌ (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 26)) (N.◌^◌ 2 32)) 4294967295
+    small_f n = omega
+    small_g : (n : ℕ) → N.◌≤◌ (N.◌%◌ n (N.◌^◌ 2 26)) (N.◌^◌ 2 26)
+    small_g n = omega
+    weaker : (k : ℕ) → N.◌<◌ k 32 → N.◌<◌ k 33
+    weaker k small = omega
+    more : (k : ℕ) → N.◌<◌ k 32 → N.◌<◌ (suc k) 33
+    more k small = omega
+    under : (a : ℕ) → N.◌≤◌ a (N.◌+◌ (N.◌*◌ (N.◌/◌ a (N.◌^◌ 2 32)) (N.◌^◌ 2 32)) (N.◌^◌ 2 32))
+    under a = omega
+    spread : (k f g : ℕ) → whole {R = ℝ} (N.◌+◌ (N.◌^◌ 2 63) (N.◌+◌ (N.◌*◌ k (N.◌^◌ 2 58)) (N.◌+◌ (N.◌*◌ f (N.◌^◌ 2 26)) g)))
+        ≡ whole (N.◌^◌ 2 63) + (whole k * whole (N.◌^◌ 2 58) + (whole f * whole (N.◌^◌ 2 26) + whole g))
+    spread k f g = whole-add _ _ ∙ ap (λ z. whole (N.◌^◌ 2 63) + z) (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul k _) (whole-add _ g ∙ ap (λ z. z + whole g) (whole-mul f _)))
+    place : (q x y p k f g : ℝ) → q * y ≡ x → q * p ≡ whole (N.◌^◌ 2 63) → x * p ≡ whole (N.◌^◌ 2 63) + (k * whole (N.◌^◌ 2 58) + (f * whole (N.◌^◌ 2 26) + g))
+        → y ≡ 𝟙 + k * rat (1 // 32) + (f * whole (N.◌^◌ 2 26) + g) * rat (1 // 288230376151711744) * rat (1 // 32)
+    place = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h₁ h₂ h₃. to_≡ (lin (multiple (var 3) (of_≡ h₁) & multiple (var 2) (of_≡ h₂) & of_≡ h₃) unfold follows in tt)
+    cut : (m d f g a b : ℝ) → a + d ≡ b → 𝟘 ≤ d → 𝟘 ≤ g → d ≤ whole (N.◌^◌ 2 26) → g ≤ whole (N.◌^◌ 2 26) → m * whole (N.◌^◌ 2 32) ≤ d * f → d * f ≤ m * whole (N.◌^◌ 2 32) + whole (N.◌^◌ 2 32)
+        → m - (b - a) * ((f * whole (N.◌^◌ 2 26) + g) * rat (1 // 288230376151711744)) ≤± rat (65 // 64)
+    cut = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h d₀ g₀ d₁ g₁ m₀ m₁.
+        (lin (multiple (var 2 ⊗ con (1 // 4294967296)) (of_≡ h) & multiple (var 3 ⊗ con (1 // 288230376151711744)) (of_≡ h) & d₀ ✕ g₁ & d₁ & m₁) unfold follows in tt
+          , lin (multiple (var 2 ⊗ con (1 // 4294967296)) (of_≡ h) & multiple (var 3 ⊗ con (1 // 288230376151711744)) (of_≡ h) & d₀ ✕ g₀ & m₀) unfold follows in tt)
+    low_θ : (f g : ℝ) → 𝟘 ≤ f → 𝟘 ≤ g → 𝟘 ≤ (f * whole (N.◌^◌ 2 26) + g) * rat (1 // 288230376151711744)
+    low_θ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    high_θ : (f g : ℝ) → f ≤ whole 4294967295 → g ≤ whole (N.◌^◌ 2 26) → (f * whole (N.◌^◌ 2 26) + g) * rat (1 // 288230376151711744) ≤ 𝟙
+    high_θ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    at_least_1 : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k * rat (1 // 32)
+    at_least_1 = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    step : (k : ℝ) → 𝟙 + (k + 𝟙) * rat (1 // 32) ≡ 𝟙 + k * rat (1 // 32) + rat (1 // 32)
+    step = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    last : (t e low m y l : ℝ) → t ≡ e * whole (N.◌^◌ 2 30) + (low + m) → l ≡ e + y → low + m - whole (N.◌^◌ 2 30) * y ≤± rat (1 // 2) + rat (65 // 64) + whole (N.◌^◌ 2 30) * rat (17848 // 100000000)
+        → t * rat (1 // 1073741824) - l ≤± rat (18 // 100000)
+    last = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ)
+        λ h₁ h₂ h. (lin (of_≡ h₁ & of_≡ h₂ & h.0) unfold follows in tt , lin (of_≡ h₁ & of_≡ h₂ & h.1) unfold follows in tt)
+
+-- ---- log2_q16
+
+-- 1 and `k` 64ths.
+abbrev pub at_64 : (k : ℕ) → ℝ
+at_64 k = 𝟙 + whole k * rat (1 // 64)
+
+pub at_64-pos : (k : ℕ) → 𝟘 < at_64 k
+at_64-pos k = <_of_same_gap 𝟘 𝟙 𝟘 _ (zero-lt-one ℝ) (above_1 (whole k) _ (whole_nonneg ℝ k) (small 𝟘)) where
+    small : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 64)
+    small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- x over the power of 2, times m, without what is after the point: it is from m up to 2 m.
+cut_down : (x m : ℕ) → N.◌<◌ 0 x → N.◌<◌ 0 m → N.◌≤◌ m (N.◌/◌ (N.◌*◌ x m) (N.◌^◌ 2 (log2 x))) × N.◌<◌ (N.◌/◌ (N.◌*◌ x m) (N.◌^◌ 2 (log2 x))) (N.◌*◌ 2 m)
+cut_down x m some some_m =
+    ((le-div_iff_mul-le (two-pow-pos (log2 x))).1 (subst (λ n. N.◌≤◌ n (N.◌*◌ x m)) (turned (N.◌^◌ 2 (log2 x)) m) (mul-le-mul_right m (log2_self-le x some)))
+      , (div-lt_iff_lt-mul (two-pow-pos (log2 x))).1
+          (subst (N.◌<◌ (N.◌*◌ x m)) (ap (λ n. N.◌*◌ n m) (pow-suc 2 (log2 x)) ∙ other (N.◌^◌ 2 (log2 x)) m) (mul-lt-mul_of_pos_right (lt-log2_self x) some_m))) where
+    turned : (a m : ℕ) → N.◌*◌ a m ≡ N.◌*◌ m a
+    turned a m = grind
+    other : (a m : ℕ) → N.◌*◌ (N.◌*◌ a 2) m ≡ N.◌*◌ (N.◌*◌ 2 m) a
+    other a m = grind
+
+-- And that is at most m times the real quotient, by less than 1.
+cut_near : (x m : ℕ) (y : ℝ) → N.◌<◌ 0 x → whole (N.◌^◌ 2 (log2 x)) * y ≡ whole x
+    → (whole (N.◌/◌ (N.◌*◌ x m) (N.◌^◌ 2 (log2 x))) ≤ y * whole m) × (y * whole m ≤ whole (N.◌/◌ (N.◌*◌ x m) (N.◌^◌ 2 (log2 x))) + 𝟙)
+cut_near x m y some y_is =
+    let p = N.◌^◌ 2 (log2 x) in
+    let q = N.◌/◌ (N.◌*◌ x m) p in
+    let above : 𝟘 ≺ whole {R = ℝ} p = whole-pos ℝ _ (two-pow-pos (log2 x)) in
+    (mul_cancel (whole p) _ _ above (low _ _ _ _ _ y_is (subst₂ ◌≤◌ (whole-mul q p) (whole-mul x m) (whole_mono ℝ _ _ (div-mul-le_self (N.◌*◌ x m) p))))
+      , mul_cancel (whole p) _ _ above (high _ _ _ _ _ y_is
+          (subst₂ ◌≤◌ (whole-mul x m) (whole-add _ p ∙ ap (λ z. z + whole p) (whole-mul q p)) (whole_mono ℝ _ _ (weaker _ _ (lt-div-mul-add (two-pow-pos (log2 x)))))))) where
+    weaker : (a b : ℕ) → N.◌<◌ a b → N.◌≤◌ a b
+    weaker a b h = omega
+    low : (p y x m q : ℝ) → p * y ≡ x → q * p ≤ x * m → p * q ≤ p * (y * m)
+    low = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (multiple (var 3) (of_≡ h) & k) unfold follows in tt
+    high : (p y x m q : ℝ) → p * y ≡ x → x * m ≤ q * p + p → p * (y * m) ≤ p * (q + 𝟙)
+    high = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (multiple (var 3) (of_≡ h) & k) unfold follows in tt
+
+abbrev pub log_16 : (entry entry' : ℕ → ℕ) (x : ℕ) → ℕ
+log_16 entry entry' x =
+    let part = N.◌-◌ (N.◌/◌ (N.◌*◌ x (N.◌^◌ 2 40)) (N.◌^◌ 2 (log2 x))) (N.◌^◌ 2 40) in
+    cond (leb x 1) 0 (N.◌+◌ (N.◌+◌ (N.◌*◌ (log2 x) 65536) (entry' (N.◌/◌ part (N.◌^◌ 2 34))))
+        (N.◌/◌ (N.◌+◌ (N.◌*◌ (N.◌-◌ (entry (N.◌+◌ (N.◌/◌ part (N.◌^◌ 2 34)) 1)) (entry' (N.◌/◌ part (N.◌^◌ 2 34)))) (N.◌%◌ (N.◌/◌ part (N.◌^◌ 2 18)) 65536)) 32768) 65536))
+
+-- The same without the case of 1, and with one table.
+log_16-made : (entry : ℕ → ℕ) (x : ℕ) → ℕ
+log_16-made entry x =
+    let part = N.◌-◌ (N.◌/◌ (N.◌*◌ x (N.◌^◌ 2 40)) (N.◌^◌ 2 (log2 x))) (N.◌^◌ 2 40) in
+    let k = N.◌/◌ part (N.◌^◌ 2 34) in
+    N.◌+◌ (N.◌*◌ (log2 x) 65536) (N.◌+◌ (entry k) (N.◌/◌ (N.◌+◌ (N.◌*◌ (N.◌-◌ (entry (N.◌+◌ k 1)) (entry k)) (N.◌%◌ (N.◌/◌ part (N.◌^◌ 2 18)) 65536)) 32768) 65536))
+
+made_near : (entry : ℕ → ℕ) → ((k : ℕ) → N.◌<◌ k 65 → (h : 𝟘 < at_64 k) → IsNearest 65536 (binary_log (at_64 k) h) (entry k))
+    → ((k : ℕ) → N.◌<◌ k 64 → N.◌≤◌ (entry k) (entry (suc k)) × N.◌≤◌ (entry (suc k)) (N.◌+◌ (entry k) 2048))
+    → (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → whole (log_16-made entry x) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (4 // 65536)
+unfolding log_16-made
+made_near entry right rises x h some =
+    let n = N.◌/◌ (N.◌*◌ x (N.◌^◌ 2 40)) (N.◌^◌ 2 (log2 x)) in
+    let part = N.◌-◌ n (N.◌^◌ 2 40) in
+    let (low , high) = cut_down x (N.◌^◌ 2 40) some (from_test 1 (N.◌^◌ 2 40) refl) in
+    let k = N.◌/◌ part (N.◌^◌ 2 34) in
+    let f = N.◌%◌ (N.◌/◌ part (N.◌^◌ 2 18)) 65536 in
+    let g = N.◌%◌ part (N.◌^◌ 2 18) in
+    let d = N.◌-◌ (entry (N.◌+◌ k 1)) (entry k) in
+    let m = N.◌/◌ (N.◌+◌ (N.◌*◌ d f) 32768) 65536 in
+    let k₁ : N.◌<◌ k 64 = small_k n high in
+    let (up , near) = rises k k₁ in
+    let (next , d₁) = apart entry k up near in
+    let (y , y_is , y₀) = scaled_down x h in
+    let (y_low , y_high) = cut_near x (N.◌^◌ 2 40) y some y_is in
+    let θ = (y - at_64 k) * whole 64 in
+    let n_is : whole n ≡ whole (N.◌^◌ 2 40) + (whole k * whole (N.◌^◌ 2 34) + (whole f * whole (N.◌^◌ 2 18) + whole g)) = ap whole (parts' n low high) ∙ spread k f g in
+    let θ_low : (whole f * whole (N.◌^◌ 2 18) + whole g) * rat (1 // 17179869184) ≤ θ = under _ _ _ _ _ n_is y_low in
+    let θ_high : θ ≤ (whole f * whole (N.◌^◌ 2 18) + whole g + 𝟙) * rat (1 // 17179869184) = over' _ _ _ _ _ n_is y_high in
+    let θ₀ : 𝟘 ≤ θ = ≤_trans _ _ _ (low_θ (whole f) (whole g) (whole_nonneg ℝ f) (whole_nonneg ℝ g)) θ_low in
+    let θ₁ : θ ≤ 𝟙 = ≤_trans _ _ _ θ_high (high_θ (whole f) (whole g) (whole_mono ℝ f _ (small_f part)) (whole_mono ℝ g _ (small_g part))) in
+    let part_near : whole m - (whole (entry (suc k)) - whole (entry k)) * θ ≤± rat (17 // 32) =
+        cut (whole m) (whole d) (whole f) (whole g) _ _ _ (sym (ap whole next ∙ whole-add (entry k) d)) (whole_nonneg ℝ d)
+          (whole_mono ℝ d _ d₁) (whole_nonneg ℝ g) (whole_mono ℝ g _ (small_g part)) θ_low θ_high
+          (subst₂ ◌≤◌ (whole-mul m _) (whole-add _ _ ∙ ap (λ z. z + whole 32768) (whole-mul d f)) (whole_mono ℝ _ _ (div-mul-le_self (N.◌+◌ (N.◌*◌ d f) 32768) 65536)))
+          (subst₂ ◌≤◌ (whole-mul d f) (whole-add _ _ ∙ ap (λ z. z + whole 32768) (whole-mul m _)) (whole_mono ℝ _ _ (rounded (N.◌*◌ d f)))) in
+    let a₀ = at_64-pos k in let b₀ = at_64-pos (suc k) in
+    let near' = interpolated (whole 65536) θ (whole (entry k)) (whole (entry (suc k))) (whole m) (binary_log _ a₀) (binary_log y y₀) (binary_log _ b₀) _ _ (whole_nonneg ℝ _) θ₀ θ₁
+        (right k (weaker k k₁) a₀) (right (suc k) (more k k₁) b₀) part_near
+        (bend_64 θ (at_64 k) _ _ _ θ₀ θ₁ (at_least_1 (whole k) (whole_nonneg ℝ k)) (is_log _ a₀) (is_log y y₀ ∙ y_at y (at_64 k)) (is_log _ b₀ ∙ ap (λ z. 𝟙 + z * rat (1 // 64)) (whole-suc k) ∙ step (whole k))) in
+    last _ _ _ _ _ _ (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul (log2 x) _) (whole-add (entry k) m)) (parted x h y y₀ y_is) near' where
+    small_k : (n : ℕ) → N.◌<◌ n (N.◌*◌ 2 (N.◌^◌ 2 40)) → N.◌<◌ (N.◌/◌ (N.◌-◌ n (N.◌^◌ 2 40)) (N.◌^◌ 2 34)) 64
+    small_k n high = omega
+    parts' : (n : ℕ) → N.◌≤◌ (N.◌^◌ 2 40) n → N.◌<◌ n (N.◌*◌ 2 (N.◌^◌ 2 40)) → n ≡ N.◌+◌ (N.◌^◌ 2 40) (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌-◌ n (N.◌^◌ 2 40)) (N.◌^◌ 2 34)) (N.◌^◌ 2 34))
+        (N.◌+◌ (N.◌*◌ (N.◌%◌ (N.◌/◌ (N.◌-◌ n (N.◌^◌ 2 40)) (N.◌^◌ 2 18)) 65536) (N.◌^◌ 2 18)) (N.◌%◌ (N.◌-◌ n (N.◌^◌ 2 40)) (N.◌^◌ 2 18))))
+    parts' n low high = omega
+    small_f : (n : ℕ) → N.◌≤◌ (N.◌%◌ (N.◌/◌ n (N.◌^◌ 2 18)) 65536) 65535
+    small_f n = omega
+    small_g : (n : ℕ) → N.◌≤◌ (N.◌%◌ n (N.◌^◌ 2 18)) 262143
+    small_g n = omega
+    weaker : (k : ℕ) → N.◌<◌ k 64 → N.◌<◌ k 65
+    weaker k small = omega
+    more : (k : ℕ) → N.◌<◌ k 64 → N.◌<◌ (suc k) 65
+    more k small = omega
+    rounded : (a : ℕ) → N.◌≤◌ a (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ a 32768) 65536) 65536) 32768)
+    rounded a = omega
+    spread : (k f g : ℕ) → whole {R = ℝ} (N.◌+◌ (N.◌^◌ 2 40) (N.◌+◌ (N.◌*◌ k (N.◌^◌ 2 34)) (N.◌+◌ (N.◌*◌ f (N.◌^◌ 2 18)) g)))
+        ≡ whole (N.◌^◌ 2 40) + (whole k * whole (N.◌^◌ 2 34) + (whole f * whole (N.◌^◌ 2 18) + whole g))
+    spread k f g = whole-add _ _ ∙ ap (λ z. whole (N.◌^◌ 2 40) + z) (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul k _) (whole-add _ g ∙ ap (λ z. z + whole g) (whole-mul f _)))
+    under : (n y k f g : ℝ) → n ≡ whole (N.◌^◌ 2 40) + (k * whole (N.◌^◌ 2 34) + (f * whole (N.◌^◌ 2 18) + g)) → n ≤ y * whole (N.◌^◌ 2 40)
+        → (f * whole (N.◌^◌ 2 18) + g) * rat (1 // 17179869184) ≤ (y - (𝟙 + k * rat (1 // 64))) * whole 64
+    under = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    over' : (n y k f g : ℝ) → n ≡ whole (N.◌^◌ 2 40) + (k * whole (N.◌^◌ 2 34) + (f * whole (N.◌^◌ 2 18) + g)) → y * whole (N.◌^◌ 2 40) ≤ n + 𝟙
+        → (y - (𝟙 + k * rat (1 // 64))) * whole 64 ≤ (f * whole (N.◌^◌ 2 18) + g + 𝟙) * rat (1 // 17179869184)
+    over' = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    low_θ : (f g : ℝ) → 𝟘 ≤ f → 𝟘 ≤ g → 𝟘 ≤ (f * whole (N.◌^◌ 2 18) + g) * rat (1 // 17179869184)
+    low_θ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    high_θ : (f g : ℝ) → f ≤ whole 65535 → g ≤ whole 262143 → (f * whole (N.◌^◌ 2 18) + g + 𝟙) * rat (1 // 17179869184) ≤ 𝟙
+    high_θ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    cut : (m d f g a b θ : ℝ) → a + d ≡ b → 𝟘 ≤ d → d ≤ whole 2048 → 𝟘 ≤ g → g ≤ whole 262143 → (f * whole (N.◌^◌ 2 18) + g) * rat (1 // 17179869184) ≤ θ
+        → θ ≤ (f * whole (N.◌^◌ 2 18) + g + 𝟙) * rat (1 // 17179869184) → m * whole 65536 ≤ d * f + whole 32768 → d * f ≤ m * whole 65536 + whole 32768
+        → m - (b - a) * θ ≤± rat (17 // 32)
+    cut = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h d₀ d₁ g₀ g₁ l u m₀ m₁.
+        (lin (multiple (var 6) (of_≡ h) & d₀ ✕ u & d₀ ✕ g₁ & d₁ & m₁) unfold follows in tt , lin (multiple (var 6) (of_≡ h) & d₀ ✕ l & d₀ ✕ g₀ & m₀) unfold follows in tt)
+    y_at : (y z : ℝ) → y ≡ z + (y - z) * whole 64 * rat (1 // 64)
+    y_at = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    at_least_1 : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k * rat (1 // 64)
+    at_least_1 = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    step : (k : ℝ) → 𝟙 + (k + 𝟙) * rat (1 // 64) ≡ 𝟙 + k * rat (1 // 64) + rat (1 // 64)
+    step = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    last : (t e low m y l : ℝ) → t ≡ e * whole 65536 + (low + m) → l ≡ e + y → low + m - whole 65536 * y ≤± rat (1 // 2) + rat (17 // 32) + whole 65536 * rat (4462 // 100000000)
+        → t * rat (1 // 65536) - l ≤± rat (4 // 65536)
+    last = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ)
+        λ h₁ h₂ h. (lin (of_≡ h₁ & of_≡ h₂ & h.0) unfold follows in tt , lin (of_≡ h₁ & of_≡ h₂ & h.1) unfold follows in tt)
+
+pub log_16_near : (entry entry' : ℕ → ℕ) → ((k : ℕ) → N.◌<◌ k 65 → (h : 𝟘 < at_64 k) → IsNearest 65536 (binary_log (at_64 k) h) (entry k))
+    → ((k : ℕ) → N.◌<◌ k 64 → N.◌≤◌ (entry k) (entry (suc k)) × N.◌≤◌ (entry (suc k)) (N.◌+◌ (entry k) 2048)) → ((k : ℕ) → N.◌<◌ k 64 → entry' k ≡ entry k)
+    → (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → whole (log_16 entry entry' x) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (4 // 65536)
+unfolding log_16-made
+log_16_near entry entry' right rises same x h some = elim (either x) [
+    | inl one ↦ subst₂ (λ n b. whole n * rat (1 // 65536) - b ≤± rat (4 // 65536)) (sym (first x one _)) (sym (no_log one)) (nothing 𝟘)
+    | inr more ↦ subst (λ n. whole n * rat (1 // 65536) - binary_log (whole x) h ≤± rat (4 // 65536)) (sym (rest x more)) (made_near entry right rises x h some)
+    ] where
+    either : (x : ℕ) → N.◌≤◌ x 1 ⊎ N.◌<◌ 1 x
+    either x = omega
+    first : (x : ℕ) → N.◌≤◌ x 1 → (other : ℕ) → cond (leb x 1) 0 other ≡ 0
+    first x one other = ap (λ b. cond b 0 other) (is x one) where
+        is : (x : ℕ) → N.◌≤◌ x 1 → leb x 1 ≡ true
+        is x one = grind only (one)
+    nothing : (z : ℝ) → whole {R = ℝ} 0 * rat (1 // 65536) - 𝟘 ≤± rat (4 // 65536)
+    nothing = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+    no_log : N.◌≤◌ x 1 → binary_log (whole x) h ≡ 𝟘
+    no_log one = only_log _ _ (whole x) (is_log _ h) (ap exp (times_0 ln2) ∙ exp-zero ∙ one_is 𝟘 ∙ ap whole (is x some one)) where
+        is : (x : ℕ) → N.◌<◌ 0 x → N.◌≤◌ x 1 → 1 ≡ x
+        is x some one = omega
+        times_0 : (l : ℝ) → l * 𝟘 ≡ 𝟘
+        times_0 = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+        one_is : (z : ℝ) → 𝟙 {R = ℝ} ≡ whole 1
+        one_is = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    rest : (x : ℕ) → N.◌<◌ 1 x → log_16 entry entry' x ≡ log_16-made entry x
+    rest x more =
+        let part = N.◌-◌ (N.◌/◌ (N.◌*◌ x (N.◌^◌ 2 40)) (N.◌^◌ 2 (log2 x))) (N.◌^◌ 2 40) in
+        let k = N.◌/◌ part (N.◌^◌ 2 34) in
+        pick _ _ (is x more)
+          ∙ ap (λ e. N.◌+◌ (N.◌+◌ (N.◌*◌ (log2 x) 65536) e) (N.◌/◌ (N.◌+◌ (N.◌*◌ (N.◌-◌ (entry (N.◌+◌ k 1)) e) (N.◌%◌ (N.◌/◌ part (N.◌^◌ 2 18)) 65536)) 32768) 65536))
+              (same k (small_k _ (cut_down x (N.◌^◌ 2 40) (some' x more) (from_test 1 (N.◌^◌ 2 40) refl)).1))
+          ∙ assoc _ _ _ where
+        pick : (b : Bool) (n : ℕ) → b ≡ false → cond b 0 n ≡ n
+        pick b n no_ = ap (λ b. cond b 0 n) no_
+        some' : (x : ℕ) → N.◌<◌ 1 x → N.◌<◌ 0 x
+        some' x more = omega
+        is : (x : ℕ) → N.◌<◌ 1 x → leb x 1 ≡ false
+        is x more = grind only (more)
+        small_k : (n : ℕ) → N.◌<◌ n (N.◌*◌ 2 (N.◌^◌ 2 40)) → N.◌<◌ (N.◌/◌ (N.◌-◌ n (N.◌^◌ 2 40)) (N.◌^◌ 2 34)) 64
+        small_k n high = omega
+        assoc : (a b c : ℕ) → N.◌+◌ (N.◌+◌ a b) c ≡ N.◌+◌ a (N.◌+◌ b c)
+        assoc a b c = omega
+
+-- ---- The front end's log2, which takes the entry's correction as it is: what it adds for the way to the next is lost in rounding.
+
+-- 1 and `k` 128ths.
+abbrev pub at_128 : (k : ℕ) → ℝ
+at_128 k = 𝟙 + whole k * rat (1 // 128)
+
+pub at_128-pos : (k : ℕ) → 𝟘 < at_128 k
+at_128-pos k = <_of_same_gap 𝟘 𝟙 𝟘 _ (zero-lt-one ℝ) (above_1 (whole k) _ (whole_nonneg ℝ k) (small 𝟘)) where
+    small : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 128)
+    small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- From z to z + v, both from 1 to 2, the logarithm grows by v / (2 ln 2) at least and v / ln 2 at most.
+grows : (a b z v : ℝ) → 𝟙 ≤ z → 𝟘 ≤ v → z + v ≤ whole 2 → Log₂ a z → Log₂ b (z + v) → (v * rat (72 // 100) ≤ b - a) × (b - a ≤ v * rat (14428 // 10000))
+grows a b z v z₁ v₀ top a_is b_is =
+    let up : exp (ln2 * (b - a)) * z ≡ z + v = ap (λ x. exp (ln2 * (b - a)) * x) (sym a_is) ∙ sym (exp-add _ (ln2 * a)) ∙ ap exp (back ln2 a b) ∙ b_is in
+    let down : exp (ln2 * (a - b)) * (z + v) ≡ z = ap (λ x. exp (ln2 * (a - b)) * x) (sym b_is) ∙ sym (exp-add _ (ln2 * b)) ∙ ap exp (back ln2 b a) ∙ a_is in
+    let more : 𝟘 ≤ b - a = mul_cancel ln2 _ _ (not-≤_of_< _ _ ln2-pos) (gap ln2 a b (exp_reflects _ _ (subst₂ ◌≤◌ (sym a_is) (sym b_is) (wider z v v₀)))) in
+    let grown : 𝟘 ≤ ln2 * (b - a) = mul_nonneg _ _ l₀ more in
+    (low _ _ _ v₀ more ln2_small (least ln2 a b _ _ _ z₁ v₀ top grown (exp_lower (ln2 * (a - b))) down) , high _ _ _ v₀ more ln2_large (most _ _ _ _ z₁ grown (exp_lower (ln2 * (b - a))) up)) where
+    back : (l a b : ℝ) → l * (b - a) + l * a ≡ l * b
+    back = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    wider : (z v : ℝ) → 𝟘 ≤ v → z ≤ z + v
+    wider = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    gap : (l a b : ℝ) → l * a ≤ l * b → l * 𝟘 ≤ l * (b - a)
+    gap = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    -- (1 + g) z ≤ z + v
+    most : (g z v e : ℝ) → 𝟙 ≤ z → 𝟘 ≤ g → 𝟙 + g ≤ e → e * z ≡ z + v → g ≤ v
+    most = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ z₁ g₀ h k. lin (z₁ ✕ g₀ & z₁ ✕ h & h & of_≡ k) unfold follows in tt
+    -- (1 - g) (z + v) ≤ z
+    least : (l a b z v e : ℝ) → 𝟙 ≤ z → 𝟘 ≤ v → z + v ≤ whole 2 → 𝟘 ≤ l * (b - a) → 𝟙 + l * (a - b) ≤ e → e * (z + v) ≡ z → v ≤ whole 2 * (l * (b - a))
+    least = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ z₁ v₀ top g₀ h k. lin (z₁ ✕ h & v₀ ✕ h & h & top ✕ g₀ & of_≡ k) unfold follows in tt
+    low : (l d v : ℝ) → 𝟘 ≤ v → 𝟘 ≤ d → l ≤ rat (69316 // 100000) → v ≤ whole 2 * (l * d) → v * rat (72 // 100) ≤ d
+    low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ v₀ d₀ h k. lin (v₀ & d₀ ✕ h & k) unfold follows in tt
+    high : (l d v : ℝ) → 𝟘 ≤ v → 𝟘 ≤ d → rat (69314 // 100000) ≤ l → l * d ≤ v → d ≤ v * rat (14428 // 10000)
+    high = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ v₀ d₀ h k. lin (v₀ & d₀ ✕ h & k) unfold follows in tt
+
+-- What it gives, when what it adds for the way to the next is `q`.
+pub log_128_near : (entry : ℕ → ℕ) → ((k : ℕ) → N.◌<◌ k 129 → (h : 𝟘 < at_128 k) → IsNearest 65536 (binary_log (at_128 k) h) (N.◌+◌ (entry k) (N.◌*◌ 512 k)))
+    → (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → (q : ℝ) → neg (whole 2) ≤ q → q ≤ 𝟙
+    → (whole (N.◌+◌ (N.◌*◌ (log2 x) 65536) (N.◌+◌ (N.◌/◌ (N.◌*◌ (N.◌-◌ x (N.◌^◌ 2 (log2 x))) 65536) (N.◌^◌ 2 (log2 x)))
+            (entry (N.◌/◌ (N.◌/◌ (N.◌*◌ (N.◌-◌ x (N.◌^◌ 2 (log2 x))) 65536) (N.◌^◌ 2 (log2 x))) 512)))) + q) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (36 // 10000)
+log_128_near entry right x h some q q₀ q₁ =
+    let part = N.◌/◌ (N.◌*◌ (N.◌-◌ x (N.◌^◌ 2 (log2 x))) 65536) (N.◌^◌ 2 (log2 x)) in
+    let (low , high) = cut_down x 65536 some (from_test 1 65536 refl) in
+    let n_is : N.◌/◌ (N.◌*◌ x 65536) (N.◌^◌ 2 (log2 x)) ≡ N.◌+◌ 65536 part = less_one x some in
+    let k = N.◌/◌ part 512 in
+    let r = N.◌%◌ part 512 in
+    let k₁ : N.◌<◌ k 128 = small_k _ part n_is high in
+    let (y , y_is , y₀) = scaled_down x h in
+    let (y_low , y_high) = cut_near x 65536 y some y_is in
+    let whole_is : whole (N.◌/◌ (N.◌*◌ x 65536) (N.◌^◌ 2 (log2 x))) ≡ whole 65536 + (whole k * whole 512 + whole r) =
+            ap whole (n_is ∙ ap (N.◌+◌ 65536) (parts' part)) ∙ whole-add 65536 _ ∙ ap (λ z. whole 65536 + z) (whole-add _ r ∙ ap (λ z. z + whole r) (whole-mul k 512)) in
+    let v = y - at_128 k in
+    let v_low : whole r * rat (1 // 65536) ≤ v = under _ _ _ _ whole_is y_low in
+    let v_high : v ≤ (whole r + 𝟙) * rat (1 // 65536) = over' _ _ _ _ whole_is y_high in
+    let y₂ : y ≤ whole 2 = mul_cancel (whole (N.◌^◌ 2 (log2 x))) _ _ (whole-pos ℝ _ (two-pow-pos (log2 x)))
+            (subst₂ ◌≤◌ (sym y_is) (ap whole (pow-suc 2 (log2 x)) ∙ whole-mul _ 2) (whole_mono ℝ _ _ (weaker _ _ (lt-log2_self x)))) in
+    let a₀ = at_128-pos k in
+    let (slow , fast) = grows (binary_log _ a₀) (binary_log y y₀) (at_128 k) v (at_least_1 (whole k) (whole_nonneg ℝ k))
+            (≤_trans _ _ _ (no_less (whole r) (whole_nonneg ℝ r)) v_low) (subst (λ z. z ≤ whole 2) (y_at y (at_128 k)) y₂) (is_log _ a₀) (is_log y y₀ ∙ y_at y (at_128 k)) in
+    last _ _ _ _ _ _ _ _ _ _ _
+      (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul (log2 x) _) (whole-add part (entry k) ∙ ap (λ z. z + whole (entry k)) (ap whole (parts' part) ∙ whole-add _ r ∙ ap (λ z. z + whole r) (whole-mul k 512))))
+      (whole-add (entry k) _ ∙ ap (λ z. whole (entry k) + z) (whole-mul 512 k)) (parted x h y y₀ y_is) (right k (more k k₁) a₀)
+      v_low v_high (whole_mono ℝ r 511 (small_r part)) slow fast q₀ q₁ where
+    less_one : (x : ℕ) → N.◌<◌ 0 x → N.◌/◌ (N.◌*◌ x 65536) (N.◌^◌ 2 (log2 x)) ≡ N.◌+◌ 65536 (N.◌/◌ (N.◌*◌ (N.◌-◌ x (N.◌^◌ 2 (log2 x))) 65536) (N.◌^◌ 2 (log2 x)))
+    less_one x some =
+        let p = N.◌^◌ 2 (log2 x) in
+        ap (λ n. N.◌/◌ n p) (split x p (log2_self-le x some)) ∙ add-mul-div_left _ _ (two-pow-pos (log2 x)) ∙ turned _ 65536 where
+        turned : (a b : ℕ) → N.◌+◌ a b ≡ N.◌+◌ b a
+        turned a b = omega
+        split : (x p : ℕ) → N.◌≤◌ p x → N.◌*◌ x 65536 ≡ N.◌+◌ (N.◌*◌ (N.◌-◌ x p) 65536) (N.◌*◌ p 65536)
+        split x p low = omega
+    small_k : (n part : ℕ) → n ≡ N.◌+◌ 65536 part → N.◌<◌ n (N.◌*◌ 2 65536) → N.◌<◌ (N.◌/◌ part 512) 128
+    small_k n part is high = omega
+    parts' : (n : ℕ) → n ≡ N.◌+◌ (N.◌*◌ (N.◌/◌ n 512) 512) (N.◌%◌ n 512)
+    parts' n = omega
+    small_r : (n : ℕ) → N.◌≤◌ (N.◌%◌ n 512) 511
+    small_r n = omega
+    more : (k : ℕ) → N.◌<◌ k 128 → N.◌<◌ k 129
+    more k small = omega
+    weaker : (a b : ℕ) → N.◌<◌ a b → N.◌≤◌ a b
+    weaker a b h = omega
+    at_least_1 : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k * rat (1 // 128)
+    at_least_1 = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    no_less : (r : ℝ) → 𝟘 ≤ r → 𝟘 ≤ r * rat (1 // 65536)
+    no_less = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    y_at : (y z : ℝ) → y ≡ z + (y - z)
+    y_at = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    under : (n y k r : ℝ) → n ≡ whole 65536 + (k * whole 512 + r) → n ≤ y * whole 65536 → r * rat (1 // 65536) ≤ y - (𝟙 + k * rat (1 // 128))
+    under = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    over' : (n y k r : ℝ) → n ≡ whole 65536 + (k * whole 512 + r) → y * whole 65536 ≤ n + 𝟙 → y - (𝟙 + k * rat (1 // 128)) ≤ (r + 𝟙) * rat (1 // 65536)
+    over' = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (of_≡ h & k) unfold follows in tt
+    last : (t e k r c s a y l v q : ℝ) → t ≡ e * whole 65536 + (k * whole 512 + r + c) → s ≡ c + whole 512 * k → l ≡ e + y → s - whole 65536 * a ≤± rat (1 // 2)
+        → r * rat (1 // 65536) ≤ v → v ≤ (r + 𝟙) * rat (1 // 65536) → r ≤ whole 511 → v * rat (72 // 100) ≤ y - a → y - a ≤ v * rat (14428 // 10000) → neg (whole 2) ≤ q → q ≤ 𝟙
+        → (t + q) * rat (1 // 65536) - l ≤± rat (36 // 10000)
+    last = over (algebra ℝ) 11 _ λ ρ. simp (reify, fold-rat ρ)
+        λ h₁ h₂ h₃ a v₀ v₁ r₁ low high q₀ q₁. (lin (of_≡ h₁ & of_≡ h₂ & of_≡ h₃ & a.0 & v₁ & r₁ & high & q₀) unfold follows in tt , lin (of_≡ h₁ & of_≡ h₂ & of_≡ h₃ & a.1 & v₀ & r₁ & low & q₁) unfold follows in tt)

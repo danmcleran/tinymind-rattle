@@ -380,6 +380,11 @@ With Rattle at `3237c149` and tinymind-rs 0.8.0, on a 16-core machine:
   For every input, which for that `exp` is at most 0, they are off by at most 0.01
   in Q8.8. In Q16.16 it is 0.002 for tanh, 0.003 for the sigmoid and 0.0025 for
   `exp`.
+- **The other tables hold the right values too.** Every entry of the three
+  logarithm tables and of the uncertainty scores' sigmoid table is the nearest
+  whole number to the real value. Those of the int16 sigmoid and softmax are within
+  1.47 of theirs. The base-2 logarithms, the sigmoids, the int16 tanh, and the int16
+  softmax's `exp` and reciprocal, all come with a proved bound on their error.
 - **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
   `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
   -6 down. Writing that contract turned up a bug in tinymind-rs, fixed in

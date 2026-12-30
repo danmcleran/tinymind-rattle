@@ -430,7 +430,7 @@ One clause of `observe` has a condition. Where the caller gives no confidence, t
 
 Nineteen breaks were refused, among them a sum that isn't rounded, a lag that is one off, a ring of three passes, a tie that goes to the last class, a flip counted where there is none, and an estimate that goes up on an equal score. So were two false contracts: a drift of at most a half, and the doubt without its condition.
 
-Not proved: how close the tables come to the true logarithm and logistic function, or that the scores tell a wrong answer from a right one.
+`log2_q16` and `sigmoid_q16` are [close to the true logarithm and logistic function](#the-other-tables-and-what-is-computed-from-them). Not proved: how close the scores built from them are to the exact ones, or that the scores tell a wrong answer from a right one.
 
 ## Two more layers and a cache
 
@@ -912,7 +912,7 @@ Two more facts are theorems in `proofs/Powers.antt`:
 - **A larger input never gets a smaller share**, in the same row and with either table.
 - The greatest input always has the power 32762. A comment in the code says 32767, the table's last entry, but the line stops one step before it. What the comment concludes from it, that the sum has at most 17 leading zeros, holds all the same.
 
-Not proved: that the shares add up to 1, how close they are to the true softmax, or that the tables hold the right values.
+The tables [hold close values](#the-other-tables-and-what-is-computed-from-them), and what is read from them is close to the real functions. Not proved: that the shares add up to 1, or how close they are to the true softmax.
 
 Eight breaks were refused: the distance taken the wrong way round, the table read one step off, the inputs summed in place of their powers, the sum rounded by the wrong amount, its leading bit left on, a last shift one short, the wrong half in the last rounding, and shares cut at 32766.
 
@@ -1426,7 +1426,7 @@ An MFCC is the rounded sum of the products of a row and the log energies. With a
 
 Forty-one breaks were refused, and so were eleven false contracts. Among the breaks are a table index that is a bit short, a table out of order, a constant for ln 2 that is one too low, a sample swapped with the one before it, a frame scaled by one bit too much, sine and cosine swapped, a scale that is off by one when it is added back, a band that loses its last bin or starts at the wrong weight, and an MFCC rounded by a quarter. The false contracts include an MFCC that is exact for 65,536 bands, a window step that never overflows for any coefficient, and weights that start over for every band.
 
-Not proved: how close the table's logarithm is to the true one, since that is about real numbers. The definition reads the table from the code, so a wrong entry would be wrong in both, as long as the entries still rise. The definition is ours, read from the code and its comments, and not a proof that the features equal torchaudio's. The contracts also ask that the output array keeps its length, which its type makes true for every caller but which Rattle doesn't tell the proof. `QBandEnergies`, which uses the same log, is in [the next section](#band-energies).
+The table's base-2 logarithm is [within 0.00018 of the true one](#the-other-tables-and-what-is-computed-from-them). Not proved: how close the features, after the change to natural logarithms and the last rounding, are to exact ones. The definition is ours, read from the code and its comments, and not a proof that the features equal torchaudio's. The contracts also ask that the output array keeps its length, which its type makes true for every caller but which Rattle doesn't tell the proof. `QBandEnergies`, which uses the same log, is in [the next section](#band-energies).
 
 ## Band energies
 
@@ -1453,7 +1453,7 @@ Forty breaks were refused, and so were 11 false contracts. Among the breaks are 
 
 `forward` always ends, and never panics, for the sizes that compile under rustc, whatever the samples, tables and bands are. Two of its sums, a band's energy and the total, are checked for overflow as they are added, and the proof shows that the check never fails: at most 8,193 bins of at most 2³¹ each stay below 2⁴⁵.
 
-Not proved: as above, the contracts take the tables as they are, ask that the output array keeps its length, and don't say how close the log is to the true one. The other half of the file is [below](#statistics-of-a-window).
+As above, the contracts ask that the output array keeps its length, and don't say how close the features are to exact ones. The other half of the file is [below](#statistics-of-a-window).
 
 ## Statistics of a window
 
@@ -1527,7 +1527,7 @@ The definition was also written out in Python, and compared with the released ti
 
 Forty-seven breaks were refused. Among them are a butterfly with a swapped sign or the wrong twiddle factor, a stage left out, a block of a stage left out, the two ends of the split exchanged, odd and even channels confused in the noise estimate, a sum that isn't handed on to the next channel, an energy or a sample left over from the frame before, and a root that is scaled back by a bit too few. Two more were accepted, and rightly: a threshold moved to where both of its formulas give 64, and a log taken of 1, which is 0 anyway.
 
-Not proved: that the features are those of TensorFlow Lite Micro, as tinymind-rs's documentation says, since its code isn't part of this. Nor is it proved how close the FFT is to the exact transform or the log to the true one, or that the tables hold the right values. The proofs are in [`Signals.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Signals.antt), [`Spectra.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Spectra.antt) and [`Frames.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Frames.antt).
+Not proved: that the features are those of TensorFlow Lite Micro, as tinymind-rs's documentation says, since its code isn't part of this. Nor is it proved how close the FFT is to the exact transform, or that the tables other than the logarithm's hold the right values. That one [does](#the-other-tables-and-what-is-computed-from-them), and `log2` comes within 0.0036 of the true logarithm. The proofs are in [`Signals.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Signals.antt), [`Spectra.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Spectra.antt) and [`Frames.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Frames.antt).
 
 ## Finding objects on a grid
 
@@ -1975,6 +1975,57 @@ These bounds can't be much smaller. Tried on every input, the largest errors are
 The proof bounds how far each function bends away from its tangent within 1/8, which bounds what a straight line between two entries can miss. To that it adds one step for the entries and one for the rounding. It is in [`Bends.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Bends.antt), [`Nearness.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Nearness.antt) and [`CloseTables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseTables.antt).
 
 Six false theorems were refused: the same six with bounds a little below the largest errors.
+
+### The other tables, and what is computed from them
+
+The other eight tables in the code are checked against the real functions in the same way. In the first four, every entry is the nearest whole number:
+
+| Table | Entry `k` is the nearest whole number to |
+|---|---|
+| `LOG2_TABLE` of the log-mel spectrogram and the band energies | 2³⁰ log₂(1 + k/32) |
+| `LOG2_MANTISSA_Q16` of the uncertainty scores | 65,536 log₂(1 + k/64) |
+| `LOG_TABLE` of the micro_speech front end | 65,536 log₂(1 + k/128) − 512 k |
+| `SIGMOID_Q16` of the uncertainty scores | 65,536 times the sigmoid of k/4 |
+
+That covers `k` up to 128. `LOG_TABLE` has one more entry, a 0, which is never read.
+
+The int16 tables are TFLite's. Their entries aren't the nearest numbers, but moved a little, so that the line between two of them is off less. So the theorems give a distance:
+
+| Table | Entry `k` is close to | Within |
+|---|---|---|
+| `SIGMOID_INT16` | 65,536 times the sigmoid of k/24 | 1.2 |
+| `EXP` | 32,768 e^(−10 + 5k/256) | 1.47 |
+| `RECIPROCAL` and `RECIPROCAL_MICRO` | 32,768 / (1 + k/512) | 1 |
+
+What the code computes from these tables is close to the real functions too, for every input that is named:
+
+| Function | Inputs | Off by at most | Largest error found |
+|---|---|---|---|
+| `log2_q30`, of the log-mel spectrogram and the band energies | every 64-bit number above 0 | 0.00018 | 0.000171 |
+| `log2_q16`, of the uncertainty scores | every 64-bit number above 0 | 4/65,536 | 3.50/65,536 |
+| `sigmoid_q16`, of the uncertainty scores | every one | 0.001 | 0.00075 |
+| The front end's log2 | every 32-bit number above 0 | 0.0036 | 0.0034 |
+| The int16 sigmoid | every one, in units of 1/12,288 | 2/32,768 | 1.05/32,768 |
+| The int16 tanh | every one, in units of 1/12,288 | 3.5/32,768 | 1.48/32,768 |
+| The int16 softmax's `exp` | −10 to 0 | 4/32,768 | 1.91/32,768 |
+| Its 1 / (1 + x), with either table | 0 to 1 | 2/32,768 | 1.45/32,768 |
+
+As two theorems, where `binary_log` is the base-2 logarithm:
+
+```
+score_log2_near : (x : ℕ) (h : 𝟘 < whole x) → 0 < x → whole (score_log2 x) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (4 // 65536)
+sigmoid_16_near : (x : ℤ) → value (sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 x) * rat (1 // 32768) - sigmoid (value x * rat (1 // 12288)) ≤± rat (2 // 32768)
+```
+
+The largest errors come from trying many inputs, or all of them where there are at most 65,536, and aren't proved.
+
+The front end's logarithm is much less exact than the others, though its table is the finest. As in TensorFlow Lite Micro, whose results it reproduces, the code divides the way from one entry to the next by 65,536 where 512 would interpolate. Next to nothing is left of it, so the function hardly interpolates at all.
+
+One wrong comment turned up. The documentation of `log2_q16` says that its error is below 4 in units of 1/65,536, which is now proved, and that it reaches 3.09, which is too little: for 1,089,415 it is 3.49. The C++ says below 3 ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). The code is right in both.
+
+The proof of the logarithm's entries puts e^x between two whole numbers over 2⁶⁴ for any x from 0 to 1, from the first 20 terms of the series, and compares m/32 with 2 to the power of an entry plus and less a half. The proofs are in [`Logs.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Logs.antt), [`LogBends.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/LogBends.antt), [`CloseLogs.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseLogs.antt), [`Quarters.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Quarters.antt), [`CloseScores.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseScores.antt), [`Sixteens.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Sixteens.antt) and [`CloseSixteens.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/CloseSixteens.antt).
+
+Eight breaks were refused, one in each table: an entry that is off by one more, or by three in the int16 tables. So were eight false theorems, with bounds just below the largest errors.
 
 ### Relu
 

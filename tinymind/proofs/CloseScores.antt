@@ -1,0 +1,287 @@
+-- The logarithm tables and the scores' sigmoid table hold the nearest values, and what is computed from them is close to the
+-- real functions.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use log2, suc, zero, ℕ
+from RattleIntegers.Integer use floor_div, ltb_ℤ, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.specs use log2_16, log2_30, log_entry, score_log2, score_sigmoid
+from Rattle.tinymind.specs.Functions use IsNearest, binary_log, sigmoid, value
+from Rattle.tinymind.types use int8-mel-LOG2_TABLE, int8-microfrontend-LOG_TABLE, int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
+from Rattle.tinymind.crate.proofs.CloseLogs use at_128, at_32, at_64, log_128_near, log_16_near, log_30_near
+from Rattle.tinymind.crate.proofs.Entries use every, every_is
+from Rattle.tinymind.crate.proofs.Logs use down_test, exp_high, exp_low, high_term, ln2_high, ln2_low, log_test, low_term, nearest_log, sum_to, tail, up_test
+from Rattle.tinymind.crate.proofs.Nearness use value-add
+from Rattle.tinymind.crate.proofs.PowersOfE use high_power, high_root, holds_at, low_power, low_root, reaches, stays_below
+from Rattle.tinymind.crate.proofs.Quarters use bound, lower_near, near_test, quarter_test, quarters, rises_test, upper_half, upper_near
+from Rattle.tinymind.crate.proofs.Rounding use floor_ge, floor_lt
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, leb
+from native.List use get_or
+from native.Nat use div-lt_iff_lt-mul, mul-le-mul, pow-le-pow_right, pow-suc
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Field.Size use whole-add, whole-mul
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, to_≡
+from reals.Solver.Poly use alike, con, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use ◌&&◌, Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both a b is = grind only (is)
+
+to_≤ : (a b : ℕ) → leb a b ≡ true → N.◌≤◌ a b
+to_≤ a b is = grind only (is)
+
+-- From one entry to the next it goes up, by at most `most`.
+unfoldable steps_test : (entry : ℕ → ℕ) (most : ℕ) → ℕ → Bool
+steps_test entry most k = leb (entry k) (entry (suc k)) && leb (entry (suc k)) (N.◌+◌ (entry k) most)
+
+steps : (entry : ℕ → ℕ) (most count : ℕ) → every (steps_test entry most) count ≡ true → (k : ℕ) → N.◌<◌ k count
+    → N.◌≤◌ (entry k) (entry (suc k)) × N.◌≤◌ (entry (suc k)) (N.◌+◌ (entry k) most)
+unfolding steps_test
+steps entry most count is k small = let (up , near) = both _ _ (every_is _ count is k small) in (to_≤ _ _ up , to_≤ _ _ near)
+
+-- ---- The tables
+
+mel_entry : every (λ k. log_test 32 (N.◌^◌ 2 30) (get_or int8-mel-LOG2_TABLE k 0) (N.◌+◌ 32 k)) 33 ≡ true
+unfolding every log_test up_test down_test exp_high exp_low high_term low_term ln2_high ln2_low sum_to tail
+mel_entry = refl
+
+-- Every entry of the log-mel spectrogram's table is the nearest whole number to 2^30 log₂ (1 + k / 32).
+pub mel_table_entries : (k : ℕ) → N.◌<◌ k 33 → (h : 𝟘 < at_32 k) → IsNearest (N.◌^◌ 2 30) (binary_log (at_32 k) h) (get_or int8-mel-LOG2_TABLE k 0)
+mel_table_entries k small h = nearest_log 32 (N.◌^◌ 2 30) _ (N.◌+◌ 32 k) _ h (to_≤ 1 32 refl) (to_≤ 1 (N.◌^◌ 2 30) refl) (go (whole k) ∙ sym (whole-add 32 k)) (every_is _ 33 mel_entry k small) where
+    go : (k : ℝ) → whole 32 * (𝟙 + k * rat (1 // 32)) ≡ whole 32 + k
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+mantissa_entry : every (λ k. log_test 64 65536 (get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 65536) (N.◌+◌ 64 k)) 65 ≡ true
+unfolding every log_test up_test down_test exp_high exp_low high_term low_term ln2_high ln2_low sum_to tail
+mantissa_entry = refl
+
+-- Every entry of the scores' logarithm table is the nearest whole number to 65536 log₂ (1 + k / 64). Past its end is 65536.
+pub mantissa_table_entries : (k : ℕ) → N.◌<◌ k 65 → (h : 𝟘 < at_64 k) → IsNearest 65536 (binary_log (at_64 k) h) (get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 65536)
+mantissa_table_entries k small h = nearest_log 64 65536 _ (N.◌+◌ 64 k) _ h (to_≤ 1 64 refl) (to_≤ 1 65536 refl) (go (whole k) ∙ sym (whole-add 64 k)) (every_is _ 65 mantissa_entry k small) where
+    go : (k : ℝ) → whole 64 * (𝟙 + k * rat (1 // 64)) ≡ whole 64 + k
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+front_entry : every (λ k. log_test 128 65536 (N.◌+◌ (get_or int8-microfrontend-LOG_TABLE k 0) (N.◌*◌ 512 k)) (N.◌+◌ 128 k)) 129 ≡ true
+unfolding every log_test up_test down_test exp_high exp_low high_term low_term ln2_high ln2_low sum_to tail
+front_entry = refl
+
+-- Every entry of the front end's table, with the 512 k that it leaves out, is the nearest whole number to 65536 log₂ (1 + k / 128).
+pub front_table_entries : (k : ℕ) → N.◌<◌ k 129 → (h : 𝟘 < at_128 k)
+    → IsNearest 65536 (binary_log (at_128 k) h) (N.◌+◌ (get_or int8-microfrontend-LOG_TABLE k 0) (N.◌*◌ 512 k))
+front_table_entries k small h = nearest_log 128 65536 _ (N.◌+◌ 128 k) _ h (to_≤ 1 128 refl) (to_≤ 1 65536 refl) (go (whole k) ∙ sym (whole-add 128 k)) (every_is _ 129 front_entry k small) where
+    go : (k : ℝ) → whole 128 * (𝟙 + k * rat (1 // 128)) ≡ whole 128 + k
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+quarter_entry : every (quarter_test (λ k. get_or int8-uncertainty-SIGMOID_Q16 k 0)) 33 ≡ true
+unfolding quarter_test near_test every holds_at reaches stays_below low_power high_power low_root high_root
+quarter_entry = refl
+
+-- Every entry of the scores' sigmoid table is the nearest whole number to 65536 times the sigmoid of k / 4.
+pub sigmoid_table_entries : (k : ℕ) → N.◌<◌ k 33 → IsNearest 65536 (sigmoid (whole k * rat (1 // 4))) (get_or int8-uncertainty-SIGMOID_Q16 k 0)
+sigmoid_table_entries = quarters _ quarter_entry
+
+-- ---- What is computed from them
+
+mel_steps : every (steps_test (λ k. get_or int8-mel-LOG2_TABLE k 0) (N.◌^◌ 2 26)) 32 ≡ true
+unfolding every steps_test
+mel_steps = refl
+
+-- `log2_q30` is within 0.00018 of the true base-2 logarithm.
+pub log2_30_near : (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → N.◌<◌ x (N.◌^◌ 2 64) → value (log2_30 x) * rat (1 // 1073741824) - binary_log (whole x) h ≤± rat (18 // 100000)
+log2_30_near x h some few =
+    subst (λ v. value v * rat (1 // 1073741824) - binary_log (whole x) h ≤± rat (18 // 100000)) (sym (pick _ _ _ (is x some)))
+      (log_30_near (λ k. get_or int8-mel-LOG2_TABLE k 0) mel_table_entries (steps _ _ 32 mel_steps) x h some few) where
+    pick : (b : Bool) (n m : ℤ) → b ≡ false → cond b n m ≡ m
+    pick b n m no_ = ap (λ b. cond b n m) no_
+    is : (x : ℕ) → N.◌<◌ 0 x → eqb x 0 ≡ false
+    is x some = grind only (some)
+
+mantissa_steps : every (steps_test (λ k. get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 65536) 2048) 64 ≡ true
+unfolding every steps_test
+mantissa_steps = refl
+
+mantissa_same : every (λ k. eqb (get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 0) (get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 65536)) 64 ≡ true
+unfolding every
+mantissa_same = refl
+
+-- `log2_q16` is within 4 / 65536 of the true base-2 logarithm.
+pub score_log2_near : (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → whole (score_log2 x) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (4 // 65536)
+score_log2_near x h some =
+    log_16_near (λ k. get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 65536) (λ k. get_or int8-uncertainty-LOG2_MANTISSA_Q16 k 0) mantissa_table_entries (steps _ _ 64 mantissa_steps)
+      (λ k small. same _ _ (every_is _ 64 mantissa_same k small)) x h some where
+    same : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+    same a b is = grind only (is)
+
+quarter_rises : every (rises_test (λ k. get_or int8-uncertainty-SIGMOID_Q16 k 0)) 32 ≡ true
+unfolding every rises_test
+quarter_rises = refl
+
+-- `sigmoid_q16` is within 0.001 of the true sigmoid.
+pub score_sigmoid_near : (z : ℤ) → whole (score_sigmoid z) * rat (1 // 65536) - sigmoid (value z * rat (1 // 4096)) ≤± rat (1 // 1000)
+score_sigmoid_near (pos n) =
+    subst (λ m. whole m * rat (1 // 65536) - sigmoid (whole n * rat (1 // 4096)) ≤± rat (1 // 1000)) (sym (pick _ _ _ (above n))) (upper_near _ quarter_entry quarter_rises refl n).1 where
+    pick : (b : Bool) (n m : ℕ) → b ≡ false → cond b n m ≡ m
+    pick b n m no_ = ap (λ b. cond b n m) no_
+    above : (n : ℕ) → ltb_ℤ (pos n) (pos 0) ≡ false
+    above n = grind integers
+score_sigmoid_near (negsuc n) =
+    let (small , near) = upper_near _ quarter_entry quarter_rises refl (suc n) in
+    subst₂ (λ m x. whole m * rat (1 // 65536) - sigmoid x ≤± rat (1 // 1000)) (sym (pick _ _ _ (below n))) (turned (whole (suc n))) (lower_near _ _ small near) where
+    pick : (b : Bool) (n m : ℕ) → b ≡ true → cond b n m ≡ n
+    pick b n m yes_ = ap (λ b. cond b n m) yes_
+    below : (n : ℕ) → ltb_ℤ (negsuc n) (pos 0) ≡ true
+    below n = grind integers
+    turned : (a : ℝ) → neg (a * rat (1 // 4096)) ≡ neg a * rat (1 // 4096)
+    turned = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+unfoldable near_each_other : (entry : ℕ → ℕ) → ℕ → Bool
+near_each_other entry k = leb (entry (N.◌+◌ k 1)) (N.◌+◌ (entry k) 256) && leb (entry k) (N.◌+◌ (entry (N.◌+◌ k 1)) 256)
+
+front_steps : every (near_each_other (λ k. get_or int8-microfrontend-LOG_TABLE k 0)) 128 ≡ true
+unfolding every near_each_other
+front_steps = refl
+
+-- What the front end adds for the way from one entry to the next.
+way : (k rest : ℕ) → ℤ
+way k rest = floor_div ((log_entry (N.◌+◌ k 1) -ℤ log_entry k) *ℤ pos rest) 65536
+
+way_small : (k rest : ℕ) → N.◌<◌ k 128 → N.◌<◌ rest 512 → (negsuc 1 ≤ℤ way k rest) × (way k rest ≤ℤ pos 1)
+unfolding near_each_other way
+way_small k rest small few =
+    let (up , down) = both _ _ (every_is _ 128 front_steps k small) in
+    let (low , high) = held (get_or int8-microfrontend-LOG_TABLE (N.◌+◌ k 1) 0) (get_or int8-microfrontend-LOG_TABLE k 0) rest (to_≤ _ _ up) (to_≤ _ _ down) few in
+    (floor_ge (negsuc 1) _ 65536 (to_≤ 1 65536 refl) low , below _ (floor_lt (pos 2) _ 65536 (to_≤ 1 65536 refl) high)) where
+    below : (q : ℤ) → q <ℤ pos 2 → q ≤ℤ pos 1
+    below q less = grind integers
+    held : (a b r : ℕ) → N.◌≤◌ a (N.◌+◌ b 256) → N.◌≤◌ b (N.◌+◌ a 256) → N.◌<◌ r 512 → (negsuc 1 *ℤ pos 65536 ≤ℤ (pos a -ℤ pos b) *ℤ pos r) × ((pos a -ℤ pos b) *ℤ pos r <ℤ pos 2 *ℤ pos 65536)
+    held a b r up down few = elim (either a b up down) [
+        | inl (d , is , most) ↦ subst (λ v. (negsuc 1 *ℤ pos 65536 ≤ℤ v) × (v <ℤ pos 2 *ℤ pos 65536)) (sym (ahead a b d r is)) (rise (N.◌*◌ d r) (mul-le-mul most (weaker few)))
+        | inr (d , is , most) ↦ subst (λ v. (negsuc 1 *ℤ pos 65536 ≤ℤ v) × (v <ℤ pos 2 *ℤ pos 65536)) (sym (behind a b d r is)) (fall (N.◌*◌ d r) (mul-le-mul most (weaker few)))
+        ] where
+        weaker : N.◌<◌ r 512 → N.◌≤◌ r 511
+        weaker few = omega
+        either : (a b : ℕ) → N.◌≤◌ a (N.◌+◌ b 256) → N.◌≤◌ b (N.◌+◌ a 256)
+            → ((d : ℕ) × (a ≡ N.◌+◌ b d) × N.◌≤◌ d 256) ⊎ ((d : ℕ) × (b ≡ N.◌+◌ a d) × N.◌≤◌ d 256)
+        either a b up down = elim (order a b) [
+            | inl way ↦ inl (N.◌-◌ a b , omega , omega)
+            | inr way ↦ inr (N.◌-◌ b a , omega , omega)
+            ] where
+            order : (a b : ℕ) → N.◌≤◌ b a ⊎ N.◌≤◌ a b
+            order a b = omega
+        ahead : (a b d r : ℕ) → a ≡ N.◌+◌ b d → (pos a -ℤ pos b) *ℤ pos r ≡ pos (N.◌*◌ d r)
+        ahead a b d r is = grind integers
+        behind : (a b d r : ℕ) → b ≡ N.◌+◌ a d → (pos a -ℤ pos b) *ℤ pos r ≡ pos 0 -ℤ pos (N.◌*◌ d r)
+        behind a b d r is = grind integers
+        rise : (n : ℕ) → N.◌≤◌ n (N.◌*◌ 256 511) → (negsuc 1 *ℤ pos 65536 ≤ℤ pos n) × (pos n <ℤ pos 2 *ℤ pos 65536)
+        rise n most = (grind integers , grind integers)
+        fall : (n : ℕ) → N.◌≤◌ n (N.◌*◌ 256 511) → (negsuc 1 *ℤ pos 65536 ≤ℤ pos 0 -ℤ pos n) × (pos 0 -ℤ pos n <ℤ pos 2 *ℤ pos 65536)
+        fall n most = (grind integers , grind integers)
+
+-- A sum that isn't below 0 and fits in 32 bits is kept.
+kept : (n : ℕ) (q : ℤ) → N.◌<◌ n (N.◌^◌ 2 31) → q ≤ℤ pos 1 → pos 0 ≤ℤ pos n +ℤ q → pos (modulo (pos n +ℤ q) (N.◌^◌ 2 32)) ≡ pos n +ℤ q
+kept n q few most some = same _ some (small n q few most) where
+    small : (n : ℕ) (q : ℤ) → N.◌<◌ n (N.◌^◌ 2 31) → q ≤ℤ pos 1 → pos n +ℤ q <ℤ pos (N.◌^◌ 2 32)
+    small n q few most = grind integers
+    same : (s : ℤ) → pos 0 ≤ℤ s → s <ℤ pos (N.◌^◌ 2 32) → pos (modulo s (N.◌^◌ 2 32)) ≡ s
+    same (pos n) low high = ap pos (go n (grind integers)) where
+        go : (n : ℕ) → N.◌<◌ n (N.◌^◌ 2 32) → N.◌%◌ n (N.◌^◌ 2 32) ≡ n
+        go n few = omega
+    same (negsuc n) low high = absurd (grind integers)
+
+real_way : (q : ℤ) → negsuc 1 ≤ℤ q → q ≤ℤ pos 1 → (neg (whole 2) ≤ value q) × (value q ≤ 𝟙)
+real_way (pos zero) low high = go 𝟘 where
+    go : (z : ℝ) → (neg (whole 2) ≤ whole {R = ℝ} 0) × (whole {R = ℝ} 0 ≤ 𝟙)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+real_way (pos (suc zero)) low high = go 𝟘 where
+    go : (z : ℝ) → (neg (whole 2) ≤ whole {R = ℝ} 1) × (whole {R = ℝ} 1 ≤ 𝟙)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+real_way (pos (suc (suc n))) low high = absurd (grind integers)
+real_way (negsuc zero) low high = go 𝟘 where
+    go : (z : ℝ) → (neg (whole 2) ≤ neg (whole {R = ℝ} 1)) × (neg (whole {R = ℝ} 1) ≤ 𝟙)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+real_way (negsuc (suc zero)) low high = go 𝟘 where
+    go : (z : ℝ) → (neg (whole 2) ≤ neg (whole {R = ℝ} 2)) × (neg (whole {R = ℝ} 2) ≤ 𝟙)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt , decide unfold follows in tt)
+real_way (negsuc (suc (suc n))) low high = absurd (grind integers)
+
+value_sum : (n : ℕ) (q : ℤ) → value (pos n +ℤ q) ≡ whole n + value q
+value_sum n q = ap value (turned n q) ∙ value-add q n ∙ go (value q) (whole n) where
+    turned : (n : ℕ) (q : ℤ) → pos n +ℤ q ≡ q +ℤ pos n
+    turned n q = grind integers
+    go : (a b : ℝ) → a + b ≡ b + a
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+front_few : every (λ k. leb (get_or int8-microfrontend-LOG_TABLE k 0) 65535) 128 ≡ true
+unfolding every
+front_few = refl
+
+-- Before the first entry's end it adds nothing below 0.
+first_way : (k rest : ℕ) → k ≡ 0 → pos 0 ≤ℤ way k rest
+unfolding way
+first_way k rest is = subst (λ k. pos 0 ≤ℤ floor_div ((log_entry (N.◌+◌ k 1) -ℤ log_entry k) *ℤ pos rest) 65536) (sym is) (floor_ge (pos 0) _ 65536 (to_≤ 1 65536 refl) (go rest)) where
+    go : (rest : ℕ) → pos 0 *ℤ pos 65536 ≤ℤ (log_entry 1 -ℤ log_entry 0) *ℤ pos rest
+    go rest = grind integers
+
+-- The front end's `log2` is within 0.0036 of the true base-2 logarithm.
+pub log2_16_near : (x : ℕ) (h : 𝟘 < whole x) → N.◌<◌ 0 x → N.◌<◌ x (N.◌^◌ 2 32) → whole (log2_16 x) * rat (1 // 65536) - binary_log (whole x) h ≤± rat (36 // 10000)
+unfolding way
+log2_16_near x h some few =
+    let p = N.◌^◌ 2 (log2 x) in
+    let part = N.◌/◌ (N.◌*◌ (N.◌-◌ x p) 65536) p in
+    let k = N.◌/◌ part 512 in
+    let entry : ℕ → ℕ = λ k. get_or int8-microfrontend-LOG_TABLE k 0 in
+    let whole_ = N.◌+◌ (N.◌*◌ (log2 x) 65536) (N.◌+◌ part (entry k)) in
+    let q = way k (N.◌%◌ part 512) in
+    let short : N.◌<◌ part 65536 = part_small x some in
+    let k₁ : N.◌<◌ k 128 = small_k part short in
+    let (low , high) = way_small k (N.◌%◌ part 512) k₁ (small_r part) in
+    let sum : log2_16 x ≡ modulo (pos whole_ +ℤ q) (N.◌^◌ 2 32) = ap (λ n. modulo (n +ℤ q) (N.◌^◌ 2 32)) (joined (N.◌*◌ (log2 x) 65536) part (entry k)) in
+    let is : whole (log2_16 x) ≡ whole whole_ + value q =
+        ap whole sum ∙ ap value (kept whole_ q (fits (log2 x) part (entry k) (few_bits x some few) short (to_≤ _ _ (every_is _ 128 front_few k k₁))) high
+            (above (log2 x) part (entry k) q low (first_way k (N.◌%◌ part 512)))) ∙ value_sum whole_ q in
+    let (q₀ , q₁) = real_way q low high in
+    subst (λ v. v * rat (1 // 65536) - binary_log (whole x) h ≤± rat (36 // 10000)) (sym is) (log_128_near entry front_table_entries x h some (value q) q₀ q₁) where
+    small_k : (n : ℕ) → N.◌<◌ n 65536 → N.◌<◌ (N.◌/◌ n 512) 128
+    small_k n short = omega
+    small_r : (n : ℕ) → N.◌<◌ (N.◌%◌ n 512) 512
+    small_r n = omega
+    part_small : (x : ℕ) → N.◌<◌ 0 x → N.◌<◌ (N.◌/◌ (N.◌*◌ (N.◌-◌ x (N.◌^◌ 2 (log2 x))) 65536) (N.◌^◌ 2 (log2 x))) 65536
+    part_small x some = (div-lt_iff_lt-mul (two-pow-pos (log2 x))).1 (go x (N.◌^◌ 2 (log2 x)) (two-pow-pos (log2 x)) (subst (N.◌<◌ x) (pow-suc 2 (log2 x)) (lt-log2_self x))) where
+        go : (x p : ℕ) → N.◌<◌ 0 p → N.◌<◌ x (N.◌*◌ p 2) → N.◌<◌ (N.◌*◌ (N.◌-◌ x p) 65536) (N.◌*◌ 65536 p)
+        go x p some less = omega
+    few_bits : (x : ℕ) → N.◌<◌ 0 x → N.◌<◌ x (N.◌^◌ 2 32) → N.◌<◌ (log2 x) 32
+    few_bits x some few = elim (either (log2 x)) [
+        | inl way ↦ way
+        | inr way ↦ absurd (never _ _ x (pow-le-pow_right {n = 2} (to_≤ 1 2 refl) way) (log2_self-le x some) few)
+        ] where
+        either : (e : ℕ) → N.◌<◌ e 32 ⊎ N.◌≤◌ 32 e
+        either e = omega
+        never : (a p x : ℕ) → N.◌≤◌ a p → N.◌≤◌ p x → N.◌<◌ x a → ⊥
+        never a p x h k l = omega
+    joined : (a b c : ℕ) → pos (N.◌+◌ a b) +ℤ pos c ≡ pos (N.◌+◌ a (N.◌+◌ b c))
+    joined a b c = grind integers
+    fits : (e part low : ℕ) → N.◌<◌ e 32 → N.◌<◌ part 65536 → N.◌≤◌ low 65535 → N.◌<◌ (N.◌+◌ (N.◌*◌ e 65536) (N.◌+◌ part low)) (N.◌^◌ 2 31)
+    fits e part low a b c = omega
+    above : (e part low : ℕ) (q : ℤ) → negsuc 1 ≤ℤ q → (N.◌/◌ part 512 ≡ 0 → pos 0 ≤ℤ q) → pos 0 ≤ℤ pos (N.◌+◌ (N.◌*◌ e 65536) (N.◌+◌ part low)) +ℤ q
+    above e part low q bound first = elim (either part) [
+        | inl way ↦ go (first way)
+        | inr way ↦ go' _ (more part way) bound
+        ] where
+        either : (n : ℕ) → (N.◌/◌ n 512 ≡ 0) ⊎ N.◌≤◌ 512 n
+        either n = omega
+        go : pos 0 ≤ℤ q → pos 0 ≤ℤ pos (N.◌+◌ (N.◌*◌ e 65536) (N.◌+◌ part low)) +ℤ q
+        go h = go'' _ h where
+            go'' : (n : ℕ) → pos 0 ≤ℤ q → pos 0 ≤ℤ pos n +ℤ q
+            go'' n h = grind integers
+        more : (part : ℕ) → N.◌≤◌ 512 part → N.◌≤◌ 2 (N.◌+◌ (N.◌*◌ e 65536) (N.◌+◌ part low))
+        more part h = omega
+        go' : (n : ℕ) → N.◌≤◌ 2 n → negsuc 1 ≤ℤ q → pos 0 ≤ℤ pos n +ℤ q
+        go' n h k = grind integers

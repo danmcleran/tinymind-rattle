@@ -1,0 +1,523 @@
+-- The int16 tables of int16x8 hold close values, and the int16 sigmoid, tanh, exp and reciprocal are close to the real functions.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleIntegers.Integer use eqb_ℤ, floor_div, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.core.specs.Numbers.Int use magnitude, wrapped
+from Rattle.tinymind.specs use interpolated, on_curve, sigmoid_16, sigmoid_upper, tanh_16, tanh_upper
+from Rattle.tinymind.specs.Functions use sigmoid, tanh, value
+from Rattle.tinymind.types use int16x8-sigmoid_table-SIGMOID_INT16, int16x8-softmax_tables-EXP, int16x8-softmax_tables-RECIPROCAL, int16x8-softmax_tables-RECIPROCAL_MICRO
+from Rattle.tinymind.crate.proofs.Entries use every, every_is
+from Rattle.tinymind.crate.proofs.Nearness use power_at_least, sigmoid-neg, sigmoid_in_one, sigmoid_is, sigmoid_top, tanh-neg, tanh_in_one, tanh_top, value-add
+from Rattle.tinymind.crate.proofs.PowersBy use high_steps_24, high_steps_51, high_to, low_steps_24, low_steps_51, low_to
+from Rattle.tinymind.crate.proofs.PowersOfE use eighth, high_power, high_root, holds_at, low_power, low_root, reaches, stays_below
+from Rattle.tinymind.crate.proofs.Rounding use floor_at
+from Rattle.tinymind.crate.proofs.Sixteens use about_test, curve_entries, curve_test, down_from_0, exp_way, falling_entries, falling_test, inverse_entries, inverse_test, inverse_way, on_line, sigmoid_way, twenty_fourths
+from native.Bool use leb, ltb
+from native.List use get_or
+from native.Nat use mul-le-mul_left
+from reals.Analysis.Exp use exp, exp_mono
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg, ◌≺◌
+from reals.Field.Strict use <_of_same_gap, zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use decide, lin, multiple, of_≡, over, refute, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use ◌&&◌, Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both a b is = grind only (is)
+
+to_≤ : (a b : ℕ) → leb a b ≡ true → N.◌≤◌ a b
+to_≤ a b is = grind only (is)
+
+value_less : (a b : ℕ) → value (pos a -ℤ pos b) ≡ whole a - whole b
+value_less a b = go _ _ _ (sym (value-add (pos a -ℤ pos b) b) ∙ ap value (back a b)) where
+    back : (a b : ℕ) → pos a -ℤ pos b +ℤ pos b ≡ pos a
+    back a b = grind integers
+    go : (v b a : ℝ) → v + b ≡ a → v ≡ a - b
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+-- ---- The sigmoid's table
+
+curve_at : ℕ → ℕ
+curve_at k = get_or int16x8-sigmoid_table-SIGMOID_INT16 k 0
+
+curve_good : every (curve_test curve_at) 256 ≡ true
+unfolding curve_at every curve_test about_test reaches stays_below holds_at low_to high_to low_steps_24 high_steps_24
+curve_good = refl
+
+-- Every entry of the int16 sigmoid's table is within 1.2 of 65536 times the sigmoid of k / 24.
+pub curve_table_entries : (k : ℕ) → N.◌<◌ k 256 → whole (get_or int16x8-sigmoid_table-SIGMOID_INT16 k 0) - whole 65536 * sigmoid (whole k * rat (1 // 24)) ≤± rat (6 // 5)
+unfolding curve_at
+curve_table_entries = curve_entries curve_at curve_good
+
+unfoldable half_up_test : (entry : ℕ → ℕ) → ℕ → Bool
+half_up_test entry k = leb 32768 (entry k) && leb (entry k) (entry (suc k))
+
+curve_rises : every (half_up_test (λ k. get_or int16x8-sigmoid_table-SIGMOID_INT16 k 0)) 255 ≡ true
+unfolding every half_up_test
+curve_rises = refl
+
+-- The curve at `k` entries and `o` steps of `width` more, over `width`.
+on_it : (k o width : ℕ) (r : ℝ) → 𝟘 ≤ r → r * whole width ≡ 𝟙 → N.◌≤◌ o width → N.◌<◌ k 255 → let T = get_or int16x8-sigmoid_table-SIGMOID_INT16 in
+    whole (N.◌+◌ (N.◌*◌ (T k 0) width) (N.◌*◌ o (N.◌-◌ (T (N.◌+◌ k 1) 0) (T k 0)))) * r - whole 65536 * sigmoid ((whole k + whole o * r) * rat (1 // 24)) ≤± rat (1340 // 450)
+unfolding half_up_test
+on_it k o width r r₀ r_is short small =
+    let T = get_or int16x8-sigmoid_table-SIGMOID_INT16 in
+    let (_ , up) = both _ _ (every_is _ 255 curve_rises k small) in
+    let d = N.◌-◌ (T (N.◌+◌ k 1) 0) (T k 0) in
+    let next : T (suc k) 0 ≡ N.◌+◌ (T k 0) d = subst (λ j. T (suc k) 0 ≡ N.◌+◌ (T k 0) (N.◌-◌ (T j 0) (T k 0))) (one k) (filled _ _ (to_≤ _ _ up)) in
+    let θ = whole o * r in
+    let θ₀ : 𝟘 ≤ θ = nonneg _ _ (whole_nonneg ℝ o) r₀ in
+    let θ₁ : θ ≤ 𝟙 = top _ _ _ r₀ r_is (whole_mono ℝ o width short) in
+    last _ _ _ _ _ (whole-add _ _ ∙ ap₂ ◌+◌ (whole-mul (T k 0) width) (whole-mul o d)) r_is
+      (on_line (whole 65536) θ (whole (T k 0)) (whole (T (suc k) 0)) (whole d * θ) _ _ _ _ 𝟘 (rat (6 // 5)) (whole_nonneg ℝ _) θ₀ θ₁
+        (curve_table_entries k (weaker k small)) (curve_table_entries (suc k) (more k small)) (exactly _ _ _ θ (ap whole next ∙ whole-add _ d)) (sigmoid_way k θ θ₀ θ₁)) where
+    one : (k : ℕ) → suc k ≡ N.◌+◌ k 1
+    one k = omega
+    filled : (a b : ℕ) → N.◌≤◌ a b → b ≡ N.◌+◌ a (N.◌-◌ b a)
+    filled a b up = omega
+    weaker : (k : ℕ) → N.◌<◌ k 255 → N.◌<◌ k 256
+    weaker k small = omega
+    more : (k : ℕ) → N.◌<◌ k 255 → N.◌<◌ (suc k) 256
+    more k small = omega
+    nonneg : (o r : ℝ) → 𝟘 ≤ o → 𝟘 ≤ r → 𝟘 ≤ o * r
+    nonneg = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+    top : (o r w : ℝ) → 𝟘 ≤ r → r * w ≡ 𝟙 → o ≤ w → o * r ≤ 𝟙
+    top = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k l. lin (h ✕ l & of_≡ k) unfold follows in tt
+    exactly : (a b d θ : ℝ) → b ≡ a + d → d * θ - (b - a) * θ ≤± 𝟘
+    exactly = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin (multiple (var 3) (of_≡ h)) unfold follows in tt , lin (multiple (var 3) (of_≡ h)) unfold follows in tt)
+    last : (c a w r y : ℝ) {o d : ℝ} → c ≡ a * w + o * d → r * w ≡ 𝟙 → a + d * (o * r) - whole 65536 * y ≤± rat (6 // 5) + 𝟘 + whole 65536 * rat (1 // 36864) → c * r - whole 65536 * y ≤± rat (1340 // 450)
+    last c a w r y {o} {d} = go c a w r y o d where
+        go : (c a w r y o d : ℝ) → c ≡ a * w + o * d → r * w ≡ 𝟙 → a + d * (o * r) - whole 65536 * y ≤± rat (6 // 5) + 𝟘 + whole 65536 * rat (1 // 36864) → c * r - whole 65536 * y ≤± rat (1340 // 450)
+        go = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ)
+            λ h k n. (lin (multiple (var 3) (of_≡ h) & multiple (var 1) (of_≡ k) & n.0) unfold follows in tt , lin (multiple (var 3) (of_≡ h) & multiple (var 1) (of_≡ k) & n.1) unfold follows in tt)
+
+high_85 : leb (N.◌*◌ 32768 (N.◌^◌ 2 64)) (low_power 85) ≡ true
+unfolding low_power low_root
+high_85 = refl
+
+high_42 : leb (N.◌*◌ 190 (N.◌^◌ 2 64)) (low_power 42) ≡ true
+unfolding low_power low_root
+high_42 = refl
+
+upper_sigmoid : (at : ℕ) → whole (sigmoid_upper int16x8-sigmoid_table-SIGMOID_INT16 at) - whole 32768 * sigmoid (whole at * rat (1 // 12288)) ≤± whole 2
+upper_sigmoid at = elim (either at) [
+    | inl inside ↦
+        let c = on_curve int16x8-sigmoid_table-SIGMOID_INT16 9 at in
+        let r = N.◌/◌ (N.◌+◌ c 512) 1024 in
+        subst (λ n. whole n - whole 32768 * sigmoid (whole at * rat (1 // 12288)) ≤± whole 2) (sym (pick _ _ _ (is_in at inside)))
+          (go _ _ _ (subst₂ ◌≤◌ (whole-mul r 1024) (whole-add c 512) (whole_mono ℝ _ _ (below c))) (subst₂ ◌≤◌ refl (whole-add _ 512 ∙ ap (λ z. z + whole 512) (whole-mul r 1024)) (whole_mono ℝ _ _ (above c)))
+            (subst (λ x. whole c * rat (1 // 512) - whole 65536 * sigmoid x ≤± rat (1340 // 450)) (place _ _ _ (ap whole (split at) ∙ whole-add _ _ ∙ ap (λ z. z + whole (N.◌%◌ at 512)) (whole-mul (N.◌/◌ at 512) 512)))
+              (on_it (N.◌/◌ at 512) (N.◌%◌ at 512) 512 (rat (1 // 512)) (some 𝟘) (unit 𝟘) (short at) inside)))
+    | inr past ↦
+        subst (λ n. whole n - whole 32768 * sigmoid (whole at * rat (1 // 12288)) ≤± whole 2) (sym (other _ _ _ (is_out at past)))
+          (top _ (sigmoid_in_one _) (sigmoid_top (whole 32768) _ (whole_nonneg ℝ _) (≤_trans _ _ _ (power_at_least 32768 85 high_85) (exp_mono _ _ (far _ (whole_mono ℝ 130560 at (reach at past)))))))
+    ] where
+    either : (at : ℕ) → N.◌<◌ (N.◌/◌ at 512) 255 ⊎ N.◌≤◌ 255 (N.◌/◌ at 512)
+    either at = omega
+    pick : (b : Bool) (n m : ℕ) → b ≡ true → cond b n m ≡ n
+    pick b n m yes_ = ap (λ b. cond b n m) yes_
+    other : (b : Bool) (n m : ℕ) → b ≡ false → cond b n m ≡ m
+    other b n m no_ = ap (λ b. cond b n m) no_
+    is_in : (at : ℕ) → N.◌<◌ (N.◌/◌ at 512) 255 → ltb (N.◌/◌ at 512) 255 ≡ true
+    is_in at inside = grind only (inside)
+    is_out : (at : ℕ) → N.◌≤◌ 255 (N.◌/◌ at 512) → ltb (N.◌/◌ at 512) 255 ≡ false
+    is_out at past = grind only (past)
+    reach : (at : ℕ) → N.◌≤◌ 255 (N.◌/◌ at 512) → N.◌≤◌ 130560 at
+    reach at past = omega
+    short : (at : ℕ) → N.◌≤◌ (N.◌%◌ at 512) 512
+    short at = omega
+    split : (at : ℕ) → at ≡ N.◌+◌ (N.◌*◌ (N.◌/◌ at 512) 512) (N.◌%◌ at 512)
+    split at = omega
+    below : (c : ℕ) → N.◌≤◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ c 512) 1024) 1024) (N.◌+◌ c 512)
+    below c = omega
+    above : (c : ℕ) → N.◌≤◌ c (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ c 512) 1024) 1024) 512)
+    above c = omega
+    some : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 512)
+    some = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+    unit : (z : ℝ) → rat {R = ℝ} (1 // 512) * whole 512 ≡ 𝟙
+    unit = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    place : (a k o : ℝ) → a ≡ k * whole 512 + o → (k + o * rat (1 // 512)) * rat (1 // 24) ≡ a * rat (1 // 12288)
+    place = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    far : (a : ℝ) → whole 130560 ≤ a → whole 85 * eighth ≤ a * rat (1 // 12288)
+    far = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    top : (y : ℝ) → (𝟘 ≤ y) × (y ≤ 𝟙) → whole 32768 * (𝟙 - y) ≤ 𝟙 → whole 32767 - whole 32768 * y ≤± whole 2
+    top = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h k. (lin (h.1 & k) unfold follows in tt , lin (h.1 & k) unfold follows in tt)
+    go : (r c y : ℝ) → r * whole 1024 ≤ c + whole 512 → c ≤ r * whole 1024 + whole 512 → c * rat (1 // 512) - whole 65536 * y ≤± rat (1340 // 450) → r - whole 32768 * y ≤± whole 2
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k n. (lin (k & n.0) unfold follows in tt , lin (h & n.1) unfold follows in tt)
+
+upper_tanh : (at : ℕ) → whole (tanh_upper int16x8-sigmoid_table-SIGMOID_INT16 at) - whole 32768 * tanh (whole at * rat (1 // 12288)) ≤± rat (7 // 2)
+unfolding half_up_test
+upper_tanh at = elim (either at) [
+    | inl inside ↦
+        let T = get_or int16x8-sigmoid_table-SIGMOID_INT16 in
+        let c = on_curve int16x8-sigmoid_table-SIGMOID_INT16 8 at in
+        let r = N.◌/◌ (N.◌+◌ (N.◌-◌ c 8388608) 128) 256 in
+        let half = both _ _ (every_is _ 255 curve_rises (N.◌/◌ at 256) inside) in
+        let up : N.◌≤◌ 8388608 c = high (T (N.◌/◌ at 256) 0) _ (to_≤ _ _ half.0) in
+        subst (λ n. whole n - whole 32768 * tanh (whole at * rat (1 // 12288)) ≤± rat (7 // 2)) (sym (pick _ _ _ (is_in at inside)))
+          (go _ _ _ _ (sigmoid_is _ ∙ ap (λ x. rat (1 // 2) * (𝟙 + tanh x)) (place _ _ _ (ap whole (split at) ∙ whole-add _ _ ∙ ap (λ z. z + whole (N.◌%◌ at 256)) (whole-mul (N.◌/◌ at 256) 256))))
+            (subst₂ ◌≤◌ (whole-add _ 8388608 ∙ ap (λ z. z + whole 8388608) (whole-mul r 256)) (whole-add c 128) (whole_mono ℝ _ _ (below c up)))
+            (subst₂ ◌≤◌ refl (whole-add _ 8388736 ∙ ap (λ z. z + whole 8388736) (whole-mul r 256)) (whole_mono ℝ _ _ (above c up)))
+            (on_it (N.◌/◌ at 256) (N.◌%◌ at 256) 256 (rat (1 // 256)) (some 𝟘) (unit 𝟘) (short at) inside))
+    | inr past ↦
+        subst (λ n. whole n - whole 32768 * tanh (whole at * rat (1 // 12288)) ≤± rat (7 // 2)) (sym (other _ _ _ (is_out at past)))
+          (top _ (tanh_top (whole 190) _ (whole_nonneg ℝ _) (≤_trans _ _ _ (power_at_least 190 42 high_42) (exp_mono _ _ (far _ (whole_mono ℝ 65280 at (reach at past)))))) (tanh_in_one _ ))
+    ] where
+    either : (at : ℕ) → N.◌<◌ (N.◌/◌ at 256) 255 ⊎ N.◌≤◌ 255 (N.◌/◌ at 256)
+    either at = omega
+    pick : (b : Bool) (n m : ℕ) → b ≡ true → cond b n m ≡ n
+    pick b n m yes_ = ap (λ b. cond b n m) yes_
+    other : (b : Bool) (n m : ℕ) → b ≡ false → cond b n m ≡ m
+    other b n m no_ = ap (λ b. cond b n m) no_
+    is_in : (at : ℕ) → N.◌<◌ (N.◌/◌ at 256) 255 → ltb (N.◌/◌ at 256) 255 ≡ true
+    is_in at inside = grind only (inside)
+    is_out : (at : ℕ) → N.◌≤◌ 255 (N.◌/◌ at 256) → ltb (N.◌/◌ at 256) 255 ≡ false
+    is_out at past = grind only (past)
+    reach : (at : ℕ) → N.◌≤◌ 255 (N.◌/◌ at 256) → N.◌≤◌ 65280 at
+    reach at past = omega
+    short : (at : ℕ) → N.◌≤◌ (N.◌%◌ at 256) 256
+    short at = omega
+    split : (at : ℕ) → at ≡ N.◌+◌ (N.◌*◌ (N.◌/◌ at 256) 256) (N.◌%◌ at 256)
+    split at = omega
+    high : (t rest : ℕ) → N.◌≤◌ 32768 t → N.◌≤◌ 8388608 (N.◌+◌ (N.◌*◌ t 256) rest)
+    high t rest h = omega
+    below : (c : ℕ) → N.◌≤◌ 8388608 c → N.◌≤◌ (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ (N.◌-◌ c 8388608) 128) 256) 256) 8388608) (N.◌+◌ c 128)
+    below c up = omega
+    above : (c : ℕ) → N.◌≤◌ 8388608 c → N.◌≤◌ c (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ (N.◌-◌ c 8388608) 128) 256) 256) 8388736)
+    above c up = omega
+    some : (z : ℝ) → 𝟘 {R = ℝ} ≤ rat (1 // 256)
+    some = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+    unit : (z : ℝ) → rat {R = ℝ} (1 // 256) * whole 256 ≡ 𝟙
+    unit = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    place : (a k o : ℝ) → a ≡ k * whole 256 + o → rat (1 // 2) * ((k + o * rat (1 // 256)) * rat (1 // 24)) ≡ a * rat (1 // 12288)
+    place = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    far : (a : ℝ) → whole 65280 ≤ a → whole 42 * eighth ≤ a * rat (1 // 12288)
+    far = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    top : (y : ℝ) → whole 190 * whole 190 * (𝟙 - y) ≤ whole 2 → y ≤± 𝟙 → whole 32767 - whole 32768 * y ≤± rat (7 // 2)
+    top = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ k h. (lin (h.1 & k) unfold follows in tt , lin (h.1 & k) unfold follows in tt)
+    go : (r c y t : ℝ) → y ≡ rat (1 // 2) * (𝟙 + t) → r * whole 256 + whole 8388608 ≤ c + whole 128 → c ≤ r * whole 256 + whole 8388736 → c * rat (1 // 256) - whole 65536 * y ≤± rat (1340 // 450)
+        → r - whole 32768 * t ≤± rat (7 // 2)
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h k n. (lin (of_≡ e & k & n.0) unfold follows in tt , lin (of_≡ e & h & n.1) unfold follows in tt)
+
+-- The int16 sigmoid is within 2 / 32768 of the true one. Its input is in units of 1 / 12288.
+pub sigmoid_16_near : (x : ℤ) → value (sigmoid_16 int16x8-sigmoid_table-SIGMOID_INT16 x) * rat (1 // 32768) - sigmoid (value x * rat (1 // 12288)) ≤± rat (2 // 32768)
+sigmoid_16_near (pos at) = scaled _ _ (upper_sigmoid at) where
+    scaled : (r y : ℝ) → r - whole 32768 * y ≤± whole 2 → r * rat (1 // 32768) - y ≤± rat (2 // 32768)
+    scaled = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+sigmoid_16_near (negsuc at) =
+    scaled _ _ _ _ (value_less 32768 (sigmoid_upper int16x8-sigmoid_table-SIGMOID_INT16 (suc at))) (ap sigmoid (turned (whole (suc at))) ∙ sigmoid-neg (whole (suc at) * rat (1 // 12288))) (upper_sigmoid (suc at)) where
+    turned : (a : ℝ) → neg a * rat (1 // 12288) ≡ neg (a * rat (1 // 12288))
+    turned = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    scaled : (v r y y' : ℝ) → v ≡ whole 32768 - r → y' ≡ 𝟙 - y → r - whole 32768 * y ≤± whole 2 → v * rat (1 // 32768) - y' ≤± rat (2 // 32768)
+    scaled = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k n. (lin (of_≡ h & of_≡ k & n.1) unfold follows in tt , lin (of_≡ h & of_≡ k & n.0) unfold follows in tt)
+
+-- The int16 tanh is within 3.5 / 32768 of the true one.
+pub tanh_16_near : (x : ℤ) → value (tanh_16 int16x8-sigmoid_table-SIGMOID_INT16 x) * rat (1 // 32768) - tanh (value x * rat (1 // 12288)) ≤± rat (7 // 65536)
+tanh_16_near (pos at) = scaled _ _ (upper_tanh at) where
+    scaled : (r y : ℝ) → r - whole 32768 * y ≤± rat (7 // 2) → r * rat (1 // 32768) - y ≤± rat (7 // 65536)
+    scaled = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+tanh_16_near (negsuc at) =
+    scaled _ _ _ _ (value_less 0 (tanh_upper int16x8-sigmoid_table-SIGMOID_INT16 (suc at))) (ap tanh (turned (whole (suc at))) ∙ tanh-neg (whole (suc at) * rat (1 // 12288))) (upper_tanh (suc at)) where
+    turned : (a : ℝ) → neg a * rat (1 // 12288) ≡ neg (a * rat (1 // 12288))
+    turned = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    scaled : (v r y y' : ℝ) → v ≡ whole 0 - r → y' ≡ neg y → r - whole 32768 * y ≤± rat (7 // 2) → v * rat (1 // 32768) - y' ≤± rat (7 // 65536)
+    scaled = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k n. (lin (of_≡ h & of_≡ k & n.1) unfold follows in tt , lin (of_≡ h & of_≡ k & n.0) unfold follows in tt)
+
+-- ---- Between two entries of a table for int16
+
+-- The interpolated value is within half a step of the line.
+settled : (l h f : ℕ) → N.◌≤◌ l 32767 → N.◌≤◌ h 32767 → N.◌<◌ f 128
+    → value (wrapped 16 (pos l +ℤ floor_div (wrapped 16 (pos h -ℤ pos l) *ℤ pos f +ℤ pos 64) 128)) - (whole l + (whole h - whole l) * (whole f * rat (1 // 128))) ≤± rat (1 // 2)
+settled l h f l₁ h₁ short = elim (order l h) [
+    | inl up ↦
+        let d = N.◌-◌ h l in
+        let x = N.◌*◌ d f in
+        let r = N.◌/◌ (N.◌+◌ x 64) 128 in
+        let h_is : h ≡ N.◌+◌ l d = filled l h up in
+        let is : wrapped 16 (pos l +ℤ floor_div (wrapped 16 (pos h -ℤ pos l) *ℤ pos f +ℤ pos 64) 128) ≡ pos (N.◌+◌ l r) =
+            ap (λ v. wrapped 16 (pos l +ℤ floor_div (v *ℤ pos f +ℤ pos 64) 128)) (kept _ (slope_low l h l₁) (slope_high l h h₁))
+              ∙ ap (λ v. wrapped 16 (pos l +ℤ floor_div (v +ℤ pos 64) 128)) (rise l h d f h_is)
+              ∙ kept _ (from_0 l r) (inside l h d x h_is (part d f short) h₁) in
+        subst (λ v. value v - (whole l + (whole h - whole l) * (whole f * rat (1 // 128))) ≤± rat (1 // 2)) (sym is)
+          (go_up _ _ _ _ _ _ _ (whole-add l r) (ap whole h_is ∙ whole-add l d) (whole-mul d f)
+            (subst₂ ◌≤◌ (whole-mul r 128) (whole-add x 64) (whole_mono ℝ _ _ (below x))) (subst₂ ◌≤◌ refl (whole-add _ 64 ∙ ap (λ z. z + whole 64) (whole-mul r 128)) (whole_mono ℝ _ _ (above x))))
+    | inr down ↦
+        let d = N.◌-◌ l h in
+        let x = N.◌*◌ d f in
+        let r = N.◌/◌ (N.◌+◌ x 63) 128 in
+        let l_is : l ≡ N.◌+◌ h d = filled h l down in
+        let is : wrapped 16 (pos l +ℤ floor_div (wrapped 16 (pos h -ℤ pos l) *ℤ pos f +ℤ pos 64) 128) ≡ pos l -ℤ pos r =
+            ap (λ v. wrapped 16 (pos l +ℤ floor_div (v *ℤ pos f +ℤ pos 64) 128)) (kept _ (slope_low l h l₁) (slope_high l h h₁))
+              ∙ ap (λ v. wrapped 16 (pos l +ℤ floor_div v 128)) (fall l h d f l_is ∙ apart x)
+              ∙ ap (λ v. wrapped 16 (pos l +ℤ v)) (floor_at (pos 0 -ℤ pos r) (N.◌-◌ (N.◌+◌ (N.◌*◌ r 128) 64) x) 128 (rest_small x))
+              ∙ ap (wrapped 16) (joined l r)
+              ∙ kept _ (from_low l r (step_small x (whole_part d f l h l_is l₁ short))) (to_high l r l₁) in
+        subst (λ v. value v - (whole l + (whole h - whole l) * (whole f * rat (1 // 128))) ≤± rat (1 // 2)) (sym is)
+          (go_down _ _ _ _ _ _ _ (value_less l r) (ap whole l_is ∙ whole-add h d) (whole-mul d f)
+            (subst₂ ◌≤◌ (whole-mul r 128) (whole-add x 63) (whole_mono ℝ _ _ (below' x))) (subst₂ ◌≤◌ refl (whole-add _ 64 ∙ ap (λ z. z + whole 64) (whole-mul r 128)) (whole_mono ℝ _ _ (above' x))))
+    ] where
+    order : (l h : ℕ) → N.◌≤◌ l h ⊎ N.◌≤◌ h l
+    order l h = omega
+    filled : (a b : ℕ) → N.◌≤◌ a b → b ≡ N.◌+◌ a (N.◌-◌ b a)
+    filled a b up = omega
+    kept : (v : ℤ) → negsuc 32767 ≤ℤ v → v ≤ℤ pos 32767 → wrapped 16 v ≡ v
+    kept v low high = grind only (integers, low, high)
+    slope_low : (l h : ℕ) → N.◌≤◌ l 32767 → negsuc 32767 ≤ℤ pos h -ℤ pos l
+    slope_low l h small = grind integers
+    slope_high : (l h : ℕ) → N.◌≤◌ h 32767 → pos h -ℤ pos l ≤ℤ pos 32767
+    slope_high l h small = grind integers
+    rise : (l h d f : ℕ) → h ≡ N.◌+◌ l d → (pos h -ℤ pos l) *ℤ pos f ≡ pos (N.◌*◌ d f)
+    rise l h d f is = grind integers
+    fall : (l h d f : ℕ) → l ≡ N.◌+◌ h d → (pos h -ℤ pos l) *ℤ pos f +ℤ pos 64 ≡ pos 64 -ℤ pos (N.◌*◌ d f)
+    fall l h d f is = grind integers
+    from_0 : (l r : ℕ) → negsuc 32767 ≤ℤ pos (N.◌+◌ l r)
+    from_0 l r = grind integers
+    part : (d f : ℕ) → N.◌<◌ f 128 → N.◌≤◌ (N.◌*◌ d f) (N.◌*◌ d 127)
+    part d f short = mul-le-mul_left d (weaker short) where
+        weaker : N.◌<◌ f 128 → N.◌≤◌ f 127
+        weaker short = omega
+    inside : (l h d x : ℕ) → h ≡ N.◌+◌ l d → N.◌≤◌ x (N.◌*◌ d 127) → N.◌≤◌ h 32767 → pos (N.◌+◌ l (N.◌/◌ (N.◌+◌ x 64) 128)) ≤ℤ pos 32767
+    inside l h d x is most small = as_ints _ _ (go l h d x is most small) where
+        go : (l h d x : ℕ) → h ≡ N.◌+◌ l d → N.◌≤◌ x (N.◌*◌ d 127) → N.◌≤◌ h 32767 → N.◌≤◌ (N.◌+◌ l (N.◌/◌ (N.◌+◌ x 64) 128)) 32767
+        go l h d x is most small = omega
+        as_ints : (a b : ℕ) → N.◌≤◌ a b → pos a ≤ℤ pos b
+        as_ints a b less = grind integers
+    whole_part : (d f l h : ℕ) → l ≡ N.◌+◌ h d → N.◌≤◌ l 32767 → N.◌<◌ f 128 → N.◌≤◌ (N.◌*◌ d f) 4161409
+    whole_part d f l h is small short = go _ (part d f short) is small where
+        go : (x : ℕ) → N.◌≤◌ x (N.◌*◌ d 127) → l ≡ N.◌+◌ h d → N.◌≤◌ l 32767 → N.◌≤◌ x 4161409
+        go x most is small = omega
+    apart : (x : ℕ) → pos 64 -ℤ pos x ≡ (pos 0 -ℤ pos (N.◌/◌ (N.◌+◌ x 63) 128)) *ℤ pos 128 +ℤ pos (N.◌-◌ (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 63) 128) 128) 64) x)
+    apart x = go x (N.◌/◌ (N.◌+◌ x 63) 128) (above' x) where
+        above' : (x : ℕ) → N.◌≤◌ x (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 63) 128) 128) 64)
+        above' x = omega
+        go : (x r : ℕ) → N.◌≤◌ x (N.◌+◌ (N.◌*◌ r 128) 64) → pos 64 -ℤ pos x ≡ (pos 0 -ℤ pos r) *ℤ pos 128 +ℤ pos (N.◌-◌ (N.◌+◌ (N.◌*◌ r 128) 64) x)
+        go x r most = grind integers
+    rest_small : (x : ℕ) → N.◌<◌ (N.◌-◌ (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 63) 128) 128) 64) x) 128
+    rest_small x = omega
+    joined : (l r : ℕ) → pos l +ℤ (pos 0 -ℤ pos r) ≡ pos l -ℤ pos r
+    joined l r = grind integers
+    step_small : (x : ℕ) → N.◌≤◌ x 4161409 → N.◌≤◌ (N.◌/◌ (N.◌+◌ x 63) 128) 32767
+    step_small x most = omega
+    from_low : (l r : ℕ) → N.◌≤◌ r 32767 → negsuc 32767 ≤ℤ pos l -ℤ pos r
+    from_low l r small = grind integers
+    to_high : (l r : ℕ) → N.◌≤◌ l 32767 → pos l -ℤ pos r ≤ℤ pos 32767
+    to_high l r small = grind integers
+    below : (x : ℕ) → N.◌≤◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 64) 128) 128) (N.◌+◌ x 64)
+    below x = omega
+    above : (x : ℕ) → N.◌≤◌ x (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 64) 128) 128) 64)
+    above x = omega
+    below' : (x : ℕ) → N.◌≤◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 63) 128) 128) (N.◌+◌ x 63)
+    below' x = omega
+    above' : (x : ℕ) → N.◌≤◌ x (N.◌+◌ (N.◌*◌ (N.◌/◌ (N.◌+◌ x 63) 128) 128) 64)
+    above' x = omega
+    go_up : (v l h d f r x : ℝ) → v ≡ l + r → h ≡ l + d → x ≡ d * f → r * whole 128 ≤ x + whole 64 → x ≤ r * whole 128 + whole 64 → v - (l + (h - l) * (f * rat (1 // 128))) ≤± rat (1 // 2)
+    go_up = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ)
+        λ a b c d e. (lin (of_≡ a & multiple (var 4) (of_≡ b) & of_≡ c & e) unfold follows in tt , lin (of_≡ a & multiple (var 4) (of_≡ b) & of_≡ c & d) unfold follows in tt)
+    go_down : (v l h d f r x : ℝ) → v ≡ l - r → l ≡ h + d → x ≡ d * f → r * whole 128 ≤ x + whole 63 → x ≤ r * whole 128 + whole 64 → v - (l + (h - l) * (f * rat (1 // 128))) ≤± rat (1 // 2)
+    go_down = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ)
+        λ a b c d e. (lin (of_≡ a & multiple (var 4) (of_≡ b) & of_≡ c & d) unfold follows in tt , lin (of_≡ a & multiple (var 4) (of_≡ b) & of_≡ c & e) unfold follows in tt)
+
+-- ---- The softmax's tables of e ^ x and 1 / (1 + x)
+
+-- Every entry is a natural number up to 32767, and the test holds for them.
+unfoldable plain_test : (lut : List ℤ) → ℕ → Bool
+plain_test lut k = eqb_ℤ (get_or lut k (pos 0)) (pos (magnitude (get_or lut k (pos 0)))) && leb (magnitude (get_or lut k (pos 0))) 32767
+
+plain : (lut : List ℤ) → every (plain_test lut) 513 ≡ true → (k : ℕ) → N.◌<◌ k 513 → (get_or lut k (pos 0) ≡ pos (magnitude (get_or lut k (pos 0)))) × N.◌≤◌ (magnitude (get_or lut k (pos 0))) 32767
+unfolding plain_test
+plain lut is k small = let (one , two) = both _ _ (every_is _ 513 is k small) in (same _ _ one , to_≤ _ _ two) where
+    same : (a b : ℤ) → eqb_ℤ a b ≡ true → a ≡ b
+    same a b is = grind only (integers, is)
+
+-- So the value between two of them is near the line.
+between : (lut : List ℤ) → every (plain_test lut) 513 ≡ true → (at : ℕ) → N.◌<◌ at 65536 → let E = λ (k : ℕ). magnitude (get_or lut k (pos 0)) in
+    value (interpolated lut at) - (whole (E (N.◌/◌ at 128)) + (whole (E (suc (N.◌/◌ at 128))) - whole (E (N.◌/◌ at 128))) * (whole (N.◌%◌ at 128) * rat (1 // 128))) ≤± rat (1 // 2)
+between lut is at few =
+    let (l_is , l_small) = plain lut is (N.◌/◌ at 128) (low at few) in
+    let (h_is , h_small) = plain lut is (suc (N.◌/◌ at 128)) (high at few) in
+    let E : ℕ → ℕ = λ k. magnitude (get_or lut k (pos 0)) in
+    let made : (l h : ℤ) → ℤ = λ l h. wrapped 16 (l +ℤ floor_div (wrapped 16 (h -ℤ l) *ℤ pos (N.◌%◌ at 128) +ℤ pos 64) 128) in
+    subst (λ v. value v - (whole (E (N.◌/◌ at 128)) + (whole (E (suc (N.◌/◌ at 128))) - whole (E (N.◌/◌ at 128))) * (whole (N.◌%◌ at 128) * rat (1 // 128))) ≤± rat (1 // 2))
+      (sym (ap₂ made l_is (ap (λ k. get_or lut k (pos 0)) (one (N.◌/◌ at 128)) ∙ h_is))) (settled _ _ (N.◌%◌ at 128) l_small h_small (short at)) where
+    one : (k : ℕ) → N.◌+◌ k 1 ≡ suc k
+    one k = omega
+    low : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (N.◌/◌ at 128) 513
+    low at few = omega
+    high : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (suc (N.◌/◌ at 128)) 513
+    high at few = omega
+    short : (at : ℕ) → N.◌<◌ (N.◌%◌ at 128) 128
+    short at = omega
+
+-- How far the way is.
+part_of : (at : ℕ) → (𝟘 ≤ whole {R = ℝ} (N.◌%◌ at 128) * rat (1 // 128)) × (whole {R = ℝ} (N.◌%◌ at 128) * rat (1 // 128) ≤ 𝟙) × (whole {R = ℝ} at ≡ whole (N.◌/◌ at 128) * whole 128 + whole (N.◌%◌ at 128))
+part_of at = (low _ (whole_nonneg ℝ _) , high _ (whole_mono ℝ _ 128 (short at)) , ap whole (split at) ∙ whole-add _ _ ∙ ap (λ z. z + whole (N.◌%◌ at 128)) (whole-mul (N.◌/◌ at 128) 128)) where
+    short : (at : ℕ) → N.◌≤◌ (N.◌%◌ at 128) 128
+    short at = omega
+    split : (at : ℕ) → at ≡ N.◌+◌ (N.◌*◌ (N.◌/◌ at 128) 128) (N.◌%◌ at 128)
+    split at = omega
+    low : (f : ℝ) → 𝟘 ≤ f → 𝟘 ≤ f * rat (1 // 128)
+    low = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    high : (f : ℝ) → f ≤ whole 128 → f * rat (1 // 128) ≤ 𝟙
+    high = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+exp_plain : every (plain_test int16x8-softmax_tables-EXP) 513 ≡ true
+unfolding every plain_test
+exp_plain = refl
+
+exp_good : every (falling_test (λ k. magnitude (get_or int16x8-softmax_tables-EXP (N.◌-◌ 512 k) (pos 0)))) 513 ≡ true
+unfolding every falling_test about_test reaches stays_below holds_at low_to high_to low_steps_51 high_steps_51
+exp_good = refl
+
+-- Every entry of the softmax's table is within 1.47 of 32768 times e ^ (-10 + 5 k / 256).
+pub exp_table_entries : (k : ℕ) → N.◌<◌ k 513 → whole {R = ℝ} (magnitude (get_or int16x8-softmax_tables-EXP k (pos 0))) - whole 32768 * exp (whole k * rat (5 // 256) - whole 10) ≤± rat (147 // 100)
+exp_table_entries k small =
+    subst₂ (λ j x. whole (magnitude (get_or int16x8-softmax_tables-EXP j (pos 0))) - whole 32768 * exp x ≤± rat (147 // 100)) (back k small)
+      (place _ _ (sym (whole-add (N.◌-◌ 512 k) k) ∙ ap whole (all k small))) (falling_entries _ exp_good (N.◌-◌ 512 k) (few k)) where
+    back : (k : ℕ) → N.◌<◌ k 513 → N.◌-◌ 512 (N.◌-◌ 512 k) ≡ k
+    back k small = omega
+    all : (k : ℕ) → N.◌<◌ k 513 → N.◌+◌ (N.◌-◌ 512 k) k ≡ 512
+    all k small = omega
+    few : (k : ℕ) → N.◌<◌ (N.◌-◌ 512 k) 513
+    few k = omega
+    place : (j k : ℝ) → j + k ≡ whole 512 → neg (j * rat (5 // 256)) ≡ k * rat (5 // 256) - whole 10
+    place = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+
+-- The softmax's e ^ x is within 4 / 32768 of the true one. Its input counts 65536ths of 10 up from -10.
+pub exp_16_near : (at : ℕ) → N.◌<◌ at 65536 → value (interpolated int16x8-softmax_tables-EXP at) * rat (1 // 32768) - exp (whole at * rat (10 // 65536) - whole 10) ≤± rat (4 // 32768)
+exp_16_near at few =
+    let k = N.◌/◌ at 128 in
+    let E : ℕ → ℕ = λ k. magnitude (get_or int16x8-softmax_tables-EXP k (pos 0)) in
+    let θ = whole (N.◌%◌ at 128) * rat (1 // 128) in
+    let (θ₀ , θ₁ , at_is) = part_of at in
+    let a = whole k * rat (5 // 256) - whole 10 in
+    let x_is : a + θ * rat (5 // 256) ≡ whole at * rat (10 // 65536) - whole 10 = place _ _ _ at_is in
+    let V = value (interpolated int16x8-softmax_tables-EXP at) in
+    last _ _ _
+      (on_line (whole 32768) θ (whole (E k)) (whole (E (suc k))) (V - whole (E k)) (exp a) (exp (whole at * rat (10 // 65536) - whole 10)) (exp (a + rat (5 // 256))) (rat (325 // 6291456)) (rat (1 // 2)) (rat (147 // 100))
+        (whole_nonneg ℝ _) θ₀ θ₁ (exp_table_entries k (low at few))
+        (subst (λ x. whole (E (suc k)) - whole 32768 * exp x ≤± rat (147 // 100)) (after _ _ (whole-suc k)) (exp_table_entries (suc k) (high at few)))
+        (moved _ _ _ (between int16x8-softmax_tables-EXP exp_plain at few))
+        (subst (λ x. (𝟙 - θ) * exp a + θ * exp (a + rat (5 // 256)) - exp x ≤± rat (325 // 6291456)) x_is
+          (exp_way a θ θ₀ θ₁ (subst (λ x. x ≤ 𝟘) (sym x_is) (below _ (whole_mono ℝ at 65536 (weaker at few))))))) where
+    low : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (N.◌/◌ at 128) 513
+    low at few = omega
+    high : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (suc (N.◌/◌ at 128)) 513
+    high at few = omega
+    weaker : (at : ℕ) → N.◌<◌ at 65536 → N.◌≤◌ at 65536
+    weaker at few = omega
+    place : (at k f : ℝ) → at ≡ k * whole 128 + f → k * rat (5 // 256) - whole 10 + f * rat (1 // 128) * rat (5 // 256) ≡ at * rat (10 // 65536) - whole 10
+    place = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    after : (k n : ℝ) → n ≡ k + 𝟙 → n * rat (5 // 256) - whole 10 ≡ k * rat (5 // 256) - whole 10 + rat (5 // 256)
+    after = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    below : (at : ℝ) → at ≤ whole 65536 → at * rat (10 // 65536) - whole 10 ≤ 𝟘
+    below = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    moved : (v l w : ℝ) → v - (l + w) ≤± rat (1 // 2) → v - l - w ≤± rat (1 // 2)
+    moved = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+    last : (v l y : ℝ) → l + (v - l) - whole 32768 * y ≤± rat (147 // 100) + rat (1 // 2) + whole 32768 * rat (325 // 6291456) → v * rat (1 // 32768) - y ≤± rat (4 // 32768)
+    last = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+
+-- One over a number from 1 up is from 0 to 1.
+pub inverse_small : (z y : ℝ) → 𝟙 ≤ z → y * z ≡ 𝟙 → (𝟘 ≤ y) × (y ≤ 𝟙)
+inverse_small z y one is = (mul_cancel z _ _ (above z one) (low z y is) , mul_cancel z _ _ (above z one) (high z y one is)) where
+    above : (z : ℝ) → 𝟙 ≤ z → 𝟘 ≺ z
+    above z one none = go z one none where
+        go : (z : ℝ) → 𝟙 ≤ z → z ≤ 𝟘 → ⊥
+        go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h k. refute (h & k) unfold follows in tt
+    low : (z y : ℝ) → y * z ≡ 𝟙 → z * 𝟘 ≤ z * y
+    low = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (of_≡ h) unfold follows in tt
+    high : (z y : ℝ) → 𝟙 ≤ z → y * z ≡ 𝟙 → z * y ≤ z * 𝟙
+    high = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ k h. lin (of_≡ h & k) unfold follows in tt
+
+-- One over 1 + k / 512.
+inverse_of : (k : ℕ) → (y : ℝ) × (y * (𝟙 + whole k * rat (1 // 512)) ≡ 𝟙) × (𝟘 ≤ y) × (y ≤ 𝟙)
+inverse_of k =
+    let z = 𝟙 + whole k * rat (1 // 512) in
+    let positive : 𝟘 < z = <_of_same_gap 𝟘 𝟙 𝟘 z (zero-lt-one ℝ) (gap _ (whole_nonneg ℝ k)) in
+    let i = inv z (inr positive) in
+    let is : i * z ≡ 𝟙 = turned i z ∙ mul-inv z (inr positive) in
+    let (low , high) = inverse_small z i (more _ (whole_nonneg ℝ k)) is in (i , is , low , high) where
+    gap : (k : ℝ) → 𝟘 ≤ k → 𝟘 + (𝟙 - 𝟘) ≤ 𝟙 + k * rat (1 // 512)
+    gap = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    more : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k * rat (1 // 512)
+    more = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    turned : (a b : ℝ) → a * b ≡ b * a
+    turned = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+unfoldable divides_test : (lut : List ℤ) → ℕ → Bool
+divides_test lut = inverse_test (λ k. magnitude (get_or lut k (pos 0)))
+
+-- For a table that passes both tests: within 2 / 32768 of 1 / (1 + at / 65536).
+inverse_near : (lut : List ℤ) → every (plain_test lut) 513 ≡ true → every (divides_test lut) 513 ≡ true → (at : ℕ) → N.◌<◌ at 65536
+    → (y : ℝ) → y * (𝟙 + whole at * rat (1 // 65536)) ≡ 𝟙 → value (interpolated lut at) * rat (1 // 32768) - y ≤± rat (2 // 32768)
+unfolding divides_test
+inverse_near lut good right at few y y_is =
+    let k = N.◌/◌ at 128 in
+    let E : ℕ → ℕ = λ k. magnitude (get_or lut k (pos 0)) in
+    let θ = whole (N.◌%◌ at 128) * rat (1 // 128) in
+    let (θ₀ , θ₁ , at_is) = part_of at in
+    let (a , a_is , a₀ , a₁) = inverse_of k in
+    let (b , b_is , b₀ , b₁) = inverse_of (suc k) in
+    let (y₀ , y₁) = inverse_small _ y (more _ (whole_nonneg ℝ at)) y_is in
+    last _ _ _
+      (on_line (whole 32768) θ (whole (E k)) (whole (E (suc k))) (value (interpolated lut at) - whole (E k)) a y b (rat (1 // 1048576)) (rat (1 // 2)) 𝟙
+        (whole_nonneg ℝ _) θ₀ θ₁ (inverse_entries E right k (low at few) a a_is) (inverse_entries E right (suc k) (high at few) b b_is) (moved _ _ _ (between lut good at few))
+        (inverse_way a b y (𝟙 + whole at * rat (1 // 65536)) θ θ₀ θ₁ y₀ y₁ a₀ a₁ b₀ b₁ y_is (ap (λ z. a * z) (before _ _ _ at_is) ∙ a_is) (ap (λ z. b * z) (after _ _ _ _ at_is (whole-suc k)) ∙ b_is))) where
+    low : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (N.◌/◌ at 128) 513
+    low at few = omega
+    high : (at : ℕ) → N.◌<◌ at 65536 → N.◌<◌ (suc (N.◌/◌ at 128)) 513
+    high at few = omega
+    more : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k * rat (1 // 65536)
+    more = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    before : (at k f : ℝ) → at ≡ k * whole 128 + f → 𝟙 + at * rat (1 // 65536) + neg (f * rat (1 // 128) * rat (1 // 512)) ≡ 𝟙 + k * rat (1 // 512)
+    before = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    after : (at k f n : ℝ) → at ≡ k * whole 128 + f → n ≡ k + 𝟙 → 𝟙 + at * rat (1 // 65536) + (𝟙 - f * rat (1 // 128)) * rat (1 // 512) ≡ 𝟙 + n * rat (1 // 512)
+    after = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. to_≡ (lin (of_≡ h & of_≡ k) unfold follows in tt)
+    moved : (v l w : ℝ) → v - (l + w) ≤± rat (1 // 2) → v - l - w ≤± rat (1 // 2)
+    moved = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+    last : (v l y : ℝ) → l + (v - l) - whole 32768 * y ≤± 𝟙 + rat (1 // 2) + whole 32768 * rat (1 // 1048576) → v * rat (1 // 32768) - y ≤± rat (2 // 32768)
+    last = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. (lin h.0 unfold follows in tt , lin h.1 unfold follows in tt)
+
+tflite_plain : every (plain_test int16x8-softmax_tables-RECIPROCAL) 513 ≡ true
+unfolding every plain_test
+tflite_plain = refl
+
+tflite_right : every (divides_test int16x8-softmax_tables-RECIPROCAL) 513 ≡ true
+unfolding every divides_test inverse_test
+tflite_right = refl
+
+-- Every entry of TFLite's reciprocal table is within 1 of 32768 / (1 + k / 512).
+pub tflite_table_entries : (k : ℕ) → N.◌<◌ k 513 → (y : ℝ) → y * (𝟙 + whole k * rat (1 // 512)) ≡ 𝟙 → whole (magnitude (get_or int16x8-softmax_tables-RECIPROCAL k (pos 0))) - whole 32768 * y ≤± 𝟙
+unfolding divides_test
+tflite_table_entries = inverse_entries _ tflite_right
+
+-- And its 1 / (1 + x) is within 2 / 32768 of the true one, for an x of `at` 65536ths.
+pub tflite_reciprocal_near : (at : ℕ) → N.◌<◌ at 65536 → (y : ℝ) → y * (𝟙 + whole at * rat (1 // 65536)) ≡ 𝟙 → value (interpolated int16x8-softmax_tables-RECIPROCAL at) * rat (1 // 32768) - y ≤± rat (2 // 32768)
+tflite_reciprocal_near = inverse_near _ tflite_plain tflite_right
+
+micro_plain : every (plain_test int16x8-softmax_tables-RECIPROCAL_MICRO) 513 ≡ true
+unfolding every plain_test
+micro_plain = refl
+
+micro_right : every (divides_test int16x8-softmax_tables-RECIPROCAL_MICRO) 513 ≡ true
+unfolding every divides_test inverse_test
+micro_right = refl
+
+-- Every entry of TFLite Micro's reciprocal table is within 1 of 32768 / (1 + k / 512).
+pub micro_table_entries : (k : ℕ) → N.◌<◌ k 513 → (y : ℝ) → y * (𝟙 + whole k * rat (1 // 512)) ≡ 𝟙 → whole (magnitude (get_or int16x8-softmax_tables-RECIPROCAL_MICRO k (pos 0))) - whole 32768 * y ≤± 𝟙
+unfolding divides_test
+micro_table_entries = inverse_entries _ micro_right
+
+-- And its 1 / (1 + x) is within 2 / 32768 of the true one, for an x of `at` 65536ths.
+pub micro_reciprocal_near : (at : ℕ) → N.◌<◌ at 65536 → (y : ℝ) → y * (𝟙 + whole at * rat (1 // 65536)) ≡ 𝟙 → value (interpolated int16x8-softmax_tables-RECIPROCAL_MICRO at) * rat (1 // 32768) - y ≤± rat (2 // 32768)
+micro_reciprocal_near = inverse_near _ micro_plain micro_right
