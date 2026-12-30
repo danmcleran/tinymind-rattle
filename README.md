@@ -372,6 +372,10 @@ With Rattle at `3237c149` and tinymind-rs 0.8.0, on a 16-core machine:
 - **The tables of tanh and sigmoid are proved.** In every Q format that has them,
   `Tanh` and `Sigmoid` give the exact interpolation between two entries of their
   table, for every input. A larger input never gives a smaller output.
+- **The tables hold the right values.** Every entry of the six tables for tanh,
+  the sigmoid and `exp` is the real function's value at its input, cut to the
+  format's fractional bits. The one exception is `exp` in Q8.8 from 4.875 on,
+  which is too large for the format and gets its greatest number.
 - **`Relu` and the softmax's `exp` are proved.** In the Q formats, `Relu` gives
   `max(0, x)`, and `softmax_exp` the exact interpolation in its table, or 0 from
   -6 down. Writing that contract turned up a bug in tinymind-rs, fixed in

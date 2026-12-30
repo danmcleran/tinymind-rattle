@@ -1928,7 +1928,29 @@ Besides contracts, two things in the copy differ from tinymind-rs here. The numb
 
 For `f32` and `f64` there are no tables. There, `Tanh` is proved to give the [`tanh`](#from-real-scales-to-integer-settings) of Rattle's library, `Sigmoid` to give 1 / (1 + exp(-x)) in that order, with each operation rounded once, and both slopes to be formed from the output as the C++ does. Four breaks of these were refused: `exp` in place of `tanh`, a sigmoid of -x, and two wrong slopes.
 
-Not proved: that the tables hold the right values of tanh and the sigmoid, or how close the interpolation comes to them.
+Not proved: how close the interpolation comes to tanh and the sigmoid between two entries. That the entries themselves are right is in the next section.
+
+### The entries are the values of the functions
+
+The definitions above take the entries of the tables from the code. That those entries are right is a theorem of its own, about the real functions, for all six tables of `lut.rs`: tanh, the sigmoid and `exp`, each in Q16.16 and Q8.8.
+
+Every entry is the function's value at its input, times 65,536 or 256, without what is after the point:
+
+```
+tanh x = (exp x - exp (neg x)) * inv (exp x + exp (neg x))
+sigmoid x = inv (𝟙 + exp (neg x))
+table_input index = whole index * rat (1 // 8) - whole 6
+
+tanh_q8_8_entries : (index : ℕ) → index < 96 → IsCut 256 (tanh (table_input index)) (table_entry 16 lut-TANH_Q8_8 index)
+```
+
+Here `x` is a real number, and `exp` is the exponential function of AnTT's library of real numbers, the sum of its series, not one that rounds. (The code above leaves out why each divisor isn't 0.) `IsCut scale y entry` says that `entry` is `scale * y` cut toward zero. The one exception is `exp` in Q8.8, whose values from 4.875 on are too large for the format. There the entry is the format's greatest number, 32,767, and the theorem says so.
+
+From this and the contracts above it follows that `Tanh`, `Sigmoid` and `softmax_exp` give the function's value, cut toward zero, at every input from -6 to 5.875 that is a multiple of 1/8, in every format that has a table. For `softmax_exp` that leaves out -6 itself, where it gives 0, and in Q8.8 the inputs from 4.875 on. The softmax never asks for those, since its inputs are at most 0.
+
+The proof never computes with a rounded number. It puts e^(1/8) between two whole numbers over 2⁶⁴, from the first terms of the series and a bound on the rest. Its powers follow, with each product rounded outward. At the 96 inputs all three functions are fractions in such a power, so each entry comes down to comparing whole numbers, which AnTT does for the whole table. The proofs are in [`PowersOfE.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/PowersOfE.antt) and [`Entries.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Entries.antt), and the definitions in [`Functions.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Functions.antt).
+
+Six breaks were refused, one in each table: an entry that is too large or too small by one. The check alone, run on 115 more such entries, refused all of them.
 
 ### Relu
 
@@ -1971,7 +1993,7 @@ softmax_of exp one logits = map (λ share. quotient (share *ℤ one) (sum_of (sh
 
 Twenty breaks were refused, among them the first of these bugs put back, a wrapped difference that gives 1 in place of 0, the difference taken the other way round, the smallest logit in place of the largest, a sum of the logits, shares that aren't divided, and a delta with its sign reversed.
 
-Not proved: how close the table's `exp` is to the true one, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
+The table's entries [are the values of `exp`](#the-entries-are-the-values-of-the-functions). Not proved: how close the interpolation comes to `exp` between them, so nor how close these are to the true softmax. Rattle's copy checks the number of classes when it runs, and rustc when it compiles. For `f32` and `f64`, `softmax_exp` is proved to give the [`exp`](#from-real-scales-to-integer-settings) of Rattle's library. The rest of the head is in the next section.
 
 ### The dense head
 
