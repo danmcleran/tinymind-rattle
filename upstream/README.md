@@ -6,6 +6,8 @@ What the proofs turned up in tinymind-rs itself. [One](#open), about a comment, 
 
 - **The comment on `log2_q16` gives too small an error** ([tinymind #470](https://github.com/danmcleran/tinymind/issues/470)). `src/int8/uncertainty.rs` says that the error is below 4 in units of 1/65,536 and reaches 3.09. The first is right, and [now proved](https://danmcleran.github.io/tinymind-rattle/what-is-proved#the-other-tables-and-what-is-computed-from-them), but it reaches 3.49 for 1,089,415, which gives 1,314,329. tinymind (C++) gives the same results, and its comment on `qLog2Q16` says that the error is below 3. No result is wrong.
 
+- **Padded pools accept a map without rows or columns** ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). The size checks of the four windowed pools promise that every window holds an input pixel. With padding they also accept an input of 0 rows or 0 columns, where a window holds none. The port then gives -128 for the maximum and 0 for the average. tinymind (C++) has the same gap, and its padded maximum reads outside of the empty input. No real model has such a layer.
+
 ## Settled
 
 **Thirteen of these were bugs.** Average pooling silently gave a wrong result for a very large window or map, and the classification head's softmax did for logits very far apart. The eleven without a patch are described [below](#settled-in-063). The other three were corrections to text.

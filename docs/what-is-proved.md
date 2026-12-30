@@ -685,7 +685,13 @@ made ≡ specs.map_max channel (specs.cut
 
 The average has the sum over the same part of the input, divided by the number of pixels in it, not by the size of the window. It has the bound above, and needs a range that isn't empty: with `qmin` above `qmax` the padded form gives `qmin` where the other gives `qmax`, as tinymind-rs says in a comment.
 
-That every window has at least one pixel, which the size check is there for, is not proved. For a window without any, the contracts would give -128, and 0 clamped to the range.
+**Every window has at least one pixel**, which the size check is there for. The contracts of the four windowed pools, for `i8` and `i16`, say so for rows and for columns:
+
+```rust
+ensures occupied { specs.Occupied H PH SH PT OH × specs.Occupied W PW SW PL OW }
+```
+
+`Occupied` says that each window starts before it ends, once both are held within the input. It has one condition, that the input isn't empty. Without that, the proof was refused, and rightly so: with padding, the size check accepts an input of 0 rows, where no window has a pixel. The port then gives -128 for the maximum and 0 for the average, and tinymind (C++) reads outside of the input ([tinymind #473](https://github.com/danmcleran/tinymind/issues/473)). No real model has such a layer. A size check that forgets the padding below the input was refused too.
 
 ### The same with 16-bit values
 
