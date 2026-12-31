@@ -452,7 +452,9 @@ on a 16-core machine:
   multipliers, shifts, zero points, codes, lookup tables, windows, twiddles, filter
   banks and Gaussian models, for every function of the int8 and int16
   `calibration.rs`. Each result comes from the operations that a definition names,
-  each rounded once.
+  each rounded once. The tables of cosines and sines, for the FFTs, the Hann window
+  and the cosine transform, are also proved to be within 0.501 of a step of the real
+  functions, or at the greatest entry where those need more.
 - **Training int8 layers is proved.** For the dense layer and for the pointwise,
   standard and depthwise convolutions, of any size and in every Q format, the
   deltas handed back, the bias steps and the weight steps are the exact sums,

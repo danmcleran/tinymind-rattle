@@ -74,9 +74,9 @@ In the last row, 74 of the 78 are declarations: a trait names a function there a
 - three functions of a [Q-learning network](#q-learning), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
 - the `Debug` output of `RangeObserver`, which writes to wherever the caller says.
 
-Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` has a condition that names its own numbers: no edge, before it is pulled back below the last one, may be the greatest `usize`. That can't happen on a 32-bit or 64-bit machine, since every power there stays below 65,536 or so, but this is not proved yet.
+Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` panics only if it is asked for fewer than two edges. For that, each edge is proved to stay close to the last one before it is pulled back below it, so that a machine word has room for one more.
 
-Thirty-nine breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, one that counts it without removing it, a pool's window whose end may wrap, a shift by all of a word's bits, and a stack that leaves a layer one row too early. So were seventy conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, a softmax of 65,536 values, 2²⁶ pixels for a weight's step, a Q-table with one state, an LSTM with room for three gates in place of four, and bands without room above their edges. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
+Forty breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, one that counts it without removing it, a pool's window whose end may wrap, a shift by all of a word's bits, a stack that leaves a layer one row too early, and a band edge whose power may go past the last edge. So were seventy-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, a softmax of 65,536 values, 2²⁶ pixels for a weight's step, a Q-table with one state, an LSTM with room for three gates in place of four, bands without room above their edges, and bands with any number of edges. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -1462,7 +1462,7 @@ The definition was also written out in Python. It gave the numbers in tinymind-r
 
 Thirty breaks were refused, and so were five false contracts. Among the breaks are a product with the wrong sign, a sum that isn't halved, a shortcut that checks only one of the two products, a stage that is left out or runs twice, a stride left out, the two tables swapped, and a conjugate left out.
 
-Not proved: how close the result is to the exact transform, that the twiddle tables hold cosines and sines, or that nothing saturates. The transform for real samples is in [the next section](#the-fft-of-real-samples).
+Not proved: how close the result is to the exact transform, or that nothing saturates. The proof holds for any twiddle tables, and those that `build_fft_twiddles` makes [hold cosines and sines](#tables-of-cosines). The transform for real samples is in [the next section](#the-fft-of-real-samples).
 
 ## The FFT of real samples
 
@@ -1500,7 +1500,7 @@ The definition was also written out in Python, next to a port of the code. The t
 
 Thirty-five breaks were refused, and so were eight false contracts. Among the breaks are a pair loaded from the wrong place, a quarter that is a half, a stage too many or too few, a middle bin left out, a mirror that gets the other's twiddle factor, and an edge that wraps.
 
-Not proved: as for `QFft1D`, how close the result is to the exact transform, that the tables hold cosines and sines, or that nothing saturates.
+Not proved: as for `QFft1D`, how close the result is to the exact transform, or that nothing saturates.
 
 ## The log-mel spectrogram
 
@@ -1640,7 +1640,7 @@ The definition was also written out in Python, and compared with the released ti
 
 Forty-seven breaks were refused. Among them are a butterfly with a swapped sign or the wrong twiddle factor, a stage left out, a block of a stage left out, the two ends of the split exchanged, odd and even channels confused in the noise estimate, a sum that isn't handed on to the next channel, an energy or a sample left over from the frame before, and a root that is scaled back by a bit too few. Two more were accepted, and rightly: a threshold moved to where both of its formulas give 64, and a log taken of 1, which is 0 anyway.
 
-Not proved: that the features are those of TensorFlow Lite Micro, as tinymind-rs's documentation says, since its code isn't part of this. Nor is it proved how close the FFT is to the exact transform, or that the tables other than the logarithm's hold the right values. That one [does](#the-other-tables-and-what-is-computed-from-them), and `log2` comes within 0.0036 of the true logarithm. The proofs are in [`Signals.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Signals.antt), [`Spectra.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Spectra.antt) and [`Frames.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Frames.antt).
+Not proved: that the features are those of TensorFlow Lite Micro, as tinymind-rs's documentation says, since its code isn't part of this. Nor is it proved how close the FFT is to the exact transform, or that the tables other than the logarithm's and the twiddles hold the right values. The twiddles [do](#tables-of-cosines), if `build_signal_rfft_twiddles` made them. The logarithm's [does](#the-other-tables-and-what-is-computed-from-them), and `log2` comes within 0.0036 of the true logarithm. The proofs are in [`Signals.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Signals.antt), [`Spectra.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Spectra.antt) and [`Frames.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Frames.antt).
 
 ## Finding objects on a grid
 
@@ -1907,10 +1907,10 @@ What stands on it:
 
 - **The int8 and int16 `build_sigmoid_lut` and `build_tanh_lut`**. For int8, each of the 256 entries is the curve at the input that its code stands for. For int16, each of the 513 knots also makes up for half of what a straight line to the next knot is off by midway.
 - **`build_softmax`, `build_softmax_exp_lut` and `attention_inv_sqrt`** for the softmax and attention layers, and **`build_detection_half_size_table`** for the size of a box.
-- **`build_hann_window`**, which for one sample is 1.0 since 0.7.0, **`build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale.
+- **`build_hann_window`**, which for one sample is 1.0 since 0.7.0, **`build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale. How near the first three come to the real numbers is [proved below](#tables-of-cosines).
 
 - **`build_softmax_luts`, `build_softmax_micro_luts` and `build_sigmoid_int16_table`** for the int16 softmax and sigmoid. The first two are the same definition, once in `f64` and once in `f32`.
-- **`build_fft_twiddles`** for `QFft1D`, and **`sinusoidal_positional_table`** for the positions of a sequence, which leaves alone what lies past its last row.
+- **`build_fft_twiddles`** for `QFft1D`, [near the real cosines and sines](#tables-of-cosines) too, and **`sinusoidal_positional_table`** for the positions of a sequence, which leaves alone what lies past its last row.
 
 Their contracts say which entry holds which value, with every operation and rounding in order. They speak of `exp`, `cos` and so on as Rattle's own library computes them. With rustc, tinymind-rs calls the platform's math library, whose last bit may differ, and then an entry may too.
 
@@ -1929,7 +1929,38 @@ The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com
 
 Seventy-seven breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, a smallest epsilon of 0, a table that starts one code late, a window whose period is one too short, twiddles that turn the wrong way, a multiplier that is multiplied by four where it should be doubled, a band edge that isn't pushed past the one before it, a filter's band that is one bin short, an inverse that divides by the wrong corner, and a component that takes the first one's weight. Seventeen more were refused only because they changed the names that the proof uses, which shows nothing.
 
-Not proved: how far a scale or a setting is from the exact real number, or that a layer with these settings is close to the one with real weights.
+Not proved: how far a scale, a setting or a table is from the exact real numbers, but for the tables of the next section, or that a layer with these settings is close to the one with real weights.
+
+### Tables of cosines
+
+The contracts above say how a table is computed, float by float. For the four builders that take cosines and sines, a second clause, `near`, says how far the entries are from the real functions. These are the real `cos`, `sin`, π and square root of AnTT's library of real numbers, with no rounding in them:
+
+```
+abbrev pub IsFifteen : (y : ℝ) (entry : ℤ) → Type 0
+IsFifteen y entry =
+    (value entry - whole 32768 * y ≤± rat (501 // 1000)) ⊎ ((entry ≡ pos 32767) × (whole 32767 ≤ whole 32768 * y))
+```
+
+An entry is within 0.501 of 32768 times the real number, or it is 32767 and the real number needs at least that. No table can do better than 0.5, so an entry is the nearest integer, except next to a tie.
+
+| Builder | Entry | Proved for |
+|---|---|---|
+| `build_fft_twiddles` | cos(2πk/N) and −sin(2πk/N) | N up to 2³² |
+| `build_hann_window` | ½ − ½ cos(2πk/P), where P is N for a periodic window and N − 1 for a symmetric one | more than one sample, up to 2³² |
+| `build_dct_matrix` | √(1/B) cos(π(2b + 1)c / 2B), with 2 for the 1 under the root from the second row on | no more rows than bands, and up to 65,536 bands |
+| `build_signal_rfft_twiddles` | cos and −sin of 2πi/H, and of π((i + 1)/H + ½) | H up to 2³² |
+
+The last one works with 32767 to the unit, as kissfft does, so nothing is held there, and an entry is within 0.501 of 32767 times the real number.
+
+**How the proof goes.** Rattle's library promises that a computed cosine is near the real cosine of the angle that it was given. That angle isn't the real one: π is rounded to a float, and so is every step after it. The proof adds up these errors. A cosine changes by no more than its angle does, so the computed one stays within 2⁻³⁰ of the real one, and the rounding to an integer adds its half. For the discrete cosine transform the angle grows with the number of bands, which is why there is a limit on them, and the float's square root is compared with the real one.
+
+With rustc, tinymind-rs calls the platform's math library. Its cosines and sines need not equal Rattle's to the last bit for this: the argument uses only that they are as near as Rattle's contract asks. Whether they are is up to that library.
+
+Ten breaks were refused, one in the code and nine in the contracts: a sine without its minus, an angle for half the points, a symmetric window with the angle of a periodic one, a window of one sample, the second twiddles with the angles of the first, an entry past the end, a row and a band swapped, two rows more than bands, any number of bands, and a phase that leaves out the half.
+
+The proofs are in [`Waves.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Waves.antt), and the real functions in [`Functions.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Functions.antt).
+
+Not proved: how near the tables of `exp` that depend on a scale come to the real `exp`, or those of `sinusoidal_positional_table`, which are floats.
 
 ## Training int8 layers
 
