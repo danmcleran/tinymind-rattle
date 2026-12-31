@@ -4,6 +4,7 @@
 //! except the `to_f64` lines at the end.
 
 use tinymind::activation::{Activation, Linear, Relu, Sigmoid, Tanh};
+use tinymind::int8::{QAdd, QDense, QResizeBilinear2D, Requantizer};
 use tinymind::qformat::{Q8_8, Q16_16, Saturating, Scalar, Sqrt};
 use tinymind::rand::GlibcRand;
 
@@ -56,6 +57,38 @@ fn main() {
     let mut rng = GlibcRand::new(1);
     for i in 0..8 {
         println!("rand[{i}]={}", rng.next_i32());
+    }
+
+    // int8 layers, at values where one rounding and two can differ. A shift of 3
+    // over a multiplier of 2^30 is a sixteenth.
+    let requantizer = Requantizer { multiplier: 1 << 30, shift: 3, zero_point: 0, qmin: -128, qmax: 127 };
+    for start in [-40, 0] {
+        let mut row = [0i8; 40];
+        for (i, y) in row.iter_mut().enumerate() {
+            *y = requantizer.apply(start + i as i32);
+        }
+        println!("requantized from {start}: {row:?}");
+    }
+    let weights = [[1i8, 0], [1, 1], [-1, 2]];
+    let dense = QDense { weights: &weights, biases: None, input_zero_point: 0, requantizer };
+    let add = QAdd {
+        input_a_zero_point: 0,
+        input_b_zero_point: 0,
+        left_shift: 0,
+        input_a_multiplier: 1 << 30,
+        input_a_shift: 1,
+        input_b_multiplier: 1 << 30,
+        input_b_shift: 2,
+        output_requantizer: Requantizer { multiplier: 1 << 30, shift: 0, ..requantizer },
+    };
+    for v in [-55i8, -23, -11, -7, 3, 7, 11, 23] {
+        let mut y = [0i8; 3];
+        dense.forward(&[v, 4], &mut y);
+        let mut sum = [0i8; 2];
+        add.forward(&[v, 10], &[7, v], &mut sum);
+        let mut wide = [[[0i8; 1]; 4]; 1];
+        QResizeBilinear2D::<false, false>.forward(&[[[v], [v + 1]]], &mut wide);
+        println!("int8 v={v} dense={y:?} add={sum:?} resize={wide:?}");
     }
 
     println!("f64 {} {} {}", a.to_f64(), b.to_f64(), (a * b).to_f64());

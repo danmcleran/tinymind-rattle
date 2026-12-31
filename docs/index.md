@@ -30,6 +30,7 @@ With Rattle at `3237c149` and tinymind-rs at [`966b29fa`](https://github.com/dan
 | | |
 |---|---|
 | **The whole crate builds proved** | About 40,000 lines, with the `std` feature, in about six minutes on 16 cores once Rattle's own library is checked. No axioms. |
+| **Both kinds of rounding are proved** | The crate is proved twice, as it is by default and as `--cfg tinymind_single_rounding` compiles it, to rescale like TensorFlow Lite Micro. [How](what-is-proved.md#one-rounding-instead-of-two). |
 | **All 175 unit tests pass under Rattle** | The same 175 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, division by a whole number, and saturating multiplication by one never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
@@ -111,7 +112,7 @@ With Rattle at `3237c149` and tinymind-rs at [`966b29fa`](https://github.com/dan
 | **A decision tree's walk is proved** | `QDecisionTree::predict` gives the value of the leaf that the splits lead to, and for a malformed or cyclic tree what the documentation says. `is_valid` accepts exactly the trees whose inputs and children exist. |
 | **glibc's `rand` is proved** | tinymind-rs's copy of the generator, which repeats the C++ examples' runs, gives the sequence that glibc's algorithm defines, for all 2³² seeds and any number of draws. |
 | **Steps of other int8 layers are proved** | ReLU, ReLU6, PReLU, and the lookup of a table's entry. |
-| **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
+| **Same output as rustc** | A smoke program that runs the Q formats, the activation tables, glibc's `rand` and a few int8 layers prints the same 113 lines either way, for each kind of rounding. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
 "Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,312 of the copy's 1,330 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).

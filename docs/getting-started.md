@@ -46,6 +46,7 @@ It may print notes such as "`f` stays a call in `g`": the optimizer chose not to
 cd tinymind-rattle
 ./sync.sh                             # copy and rewrite tinymind-rs
 bazel test //tinymind:tinymind_test   # prove the crate and run its 175 tests
+bazel test //once:tinymind_test       # the same for a crate that rescales with one rounding
 bazel test --jobs=4 //itests:self_contained   # 53 integration tests, 42 proved
 ./compare.sh                          # Rattle's smoke program against rustc's
 ```
@@ -136,6 +137,8 @@ bazel build //:my_app     # 8 minutes the first time, on 16 cores
 ./bazel-bin/my_app        # 1804289383, as glibc's rand() gives after srand(1)
 ```
 
+To rescale with one rounding, as `--cfg tinymind_single_rounding` does in a Cargo project, take `@tinymind_rattle//once:tinymind` in place of `@tinymind_rattle//tinymind`. All crates of a program have to take the same one.
+
 The result is an ordinary x86-64 Linux program. Three limits:
 
 - A crate from crates.io can't just be added: Rattle has to build its source, and may refuse some of it, as it did with this library. A call to C is possible, but Rattle takes the contract that you give it as an axiom, and no theorem covers the program then.
@@ -150,6 +153,7 @@ The result is an ordinary x86-64 Linux program. Three limits:
 |---|---|
 | Take part of the crate, with a generated `lib.rs` | `./sync.sh "qformat lut activation"`, or `./sync.sh slice` |
 | Keep an edit to `tinymind/src/FILE` | `./sync.sh save FILE`, which writes a patch to `patches/` |
+| Bring an edit into the crate for one rounding | `./sync.sh once`, which writes `once/src`. A save or a sync does it too. |
 | Iterate faster on compile errors | `proved = False` in `tinymind/BUILD.bazel` and `smoke/BUILD.bazel` |
 | Point at another checkout of tinymind-rs | `TINYMIND_RS=/path ./sync.sh` |
 

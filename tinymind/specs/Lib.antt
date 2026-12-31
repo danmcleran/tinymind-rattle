@@ -31,7 +31,7 @@ from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.tinymind.types use int8-fomo-QFomoDetection, int8-features-QBandEnergies, int8-features-QTimeStatsResult, int8-features-QSpectralSummary, int8-mel-LOG2_TABLE, int8-mel-QLogMelSpectrogram
 from Rattle.tinymind.types use int8-bridge-AffineToQValueIntParams, int8-bridge-QValueToAffineIntParams
 from Rattle.tinymind.types use int8-ssm-Core, int8-ssm-QSelectiveStateSpace1D, int8-ssm-QStateSpace1D, int8-ssm-SsmCoefficients
-from Rattle.tinymind.types use int8-requantize-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
+from Rattle.tinymind.types use int8-requantize-SINGLE_ROUNDING, int8-requantize-Requantizer, int8-attention-QAttention1D, int8-attention-QCausalAttention1D, int8-attention-QCausalAttentionSoftmax1D, int8-cross_attention-QCrossAttention1D, int8-cross_attention-QCrossAttentionSoftmax1D, network-Dense, network-InferenceDense, optimizer-Adam, optimizer-RmsProp, training-StepDecay
 from Rattle.tinymind.types use lut-EXP_Q16_16, lut-EXP_Q8_8, recurrent-GatedNeuron, recurrent-HiddenCell, recurrent-cells-GruState, recurrent-cells-LstmState, lut-SIGMOID_Q16_16, lut-SIGMOID_Q8_8, lut-TANH_Q16_16, lut-TANH_Q8_8, qformat-QValue, qformat-QValueRoundUp, qformat-Saturating, connection-Connection, connection-Neuron, int16x8-requantize-Requantizer, int16x8-requantize-Requantizer32, int8-recurrent-QGruCell, int8-recurrent-QLstmCell, int8-sequence-QLstmSequence, int8-sequence-QSvdf, int16x8-sigmoid_table-SIGMOID_INT16
 from RattleOwnership.References use MutValue
 from Rattle.core.specs.Traits.Iterator use Drains, Steps
@@ -130,20 +130,35 @@ divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positiv
 abbrev pub scaled_down : (shift n : ℤ) → ℤ
 scaled_down shift n = cond (ltb_ℤ (pos 31) shift) (pos 0) (divided shift n)
 
--- `n` times `multiplier / 2^31 / 2^shift`. A shift below 0 scales up first.
-abbrev pub rescaled : (multiplier shift n : ℤ) → ℤ
-rescaled multiplier shift n =
+-- `n` times `multiplier / 2^31 / 2^shift`, rounded twice. A shift below 0 scales up first.
+abbrev pub rescaled_twice : (multiplier shift n : ℤ) → ℤ
+rescaled_twice multiplier shift n =
     scaled_down shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
 
 -- The same with one rounding, that of the exact product, ties up. Without a right shift the two kinds are the same.
 abbrev pub rescaled_once : (multiplier shift n : ℤ) → ℤ
 rescaled_once multiplier shift n =
     cond (leb_ℤ (pos 1) shift)
-        (cond (leb_ℤ shift (pos 31)) (rounded true (31 + positive_part shift) (n *ℤ multiplier)) (rescaled multiplier shift n))
-        (rescaled multiplier shift n)
+        (cond (leb_ℤ shift (pos 31)) (rounded true (31 + positive_part shift) (n *ℤ multiplier)) (rescaled_twice multiplier shift n))
+        (rescaled_twice multiplier shift n)
 
 abbrev pub rescaled_as : (once : Bool) (multiplier shift n : ℤ) → ℤ
-rescaled_as once multiplier shift n = cond once (rescaled_once multiplier shift n) (rescaled multiplier shift n)
+rescaled_as once multiplier shift n = cond once (rescaled_once multiplier shift n) (rescaled_twice multiplier shift n)
+
+-- Whether this build rounds once: the crate's `SINGLE_ROUNDING`.
+abbrev pub this_kind : Bool
+this_kind = int8-requantize-SINGLE_ROUNDING
+
+-- What the crate computes, in the kind that it is built for.
+abbrev pub rescaled : (multiplier shift n : ℤ) → ℤ
+rescaled = rescaled_as this_kind
+
+-- `n / 2^places`, to nearest. Ties go up in the kind with one rounding, and away from zero in the other.
+abbrev pub to_nearest_as : (once : Bool) (places : ℕ) → ℤ → ℤ
+to_nearest_as once places n = cond once (rounded true places n) (nearest places n)
+
+abbrev pub to_nearest_here : (places : ℕ) → ℤ → ℤ
+to_nearest_here = to_nearest_as this_kind
 
 -- `n` raised to `low` and then lowered to `high`, so `high` if they cross.
 abbrev pub clipped : (low high n : ℤ) → ℤ
@@ -2847,7 +2862,7 @@ knot_entry input zero_point output curve k =
 
 abbrev pub softmax_settings : (scale beta : Float) → int8-softmax-QSoftmax
 softmax_settings scale beta =
-    let largest = of_int binary64 (pos 2147483647) in
+    let largest = of_int binary64 (cond this_kind (pos 1073741823) (pos 2147483647)) in
     let real = mul_fl binary64 (mul_fl binary64 beta scale) (of_int binary64 (pos (2 ^ 26))) in
     let made = multiplier_of (cond (lt_fl largest real) largest real) in
     let kept = cond (ltb_ℤ (pos 0) made.1) (pos 0 , pos 0) made in

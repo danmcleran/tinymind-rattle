@@ -301,11 +301,11 @@ pub fn apply(&self, acc: i32) -> i8
 high_product a b = saturated 32 (rounded true 31 (a *ℤ b))
 divided exponent n = cond (leb_ℤ exponent (pos 0)) n (nearest (min 31 (positive_part exponent)) n)
 scaled_down shift n = cond (ltb_ℤ (pos 31) shift) (pos 0) (divided shift n)
-rescaled multiplier shift n =
+rescaled_twice multiplier shift n =
     scaled_down shift (high_product (saturated 32 (n *ℤ pos (2 ^ negative_part shift))) multiplier)
 ```
 
-`rounded` and `nearest` are the ones from the fixed-point products above. So the scheme rounds twice, once with ties up and once with ties away from zero, and the contract says so. Two roundings aren't always the nearest: 3 times 1/8 is 0.375, and this scheme gives 1. That is what gemmlowp defines, and the proof is that tinymind does the same.
+`rounded` and `nearest` are the ones from the fixed-point products above. So the scheme, `rescaled_twice`, rounds twice, once with ties up and once with ties away from zero, and the contract says so. Two roundings aren't always the nearest: 3 times 1/8 is 0.375, and this scheme gives 1. That is what gemmlowp defines, and the proof is that tinymind does the same.
 
 ### One rounding for two
 
@@ -328,15 +328,26 @@ TensorFlow Lite Micro rounds only once by default since December 16, 2026. That 
 ```
 rescaled_once multiplier shift n =
     cond (leb_ℤ (pos 1) shift)
-        (cond (leb_ℤ shift (pos 31)) (rounded true (31 + positive_part shift) (n *ℤ multiplier)) (rescaled multiplier shift n))
-        (rescaled multiplier shift n)
+        (cond (leb_ℤ shift (pos 31)) (rounded true (31 + positive_part shift) (n *ℤ multiplier)) (rescaled_twice multiplier shift n))
+        (rescaled_twice multiplier shift n)
 ```
 
-**What is proved for both kinds:** the functions that rescale, which take the kind as a parameter, `ONCE`. These are the forms of `multiply_by_quantized_multiplier`, `Requantizer::apply`, the prepared `FastRequantizer` and the two `FastAddInput`. Each gives `rescaled_once` with `ONCE` and `rescaled` without, for every value and setting that the contract for two roundings covers. The rounding of a [bilinear resize](#bilinear-resizing) is also proved for both: to the nearest, ties up with `ONCE`, and away from zero without.
+**Everything is proved for both kinds.** The crate is built and proved twice: `//tinymind` without the flag and `//once:tinymind` with it. The two have the same specs and the same proofs, and their sources differ in one line, the value of `SINGLE_ROUNDING`. In the specs, `rescaled` stands for the kind that the crate is built for:
 
-**What is proved for two roundings only:** everything else, which is every layer. The copy is built without the flag, and the layers' contracts say `rescaled`. The limit that `build_softmax` puts on its multiplier for one rounding isn't covered either.
+```
+this_kind = int8-requantize-SINGLE_ROUNDING
+rescaled = rescaled_as this_kind
+```
 
-The lemmas are in [`Once.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Once.antt). Eleven breaks were refused, among them half a step that is a whole one, a shift of 31 that rounds twice, the two kinds swapped, half a step in the wrong word of an addition's input, and a build that says it rounds once. A twelfth was refused only because it changed a name that the proof uses.
+So a layer's contract, like that of `Requantizer::apply` above, says that a build with the flag rounds once and one without it twice. The same goes for the ties of a [bilinear resize](#bilinear-resizing), and for the limit that `build_softmax` puts on its multiplier, 2³⁰ - 1 or 2³¹ - 1. The error bounds of the softmaxes hold for both kinds too. Few proofs had to change, since most never look inside `rescaled`.
+
+The functions that rescale also take the kind as a parameter, `ONCE`, in tinymind-rs. Each gives `rescaled_once` with it and `rescaled_twice` without, in either build.
+
+The unit tests pass in both builds. The integration tests run for two roundings only, since their expected values are for those. The smoke program gives the same output as rustc's build in both kinds, and 10 of its 113 lines differ between the kinds.
+
+A crate built for the wrong kind would still meet its contracts, which follow the constant. What shows that `//once:tinymind` rounds once is that line, which `sync.sh` checks, and the comparison with rustc.
+
+The lemmas are in [`Once.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Once.antt). In the functions with `ONCE`, eleven breaks were refused, among them half a step that is a whole one, a shift of 31 that rounds twice, the two kinds swapped, and half a step in the wrong word of an addition's input. A twelfth was refused only because it changed a name that the proof uses. In the crate built for one rounding, ten more were refused: eight places that round twice all the same, one after the other, a softmax limit that is too large, and that limit without a choice, though the last one only by a name.
 
 ### Breaks
 
@@ -907,12 +918,12 @@ For it, nine more breaks were refused, and so was a false contract. Among the br
 `QResizeBilinear2D` follows TFLite's integer kernel. Each output pixel has a place in the input, in 1024ths of a pixel, and its value is a mix of the four pixels around that place. The contract, for images of any size up to the 65,536 that the layer accepts:
 
 ```rust
-made ≡ specs.nearest 20 (specs.between input.now H W channel
+made ≡ specs.to_nearest_here 20 (specs.between input.now H W channel
     (specs.resize_at HALF_PIXEL_CENTERS (specs.resize_scale ALIGN_CORNERS H OH) y)
     (specs.resize_at HALF_PIXEL_CENTERS (specs.resize_scale ALIGN_CORNERS W OW) x))
 ```
 
-`resize_scale` is how far one output pixel goes in the input, `resize_at` where that puts pixel `y` or `x`, and `between` the mix, in 2²⁰ths, all without any limit on the size of a number. `nearest 20` divides by 2²⁰ and rounds to nearest, ties away from zero.
+`resize_scale` is how far one output pixel goes in the input, `resize_at` where that puts pixel `y` or `x`, and `between` the mix, in 2²⁰ths, all without any limit on the size of a number. `to_nearest_here 20` divides by 2²⁰ and rounds to nearest, ties away from zero, or up in a crate built for [one rounding](#one-rounding-instead-of-two).
 
 The code computes with `wrapping_mul` and `wrapping_add` on `i32`, and casts the result with `as i8`. So the proof shows that none of these ever wraps, and that the cast never cuts anything off: a mix lies between the pixels that it is made of. That isn't obvious at the edges, where a weight can be negative, or larger than 1024. It holds because both pixels are then the same one.
 

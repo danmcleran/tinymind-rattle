@@ -30,7 +30,8 @@ folder is a Bazel module that names `../rattle/rattle` by `local_path_override`.
 | `upstream/` | A ledger of what the proofs turned up in tinymind-rs, with patches for the settled ones |
 | `tinymind/` | The `rattle_library` crate `tinymind` and `tinymind_test`, its `#[test]` functions, both proved. `specs/` and `proofs/` hold what the contracts say and need. |
 | `itests/` | tinymind-rs's integration tests, but for those that read an example's files, each a crate with its test |
-| `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations and `rand`, and prints raw values |
+| `once/` | The crate as `--cfg tinymind_single_rounding` compiles it, with the specs and proofs of `tinymind/` |
+| `smoke/` | A proved `rattle_binary` that exercises the Q formats, activations, `rand` and a few int8 layers, and prints raw values |
 | `smoke-cargo/` | The same `smoke/src/main.rs`, built by rustc against the real crate |
 | `compare.sh` | Runs both builds of the smoke program and diffs their output |
 
@@ -73,6 +74,7 @@ and Rust for the reference build.
 cd tinymind-rattle
 ./sync.sh                             # the whole crate
 bazel test //tinymind:tinymind_test   # prove the crate and run its tests
+bazel test //once:tinymind_test       # the same, rescaling with one rounding
 bazel test --jobs=4 //itests:self_contained   # its integration tests, against tinymind (C++)
 ./compare.sh                          # same output as rustc?
 ```
@@ -204,7 +206,8 @@ With Rattle at `3237c149` and tinymind-rs at `966b29fa`, on a
   behavior. Of results, only the contracts below are proved.
 - **All 175 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
-- **The smoke program prints the same 103 lines** built by Rattle as by rustc.
+- **The smoke program prints the same 113 lines** built by Rattle as by rustc,
+  with two roundings and with one.
 - **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches
   tinymind (C++) bit for bit on them, but for three float tables that need a
   `sin` and a `cos`, whose last bits differ. 42 of the 53 test crates are proved

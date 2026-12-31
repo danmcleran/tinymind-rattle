@@ -9,6 +9,7 @@
 #                                  as patches/int8__conv.rs.patch, a diff from
 #                                  the rewritten upstream file
 #   ./sync.sh save qformat.rt      the same for a file in CONTRACTS
+#   ./sync.sh once                 make once/src again, after an edit of tinymind/src
 #
 # tinymind/src is overwritten on every sync, so save an edit before syncing.
 # TINYMIND_RS overrides where the upstream checkout is.
@@ -30,6 +31,18 @@ CONTRACTS="qformat.rs int8.rs int8/tta.rs int8/pool.rs int8/layernorm.rs rand.rs
 patch_name() { echo "$here/patches/${1//\//__}.patch"; }
 rewrite() { python3 "$here/rewrite.py" "$@"; }
 # `promote FILE.rs` moves it to FILE.rt, in the Rust dialect.
+# once/src is tinymind/src built for one rounding, as `--cfg tinymind_single_rounding` does it.
+make_once() {
+    local file=$here/once/src/int8/requantize.rt two='pub const SINGLE_ROUNDING: bool = false;'
+    rm -rf "$here/once/src"
+    if [ ! -e "$dest/int8/requantize.rt" ]; then return; fi  # A slice without int8.
+    cp -R "$dest" "$here/once/src"
+    if [ "$(grep -cxF "$two" "$file")" != 1 ]; then
+        echo "no single SINGLE_ROUNDING to change in $file" >&2
+        exit 1
+    fi
+    sed -i "s/^$two\$/${two/false/true}/" "$file"
+}
 promote() { { echo '#![dialect(Rust)]'; cat "$1"; } > "${1%.rs}.rt"; rm "$1"; }
 
 if [ "${1:-}" = save ]; then
@@ -53,8 +66,11 @@ if [ "${1:-}" = save ]; then
     else
         echo "wrote ${out#"$here"/}"
     fi
+    make_once
     exit 0
 fi
+
+if [ "${1:-}" = once ]; then make_once; exit 0; fi
 
 modules=${1:-all}
 [ "$modules" = slice ] && modules=$SLICE
@@ -100,4 +116,5 @@ for p in "$here"/patches/tests/*.patch; do
     patch --quiet --batch --forward -p1 -d "$tests" < "$p"
     echo "applied ${p#"$here"/}"
 done
+make_once
 echo "synced tinymind-rs $(cat "$here/tinymind/UPSTREAM"): ${modules}"

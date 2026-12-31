@@ -6,7 +6,8 @@ from RattleIntegers.Proofs.Integer use integers
 from Rattle.core.specs.Numbers.Int use saturated, wrapped
 from RattleLanguage.Operators use wrap
 from RattleLanguage.Syntax use i16, i32
-from Rattle.tinymind.specs use Each, clipped, scaled_down, greatest_of, high_product, interpolated, larger, nearest, power_of, reciprocal_of, rescaled, rounded, softmax_16, sum_of, symmetric
+from Rattle.tinymind.specs use Each, clipped, scaled_down, greatest_of, high_product, interpolated, larger, nearest, power_of, reciprocal_of, rescaled, rescaled_as, rescaled_once, rescaled_twice, rounded, softmax_16, sum_of, symmetric, this_kind
+from Rattle.tinymind.crate.proofs.Once use is_once, same_once
 from Rattle.tinymind.types use int16x8-softmax_tables-EXP, int16x8-softmax_tables-RECIPROCAL, int16x8-softmax_tables-RECIPROCAL_MICRO
 from native.List use get_or, length
 from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
@@ -59,8 +60,8 @@ nearest_rises a b places before = it a b (2 ^ (places - 1)) (2 ^ places) (two-po
     it (pos a) (negsuc b) extra n real before = absurd (grind (integers, before))
     it (negsuc a) (negsuc b) extra n real before = grind integers
 
-pub rescaled_rises : (multiplier shift a b : ℤ) → pos 0 ≤ℤ multiplier → a ≤ℤ b → rescaled multiplier shift a ≤ℤ rescaled multiplier shift b
-rescaled_rises multiplier shift a b up before =
+twice_rises : (multiplier shift a b : ℤ) → pos 0 ≤ℤ multiplier → a ≤ℤ b → rescaled_twice multiplier shift a ≤ℤ rescaled_twice multiplier shift b
+twice_rises multiplier shift a b up before =
     let scaled = saturated_rises _ _ (times_rises a b (pos (2 ^ negative_part shift)) (grind integers) before) in
     let product = saturated_rises _ _ (floor_rises _ _ (2 ^ 31) omega (added _ _ (pos (2 ^ 30)) (times_rises _ _ multiplier up scaled))) in
     last shift _ _ product
@@ -70,8 +71,36 @@ rescaled_rises multiplier shift a b up before =
     last : (shift a b : ℤ) → a ≤ℤ b → scaled_down shift a ≤ℤ scaled_down shift b
     last shift a b before = let it = nearest_rises a b (min 31 (positive_part shift)) before in grind only (integers, it, before)
 
-rescaled_nothing : (multiplier shift : ℤ) → rescaled multiplier shift (pos 0) ≡ pos 0
-rescaled_nothing multiplier shift =
+-- Which rounding a shift gets, if one is asked for.
+which_kind : (shift : ℤ) → ((shift ≤ℤ pos 0) ⊎ (pos 31 <ℤ shift)) ⊎ ((shift ≡ pos (positive_part shift)) × (1 ≤ positive_part shift) × (positive_part shift ≤ 31))
+which_kind shift = grind integers
+
+as_rises : (once : Bool) (multiplier shift a b : ℤ) → pos 0 ≤ℤ multiplier → a ≤ℤ b → rescaled_as once multiplier shift a ≤ℤ rescaled_as once multiplier shift b
+as_rises false multiplier shift a b up before = twice_rises multiplier shift a b up before
+as_rises true multiplier shift a b up before = elim (which_kind shift) [
+      | inl out ↦
+          let first = same_once multiplier shift a out in
+          let second = same_once multiplier shift b out in
+          subst (λ n. n ≤ℤ rescaled_once multiplier shift b) (sym first) (subst (λ n. rescaled_twice multiplier shift a ≤ℤ n) (sym second) (twice_rises multiplier shift a b up before))
+      | inr (is , one , small) ↦
+          let e : ℕ = positive_part shift in
+          let half : ℤ = pos (2 ^ (e - 1) * 2 ^ 31) in
+          let first = is_once multiplier shift a e is one small in
+          let second = is_once multiplier shift b e is one small in
+          subst (λ n. n ≤ℤ rescaled_once multiplier shift b) (sym first) (subst (λ n. floor_div (a *ℤ multiplier +ℤ half) (2 ^ 31 * 2 ^ e) ≤ℤ n) (sym second)
+              (floor_rises _ _ (2 ^ 31 * 2 ^ e) (step (2 ^ e) (two-pow-pos e)) (added _ _ half (times_rises a b multiplier up before))))
+    ]
+  where
+    added : (a b c : ℤ) → a ≤ℤ b → a +ℤ c ≤ℤ b +ℤ c
+    added a b c before = grind integers
+    step : (n : ℕ) → 0 < n → 0 < 2 ^ 31 * n
+    step n some = omega some
+
+pub rescaled_rises : (multiplier shift a b : ℤ) → pos 0 ≤ℤ multiplier → a ≤ℤ b → rescaled multiplier shift a ≤ℤ rescaled multiplier shift b
+rescaled_rises = as_rises this_kind
+
+twice_nothing : (multiplier shift : ℤ) → rescaled_twice multiplier shift (pos 0) ≡ pos 0
+twice_nothing multiplier shift =
     ap (λ x. scaled_down shift (high_product (saturated 32 x) multiplier)) (none_ (pos (2 ^ negative_part shift)))
         ∙ ap (λ x. scaled_down shift (saturated 32 (rounded true 31 x))) (none_ multiplier) ∙ last shift
   where
@@ -91,6 +120,24 @@ rescaled_nothing multiplier shift =
       where
         ways : (shift ≤ℤ pos 0) ⊎ (pos 1 ≤ℤ shift)
         ways = grind integers
+
+as_nothing : (once : Bool) (multiplier shift : ℤ) → rescaled_as once multiplier shift (pos 0) ≡ pos 0
+as_nothing false multiplier shift = twice_nothing multiplier shift
+as_nothing true multiplier shift = elim (which_kind shift) [
+      | inl out ↦ same_once multiplier shift (pos 0) out ∙ twice_nothing multiplier shift
+      | inr (is , one , small) ↦
+          let e : ℕ = positive_part shift in
+          let whole : 2 ^ e ≡ 2 * 2 ^ (e - 1) = grind (pow-add 2 1 (e - 1), one) in
+          is_once multiplier shift (pos 0) e is one small ∙ less_than_one multiplier (2 ^ (e - 1)) (2 ^ e) (two-pow-pos (e - 1)) whole
+    ]
+  where
+    none_ : (n : ℤ) → pos 0 *ℤ n ≡ pos 0
+    none_ n = grind integers
+    less_than_one : (m : ℤ) (half whole : ℕ) → 0 < half → whole ≡ 2 * half → floor_div (pos 0 *ℤ m +ℤ pos (half * 2 ^ 31)) (2 ^ 31 * whole) ≡ pos 0
+    less_than_one m half whole some is = ap (λ n. floor_div (n +ℤ pos (half * 2 ^ 31)) (2 ^ 31 * whole)) (none_ m) ∙ grind only (integers, some, is)
+
+rescaled_nothing : (multiplier shift : ℤ) → rescaled multiplier shift (pos 0) ≡ pos 0
+rescaled_nothing = as_nothing this_kind
 
 -- Nothing above 0 comes from an input that isn't above the greatest one.
 pub rescaled_under : (multiplier shift n : ℤ) → pos 0 ≤ℤ multiplier → n ≤ℤ pos 0 → rescaled multiplier shift n ≤ℤ pos 0
