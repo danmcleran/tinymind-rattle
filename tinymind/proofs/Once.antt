@@ -1,0 +1,171 @@
+-- Rescaling with one rounding, for int8/requantize.rt and the two add.rt.
+from Prim.Native.Nat use bit_or, suc, zero
+from RattleGenerated.Prelude use Bool, cond, false, inl, inr, refl, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use i32
+from Rattle.tinymind.crate.proofs.Dots use Fits
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ_assoc
+from Rattle.core.specs.Numbers.Int use saturated
+from Rattle.tinymind.crate.proofs.Rescaling use far_inside, floor_plus, floor_twice, joined_words, positive_range, shifted_word, upper_word
+from Rattle.tinymind.crate.proofs.Wide use floor_scaled, one_input
+from Rattle.tinymind.specs use rescaled, rescaled_as, rescaled_once, rounded
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use pow-add, two-pow-succ
+from std.Path use ap, sym, ◌∙◌
+
+-- The exact product with half a step added, and the step.
+pub is_once : (multiplier shift x : ℤ) (e : ℕ) → shift ≡ pos e → 1 ≤ e → e ≤ 31
+    → rescaled_once multiplier shift x ≡ floor_div (x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31)) (2 ^ 31 * 2 ^ e)
+is_once multiplier shift x e is one small =
+    let above : leb_ℤ (pos 1) shift ≡ true = grind only (integers, is, one) in
+    let below : leb_ℤ shift (pos 31) ≡ true = grind only (integers, is, small) in
+    let part : positive_part shift ≡ e = grind only (integers, is) in
+    let opened : rescaled_once multiplier shift x ≡ rounded true (31 + positive_part shift) (x *ℤ multiplier) = grind only (above, below) in
+    let places : 31 + e - 1 ≡ e - 1 + 31 = omega one in
+    let half : 2 ^ (31 + e - 1) ≡ 2 ^ (e - 1) * 2 ^ 31 = ap (2 ^◌) places ∙ pow-add 2 (e - 1) 31 in
+    opened ∙ ap (λ k. rounded true (31 + k) (x *ℤ multiplier)) part
+        ∙ ap (λ h. floor_div (x *ℤ multiplier +ℤ pos h) (2 ^ (31 + e))) half
+        ∙ ap (floor_div (x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31))) (pow-add 2 31 e)
+
+-- Without a right shift, and for one above 31, the two kinds are the same.
+pub same_once : (multiplier shift x : ℤ) → (shift ≤ℤ pos 0) ⊎ (pos 31 <ℤ shift) → rescaled_once multiplier shift x ≡ rescaled multiplier shift x
+same_once multiplier shift x (inl under) = grind (integers, under)
+same_once multiplier shift x (inr over) = grind (integers, over)
+
+pub as_same : (once : Bool) (multiplier shift x : ℤ) → (shift ≤ℤ pos 0) ⊎ (pos 31 <ℤ shift) → rescaled_as once multiplier shift x ≡ rescaled multiplier shift x
+as_same true multiplier shift x out = same_once multiplier shift x out
+as_same false multiplier shift x out = refl
+
+-- What the code adds, put together from two words.
+pub once_nudge : (k : ℕ) → k ≤ 31 → bit_or ((2 ^ k / 2 * 2 ^ 32) % 2 ^ 64) ((2 ^ k * 2 ^ 31) % 2 ^ 32) ≡ 2 ^ k * 2 ^ 31
+once_nudge zero small = joined_words 0 (2 ^ 31) omega omega
+once_nudge (suc k) small =
+    let double : 2 ^ suc k ≡ 2 ^ k + 2 ^ k = two-pow-succ k in
+    let power : 2 ^ k ≤ 2 ^ 30 = two-pow-le-two-pow k 30 (omega small) in
+    let high : 2 ^ suc k / 2 ≡ 2 ^ k = omega double in
+    let low : (2 ^ suc k * 2 ^ 31) % 2 ^ 32 ≡ 0 = omega double in
+    ap (λ h. bit_or ((h * 2 ^ 32) % 2 ^ 64) ((2 ^ suc k * 2 ^ 31) % 2 ^ 32)) high ∙ ap (bit_or ((2 ^ k * 2 ^ 32) % 2 ^ 64)) low
+        ∙ joined_words (2 ^ k) 0 (omega power) omega ∙ omega double
+
+product_range : (a b : ℤ) → Fits i32 a → Fits i32 b → (negsuc (2 ^ 62 - 1) ≤ℤ a *ℤ b) × (a *ℤ b ≤ℤ pos (2 ^ 62))
+product_range a b a_fits b_fits = grind integers
+
+-- The code's 64-bit sum, its upper word and the last shift.
+pub once_shift : (e : ℕ) (x multiplier : ℤ) → 1 ≤ e → e ≤ 31 → Fits i32 x → Fits i32 multiplier
+    → (floor_div (wrap i32 (pos ((2 ^ (e - 1) * 2 ^ 31 + modulo (x *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32))) (2 ^ (e - 1))
+            ≡ floor_div (x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31)) (2 ^ 31 * 2 ^ e))
+        × (negsuc (2 ^ 63 - 1) ≤ℤ x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31))
+        × (x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31) <ℤ pos (2 ^ 63))
+once_shift e x multiplier one small x_fits multiplier_fits =
+    let product : ℤ = x *ℤ multiplier in
+    let more : ℕ = 2 ^ (e - 1) * 2 ^ 31 in
+    let sum : ℤ = product +ℤ pos more in
+    let power : 2 ^ (e - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (e - 1) 30 (omega small) in
+    let most : more ≤ 2 ^ 61 = omega power in
+    let range = product_range x multiplier x_fits multiplier_fits in
+    let low : negsuc (2 ^ 63 - 1) ≤ℤ sum = grind only (integers, range) in
+    let high : sum <ℤ pos (2 ^ 63) = grind only (integers, range, most) in
+    let same : (more + modulo product (2 ^ 64)) % 2 ^ 64 ≡ modulo sum (2 ^ 64) = grind integers in
+    ( ap (λ it. floor_div (wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) (2 ^ (e - 1))) same
+        ∙ ap (λ it. floor_div it (2 ^ (e - 1))) (upper_word sum low high)
+        ∙ shifted_word e sum one
+    , low , high )
+
+-- With the zero point in the nudge, the upper word of the product is enough.
+high_only : (product folded : ℤ) (word : ℕ) → negsuc (2 ^ 62 - 1) ≤ℤ product → product ≤ℤ pos (2 ^ 62 - 2 ^ 32 + 1)
+    → negsuc (2 ^ 30 - 1) ≤ℤ folded → folded ≤ℤ pos (2 ^ 30) → word ≡ modulo folded (2 ^ 32)
+    → wrap i32 (pos ((modulo (floor_div product (2 ^ 32)) (2 ^ 32) + word) % 2 ^ 32)) ≡ floor_div product (2 ^ 32) +ℤ folded
+high_only product folded word low high f_low f_high word_is = grind integers
+
+pub fast_once : (e word : ℕ) (product zero_point : ℤ) → 2 ≤ e → e ≤ 31
+    → negsuc (2 ^ 62 - 1) ≤ℤ product → product ≤ℤ pos (2 ^ 62 - 2 ^ 32 + 1)
+    → negsuc (2 ^ 29 - 1) ≤ℤ zero_point *ℤ pos (2 ^ (e - 1)) → zero_point *ℤ pos (2 ^ (e - 1)) ≤ℤ pos (2 ^ 29)
+    → word ≡ modulo (pos (2 ^ (e - 2)) +ℤ zero_point *ℤ pos (2 ^ (e - 1))) (2 ^ 32)
+    → floor_div (wrap i32 (pos ((modulo (floor_div product (2 ^ 32)) (2 ^ 32) + word) % 2 ^ 32))) (2 ^ (e - 1))
+        ≡ floor_div (product +ℤ pos (2 ^ (e - 1) * 2 ^ 31)) (2 ^ 31 * 2 ^ e) +ℤ zero_point
+fast_once e word product zero_point two small low high z_low z_high word_is =
+    let half : ℕ = 2 ^ (e - 2) in
+    let folded : ℤ = zero_point *ℤ pos (2 ^ (e - 1)) in
+    let whole : ℤ = pos half +ℤ folded in
+    let n : ℕ = 2 ^ 31 * 2 ^ e in
+    let power : half ≤ 2 ^ 29 = two-pow-le-two-pow (e - 2) 29 (omega small) in
+    let less : e - 1 ≡ suc (e - 2) = omega two in
+    let next : e ≡ suc (e - 1) = omega two in
+    let double : 2 ^ (e - 1) ≡ half + half = ap (2 ^◌) less ∙ two-pow-succ (e - 2) in
+    let twice : 2 ^ e ≡ 2 ^ (e - 1) + 2 ^ (e - 1) = ap (2 ^◌) next ∙ two-pow-succ (e - 1) in
+    let powers : 2 ^ (e - 1) * 2 ^ 32 ≡ n = omega twice in
+    let scaled : folded *ℤ pos (2 ^ 32) ≡ zero_point *ℤ pos n = *ℤ_assoc zero_point (pos (2 ^ (e - 1))) (pos (2 ^ 32)) ∙ ap (λ it. zero_point *ℤ pos it) powers in
+    let split : product +ℤ whole *ℤ pos (2 ^ 32) ≡ product +ℤ pos (2 ^ (e - 1) * 2 ^ 31) +ℤ zero_point *ℤ pos n = grind only (integers, scaled, double) in
+    let some : 0 < n = omega (two-pow-pos e) in
+    ap (λ it. floor_div it (2 ^ (e - 1)))
+            (high_only product whole word low high (grind only (integers, z_low)) (grind only (integers, z_high, power)) word_is
+                ∙ sym (floor_plus product whole (2 ^ 32) omega))
+        ∙ shifted_word e (product +ℤ whole *ℤ pos (2 ^ 32)) (omega two)
+        ∙ ap (λ it. floor_div it n) split
+        ∙ floor_plus (product +ℤ pos (2 ^ (e - 1) * 2 ^ 31)) zero_point n some
+
+-- ---- One input of a sum, doubled as the code has it
+
+pub add_word_once : (y multiplier : ℤ) (nudge : ℕ) → Fits i32 y → Fits i32 multiplier → pos 0 ≤ℤ multiplier → nudge ≤ 2 ^ 62
+    → wrap i32 (pos ((nudge + modulo (y *ℤ multiplier) (2 ^ 64)) % 2 ^ 64 / 2 ^ 32 % 2 ^ 32)) ≡ floor_div (y *ℤ multiplier +ℤ pos nudge) (2 ^ 32)
+add_word_once y multiplier nudge y_fits m_fits some small =
+    let product : ℤ = y *ℤ multiplier in
+    let sum : ℤ = product +ℤ pos nudge in
+    let range = positive_range y multiplier y_fits m_fits some in
+    let same : (nudge + modulo product (2 ^ 64)) % 2 ^ 64 ≡ modulo sum (2 ^ 64) = grind only (integers) in
+    ap (λ it. wrap i32 (pos (it / 2 ^ 32 % 2 ^ 32))) same ∙ upper_word sum (grind only (integers, range)) (grind only (integers, range, small))
+
+-- What the code adds here: half a step, which without a shift is in the lower word.
+abbrev pub half_step : (shift : ℤ) → ℕ
+half_step shift = cond (ltb_ℤ (pos 0) shift) (2 ^ (positive_part shift - 1) * 2 ^ 32) (2 ^ 31)
+
+shifts : (s : ℕ) → ltb_ℤ (pos 0) (pos (suc s)) ≡ true
+shifts s = grind integers
+
+steps : (s : ℕ) → half_step (pos (suc s)) ≡ 2 ^ (suc s - 1) * 2 ^ 32
+steps s = ap (λ b. cond b (2 ^ (suc s - 1) * 2 ^ 32) (2 ^ 31)) (shifts s)
+
+pub nudge_once : (shift : ℤ) (high low : ℕ) → pos 0 ≤ℤ shift → shift ≤ℤ pos 31 → high ≡ cond (ltb_ℤ (pos 0) shift) (2 ^ (positive_part shift - 1)) 0
+    → low ≡ cond (ltb_ℤ (pos 0) shift) 0 (2 ^ 31) → (bit_or ((high * 2 ^ 32) % 2 ^ 64) low ≡ half_step shift) × (half_step shift ≤ 2 ^ 62)
+nudge_once (negsuc s) high low some small high_is low_is = absurd (grind only (integers, some))
+nudge_once (pos zero) high low some small high_is low_is =
+    (ap (λ h. bit_or ((h * 2 ^ 32) % 2 ^ 64) low) high_is ∙ joined_words 0 low omega (omega low_is) ∙ omega low_is , omega)
+nudge_once (pos (suc s)) high low some small high_is low_is =
+    let few : suc s ≤ 31 = grind only (integers, small) in
+    let power : 2 ^ (suc s - 1) ≤ 2 ^ 30 = two-pow-le-two-pow (suc s - 1) 30 (omega few) in
+    let high' : high ≡ 2 ^ (suc s - 1) = high_is ∙ ap (λ b. cond b (2 ^ (suc s - 1)) 0) (shifts s) in
+    let low' : low ≡ 0 = low_is ∙ ap (λ b. cond b 0 (2 ^ 31)) (shifts s) in
+    let step : half_step (pos (suc s)) ≡ 2 ^ (suc s - 1) * 2 ^ 32 = steps s in
+    (joined_words high low (omega (high', power)) (omega low') ∙ omega (high', low', step) , omega (power, step))
+
+pub one_input_once : (d multiplier shift : ℤ) (l : ℕ)
+    → negsuc 2147483647 ≤ℤ d *ℤ pos (2 ^ (l + 1)) → d *ℤ pos (2 ^ (l + 1)) ≤ℤ pos 2147483647
+    → pos 0 ≤ℤ multiplier → multiplier ≤ℤ pos 2147483647 → pos 0 ≤ℤ shift → shift ≤ℤ pos 31
+    → floor_div (floor_div (d *ℤ pos (2 ^ (l + 1)) *ℤ multiplier +ℤ pos (half_step shift)) (2 ^ 32)) (2 ^ positive_part shift)
+        ≡ rescaled_once multiplier shift (saturated 32 (d *ℤ pos (2 ^ l)))
+one_input_once d multiplier (negsuc s) l y_low y_high some most s_some s_most = absurd (grind only (integers, s_some))
+one_input_once d multiplier (pos zero) l y_low y_high some most s_some s_most =
+    let y : ℤ = d *ℤ pos (2 ^ (l + 1)) in
+    let same : y *ℤ multiplier +ℤ pos (2 ^ 31) ≡ y *ℤ multiplier +ℤ pos (2 ^ 31) +ℤ pos 0 *ℤ pos (2 ^ 32) = grind only (integers) in
+    ap (λ it. floor_div (floor_div it (2 ^ 32)) (2 ^ 0)) same ∙ one_input d multiplier (pos 0) l y_low y_high some most s_some s_most
+one_input_once d multiplier (pos (suc s)) l y_low y_high some most s_some s_most =
+    let e : ℕ = suc s in
+    let x : ℤ = d *ℤ pos (2 ^ l) in
+    let y : ℤ = d *ℤ pos (2 ^ (l + 1)) in
+    let y_is : y ≡ x *ℤ pos 2 = ap (λ it. d *ℤ pos it) (pow-add 2 l 1) ∙ sym (*ℤ_assoc d (pos (2 ^ l)) (pos 2)) in
+    let x_fits : Fits i32 x = grind only (integers, y_is, y_low, y_high) in
+    let turned : y *ℤ multiplier ≡ x *ℤ multiplier *ℤ pos 2 =
+            ap (λ it. it *ℤ multiplier) y_is ∙ *ℤ_assoc x (pos 2) multiplier
+                ∙ ap (λ it. x *ℤ it) (grind integers) ∙ sym (*ℤ_assoc x multiplier (pos 2)) in
+    let sum : ℤ = x *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 31) in
+    let same : y *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 32) ≡ sum *ℤ pos 2 = grind only (integers, turned) in
+    let whole : 2 ^ 32 * 2 ^ e ≡ 2 * (2 ^ 31 * 2 ^ e) = omega in
+    let kept : saturated 32 x ≡ x = grind only (integers, x_fits) in
+    ap (λ h. floor_div (floor_div (y *ℤ multiplier +ℤ pos h) (2 ^ 32)) (2 ^ e)) (steps s)
+        ∙ floor_twice (y *ℤ multiplier +ℤ pos (2 ^ (e - 1) * 2 ^ 32)) (2 ^ 32) (2 ^ e)
+        ∙ ap (λ it. floor_div it (2 ^ 32 * 2 ^ e)) same ∙ ap (floor_div (sum *ℤ pos 2)) whole
+        ∙ floor_scaled sum 2 (2 ^ 31 * 2 ^ e) omega
+        ∙ sym (is_once multiplier (pos e) x e refl omega (grind only (integers, s_most)))
+        ∙ ap (rescaled_once multiplier (pos e)) (sym kept)

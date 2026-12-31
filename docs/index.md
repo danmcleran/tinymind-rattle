@@ -25,17 +25,17 @@ Rattle is a research preview: unmaintained, and not security audited. Its proofs
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs [0.9.0](https://github.com/danmcleran/tinymind-rs/releases/tag/v0.9.0), on x86-64 Linux. These proofs are kept under the tag [`tinymind-rs-v0.9.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.9.0). The proofs of 0.8.0 are in the commit [`f692697`](https://github.com/danmcleran/tinymind-rattle/tree/f692697). The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0).
+With Rattle at `3237c149` and tinymind-rs at [`966b29fa`](https://github.com/danmcleran/tinymind-rs/commit/966b29fa), a few commits after 0.9.0, on x86-64 Linux. The proofs of 0.9.0 are kept under the tag [`tinymind-rs-v0.9.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.9.0). The proofs of 0.8.0 are in the commit [`f692697`](https://github.com/danmcleran/tinymind-rattle/tree/f692697). The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github.com/danmcleran/tinymind-rattle/tree/tinymind-rs-v0.7.0).
 
 | | |
 |---|---|
 | **The whole crate builds proved** | About 40,000 lines, with the `std` feature, in about six minutes on 16 cores once Rattle's own library is checked. No axioms. |
-| **All 174 unit tests pass under Rattle** | The same 174 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
+| **All 175 unit tests pass under Rattle** | The same 175 that pass under rustc, including those that use floats with Rattle's own `exp` and `tanh`. |
 | **53 integration tests pass** | Nearly all compare tinymind-rs, built by Rattle, with tinymind (C++). They match bit for bit, but for [three float tables]({{ site.baseurl }}/what-rattle-needed#tests). 42 of them are proved. |
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, division by a whole number, and saturating multiplication by one never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
-| **Nearly every function says when it returns** | 942 of 1,416 return without a panic whatever their arguments, 305 of them if the operations of their types do. Another 374 state a condition for it, or only that they don't panic. Of the other 100, all but five are declarations without code. [Which](what-is-proved.md#which-functions-never-panic). |
+| **Nearly every function says when it returns** | 949 of 1,425 return without a panic whatever their arguments, 305 of them if the operations of their types do. Another 376 state a condition for it, or only that they don't panic. Of the other 100, all but five are declarations without code. [Which](what-is-proved.md#which-functions-never-panic). |
 | **Exact integer math is proved** | The roots and rounded quotients that feature extraction, the audio front end and test-time adaptation use return the exact result, rounded as documented, and never panic. |
 | **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact with up to 65,793 inputs, the most that tinymind-rs now compiles. The faster form, four rows at a time, gives the same sums. |
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
@@ -114,7 +114,7 @@ With Rattle at `3237c149` and tinymind-rs [0.9.0](https://github.com/danmcleran/
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,303 of the copy's 1,321 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,312 of the copy's 1,330 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 

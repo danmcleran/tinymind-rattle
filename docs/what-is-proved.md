@@ -22,18 +22,18 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,316 of the 1,416 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,325 of the 1,425 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,416 functions in the files with contracts | Functions |
+| Of the 1,425 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 637 |
+| Never panic, whatever the arguments | 644 |
 | Never panic if the operations of the types they are given don't | 305 |
-| State a condition for returning or for not panicking, or only that they don't panic | 374 |
+| State a condition for returning or for not panicking, or only that they don't panic | 376 |
 | Say nothing about it | 100 |
 
 A function that a macro writes for many types counts once. The table for 0.8.0 was slightly off: it gave the condition of a function to four declarations in traits that stand before one, so 82 of the 1,429 functions said nothing, not 78. It also had some generic functions in the first row. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
@@ -321,7 +321,26 @@ tinymind-rs's Kani proofs already show that these forms agree with each other, a
 
 A shift above 31 gives 0, since the product is less than half of 2³². Up to 0.5.0, tinymind-rs counted such a shift as 31, so the largest sums gave 1 or -1, and the contract said so. tinymind (C++) had moved to 0 by then. Comparing the two after the last round here turned that up, and 0.6.0 follows the C++.
 
-In all, twelve breaks were refused. Among them were ties that round the wrong way, a shift of 32 that isn't cut off, a shift of 31 that is, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
+### One rounding instead of two
+
+TensorFlow Lite Micro rounds only once by default since December 16, 2026. That can give another number, so tinymind-rs leaves the choice to the program: `--cfg tinymind_single_rounding` makes the crate round once too. This came after 0.9.0. The definition for a shift from 1 to 31 is the exact product, rounded one time, ties up. For any other shift the two kinds are the same:
+
+```
+rescaled_once multiplier shift n =
+    cond (leb_ℤ (pos 1) shift)
+        (cond (leb_ℤ shift (pos 31)) (rounded true (31 + positive_part shift) (n *ℤ multiplier)) (rescaled multiplier shift n))
+        (rescaled multiplier shift n)
+```
+
+**What is proved for both kinds:** the functions that rescale, which take the kind as a parameter, `ONCE`. These are the forms of `multiply_by_quantized_multiplier`, `Requantizer::apply`, the prepared `FastRequantizer` and the two `FastAddInput`. Each gives `rescaled_once` with `ONCE` and `rescaled` without, for every value and setting that the contract for two roundings covers. The rounding of a [bilinear resize](#bilinear-resizing) is also proved for both: to the nearest, ties up with `ONCE`, and away from zero without.
+
+**What is proved for two roundings only:** everything else, which is every layer. The copy is built without the flag, and the layers' contracts say `rescaled`. The limit that `build_softmax` puts on its multiplier for one rounding isn't covered either.
+
+The lemmas are in [`Once.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Once.antt). Eleven breaks were refused, among them half a step that is a whole one, a shift of 31 that rounds twice, the two kinds swapped, half a step in the wrong word of an addition's input, and a build that says it rounds once. A twelfth was refused only because it changed a name that the proof uses.
+
+### Breaks
+
+In all, twelve breaks in the code for two roundings were refused. Among them were ties that round the wrong way, a shift of 32 that isn't cut off, a shift of 31 that is, the one product that saturates left alone, a negative sum treated as a positive one, the two clamps swapped, and a zero point that is one bit off.
 
 ## The int16 rescaling
 
@@ -2774,14 +2793,14 @@ For these changes, 30 breaks were refused. Among them are a value rounded away f
 
 ## How much is covered
 
-Of the 1,321 functions with code in this copy of tinymind-rs, 1,303 have a contract that says something about their result, or 99%. They hold 99.3% of the lines. So do 505 of the 506 public functions. The last one, `DenseParams::rust_source`, writes a layer as text. There are fewer functions than for 0.8.0, which had 1,351, because so many were merged.
+Of the 1,330 functions with code in this copy of tinymind-rs, 1,312 have a contract that says something about their result, or 99%. They hold 99.3% of the lines. So do 505 of the 506 public functions. The last one, `DenseParams::rust_source`, writes a layer as text. There are fewer functions than for 0.8.0, which had 1,351, because so many were merged.
 
 The copy has about 170 functions more than tinymind-rs. Many are [constants that are functions here](what-rattle-needed). Others are parts of longer functions, methods that a trait needs for a proof, and what `derive` writes there.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,303 of 1,321 (99%) |
-| Without the modules that turn real numbers into settings (`int8::calibration`, `int16x8::calibration`) | 1,193 of 1,207 (99%) |
+| All | 1,312 of 1,330 (99%) |
+| Without the modules that turn real numbers into settings (`int8::calibration`, `int16x8::calibration`) | 1,202 of 1,216 (99%) |
 | Those modules alone | 110 of 114 |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
