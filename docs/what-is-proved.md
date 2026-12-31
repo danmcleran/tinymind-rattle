@@ -22,23 +22,23 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,122 of the 1,421 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,351 of the 1,429 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,421 functions in the files with contracts | Functions |
+| Of the 1,429 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 528 |
-| Never panic if the operations of the types they are given don't | 312 |
-| State a condition for returning or for not panicking, or only that they don't panic | 282 |
-| Say nothing about it | 299 |
+| Never panic, whatever the arguments | 626 |
+| Never panic if the operations of the types they are given don't | 352 |
+| State a condition for returning or for not panicking, or only that they don't panic | 373 |
+| Say nothing about it | 78 |
 
 A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
-The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The operations of the Q formats are proved never to panic if the format is allowed, but as a condition, so Rattle doesn't join the two for a network of `Q8_8`.
+The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The number types keep that promise: each operation of the Q formats and of the floats that such code can call is proved never to panic. So the statement holds for real networks. As a check, functions that train a softmax head on `f32` or Q16.16, a Q8.8 network with Adam, a layered `f32` network, and the deltas of an int8 dense layer in Q16.16 and in `f32` were proved never to panic.
 
 A layer's `forward` function checks its sizes with an `assert!`, which tinymind-rs does when it compiles. These state the same sizes as their condition, so they are proved to return and not to panic for every layer that compiles, except where the list says that there is one more condition:
 
@@ -65,11 +65,18 @@ A layer's `forward` function checks its sizes with an `assert!`, which tinymind-
 
 A map with so many pixels that a machine word can't count them doesn't fit into memory, so the extra conditions exclude no real layer, and 2³² rows are out of reach of the devices that tinymind is for. In the plain and the packed convolutions, the sum of the four paddings has to fit a machine word too.
 
-So every layer's `forward` says when it returns without a panic. Still in the last row are most of the functions that train an int8 layer, the generic methods of the Q formats that add up a whole row, and generic functions that call a method that Rattle's library doesn't promise to return.
+So every layer's `forward` says when it returns without a panic.
 
-Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included.
+Training says it too. A step of the two-layer networks, the recurrent ones, the stacks of layers and the heads never panics, whatever the inputs, targets and weights are, if a machine word counts the outputs of an LSTM's or a GRU's gates. The functions that train an int8 layer have the conditions of the layer's sizes: the pixels and values of its maps fit a machine word, and its windows fit its input. A pooling window has at most 2³¹ − 1 taps. For the Q formats there is one more condition, on how much is added up: at most 2⁵⁵ products for a delta, and at most 2²⁴ pixels for a weight's step.
 
-Thirty-two breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, and one that counts it without removing it. So were fifty-four conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, and a softmax of 65,536 values. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
+In the last row, 74 of the 78 are declarations: a trait names a function there and has no code for it. The proof is in each type's version. The other four are code:
+
+- three functions of a [Q-learning network](#q-learning), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
+- the `Debug` output of `RangeObserver`, which writes to wherever the caller says.
+
+Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` has a condition that names its own numbers: no edge, before it is pulled back below the last one, may be the greatest `usize`. Rattle's library doesn't say how large `powf` may get, so this one is left to the reader.
+
+Thirty-nine breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, one that counts it without removing it, a pool's window whose end may wrap, a shift by all of a word's bits, and a stack that leaves a layer one row too early. So were seventy conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, a softmax of 65,536 values, 2²⁶ pixels for a weight's step, a Q-table with one state, an LSTM with room for three gates in place of four, and bands without room above their edges. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
 ## The contracts
 
@@ -1200,7 +1207,7 @@ Each of the eight formats is proved to give its true range, to read its raw word
 
 Twenty-seven breaks were refused, and so were nine false contracts. Among the breaks are a zero point that is added where it should be taken away, a sum that wraps, the two ends of the range swapped, a shift the other way, a buffer that starts one value late, a range that is one too short, and a raw word cut to 8 bits. The false contracts include a source buffer that is always converted whole, limits of any size, and a format with any number of fractional bits.
 
-Not proved: that a longer target keeps its other values, since Rattle's contracts don't say what a `zip` leaves behind when it stops, and that the conversions themselves never panic, which a contract for every format at once can't say here. Nothing is said about parameters that fit a scale. The definitions are ours, read from the code and its comments.
+The conversions never panic for a format that the crate allows. Not proved: that a longer target keeps its other values, since Rattle's contracts don't say what a `zip` leaves behind when it stops. Nothing is said about parameters that fit a scale. The definitions are ours, read from the code and its comments.
 
 ## The same through floating point
 
@@ -1230,7 +1237,7 @@ The last bound can't be higher: the next odd word, 16,777,217, needs 25 bits, wh
 
 Twenty-one breaks were refused, among them 1.5 added where it should be one half, a halving too few, a zero point that is left out, limits that are swapped, a buffer that isn't written, and a share of the steps that are done instead of those left. So were two theorems that were false for the code of 0.6.3: that the word 8,388,609 comes back unchanged, and that 0.49999997 rounds to 0. Both are true now.
 
-`from_f64_trunc` never panics if the format is allowed. Not proved: that the four conversions to a Q format never panic, and that a longer target keeps its other values, as above.
+`from_f64_trunc` never panics if the format is allowed, and neither do the four conversions to a Q format. Not proved: that a longer target keeps its other values, as above.
 
 ### Rounding an f32 to the nearest whole number
 
@@ -2361,7 +2368,7 @@ The invariants of most loops look back from the end: if what is left is drawn fr
 
 Sixteen breaks were refused, among them weights that are set back to zero, a number that is drawn and thrown away, a bias neuron that draws too early or twice, a stack that lends the same row each time, a layer that starts one row late, and one unused draw too few. So were four false contracts: a bias row that comes first, output neurons before the hidden bias, a hidden bias that is left out, and one unused draw more. Two more breaks were refused only because they changed the names that the proof uses, which shows nothing.
 
-Not proved: that the order is the one of tinymind (C++). The definition above comes from the code and its comments, and tests compare whole runs. Nor is anything said of whether the numbers are good ones to start from. That depends on the caller's function. The contracts don't say that drawing never panics, either. Another break showed that: a stack that leaves a layer one row too early was accepted at first, since it then subtracts too much and stops, and gives no wrong weights.
+Not proved: that the order is the one of tinymind (C++). The definition above comes from the code and its comments, and tests compare whole runs. Nor is anything said of whether the numbers are good ones to start from. That depends on the caller's function. Drawing never panics, if the caller's function doesn't. A break showed that this has to be said: a stack that leaves a layer one row too early was accepted at first, since it then subtracts too much and stops, and gives no wrong weights. Now it is refused.
 
 ### The adaptive optimizers
 
@@ -2684,14 +2691,14 @@ For the two builders, 14 breaks were refused, and so were three false contracts.
 
 ## How much is covered
 
-Of the 1,340 functions in this copy of tinymind-rs, 1,332 have a contract that says something about their result, or 99%. They hold 99.7% of the lines. So do all of the 593 public functions. The copy has 18 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), and two more in the stacks, which [draw their weights another way](what-rattle-needed).
+Of the 1,350 functions in this copy of tinymind-rs, 1,337 have a contract that says something about their result, or 99%. They hold 99.5% of the lines. So do all of the 593 public functions. The copy has 18 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), two more in the stacks, which [draw their weights another way](what-rattle-needed), and ten that came with the proofs [that nothing panics](#which-functions-never-panic): four helpers, and six methods that `derive` writes there.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,332 of 1,340 (99%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,240 of 1,248 (99%) |
-| The builders alone | 92 of 92 |
-| Without the builders and what else computes with `f32` or `f64` | 1,159 of 1,167 (99%) |
+| All | 1,337 of 1,350 (99%) |
+| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,245 of 1,257 (99%) |
+| The builders alone | 92 of 93 |
+| Without the builders and what else computes with `f32` or `f64` | 1,163 of 1,175 (99%) |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
 
@@ -2699,7 +2706,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-The eight that have none: six that print a value, and two that compare networks.
+The thirteen that have none: eleven that print a value, and two that compare networks.
 
 ## What is trusted
 

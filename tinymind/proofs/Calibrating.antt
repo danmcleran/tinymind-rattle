@@ -1,5 +1,9 @@
 -- From real scales to integer multipliers, for int8/calibration.rs: every step up to the one rounding is exact.
 
+from Rattle.tinymind.specs use near_power, ln_32
+from Rattle.core.specs.Numbers.Int use Fits as FitsBits
+from Rattle.core.specs.Traits.Cmp use is_lt, is_gt
+from RattleIeee.Float use binary32
 from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.tinymind.specs use adder_for, clipped, edge_bin, gate_ratio, selective_gate, selective_multiplier, signed_multiplier_of, twice_larger, multiplier_from, multiplier_of, requantizer_for, split_float, whole_in
 from Rattle.tinymind.types use int8-ssm-SsmCoefficients
@@ -666,3 +670,37 @@ int4_plain (fin _ _ _) = refl
 pub both_next {ℓ} : {A B : Type 0} (f : B → A) (y : A) (b : B) (new news : List A) (others rest : List B) (Whole : Type ℓ)
     → new ≡ y ∷ news → others ≡ b ∷ rest → y ≡ f b → (new ≡ map f others → Whole) → news ≡ map f rest → Whole
 both_next f y b new news others rest Whole is_new is_others made whole left_ = whole (is_new ∙ ap (λ y. y ∷ news) made ∙ ap (λ ys. f b ∷ ys) left_ ∙ sym (ap (map f) is_others))
+
+-- ---- The rounded logarithm of a scale is held between -1000 and 1000
+
+near_held : (y : Float) (c d : Bool) → is_lt (float_cmp y (of_int binary32 (negsuc 999))) ≡ c → is_gt (float_cmp y (of_int binary32 (pos 1000))) ≡ d
+    → (negsuc 999 ≤ℤ to_signed 31 (cond c (of_int binary32 (negsuc 999)) (cond d (of_int binary32 (pos 1000)) y)))
+        × (to_signed 31 (cond c (of_int binary32 (negsuc 999)) (cond d (of_int binary32 (pos 1000)) y)) ≤ℤ pos 1000)
+near_held y true d _ _ = (grind integers , grind integers)
+near_held y false true _ _ = (grind integers , grind integers)
+near_held (nan _ _ _) false false _ _ = (grind integers , grind integers)
+near_held (inf true) false false never _ = absurd (grind_qf never)
+near_held (inf false) false false _ never = absurd (grind_qf never)
+near_held (fin false m e) false false _ below =
+    let D = down_pos e in
+    let few : m * up e < 1001 * down e = grind_qf (below, D) in
+    let small : m * up e / down e < 1001 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    low_side (m * up e / down e) small
+  where
+    low_side : (q : ℕ) → q < 1001 → (negsuc 999 ≤ℤ pos (min q (2 ^ 31 - 1))) × (pos (min q (2 ^ 31 - 1)) ≤ℤ pos 1000)
+    low_side q small = (grind (integers, small) , grind (integers, small))
+near_held (fin true m e) false false above _ =
+    let D = down_pos e in
+    let few : m * up e < 1001 * down e = grind_qf (above, D) in
+    let small : m * up e / down e < 1001 = (native.Nat.div-lt_iff_lt-mul D).1 few in
+    high_side (m * up e / down e) small
+  where
+    high_side : (q : ℕ) → q < 1001 → (negsuc 999 ≤ℤ neg_ℤ (pos (min q (2 ^ 31)))) × (neg_ℤ (pos (min q (2 ^ 31))) ≤ℤ pos 1000)
+    high_side q small = (grind (integers, small) , grind (integers, small))
+
+pub log_small : (x : Float) (made : Bool × ℤ) → made ≡ near_power x → FitsBits 32 (pos 12 +ℤ made.1)
+log_small x made is =
+    let near = to_whole ties_away binary32 (mul binary32 (ln_32 x) (div binary32 (of_int binary32 (pos 1)) (ln_32 (of_int binary32 (pos 2))))) in
+    let held = near_held near _ _ refl refl in
+    let same = ap (λ (m : Bool × ℤ). m.1) is in
+    grind (held, same, integers)

@@ -11,18 +11,19 @@
  use core::marker::PhantomData;
  
  use crate::activation::{Activation, Sigmoid, Tanh};
-@@ -119,7 +123,9 @@
+@@ -119,7 +123,10 @@
  }
  
  impl<V: Scalar, const HID: usize, const G: usize> GatedNeuron<V, HID, G> {
 -    fn new() -> Self {
++    #[total]
 +    fn new() -> Self
 +        ensures { V-Scalar.is_zero result.output }
 +    {
          Self {
              output: V::zero(),
              connections: [[Connection::default(); G]; HID],
-@@ -128,19 +134,35 @@
+@@ -128,19 +135,35 @@
  
      /// C++ `TrainableNeuron::initializeWeights`: one draw per connection in
      /// connection order (cell, then gate), then zero delta weights.
@@ -64,7 +65,7 @@
          for (cell_sums, cell_connections) in sums.iter_mut().zip(&self.connections) {
              for (sum, c) in cell_sums.iter_mut().zip(cell_connections) {
                  *sum += self.output * c.weight;
-@@ -152,9 +174,14 @@
+@@ -152,9 +175,14 @@
      /// giving each cell's gate deltas in cell order (C++
      /// `calculateAndUpdateGradientsGated` and, with the recurrent deltas,
      /// `calculateAndUpdateRecurrentGradientsGated`).
@@ -80,7 +81,7 @@
      {
          let output = self.output;
          for (cell_connections, cell_deltas) in self.connections.iter_mut().zip(deltas) {
-@@ -164,11 +191,17 @@
+@@ -164,11 +192,17 @@
          }
      }
  
@@ -100,22 +101,24 @@
          for (cell_connections, cell_weights) in self.connections.iter_mut().zip(weights) {
              for (c, &w) in cell_connections.iter_mut().zip(cell_weights) {
                  c.weight = w;
-@@ -195,7 +228,9 @@
+@@ -195,7 +229,10 @@
  }
  
  impl<V: Scalar, const OUT: usize> LstmCell<V, OUT> {
 -    fn new() -> Self {
++    #[total]
 +    fn new() -> Self
 +        ensures { V-Scalar.is_zero result.output × V-Scalar.is_zero result.state }
 +    {
          Self {
              output: V::zero(),
              state: V::zero(),
-@@ -255,7 +290,19 @@
+@@ -255,7 +292,20 @@
      /// connections, the input bias's, each hidden cell's connections to the
      /// outputs, the hidden bias's, the output neurons' (one unused each), and
      /// last each recurrent connection.
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
++    #[total]
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.lstm_weights result.hidden) result.hidden_bias result.output result.recurrent) last
@@ -132,11 +135,12 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -272,7 +319,19 @@
+@@ -272,7 +322,20 @@
  {
      /// As [`new`](LstmNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
++    #[total]
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.lstm_weights result.hidden) result.hidden_bias result.output result.recurrent) last
@@ -153,7 +157,7 @@
          let mut nn = Self {
              input: [GatedNeuron::new(); IN],
              input_bias: GatedNeuron::new(),
-@@ -315,39 +374,62 @@
+@@ -315,39 +378,62 @@
  
      /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
      /// `DefaultNetworkInitializer`).
@@ -222,7 +226,7 @@
          for cell in &mut self.hidden {
              cell.state = V::zero();
              cell.output = V::zero();
-@@ -360,7 +442,22 @@
+@@ -360,7 +446,22 @@
      /// One time step: load `inputs`, latch the previous step's hidden outputs
      /// as h[t-1], update every cell and compute the outputs. Read them with
      /// [`learned_values`](Self::learned_values).
@@ -246,7 +250,7 @@
          for (neuron, &value) in self.input.iter_mut().zip(inputs) {
              neuron.output = value;
          }
-@@ -430,7 +527,10 @@
+@@ -430,7 +531,10 @@
  
      /// The output-layer activations from the latest
      /// [`feed_forward`](Self::feed_forward).
@@ -258,7 +262,7 @@
          self.output.map(|n| n.output)
      }
  
-@@ -441,7 +541,14 @@
+@@ -441,7 +545,14 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -274,7 +278,7 @@
          let mut layer_sums = { let z = V::zero(); [z; OUT] };
          for cell in &self.hidden {
              for (sum, c) in layer_sums.iter_mut().zip(&cell.connections) {
-@@ -467,25 +574,39 @@
+@@ -467,25 +578,40 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -312,18 +316,23 @@
      /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
      /// In a Q format an error that does not fit is the format's largest value.
 -    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
++    #[total]
 +    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
 +        ensures { V-Scalar.averages targets.now (specs.layer_outputs self.now.output) result }
 +    {
          V::mean_squared_error(targets, &self.learned_values())
      }
  
-@@ -493,7 +614,23 @@
+@@ -493,7 +619,27 @@
      /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
      /// gates of the current step and to the weights from the inputs, the
      /// biases and h[t-1], not further back in time.
 -    pub fn train(&mut self, targets: &[V; OUT]) {
 +    pub fn train(&mut self, targets: &[V; OUT])
++        spec {
++            λ run. total_if (λ call _ _. (4 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ (4 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures output {
 +            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
 +                self.old.output self.new.output
@@ -343,7 +352,7 @@
          self.calculate_deltas(targets);
          self.calculate_gradients();
          self.update_weights();
-@@ -501,7 +638,18 @@
+@@ -501,7 +647,18 @@
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
  
@@ -363,7 +372,7 @@
          for (neuron, &target) in self.output.iter_mut().zip(targets) {
              let error = target.limited_difference(neuron.output);
              neuron.node_delta = error * O::derivative(neuron.output);
-@@ -532,7 +680,18 @@
+@@ -532,7 +689,18 @@
          // input layer. Nothing reads them, so they are skipped.
      }
  
@@ -383,12 +392,16 @@
          // Hidden -> output, then the hidden bias.
          for cell in &mut self.hidden {
              let out = cell.output;
-@@ -558,7 +717,18 @@
+@@ -558,7 +726,22 @@
              .set_gradients(self.hidden.iter().map(|cell| &cell.gate_deltas));
      }
  
 -    fn update_weights(&mut self) {
 +    fn update_weights(&mut self)
++        spec {
++            λ run. total_if (λ call _. (4 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ (4 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures begun { Opt-OptimizerImpl.begins self.old.optimizer self.new.optimizer }
 +        ensures moved {
 +            (lambda : Option V) × Opt-OptimizerImpl.decays self.old.optimizer lambda
@@ -403,7 +416,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -614,58 +784,88 @@
+@@ -614,58 +797,88 @@
      LstmNetwork<V, H, O, IN, HID, OUT, Opt>
  {
      /// The optimizer, with its state.
@@ -502,7 +515,7 @@
          for (cell, w) in self.hidden.iter_mut().zip(weights) {
              for (c, &w) in cell.connections.iter_mut().zip(w) {
                  c.weight = w;
-@@ -674,7 +874,10 @@
+@@ -674,7 +887,10 @@
      }
  
      /// Replace the hidden bias weights.
@@ -514,11 +527,12 @@
          for (c, &w) in self.hidden_bias.connections.iter_mut().zip(weights) {
              c.weight = w;
          }
-@@ -773,7 +976,19 @@
+@@ -773,7 +989,20 @@
      /// connections, the input bias's, each hidden neuron's connections to the
      /// outputs, the hidden bias's, the output neurons' (one unused each), and
      /// last each recurrent connection.
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
++    #[total]
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output ++ specs.in_a_row (specs.layer_weights result.recurrent)) last
@@ -535,11 +549,12 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -788,7 +1003,19 @@
+@@ -788,7 +1017,20 @@
  {
      /// As [`new`](ElmanNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
++    #[total]
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output ++ specs.in_a_row (specs.layer_weights result.recurrent)) last
@@ -556,7 +571,7 @@
          let mut nn = Self {
              input: [Neuron::default(); IN],
              input_bias: Neuron::default(),
-@@ -826,39 +1053,62 @@
+@@ -826,39 +1068,62 @@
  
      /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
      /// `DefaultNetworkInitializer`).
@@ -625,7 +640,7 @@
          for n in &mut self.hidden {
              n.output = V::zero();
          }
-@@ -870,7 +1120,21 @@
+@@ -870,7 +1135,21 @@
      /// One time step: load `inputs`, latch the previous step's hidden outputs
      /// as h[t-1], update the hidden layer and compute the outputs. Read them
      /// with [`learned_values`](Self::learned_values).
@@ -648,7 +663,7 @@
          for (neuron, &value) in self.input.iter_mut().zip(inputs) {
              neuron.output = value;
          }
-@@ -909,7 +1173,10 @@
+@@ -909,7 +1188,10 @@
  
      /// The output-layer activations from the latest
      /// [`feed_forward`](Self::feed_forward).
@@ -660,7 +675,7 @@
          self.output.map(|n| n.output)
      }
  
-@@ -920,7 +1187,14 @@
+@@ -920,7 +1202,14 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -676,7 +691,7 @@
          let mut layer_sums = { let z = V::zero(); [z; OUT] };
          for h in &self.hidden {
              for (sum, c) in layer_sums.iter_mut().zip(&h.connections) {
-@@ -942,19 +1216,30 @@
+@@ -942,19 +1231,31 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -704,13 +719,14 @@
      /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
      /// In a Q format an error that does not fit is the format's largest value.
 -    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
++    #[total]
 +    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
 +        ensures { V-Scalar.averages targets.now (specs.layer_outputs self.now.output) result }
 +    {
          V::mean_squared_error(targets, &self.learned_values())
      }
  
-@@ -962,7 +1247,26 @@
+@@ -962,7 +1263,26 @@
      /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
      /// hidden layer of the current step and to the weights from the inputs,
      /// the biases and h[t-1], not further back in time.
@@ -738,7 +754,7 @@
          for (neuron, &target) in self.output.iter_mut().zip(targets) {
              let error = target.limited_difference(neuron.output);
              neuron.node_delta = error * O::derivative(neuron.output);
-@@ -1006,7 +1310,22 @@
+@@ -1006,7 +1326,22 @@
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
  
@@ -762,7 +778,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -1048,14 +1367,24 @@
+@@ -1048,14 +1383,24 @@
      ElmanNetwork<V, H, O, IN, HID, OUT, Opt>
  {
      /// The optimizer, with its state.
@@ -789,7 +805,7 @@
          InferenceElman::new(
              self.input_weights(),
              self.input_bias_weights(),
-@@ -1066,60 +1395,90 @@
+@@ -1066,60 +1411,90 @@
      }
  
      /// `[input][hidden]`: the weights from each input to each hidden neuron.
@@ -890,7 +906,7 @@
          set_connection_weights(&mut self.hidden_bias.connections, weights);
      }
  }
-@@ -1185,13 +1544,20 @@
+@@ -1185,13 +1560,20 @@
  {
      /// A network with these weights, laid out as the [`ElmanNetwork`] weight
      /// getters return them.
@@ -912,7 +928,7 @@
          Self {
              input_weights,
              input_bias_weights,
-@@ -1213,7 +1579,14 @@
+@@ -1213,7 +1595,14 @@
      /// One time step: reads the previous step's hidden outputs from `state`,
      /// leaves this step's there, and returns the output-layer activations.
      /// Start a new sequence with a `state` of zeros.
@@ -928,7 +944,7 @@
          // The same sums, in the same order, as the trainable network: the bias
          // neuron's output (1) times its weight, plus each layer's sum from zero.
          let mut input_sums = { let z = V::zero(); [z; HID] };
-@@ -1246,6 +1619,9 @@
+@@ -1246,6 +1635,9 @@
  impl<V: Copy, H, O, const IN: usize, const HID: usize, const OUT: usize> Clone
      for InferenceElman<V, H, O, IN, HID, OUT>
  {
@@ -938,7 +954,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -1259,6 +1635,7 @@
+@@ -1259,6 +1651,7 @@
  impl<V: PartialEq, H, O, const IN: usize, const HID: usize, const OUT: usize> PartialEq
      for InferenceElman<V, H, O, IN, HID, OUT>
  {
@@ -946,7 +962,7 @@
      fn eq(&self, other: &Self) -> bool {
          self.input_weights == other.input_weights
              && self.input_bias_weights == other.input_bias_weights
-@@ -1276,6 +1653,7 @@
+@@ -1276,6 +1669,7 @@
  impl<V: core::fmt::Debug, H, O, const IN: usize, const HID: usize, const OUT: usize>
      core::fmt::Debug for InferenceElman<V, H, O, IN, HID, OUT>
  {
@@ -954,7 +970,7 @@
      fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
          f.debug_struct("InferenceElman")
              .field("input_weights", &self.input_weights)
-@@ -1289,11 +1667,17 @@
+@@ -1289,11 +1683,17 @@
  
  /// Adds every source's `value * weight` to each target's sum:
  /// `weights[source][target]`.
@@ -973,22 +989,24 @@
      for (&x, row) in sources.iter().zip(weights) {
          for (sum, &w) in sums.iter_mut().zip(row) {
              *sum += x * w;
-@@ -1330,7 +1714,9 @@
+@@ -1330,7 +1730,10 @@
  }
  
  impl<V: Scalar, const OUT: usize> GruCell<V, OUT> {
 -    fn new() -> Self {
++    #[total]
 +    fn new() -> Self
 +        ensures { V-Scalar.is_zero result.output }
 +    {
          Self {
              output: V::zero(),
              previous_output: V::zero(),
-@@ -1438,7 +1824,19 @@
+@@ -1438,7 +1841,20 @@
      /// connections, the input bias's, each hidden cell's connections to the
      /// outputs, the hidden bias's, the output neurons' (one unused each), and
      /// last each recurrent connection.
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
++    #[total]
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.gru_weights result.hidden) result.hidden_bias result.output result.recurrent) last
@@ -1005,11 +1023,12 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -1454,7 +1852,19 @@
+@@ -1454,7 +1870,20 @@
  {
      /// As [`new`](GruNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
++    #[total]
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
 +        ensures drawn {
 +            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.gru_weights result.hidden) result.hidden_bias result.output result.recurrent) last
@@ -1026,7 +1045,7 @@
          let mut nn = Self {
              input: [GatedNeuron::new(); IN],
              input_bias: GatedNeuron::new(),
-@@ -1497,39 +1907,62 @@
+@@ -1497,39 +1926,62 @@
  
      /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
      /// `DefaultNetworkInitializer`).
@@ -1095,7 +1114,7 @@
          for cell in &mut self.hidden {
              cell.output = V::zero();
              cell.previous_output = V::zero();
-@@ -1542,7 +1975,21 @@
+@@ -1542,7 +1994,21 @@
      /// One time step: load `inputs`, latch the previous step's hidden outputs
      /// as h[t-1], update every cell and compute the outputs. Read them with
      /// [`learned_values`](Self::learned_values).
@@ -1118,7 +1137,7 @@
          for (neuron, &value) in self.input.iter_mut().zip(inputs) {
              neuron.output = value;
          }
-@@ -1606,7 +2053,10 @@
+@@ -1606,7 +2072,10 @@
  
      /// The output-layer activations from the latest
      /// [`feed_forward`](Self::feed_forward).
@@ -1130,7 +1149,7 @@
          self.output.map(|n| n.output)
      }
  
-@@ -1617,7 +2067,14 @@
+@@ -1617,7 +2086,14 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1146,7 +1165,7 @@
          let mut layer_sums = { let z = V::zero(); [z; OUT] };
          for cell in &self.hidden {
              for (sum, c) in layer_sums.iter_mut().zip(&cell.connections) {
-@@ -1639,19 +2096,30 @@
+@@ -1639,19 +2115,31 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1174,18 +1193,23 @@
      /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
      /// In a Q format an error that does not fit is the format's largest value.
 -    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
++    #[total]
 +    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
 +        ensures { V-Scalar.averages targets.now (specs.layer_outputs self.now.output) result }
 +    {
          V::mean_squared_error(targets, &self.learned_values())
      }
  
-@@ -1659,7 +2127,23 @@
+@@ -1659,7 +2147,27 @@
      /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
      /// gates of the current step and to the weights from the inputs, the
      /// biases and h[t-1], not further back in time.
 -    pub fn train(&mut self, targets: &[V; OUT]) {
 +    pub fn train(&mut self, targets: &[V; OUT])
++        spec {
++            λ run. total_if (λ call _ _. (3 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ (3 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures output {
 +            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
 +                self.old.output self.new.output
@@ -1205,7 +1229,7 @@
          self.calculate_deltas(targets);
          self.calculate_gradients();
          self.update_weights();
-@@ -1667,7 +2151,18 @@
+@@ -1667,7 +2175,18 @@
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
  
@@ -1225,7 +1249,7 @@
          let mut output_deltas = { let z = V::zero(); [z; OUT] };
          for ((delta, neuron), &target) in output_deltas.iter_mut().zip(&self.output).zip(targets) {
              let error = target.limited_difference(neuron.output);
-@@ -1702,7 +2197,18 @@
+@@ -1702,7 +2221,18 @@
          // input layer. Nothing reads them, so they are skipped.
      }
  
@@ -1245,12 +1269,16 @@
          // Hidden -> output, then the hidden bias.
          for cell in &mut self.hidden {
              let out = cell.output;
-@@ -1727,7 +2233,18 @@
+@@ -1727,7 +2257,22 @@
              .set_gradients(self.hidden.iter().map(|cell| &cell.gate_deltas));
      }
  
 -    fn update_weights(&mut self) {
 +    fn update_weights(&mut self)
++        spec {
++            λ run. total_if (λ call _. (3 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ (3 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures begun { Opt-OptimizerImpl.begins self.old.optimizer self.new.optimizer }
 +        ensures moved {
 +            (lambda : Option V) × Opt-OptimizerImpl.decays self.old.optimizer lambda
@@ -1265,7 +1293,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -1781,58 +2298,88 @@
+@@ -1781,58 +2326,88 @@
      GruNetwork<V, O, IN, HID, OUT, Opt>
  {
      /// The optimizer, with its state.
@@ -1364,7 +1392,7 @@
          for (cell, w) in self.hidden.iter_mut().zip(weights) {
              for (c, &w) in cell.connections.iter_mut().zip(w) {
                  c.weight = w;
-@@ -1841,7 +2388,10 @@
+@@ -1841,7 +2416,10 @@
      }
  
      /// Replace the hidden bias weights.
@@ -1376,7 +1404,7 @@
          for (c, &w) in self.hidden_bias.connections.iter_mut().zip(weights) {
              c.weight = w;
          }
-@@ -1849,7 +2399,13 @@
+@@ -1849,7 +2427,13 @@
  }
  
  /// Adds every source's `output * weight` to each target's sum.
@@ -1391,7 +1419,7 @@
      for n in sources {
          for (sum, c) in sums.iter_mut().zip(&n.connections) {
              *sum += n.output * c.weight;
-@@ -1857,7 +2413,10 @@
+@@ -1857,7 +2441,10 @@
      }
  }
  

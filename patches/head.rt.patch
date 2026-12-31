@@ -1,6 +1,6 @@
 --- a/head.rt
 +++ b/head.rt
-@@ -58,6 +58,10 @@
+@@ -58,37 +58,58 @@
  
  use core::marker::PhantomData;
  
@@ -11,22 +11,58 @@
  use crate::activation::lookup;
  use crate::lut::{EXP_Q8_8, EXP_Q16_16};
  use crate::qformat::{Q8_8, Q16_16, Scalar};
-@@ -73,6 +77,8 @@
- /// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
- /// `std` or `libm`).
- pub trait SoftmaxExp: Scalar {
-+    ghost exps: { Self → Self → Type 0 } = { λ _ _. ⊤ };
-+
-     /// The most classes whose `exp`s, up to 1 each, always add up without
-     /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
-     /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
-@@ -81,14 +87,19 @@
-     const MAX_CLASSES: usize = usize::MAX;
  
-     /// `exp(self)` for `self <= 0`.
+-/// `exp(x)` for the softmax's shifted logits, `x <= 0` (C++
+-/// `detail::SoftmaxExp`).
+-///
+-/// For the Q formats it is the 96-entry exp lookup table, which spans
+-/// `[-6, 6]` and clamps below. A class 6 or more behind the largest logit
+-/// would then keep `e^-6 ~ 0.0025` of the probability, the softmax would never
+-/// reach a one-hot and the logits of a well separated head would grow to the
+-/// end of the format; at or below -6 the true value is under 0.0025, so it is
+-/// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
+-/// `std` or `libm`).
+-pub trait SoftmaxExp: Scalar {
+-    /// The most classes whose `exp`s, up to 1 each, always add up without
+-    /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
+-    /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
+-    /// training with it, does not compile with more. The default is no limit,
+-    /// right for floating point.
+-    const MAX_CLASSES: usize = usize::MAX;
++pub use softmax_exp::SoftmaxExp;
++
++// A module of its own, since only this dialect lets a contract name a trait's constant.
++mod softmax_exp {
++    #![dialect(Rattle)]
+ 
+-    /// `exp(self)` for `self <= 0`.
 -    fn softmax_exp(self) -> Self;
-+    fn softmax_exp(self) -> Self
-+        ensures { exps self result };
++    use crate::qformat::Scalar;
++
++    /// `exp(x)` for the softmax's shifted logits, `x <= 0` (C++
++    /// `detail::SoftmaxExp`).
++    ///
++    /// For the Q formats it is the 96-entry exp lookup table, which spans
++    /// `[-6, 6]` and clamps below. A class 6 or more behind the largest logit
++    /// would then keep `e^-6 ~ 0.0025` of the probability, the softmax would never
++    /// reach a one-hot and the logits of a well separated head would grow to the
++    /// end of the format; at or below -6 the true value is under 0.0025, so it is
++    /// taken as 0. For `f32` and `f64` it is the math library's `exp` (feature
++    /// `std` or `libm`).
++    pub trait SoftmaxExp: Scalar {
++        ghost exps: { Self → Self → Type 0 } = { λ _ _. ⊤ };
++
++        /// The most classes whose `exp`s, up to 1 each, always add up without
++        /// leaving the format: its largest whole number, 127 in Q8.8 and 32,767 in
++        /// Q16.16. Computing [`SoftmaxCrossEntropyLoss`]'s probabilities, and so
++        /// training with it, does not compile with more. The default is no limit,
++        /// right for floating point.
++        const MAX_CLASSES: usize = usize::MAX;
++
++        /// `exp(self)` for `self <= 0`.
++        fn softmax_exp(self) -> Self
++            ensures { exps self result };
++    }
  }
  
 +// Upstream compares the values with the derived `<=`, which compares the raw
@@ -36,13 +72,14 @@
 +
      const MAX_CLASSES: usize = (i32::MAX >> 16) as usize;
  
++    #[total]
      fn softmax_exp(self) -> Self {
 -        if self <= Q16_16::from_int(-6) {
 +        if self.raw() <= Q16_16::from_int(-6).raw() {
              Q16_16::zero()
          } else {
              lookup(self, &EXP_Q16_16)
-@@ -97,10 +108,12 @@
+@@ -97,10 +118,13 @@
  }
  
  impl SoftmaxExp for Q8_8 {
@@ -50,13 +87,14 @@
 +
      const MAX_CLASSES: usize = (i16::MAX >> 8) as usize;
  
++    #[total]
      fn softmax_exp(self) -> Self {
 -        if self <= Q8_8::from_int(-6) {
 +        if self.raw() <= Q8_8::from_int(-6).raw() {
              Q8_8::zero()
          } else {
              lookup(self, &EXP_Q8_8)
-@@ -108,31 +121,21 @@
+@@ -108,31 +132,21 @@
      }
  }
  
@@ -94,7 +132,7 @@
      }
  }
  
-@@ -140,8 +143,11 @@
+@@ -140,8 +154,11 @@
  /// following the library's convention `delta = -dL/dz`: a parameter moves by
  /// `+learning rate x delta x input`.
  pub trait HeadLoss<V> {
@@ -107,12 +145,16 @@
  }
  
  /// Softmax over the logits with cross-entropy loss, the usual classifier head
-@@ -190,7 +196,12 @@
+@@ -190,7 +207,16 @@
      /// rounded by the format, so they need not sum to exactly 1.
      ///
      /// Does not compile for more than [`SoftmaxExp::MAX_CLASSES`] logits.
 -    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N] {
 +    pub fn probabilities<V: SoftmaxExp, const N: usize>(logits: &[V; N]) -> [V; N]
++        spec {
++            λ run. total_if (λ call _. (N ≤ V-SoftmaxExp.MAX_CLASSES) × bounds-end call) (λ call _. panics_only_if (¬ (N ≤ V-SoftmaxExp.MAX_CLASSES) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures {
 +            specs.SoftmaxGives V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero V-SoftmaxExp.exps
 +                logits.now result
@@ -121,7 +163,7 @@
          {
              assert!(
                  N <= V::MAX_CLASSES,
-@@ -202,7 +213,7 @@
+@@ -202,7 +228,7 @@
              None => return *logits,
          };
          for &z in logits.iter().skip(1) {
@@ -130,7 +172,7 @@
                  largest = z;
              }
          }
-@@ -214,7 +225,7 @@
+@@ -214,7 +240,7 @@
              // `z <= largest`, so this is above 0 only when the difference is too
              // large for the format and wrapped. The class is then far more than
              // 6 behind.
@@ -139,7 +181,7 @@
                  V::zero()
              } else {
                  behind.softmax_exp()
-@@ -223,7 +234,7 @@
+@@ -223,7 +249,7 @@
          }
  
          // exp(0) = 1 is in the sum, so it is never 0.
@@ -148,16 +190,22 @@
              for p in &mut probabilities {
                  *p = *p / sum;
              }
-@@ -233,6 +244,8 @@
+@@ -233,7 +259,14 @@
  }
  
  impl<V: SoftmaxExp> HeadLoss<V> for SoftmaxCrossEntropyLoss {
-+    ghost loses = { specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.leaves V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero V-SoftmaxExp.exps };
++    ghost loses = { λ logits targets deltas. length logits ≤ V-SoftmaxExp.MAX_CLASSES → specs.SoftmaxLoses V-Sub.gives V-AddAssign.gives V-Div.gives V-Scalar.leaves V-Scalar.is_above V-Scalar.differs V-Scalar.is_zero V-SoftmaxExp.exps logits targets deltas };
 +
++    #[total]
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
++        // More classes never compile (see `probabilities`). `HeadLoss` has no room for that limit.
++        if N > V::MAX_CLASSES {
++            return *targets;
++        }
          let mut deltas = Self::probabilities(logits);
          for (d, &t) in deltas.iter_mut().zip(targets) {
-@@ -249,6 +262,9 @@
+             *d = t.limited_difference(*d);
+@@ -249,6 +282,9 @@
  pub struct SquaredErrorLoss;
  
  impl<V: Scalar> HeadLoss<V> for SquaredErrorLoss {
@@ -167,7 +215,7 @@
      fn output_deltas<const N: usize>(logits: &[V; N], targets: &[V; N]) -> [V; N] {
          let mut deltas = *targets;
          for (d, &z) in deltas.iter_mut().zip(logits) {
-@@ -295,6 +311,9 @@
+@@ -295,6 +331,9 @@
  }
  
  impl<V: Copy, const IN: usize, const OUT: usize, L> Clone for DenseHead<V, IN, OUT, L> {
@@ -177,7 +225,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -303,6 +322,9 @@
+@@ -303,6 +342,9 @@
  impl<V: Copy, const IN: usize, const OUT: usize, L> Copy for DenseHead<V, IN, OUT, L> {}
  
  impl<V: Scalar, const IN: usize, const OUT: usize, L> Default for DenseHead<V, IN, OUT, L> {
@@ -187,7 +235,7 @@
      fn default() -> Self {
          Self::new()
      }
-@@ -311,7 +333,10 @@
+@@ -311,7 +353,10 @@
  impl<V, const IN: usize, const OUT: usize, L> DenseHead<V, IN, OUT, L> {
      /// A head with the given parameters, for example the shipped head kept in
      /// flash.
@@ -199,7 +247,7 @@
          Self {
              weights,
              biases,
-@@ -323,18 +348,28 @@
+@@ -323,18 +368,28 @@
  impl<V: Scalar, const IN: usize, const OUT: usize, L> DenseHead<V, IN, OUT, L> {
      /// A head with every weight and bias 0. It predicts class 0 for every
      /// input until it is trained.
@@ -231,7 +279,7 @@
          for row in &mut self.weights {
              for w in row {
                  *w = random_weight();
-@@ -344,22 +379,29 @@
+@@ -344,39 +399,55 @@
      }
  
      /// Replace every parameter, for example to restore the shipped head.
@@ -247,6 +295,7 @@
      /// `logits[o] = bias[o] + sum_i weight[o][i] x input[i]`, or the nearest
      /// value a Q format has.
 -    pub fn forward(&self, input: &[V; IN]) -> [V; OUT] {
++    #[total]
 +    pub fn forward(&self, input: &[V; IN]) -> [V; OUT]
 +        ensures { specs.HeadGives V-Scalar.dots V-Scalar.settles IN self.now.weights self.now.biases input.now result }
 +    {
@@ -259,13 +308,18 @@
      /// The index of the largest logit (the first one on a tie). Logits too
      /// large for a Q format still compare correctly.
 -    pub fn predict(&self, input: &[V; IN]) -> usize {
++    #[total]
 +    pub fn predict(&self, input: &[V; IN]) -> usize
 +        ensures { (sums : List (ℤ × V)) × specs.HeadSums V-Scalar.dots IN self.now.weights self.now.biases input.now sums × specs.ArgmaxGives V-Scalar.exceeds sums result }
 +    {
          self.evaluate(input, |(), _| {}, &mut [(); OUT])
      }
  
-@@ -370,13 +412,19 @@
+     /// Hands every logit's sum to `each` and returns the index of the largest
+     /// one. As in the C++, a NaN never wins a comparison.
++    #[total]
+     fn evaluate<T>(
+         &self,
          input: &[V; IN],
          each: impl Fn(&mut T, (i64, V)),
          outputs: &mut [T; OUT],
@@ -287,7 +341,7 @@
                  largest = sum;
                  best = o;
              }
-@@ -390,22 +438,23 @@
+@@ -390,22 +461,24 @@
      /// gradient with respect to the embedding (times -1, the same delta
      /// convention), for a caller that also adapts what lies in front of the
      /// head. Call it before [`update`](Self::update).
@@ -300,6 +354,7 @@
 -            let pairs = column.zip(output_deltas.iter().copied());
 -            V::from_dot_sum(V::dot_sum::<OUT>(V::zero(), pairs))
 -        })
++    #[total]
 +    pub fn backward(&self, output_deltas: &[V; OUT]) -> [V; IN]
 +        ensures { specs.HeadReturns (V-Scalar.dots_down OUT IN) V-Scalar.settles V-Scalar.is_zero self.now.weights output_deltas.now result }
 +    {
@@ -321,7 +376,7 @@
          for ((row, b), &delta) in self
              .weights
              .iter_mut()
-@@ -421,7 +470,10 @@
+@@ -421,7 +494,10 @@
  impl<V: Scalar, const IN: usize, const OUT: usize, L: HeadLoss<V>> DenseHead<V, IN, OUT, L> {
      /// The output deltas (`t - y` under the loss) for logits from
      /// [`forward`](Self::forward).
@@ -333,7 +388,14 @@
          L::output_deltas(logits, targets)
      }
  
-@@ -435,9 +487,14 @@
+@@ -429,15 +505,21 @@
+     /// `input_deltas`, when given, receives [`backward`](Self::backward) of
+     /// this sample's deltas, computed before the update. Returns the
+     /// prediction made before the update, for a running accuracy.
++    #[total]
+     pub fn train(
+         &mut self,
+         input: &[V; IN],
          targets: &[V; OUT],
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
@@ -350,7 +412,14 @@
          let deltas = L::output_deltas(&logits, targets);
          if let Some(input_deltas) = input_deltas {
              *input_deltas = self.backward(&deltas);
-@@ -455,7 +512,13 @@
+@@ -449,13 +531,20 @@
+     /// [`train`](Self::train) with a one-hot target for `class`. A `class` of
+     /// `OUT` or more gives an all-zero target, as in the C++. A Q format
+     /// without a 1.0, such as Q1.15, has its largest value as the target.
++    #[total]
+     pub fn train_class(
+         &mut self,
+         input: &[V; IN],
          class: usize,
          learning_rate: V,
          input_deltas: Option<&mut [V; IN]>,
@@ -365,12 +434,13 @@
          // `2^0`, and not `ONE`, which does not compile where 1.0 does not fit.
          let one = V::pow2_neg(0);
          let targets = core::array::from_fn(|o| if o == class { one } else { V::zero() });
-@@ -466,20 +529,25 @@
+@@ -466,20 +555,26 @@
  /// `bias + sum weight x input`, not yet limited to the format. Kept out of
  /// line: `forward`, `predict` and `train` would each carry an unrolled copy.
  #[inline(never)]
 -fn row_sum<V: Scalar, const IN: usize>(bias: V, row: &[V; IN], input: &[V; IN]) -> (i64, V) {
 -    V::dot_sum::<IN>(bias, row.iter().copied().zip(input.iter().copied()))
++#[total]
 +fn row_sum<V: Scalar, const IN: usize>(bias: V, row: &[V; IN], input: &[V; IN]) -> (i64, V)
 +    ensures { V-Scalar.dots IN bias (specs.side_by_side row.now input.now) result }
 +{
@@ -394,7 +464,7 @@
      for (w, &x) in row.iter_mut().zip(input) {
          *w = w.limited_step(learning_rate, delta.limited_product(x));
      }
-@@ -494,14 +562,20 @@
+@@ -494,14 +589,21 @@
  /// [`distance`](Self::distance) returns; keeping that inside the format is up
  /// to the implementation.
  pub trait Distance<V> {
@@ -411,33 +481,46 @@
      /// (C++ `PrototypeComparison`).
      #[doc(hidden)]
 -    fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V) {
++    #[total]
 +    fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V)
 +        ensures { compares a.now b.now result }
 +    {
          (0, Self::distance(a, b))
      }
  }
-@@ -512,6 +586,9 @@
+@@ -512,10 +614,15 @@
  pub struct SquaredEuclideanDistance;
  
  impl<V: Scalar> Distance<V> for SquaredEuclideanDistance {
 +    ghost measures = { λ a b distance. (sum : ℕ × V) × V-Scalar.squares a b sum × V-Scalar.narrows sum distance };
 +    ghost compares = { V-Scalar.squares };
 +
++    #[total]
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
          V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
      }
-@@ -527,6 +604,9 @@
+ 
++    #[total]
+     fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V) {
+         V::squared_distance_sum(a, b)
+     }
+@@ -527,10 +634,15 @@
  pub struct ManhattanDistance;
  
  impl<V: Scalar> Distance<V> for ManhattanDistance {
 +    ghost measures = { λ a b distance. (sum : ℕ × V) × V-Scalar.magnitudes a b sum × V-Scalar.narrows sum distance };
 +    ghost compares = { V-Scalar.magnitudes };
 +
++    #[total]
      fn distance<const N: usize>(a: &[V; N], b: &[V; N]) -> V {
          V::from_distance_sum(<Self as Distance<V>>::comparison(a, b))
      }
-@@ -566,6 +646,9 @@
+ 
++    #[total]
+     fn comparison<const N: usize>(a: &[V; N], b: &[V; N]) -> (u64, V) {
+         V::absolute_distance_sum(a, b)
+     }
+@@ -566,6 +678,9 @@
  }
  
  impl<V: Copy, const IN: usize, const CLASSES: usize, D> Clone for PrototypeHead<V, IN, CLASSES, D> {
@@ -447,7 +530,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -576,6 +659,11 @@
+@@ -576,6 +691,11 @@
  impl<V: Scalar, const IN: usize, const CLASSES: usize, D> Default
      for PrototypeHead<V, IN, CLASSES, D>
  {
@@ -459,7 +542,7 @@
      fn default() -> Self {
          Self::new()
      }
-@@ -583,7 +671,10 @@
+@@ -583,7 +703,10 @@
  
  impl<V: Scalar, const IN: usize, const CLASSES: usize, D> PrototypeHead<V, IN, CLASSES, D> {
      /// A head that knows no class, with the cap at `u16::MAX`.
@@ -471,7 +554,7 @@
          Self {
              prototypes: { let z = V::zero(); [[z; IN]; CLASSES] },
              counts: [0; CLASSES],
-@@ -593,13 +684,24 @@
+@@ -593,13 +716,24 @@
      }
  
      /// Forget every class (the cap is kept).
@@ -498,7 +581,7 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = { let z = V::zero(); [z; IN] };
              *c = 0;
-@@ -607,7 +709,15 @@
+@@ -607,7 +741,15 @@
      }
  
      /// Fold one labelled embedding into its class's prototype.
@@ -515,7 +598,7 @@
          let (Some(prototype), Some(count)) =
              (self.prototypes.get_mut(class), self.counts.get_mut(class))
          else {
-@@ -623,7 +733,12 @@
+@@ -623,7 +765,12 @@
  
      /// The cap on a class's count (at least 1; 0 is taken as 1). Counts
      /// above the new cap are lowered to it.
@@ -529,7 +612,7 @@
          self.maximum_count = maximum_count.max(1);
          for c in &mut self.counts {
              if *c > self.maximum_count {
-@@ -633,23 +748,38 @@
+@@ -633,23 +780,38 @@
      }
  
      /// The cap on a class's count.
@@ -572,7 +655,7 @@
          if let (Some(p), Some(c)) = (self.prototypes.get_mut(class), self.counts.get_mut(class)) {
              *p = *prototype;
              *c = count.min(self.maximum_count);
-@@ -662,13 +792,21 @@
+@@ -662,13 +824,22 @@
  {
      /// The distance from `input` to a class's prototype (at most the largest
      /// value of a Q format), or `None` for a class index out of range.
@@ -587,6 +670,7 @@
      /// The learned class whose prototype is nearest (the first one on a tie),
      /// or `CLASSES` when no class has been learned.
 -    pub fn predict(&self, input: &[V; IN]) -> usize {
++    #[total]
 +    pub fn predict(&self, input: &[V; IN]) -> usize
 +        ensures {
 +            (start : ℕ × V) × (start.0 ≡ 0) × V-Scalar.is_zero start.1
@@ -596,7 +680,7 @@
          let mut best = CLASSES;
          let mut best_distance = (0, V::zero());
          for (c, (p, &count)) in self.prototypes.iter().zip(&self.counts).enumerate() {
-@@ -676,7 +814,7 @@
+@@ -676,7 +847,7 @@
                  continue;
              }
              let d = D::comparison(input, p);

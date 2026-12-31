@@ -17,16 +17,17 @@
  use crate::qformat::Scalar;
  use crate::training::decay_weights;
  
-@@ -106,6 +110,8 @@
+@@ -106,6 +110,9 @@
  }
  
  impl<V: Scalar, A, const IN: usize, const OUT: usize> Default for Dense<V, A, IN, OUT> {
 +    ghost is_default = { λ it. specs.AllAre V-Scalar.is_zero it.outputs × specs.AllAre V-Scalar.is_zero it.deltas };
 +
++    #[total]
      fn default() -> Self {
          Self {
              weights: [[Connection::default(); OUT]; IN],
-@@ -119,18 +125,27 @@
+@@ -119,18 +126,27 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// The weights: `weights()[input][neuron]`.
@@ -57,7 +58,7 @@
          for (row, new) in self.weights.iter_mut().zip(weights) {
              for (c, &w) in row.iter_mut().zip(new) {
                  c.weight = w;
-@@ -139,40 +154,61 @@
+@@ -139,40 +155,61 @@
      }
  
      /// Replace the bias weights.
@@ -137,7 +138,7 @@
          for o in 0..OUT {
              let sum = self.pre_activation(input, o);
              if let Some(out) = self.outputs.get_mut(o) {
-@@ -184,7 +220,12 @@
+@@ -184,7 +221,12 @@
      /// Neuron `o`'s sum before the activation, `1 * bias[o] + (0 + in[0] *
      /// w[0][o] + ...)`. Shared by [`forward`](Self::forward) and
      /// [`NeuralNetwork::output_pre_activations`], so the two agree bit for bit.
@@ -151,7 +152,7 @@
          // Callers pass o < OUT; the lookups are total anyway so that no
          // bounds-check panic survives when this is not inlined.
          let weight = |c: Option<&Connection<V>>| c.map_or(V::zero(), |c| c.weight);
-@@ -198,7 +239,11 @@
+@@ -198,7 +240,11 @@
      }
  
      /// Output-layer deltas: `(target - out) * A'(out)`.
@@ -164,7 +165,7 @@
          for ((delta, &out), &target) in self.deltas.iter_mut().zip(&self.outputs).zip(targets) {
              *delta = target.limited_difference(out) * A::derivative(out);
          }
-@@ -206,7 +251,11 @@
+@@ -206,7 +252,11 @@
  
      /// Hidden-layer deltas from the error the next layer sends back:
      /// `signal * A'(out)`.
@@ -177,7 +178,7 @@
          for ((delta, &out), &s) in self.deltas.iter_mut().zip(&self.outputs).zip(signal) {
              *delta = s * A::derivative(out);
          }
-@@ -214,8 +263,13 @@
+@@ -214,8 +264,13 @@
  
      /// The error this layer sends back to each input: `sum_o w[i][o] *
      /// delta[o]`, summed from zero in neuron order (C++ `calculateAndSetNodeDeltas`).
@@ -193,7 +194,7 @@
              let mut sum = V::zero();
              for (c, &delta) in row.iter().zip(&self.deltas) {
                  sum += c.weight * delta;
-@@ -225,7 +279,12 @@
+@@ -225,7 +280,12 @@
      }
  
      /// `gradient = source output * delta`; the bias input is 1.
@@ -207,7 +208,14 @@
          for (row, &x) in self.weights.iter_mut().zip(input) {
              for (c, &delta) in row.iter_mut().zip(&self.deltas) {
                  c.gradient = x * delta;
-@@ -246,15 +305,19 @@
+@@ -240,21 +300,30 @@
+     /// for this layer). Each update reads only its own connection, so the
+     /// order does not matter. `clip` applies to the weights and the bias
+     /// weights alike, as in the C++.
++    #[total]
+     fn update<Opt: Optimizer<V>>(
+         &mut self,
+         rates: (V, V, V),
          clip: Option<(V, V)>,
          decay: Option<V>,
          optimizer: &mut Opt,
@@ -221,16 +229,21 @@
          // the bias weights, before the step: the C++ decays each weight just
          // before adding its step, and no update reads the weight.
          if let Some(factor) = decay {
-             decay_weights(self.weights.as_flattened_mut(), factor);
+-            decay_weights(self.weights.as_flattened_mut(), factor);
++            for row in &mut self.weights {
++                decay_weights(row, factor);
++            }
          }
 -        crate::optimizer::update_all(optimizer, self.weights.as_flattened_mut(), rates, clip);
 -        crate::optimizer::update_all(optimizer, &mut self.bias, rates, clip);
-+        update_all(optimizer, self.weights.as_flattened_mut(), rates, clip);
++        for row in &mut self.weights {
++            update_all(optimizer, row, rates, clip);
++        }
 +        update_all(optimizer, &mut self.bias, rates, clip);
      }
  }
  
-@@ -273,6 +336,9 @@
+@@ -273,6 +342,9 @@
  }
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Clone for InferenceDense<V, A, IN, OUT> {
@@ -240,7 +253,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -283,7 +349,10 @@
+@@ -283,7 +355,10 @@
  impl<V, A, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// A layer with these weights, laid out as [`Dense::weights`] and
      /// [`Dense::bias_weights`] return them.
@@ -252,7 +265,7 @@
          Self {
              weights,
              bias_weights,
-@@ -295,7 +364,10 @@
+@@ -295,7 +370,10 @@
  impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order, as [`Dense`] computes it.
@@ -264,7 +277,7 @@
          let mut out = { let z = V::zero(); [z; OUT] };
          for (o, y) in out.iter_mut().enumerate() {
              let mut sum = V::one() * self.bias_weights[o];
-@@ -312,13 +384,19 @@
+@@ -312,13 +390,19 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// This layer's weights as an [`InferenceDense`].
@@ -286,7 +299,7 @@
          self.set_weights(&from.weights);
          self.set_bias_weights(&from.bias_weights);
      }
-@@ -334,30 +412,73 @@
+@@ -334,30 +418,73 @@
          type Inputs: Copy;
          type Outputs: Copy + AsRef<[Self::Value]>;
  
@@ -378,7 +391,7 @@
      }
  
      /// The forward pass over a tuple of
-@@ -365,7 +486,11 @@
+@@ -365,7 +492,11 @@
      pub trait InferenceLayersImpl {
          type Inputs: Copy;
          type Outputs: Copy;
@@ -391,7 +404,7 @@
      }
  }
  
-@@ -383,132 +508,481 @@
+@@ -383,132 +514,493 @@
  
  impl<T: sealed::InferenceLayersImpl> InferenceLayers for T {}
  
@@ -424,25 +437,24 @@
 +        type Value = V;
 +        type Inputs = [V; $d0];
 +        type Outputs = [V; $dn];
++
++        #[total]
++        fn output_count() -> usize {
++            $dn
++        }
  
 -            fn zero_inputs() -> [V; $d0] {
 -                { let z = V::zero(); [z; $d0] }
 -            }
-+        fn output_count() -> usize {
-+            $dn
++        #[total]
++        fn zero_inputs() -> [V; $d0] {
++            { let z = V::zero(); [z; $d0] }
 +        }
  
 -            fn initialize(&mut self, random_weight: &mut dyn FnMut() -> V) {
 -                $(self.$idx.initialize(random_weight);)+
 -            }
-+        fn zero_inputs() -> [V; $d0] {
-+            { let z = V::zero(); [z; $d0] }
-+        }
- 
--            fn feed_forward(&mut self, inputs: &[V; $d0]) {
--                self.$first.forward(inputs);
--                $(self.$next.forward(&self.$prev.outputs);)*
--            }
++        #[total]
 +        fn row_mut(&mut self, index: usize) -> Option<&mut [Connection<V>]> {
 +            let mut index = index;
 +            $(
@@ -455,12 +467,22 @@
 +            None
 +        }
  
--            fn outputs(&self) -> [V; $dn] {
--                self.$last.outputs
+-            fn feed_forward(&mut self, inputs: &[V; $d0]) {
+-                self.$first.forward(inputs);
+-                $(self.$next.forward(&self.$prev.outputs);)*
 -            }
++        #[total]
 +        fn feed_forward(&mut self, inputs: &[V; $d0]) {
 +            self.$first.forward(inputs);
 +            $(self.$next.forward(&self.$prev.outputs);)*
++        }
+ 
+-            fn outputs(&self) -> [V; $dn] {
+-                self.$last.outputs
+-            }
++        #[total]
++        fn outputs(&self) -> [V; $dn] {
++            self.$last.outputs
 +        }
  
 -            fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
@@ -471,13 +493,7 @@
 -                $(let _input = &self.$prev.outputs;)*
 -                core::array::from_fn(|o| self.$last.pre_activation(_input, o))
 -            }
-+        fn outputs(&self) -> [V; $dn] {
-+            self.$last.outputs
-+        }
- 
--            fn calculate_error(&self, targets: &[V; $dn]) -> V {
--                V::mean_squared_error(targets, &self.$last.outputs)
--            }
++        #[total]
 +        fn output_pre_activations(&self, inputs: &[V; $d0]) -> [V; $dn] {
 +            // The last layer's input: the network inputs, shadowed by each
 +            // layer's outputs in turn, so the last binding is the layer
@@ -485,6 +501,14 @@
 +            let _input = inputs;
 +            $(let _input = &self.$prev.outputs;)*
 +            core::array::from_fn(|o| self.$last.pre_activation(_input, o))
++        }
+ 
+-            fn calculate_error(&self, targets: &[V; $dn]) -> V {
+-                V::mean_squared_error(targets, &self.$last.outputs)
+-            }
++        #[total]
++        fn predicted_class(&self, inputs: &[V; $d0]) -> usize {
++            argmax(&self.output_pre_activations(inputs))
 +        }
  
 -            fn train<Opt: Optimizer<V>>(
@@ -512,43 +536,37 @@
 -                self.$last.update(rates, clip, decay, optimizer);
 -                $(self.$lo.update(rates, clip, decay, optimizer);)*
 -            }
-+        fn predicted_class(&self, inputs: &[V; $d0]) -> usize {
-+            argmax(&self.output_pre_activations(inputs))
-+        }
- 
--            type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
++        #[total]
 +        fn calculate_error(&self, targets: &[V; $dn]) -> V {
 +            V::mean_squared_error(targets, &self.$last.outputs)
 +        }
  
+-            type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
++        type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
+ 
 -            fn to_inference(&self) -> Self::Inference {
 -                ($(self.$idx.to_inference(),)+)
 -            }
-+        type Inference = ($(InferenceDense<V, $act, $din, $dout>,)+);
++        #[total]
++        fn to_inference(&self) -> Self::Inference {
++            ($(self.$idx.to_inference(),)+)
++        }
  
 -            fn set_from(&mut self, from: &Self::Inference) {
 -                $(self.$idx.set_from(&from.$idx);)+
 -            }
-+        fn to_inference(&self) -> Self::Inference {
-+            ($(self.$idx.to_inference(),)+)
++        #[total]
++        fn set_from(&mut self, from: &Self::Inference) {
++            $(self.$idx.set_from(&from.$idx);)+
          }
++    };
++}
  
 -        impl<V: Scalar, $($act: Activation<V>,)+ $(const $d: usize,)+> sealed::InferenceLayersImpl
 -            for ($(InferenceDense<V, $act, $din, $dout>,)+)
 -        {
 -            type Inputs = [V; $d0];
 -            type Outputs = [V; $dn];
-+        fn set_from(&mut self, from: &Self::Inference) {
-+            $(self.$idx.set_from(&from.$idx);)+
-+        }
-+    };
-+}
- 
--            fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
--                let x = self.$first.forward(inputs);
--                $(let x = self.$next.forward(&x);)*
--                x
--            }
 +/// The training step of a stack.
 +macro_rules! trains_fns {
 +    (
@@ -556,6 +574,7 @@
 +        first $first:tt, $d0:ident; last $last:tt, $dn:ident;
 +        fwd [$($prev:tt > $next:tt),*]; back [$($hi:tt > $lo:tt),*]
 +    ) => {
++        #[total]
 +        fn train(
 +            &mut self,
 +            inputs: &[V; $d0],
@@ -583,7 +602,12 @@
 +        }
 +    };
 +}
-+
+ 
+-            fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
+-                let x = self.$first.forward(inputs);
+-                $(let x = self.$next.forward(&x);)*
+-                x
+-            }
 +/// The forward pass of a stack of layers that hold only their weights.
 +macro_rules! inference_fns {
 +    (
@@ -594,6 +618,7 @@
 +        type Inputs = [V; $d0];
 +        type Outputs = [V; $dn];
 +
++        #[total]
 +        fn feed_forward(&self, inputs: &[V; $d0]) -> [V; $dn] {
 +            let x = self.$first.forward(inputs);
 +            $(let x = self.$next.forward(&x);)*
@@ -978,12 +1003,16 @@
  
  /// A trainable feed-forward network over a tuple of [`Dense`] layers (C++
  /// `NeuralNetwork<..., HiddenLayers<...>, ...>`). See the [module
-@@ -531,7 +1005,15 @@
+@@ -531,7 +1023,19 @@
      /// `random_weight`, in the C++ order: each layer's inputs and then its bias,
      /// from the input side, then one draw per output neuron (the C++ output
      /// neurons own an unused connection whose initialisation consumes a draw).
 -    pub fn new(random_weight: impl FnMut() -> V) -> Self {
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
++        spec {
++            λ run. total_if (λ call _. ((layers : L) → length (L-LayersImpl.rows layers) < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ ((layers : L) → length (L-LayersImpl.rows layers) < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures drawn {
 +            (unused : List V) × (last : impl-FnMut) × (length unused ≡ L-LayersImpl.width) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.in_a_row (specs.grid_weights (L-LayersImpl.rows result.layers)) ++ unused) last
 +        }
@@ -995,12 +1024,16 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -539,10 +1021,22 @@
+@@ -539,10 +1043,26 @@
  impl<V: Scalar, L: Layers<Value = V> + Default, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// As [`new`](NeuralNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
++        spec {
++            λ run. total_if (λ call _ _. ((layers : L) → length (L-LayersImpl.rows layers) < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ ((layers : L) → length (L-LayersImpl.rows layers) < 2 ^ usize_bits) ⊎ bounds-panic call))
++                requires run ensures
++        }
 +        ensures drawn {
 +            (unused : List V) × (last : impl-FnMut) × (length unused ≡ L-LayersImpl.width) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.in_a_row (specs.grid_weights (L-LayersImpl.rows result.layers)) ++ unused) last
 +        }
@@ -1021,7 +1054,7 @@
              random_weight();
          }
          Self {
-@@ -560,23 +1054,35 @@
+@@ -560,23 +1080,35 @@
  
  impl<V: Scalar, L: Layers<Value = V>, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// The optimizer, for example to read [`Adam::timestep`](crate::Adam::timestep).
@@ -1061,7 +1094,7 @@
          self.acceleration_rate = rate;
      }
  
-@@ -584,26 +1090,42 @@
+@@ -584,26 +1116,42 @@
      /// the update, or `None` (the default). C++ `GradientClipByValue<ValueType,
      /// I, F>` is `Some((-b, b))` with `b = QValue(I, F)`; the default
      /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
@@ -1108,7 +1141,7 @@
          self.layers.outputs()
      }
  
-@@ -615,7 +1137,10 @@
+@@ -615,7 +1163,10 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1120,7 +1153,7 @@
          self.layers.output_pre_activations(&self.inputs)
      }
  
-@@ -629,20 +1154,76 @@
+@@ -629,20 +1180,76 @@
      ///
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
@@ -1201,7 +1234,7 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -661,29 +1242,6 @@
+@@ -661,29 +1268,6 @@
          // C++ stepLearningRate, after the update.
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
@@ -1231,7 +1264,7 @@
  }
  
  /// An inference-only feed-forward network over a tuple of [`InferenceDense`]
-@@ -731,7 +1289,10 @@
+@@ -731,7 +1315,10 @@
  
  impl<L> InferenceNetwork<L> {
      /// A network over these layers.
@@ -1243,7 +1276,7 @@
          Self { layers }
      }
  }
-@@ -739,7 +1300,10 @@
+@@ -739,7 +1326,10 @@
  impl<L: InferenceLayers> InferenceNetwork<L> {
      /// One forward pass: the output layer's activations. Nothing is kept
      /// between calls.

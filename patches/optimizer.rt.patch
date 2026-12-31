@@ -91,7 +91,7 @@
      fn default() -> Self {
          use crate::Q8_8;
          Self::new(Q8_8::from_raw(230), Q8_8::from_raw(1))
-@@ -149,25 +176,36 @@
+@@ -149,25 +176,38 @@
      /// What a network needs from its optimizer. Sealed: the crate implements it
      /// for [`Sgd`], [`Adam`] and [`RmsProp`], and the floating-point optimizers.
      pub trait OptimizerImpl<V> {
@@ -116,6 +116,7 @@
          /// [`WeightDecay`](crate::training::WeightDecay)). A constant for
          /// those, so a network without decay compiles no decay code.
 -        fn weight_decay(&self) -> Option<V> {
++        #[total]
 +        fn weight_decay(&self) -> Option<V>
 +            ensures { decays self.now result }
 +        {
@@ -126,23 +127,28 @@
          /// identity (`FixedLearningRatePolicy`) for every optimizer but
          /// [`Scheduled`](crate::training::Scheduled).
 -        fn next_learning_rate(&mut self, rate: V) -> V {
++        #[total]
 +        fn next_learning_rate(&mut self, rate: V) -> V
 +            ensures { next_rate self.old rate result self.new }
 +        {
              rate
          }
      }
-@@ -182,6 +220,9 @@
+@@ -182,8 +222,13 @@
  impl<V, T: sealed::OptimizerImpl<V>> Optimizer<V> for T {}
  
  impl<V: Scalar> sealed::OptimizerImpl<V> for Sgd {
 +    ghost begins = { λ old new. new ≡ old };
 +    ghost updates = { λ _ rates clip old new. specs.ConnectionMoves V-Scalar.steps V-Scalar.fades V-Add.gives V-Scalar.is_above rates.0 rates.1 rates.2 clip old new };
 +
++    #[total]
      fn begin_step(&mut self) {}
  
++    #[total]
      fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>) {
-@@ -197,18 +238,24 @@
+         update_connection(c, rates, clip);
+     }
+@@ -197,18 +242,24 @@
  /// and a single chained-iterator loop instead cost the Cortex-M4 32% more
  /// cycles per training step.
  #[inline(never)]
@@ -169,7 +175,7 @@
      match clip {
          Some(range) => clip_gradient(gradient, range),
          None => gradient,
-@@ -219,7 +266,14 @@
+@@ -219,7 +270,14 @@
      /// C++ `AdamOptimizer::computeUpdate`, every expression in its order:
      /// updates the moments in the connection's delta-weight slots and returns
      /// `lr * m_hat / (sqrt(v_hat) + epsilon)`.
@@ -185,7 +191,7 @@
          let one = V::one();
          // First moment in the delta-weight slot, second in the previous one.
          let m = self.beta1 * c.delta_weight + (one - self.beta1) * gradient;
-@@ -234,10 +288,10 @@
+@@ -234,10 +292,10 @@
          let (beta1_power, beta2_power) = self.powers.unwrap_or((one, one));
          let beta1_correction = one - beta1_power;
          let beta2_correction = one - beta2_power;
@@ -198,7 +204,7 @@
              v_hat = v / beta2_correction;
          }
          lr * m_hat / (v_hat.sqrt() + self.epsilon)
-@@ -245,12 +299,20 @@
+@@ -245,12 +303,20 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for Adam<V> {
@@ -219,7 +225,7 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -260,7 +322,14 @@
+@@ -260,7 +326,14 @@
  impl<V: Scalar + Sqrt> RmsProp<V> {
      /// C++ `RmsPropOptimizer::computeUpdate`: the running mean of squared
      /// gradients in the second-moment slot, and `lr * g / (sqrt(v) + epsilon)`.
@@ -235,7 +241,7 @@
          let v = self.decay * c.previous_delta_weight + (V::one() - self.decay) * gradient * gradient;
          c.previous_delta_weight = v;
          lr * gradient / (v.sqrt() + self.epsilon)
-@@ -268,9 +337,17 @@
+@@ -268,9 +341,17 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for RmsProp<V> {
@@ -253,7 +259,7 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -286,7 +363,6 @@
+@@ -286,7 +367,6 @@
  /// Implemented for `f32` and `f64` networks; needs the `std` feature (`pow`
  /// and `sqrt` from the platform, bit-identical to the C++ on a glibc host) or
  /// `libm`.
@@ -261,7 +267,7 @@
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct AdamFloat {
      /// Decay of the first moment (C++ default 0.9).
-@@ -300,18 +376,22 @@
+@@ -300,18 +380,22 @@
      beta2_power: f64,
  }
  
@@ -287,7 +293,7 @@
          Self {
              beta1,
              beta2,
-@@ -323,7 +403,10 @@
+@@ -323,7 +407,10 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -299,7 +305,7 @@
          self.timestep
      }
  }
-@@ -333,7 +416,6 @@
+@@ -333,7 +420,6 @@
  /// and the square root is taken in `f64`.
  ///
  /// Implemented for `f32` and `f64` networks; needs the `std` feature or `libm`.
@@ -307,7 +313,7 @@
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct RmsPropFloat {
      /// Decay of the running mean of squared gradients (C++ default 0.9).
-@@ -342,51 +424,53 @@
+@@ -342,52 +428,55 @@
      pub epsilon: f64,
  }
  
@@ -375,28 +381,40 @@
 +            ghost computes = { specs.AdamFloatSteps $format };
 +
              /// C++ `AdamOptimizerFloat::computeUpdate`.
++            #[total]
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let m = (self.beta1 as $t) * c.delta_weight + ((1.0 - self.beta1) as $t) * gradient;
-@@ -406,6 +490,9 @@
+                 let v = (self.beta2 as $t) * c.previous_delta_weight
+@@ -406,12 +495,17 @@
          }
  
          impl sealed::OptimizerImpl<$t> for AdamFloat {
 +            ghost begins = { specs.AdamFloatBegins (2 ^ usize_bits) };
 +            ghost updates = { λ it rates clip old new. specs.FloatStepsBy $format (specs.AdamFloatSteps $format it rates.0) clip old new };
 +
++            #[total]
              fn begin_step(&mut self) {
                  self.timestep = self.timestep.wrapping_add(1);
                  self.beta1_power *= self.beta1;
-@@ -424,6 +511,8 @@
+                 self.beta2_power *= self.beta2;
+             }
+ 
++            #[total]
+             fn update_weight(
+                 &self,
+                 c: &mut Connection<$t>,
+@@ -424,7 +518,10 @@
          }
  
          impl FloatUpdate<$t> for RmsPropFloat {
 +            ghost computes = { specs.RmsPropFloatSteps $format };
 +
              /// C++ `RmsPropOptimizerFloat::computeUpdate`.
++            #[total]
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let v = (self.decay as $t) * c.previous_delta_weight
-@@ -435,6 +524,9 @@
+                     + ((1.0 - self.decay) as $t) * gradient * gradient;
+@@ -435,9 +532,14 @@
          }
  
          impl sealed::OptimizerImpl<$t> for RmsPropFloat {
@@ -404,9 +422,14 @@
 +            ghost updates = { λ it rates clip old new. specs.FloatStepsBy $format (specs.RmsPropFloatSteps $format it rates.0) clip old new };
 +
              /// C++ counts steps for RMSprop too but never reads the count.
++            #[total]
              fn begin_step(&mut self) {}
  
-@@ -451,10 +543,8 @@
++            #[total]
+             fn update_weight(
+                 &self,
+                 c: &mut Connection<$t>,
+@@ -451,10 +553,8 @@
      };
  }
  

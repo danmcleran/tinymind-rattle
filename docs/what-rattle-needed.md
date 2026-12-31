@@ -138,7 +138,16 @@ The training of int8 layers, in `int8/train.rs`, came with 0.6.0. Its patch adds
 - The pools' iterator chains (`flat_map`, `find`, `fold` and `flatten`) are loops, in four new functions: `exact_pool_delta`, `first_equal`, `add_to_first` and `add_to_window`. Two comparisons of `Option`s, whose `==` has no contract in Rattle's library, are matches.
 - The tests in the documentation of its hidden modules are gone.
 
+- Some calculations of a limit or a place use `wrapping_shr`, `wrapping_shl` and `wrapping_add`, and the pools' windows are worked out by `window_of` and `taps_of`, which saturate. A closure can't state a condition of its own, so what it calls has to return for any argument. The contracts show that nothing wraps or saturates where the sizes fit. For the same reason, `exact_input_delta` and `step_channel` return early if a place leaves a machine word.
+
 In `qformat.rs`, `mul_int` has a contract too.
+
+More changes are there so that the code can be [proved never to panic]({{ site.baseurl }}/what-is-proved#which-functions-never-panic), and none changes a result:
+
+- The generic sums of the Q formats (`dot` and four more) return 0 for a format that isn't allowed, which tinymind-rs refuses to compile, and `dot` adds with `wrapping_add`. A trait's method can't state a condition that the trait doesn't have. So this makes the promise hold for every type that Rattle can name.
+- The softmax loss in `head.rs` returns early for more classes than the type can add up, which tinymind-rs also refuses to compile. The trait `SoftmaxExp` is in a small module in Rattle's own dialect. There a trait's constant can be named in a contract, and in the Rust dialect it can't.
+- `Connection` in `neuralnet.rs` and `RangeObserver` in `int8/calibration.rs` have their `Debug` written out, with the output of the derived one. The mark that covers what `derive` writes refuses `Debug`, which a macro writes.
+- `Dense::update` in `network.rs` goes through the weights row by row, with the functions that the other networks use, in place of one loop over all of them.
 
 In `int8.rs`, the closure that adds up `dot_with_zero_point` takes its pair apart in its body, for the reason given above. The closures that hand a sum to a requantizer say in a contract that they panic only if the requantizer does. The 16x8 layers with a 32-bit accumulator, in `int16x8/acc32.rs`, have one contract: the zero point of `dot_held` fits 16 bits, which the function that it calls asks for.
 

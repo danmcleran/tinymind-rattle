@@ -35,7 +35,7 @@ With Rattle at `3237c149` and tinymind-rs at [`4ba29b7a`](https://github.com/dan
 | **Fixed-point contracts are proved** | Addition, subtraction, multiplication and division, wrapping or saturating, division by a whole number, and saturating multiplication by one never panic and return the exact result, rounded as the format says and wrapped or clamped, in every valid Q format. |
 | **The products of training are proved** | The two that a training step rounds in other ways, toward zero and to nearest, are exact in the same sense. |
 | **Two square roots are proved** | The integer square root that layer norm uses, for all 2⁶⁴ inputs, and the fixed-point one that Adam and RMSprop use, in every valid Q format, return the exact root, rounded down. |
-| **More than half of the functions are proved to return** | 840 of 1,421 return without a panic whatever their arguments, 312 of them if the operations of their types do. Another 282 state a condition for it, or only that they don't panic. [Which](what-is-proved.md#which-functions-never-panic). |
+| **Nearly every function says when it returns** | 978 of 1,429 return without a panic whatever their arguments, 352 of them if the operations of their types do. Another 373 state a condition for it, or only that they don't panic. Of the other 78, all but four are declarations without code. [Which](what-is-proved.md#which-functions-never-panic). |
 | **Exact integer math is proved** | The roots and rounded quotients that feature extraction, the audio front end and test-time adaptation use return the exact result, rounded as documented, and never panic. |
 | **The int8 dot product is proved** | The sum that every int8 dense layer rests on is exact with up to 65,793 inputs, the most that tinymind-rs now compiles. The faster form, four rows at a time, gives the same sums. |
 | **The int8 rescaling is proved** | The step that turns a layer's 32-bit sum into its 8-bit output rounds, shifts and clamps exactly as gemmlowp's scheme says, for every sum and every scale. So does the faster form that the layers use. |
@@ -114,7 +114,7 @@ With Rattle at `3237c149` and tinymind-rs at [`4ba29b7a`](https://github.com/dan
 | **Same output as rustc** | A smoke program that runs the Q formats, the activation tables and glibc's `rand` prints the same 103 lines either way. |
 | **tinymind-rs is unchanged** | Its sources are copied and rewritten for Rattle, so rustc users keep every compile-time check. |
 
-"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,332 of the copy's 1,340 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
+"Proved" here means memory safe and free of undefined behavior, for every input. Of the results, only those of the functions above are proved so far. 1,337 of the copy's 1,350 functions, or 99%, have a contract about their result ([how that is counted]({{ site.baseurl }}/what-is-proved#how-much-is-covered)). See [What is proved]({{ site.baseurl }}/what-is-proved).
 
 ## How it works
 
