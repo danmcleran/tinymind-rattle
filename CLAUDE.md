@@ -32,11 +32,24 @@ Dan asks for that change.
 
 Never weaken a contract to get past a bug.
 
-**When tinymind-rs releases:**
+**Before tinymind-rs releases:** a release goes out only after everything passed here on
+the exact commit that will be tagged. A diff doesn't replace the run, however small.
+
+1. The tinymind-rs session sends the full hash of its release commit. Do the steps below
+   on it, so that problems show before the merge.
+2. The squash merge makes a new commit. Get its hash, before any tag, and run everything
+   again on it: both builds proved (`//tinymind` and `//once:tinymind`), the unit tests
+   in both, the integration tests, and the comparison with rustc. `compare.sh` builds
+   rustc's side from whatever `../tinymind-rs` has checked out, so build that side from
+   a clone of the commit.
+3. Report the full hash and the result to Dan and to that session. It tags and publishes
+   that very commit, on Dan's go-ahead. If the commit changes, run again.
+
+**How to sync to a release:**
 
 1. `sync.sh` copies whatever `../tinymind-rs` has checked out, which may be another
    session's unfinished branch. Check `git -C ../tinymind-rs describe --dirty` first.
-   If it isn't exactly the release's tag, clone that tag somewhere temporary and
+   If it isn't exactly the release's commit, clone that commit somewhere temporary and
    point `TINYMIND_RS` at it.
 2. Save any edit of `tinymind/src` with `./sync.sh save FILE`, then run `./sync.sh`.
 3. Repair patches and proofs, and plant bugs to see that new contracts refuse them,
