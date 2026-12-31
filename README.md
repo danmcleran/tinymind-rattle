@@ -48,7 +48,7 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `966b29fa`, a few commits after 0.9.0. Rattle isn't maintained, so
+tinymind-rs at the tag `v0.9.1`. Rattle isn't maintained, so
 check out that commit of it if a later one breaks something. For the release 0.9.0,
 check out the tag `tinymind-rs-v0.9.0` here and `v0.9.0` there. For 0.8.0, check out `f692697`
 here and the tag `v0.8.0` there, and for 0.7.0
@@ -197,7 +197,7 @@ has more on contracts and proofs.
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `966b29fa`, on a
+With Rattle at `3237c149` and tinymind-rs 0.9.1 (`69b1ffab`), on a
 16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in about six minutes

@@ -323,7 +323,7 @@ A shift above 31 gives 0, since the product is less than half of 2³². Up to 0.
 
 ### One rounding instead of two
 
-TensorFlow Lite Micro rounds only once by default since December 16, 2026. That can give another number, so tinymind-rs leaves the choice to the program: `--cfg tinymind_single_rounding` makes the crate round once too. This came after 0.9.0. The definition for a shift from 1 to 31 is the exact product, rounded one time, ties up. For any other shift the two kinds are the same:
+TensorFlow Lite Micro rounds only once by default since December 16, 2026. That can give another number, so tinymind-rs leaves the choice to the program: `--cfg tinymind_single_rounding` makes the crate round once too, since 0.9.1. The definition for a shift from 1 to 31 is the exact product, rounded one time, ties up. For any other shift the two kinds are the same:
 
 ```
 rescaled_once multiplier shift n =
