@@ -1734,7 +1734,12 @@ The function looks at only two entries of each table, the first and the last. Th
 - **One step is enough.** The narrowest half size is at least the distance from the largest middle to the next `f32`. Below that middle the steps are no larger. So adding the half size gives at least the next number, and subtracting it at most the one before, whichever way the result is rounded.
 - **Nothing overflows**, since the largest middle plus the widest half size is finite.
 
-The contract has one condition, which the function doesn't check: each of the four tables rises or falls from one end to the other. Those that the builders make are meant to, but that isn't proved.
+The contract has one condition, which the function doesn't check: each of the four tables rises or falls from one end to the other. Those that the two builders make are proved to rise, so for them the condition holds:
+
+- **`build_detection_center_table`**, if both scales are from 2⁻³⁰ to 2³⁰ and the zero point is an `int8` number. Every step of the computation keeps the order of two numbers.
+- **`build_detection_half_size_table`**, if also the scale of the codes is at most the anchor's size scale, and at least 2⁻³⁰ of it. Here order alone is not enough, since Rattle's contract for `exp` says only how near a result is to the true one, not that a larger input never gives a smaller result. But two codes in a row lie so far apart that these errors can't swap them.
+
+The usual scales, such as 0.1 for the codes and 5 or 10 for the anchors, are well inside these limits. Four breaks were refused: any scale for the middles, middles that fall, any scale for the half sizes, and `exp` of the opposite number. The proof is in [`BoxTables.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/BoxTables.antt).
 
 In 0.7.0 the function said yes to some broken models, and the contract had three conditions because of it. tinymind (C++) had the same two bugs ([#466](https://github.com/danmcleran/tinymind/issues/466)). Both are fixed in tinymind-rs 0.8.0:
 
@@ -1906,7 +1911,7 @@ What stands on it:
 **Builders with `exp`, `cos` and their like.** These make tables, or settings that need a root, a logarithm or a power:
 
 - **The int8 and int16 `build_sigmoid_lut` and `build_tanh_lut`**. For int8, each of the 256 entries is the curve at the input that its code stands for. For int16, each of the 513 knots also makes up for half of what a straight line to the next knot is off by midway.
-- **`build_softmax`, `build_softmax_exp_lut` and `attention_inv_sqrt`** for the softmax and attention layers, and **`build_detection_half_size_table`** for the size of a box.
+- **`build_softmax`, `build_softmax_exp_lut` and `attention_inv_sqrt`** for the softmax and attention layers, and **`build_detection_half_size_table`** for the size of a box. That one and the table of centres [are proved to rise](#boxes-that-are-never-empty).
 - **`build_hann_window`**, which for one sample is 1.0 since 0.7.0, **`build_dct_matrix` and `build_signal_rfft_twiddles`** for the audio front end, and **`hz_to_mel`, `mel_to_hz` and `mel_filter_weight`** for the triangles of the mel scale. How near the first three come to the real numbers is [proved below](#tables-of-cosines).
 
 - **`build_softmax_luts`, `build_softmax_micro_luts` and `build_sigmoid_int16_table`** for the int16 softmax and sigmoid. The first two are the same definition, once in `f64` and once in `f32`.

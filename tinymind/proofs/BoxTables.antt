@@ -1,0 +1,483 @@
+-- The tables that turn a detector's codes into middles and half sizes rise, for the builders in int8/calibration.rs.
+
+use Prim.Native.Nat as N
+use native.Nat as NatL
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from RattleFloats.Ieee use Float, Format, binary32, binary64, div, fin, inf, le, mul, nan, of_int, prec, rounded
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Exact use //_pos, //_same
+from RattleFloats.Proofs.FloatOps use Gives, InRange, Made, div_made, le_iff, mul_made, round_gives, rounded_made
+from RattleFloats.Proofs.Fractions use //_le_iff, nat-mul-//
+from RattleFloats.Proofs.Real use obtain
+use RattleFloats.Proofs.Real as Reals
+from RattleFloats.Proofs.Rounding use fl_error, fl_mono, fl_nonneg
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat
+from RattleFloats.Proofs.Rounds use bounds_of_Within
+from RattleFloats.Rounds use RoundsWithin, bit, real, round_rat
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, ltb→lt, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, signed, underflow_error, unit_error, val
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from Rattle.core.specs.Lemmas.Numbers.Elementary.Weaker use Near64-weaker
+from Rattle.core.specs.Numbers.Elementary use Near64, near
+use Rattle.core.specs.Numbers.Elementary as Elementary
+from Rattle.tinymind.specs use Rising, centre_entry, centre_table, exp_fl, half_fl, half_size_entry
+from Rattle.tinymind.specs.Functions use HalfScales, IsCode, OrdinaryScale
+from Rattle.tinymind.crate.proofs.Edges use half_value, made
+from Rattle.tinymind.crate.proofs.Singles use between, int_value, whole
+from Rattle.tinymind.crate.proofs.Waves use finite_and, finite_stable, same_number, small_part, unit, unit_low
+from Rattle.tinymind.crate.proofs.Attending use mapped_or
+from Rattle.tinymind.crate.proofs.Spacing use taken_place
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.tinymind.crate.proofs.Factoring use entries_long
+from RattleIeee.Float use canonicalize
+from native.List use get_or, length, length-map
+from std.List use List, map
+from std.HLevel use Stable
+from native.Rat use computes, inv, mul-inv
+from reals.Analysis.Exp use exp, exp-add, exp_lower, exp_mono, exp_near, exp_nonneg, exp-zero
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+use reals.Field.FieldLaws as Laws
+use reals.Solver.Linear as Lin
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike as real_alike, follows as real_follows
+use reals.Solver.Ring as Ring
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use true
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whole numbers
+
+whole_step : (z w : ℤ) → z +ℤ pos 1 ≤ℤ w → whole z + 𝟙 ≤ whole w
+whole_step (pos a) (pos b) next = lin (QL.nat_mono (a N.+ 1) b (omega next) & QL.nat-add a 1) (reify atom) unfold follows in tt
+whole_step (negsuc a) (pos b) next = lin (QL.nat_mono 1 (suc a) omega & QL.//_nonneg b 1) (reify atom) unfold follows in tt
+whole_step (negsuc a) (negsuc b) next = lin (QL.nat_mono (suc b N.+ 1) (suc a) (grind (next)) & QL.nat-add (suc b) 1) (reify atom) unfold follows in tt
+whole_step (pos a) (negsuc b) next = absurd (omega next)
+
+-- ---- One rounded step
+
+-- A share of the scale that is more than any step's error.
+abbrev pub part : ℚ
+part = 1 // 1024
+
+eight_parts : nat 4 * part + nat 4 * part ≤ 1 // 2
+unfolding computes ◌≤◌ ◌*◌ ◌+◌
+eight_parts = tt
+
+part_low : 𝟘 ≤ part
+part_low = QL.//_nonneg 1 1024
+
+known_val : (f : Format) (r : Float) (x : ℚ) → Made f r x → InRange f x → HasVal r (fl f x)
+known_val f r x (s, a, c, C, is, e) within = (subst₂ (Gives f) (sym is) (sym e) (round_gives f s a c C)) (inl within)
+
+-- With `x` at most 257 times `b`, and `b` not tiny, a step's error is below `part` times `b`.
+step_part : (f : Format) (x b : ℚ) → unit_error f * nat 257 ≤ part * (1 // 2) → underflow_error f ≤ part * (1 // 2) * (1 // (2 ^ 62)) → 1 // (2 ^ 62) ≤ b → abs x ≤ nat 257 * b → 𝟘 ≤ unit_error f
+    → (fl f x ≤ x + part * b) × (x ≤ fl f x + part * b)
+step_part f x b small tiny least size low_ =
+    let (over_, under_) = fl_error f x in
+    let half_low : 𝟘 ≤ part * (1 // 2) = lin (part_low ✕ QL.//_nonneg 1 2) (reify atom) unfold follows in tt in
+    let b_low : 𝟘 ≤ b = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 62)) least in
+    let halves : 1 // 2 * nat 2 ≡ 𝟙 = QL.//-mul 1 2 omega in
+    let two : nat 2 ≡ 𝟙 + 𝟙 = QL.nat-add 1 1 in
+    (lin (over_ & low_ ✕ size & small ✕ b_low & tiny & half_low ✕ least & multiple (part * b) halves & multiple (part * b * (1 // 2)) two) (reify atom) unfold follows in tt
+        , lin (under_ & low_ ✕ size & small ✕ b_low & tiny & half_low ✕ least & multiple (part * b) halves & multiple (part * b * (1 // 2)) two) (reify atom) unfold follows in tt)
+
+small_32 : (unit_error binary32 * nat 257 ≤ part * (1 // 2)) × (underflow_error binary32 ≤ part * (1 // 2) * (1 // (2 ^ 62)))
+unfolding computes ◌≤◌ ◌*◌
+small_32 = (tt, tt)
+
+small_64 : (unit_error binary64 * nat 257 ≤ part * (1 // 2)) × (underflow_error binary64 ≤ part * (1 // 2) * (1 // (2 ^ 62)))
+unfolding computes ◌≤◌ ◌*◌
+small_64 = (tt, tt)
+
+-- ---- A middle: the scale times a whole number, over another scale
+
+abbrev least : ℚ
+least = 1 // (2 ^ 30)
+
+power : (n : ℕ) → 1 // (2 ^ n) * nat (2 ^ n) ≡ 𝟙
+power n = QL.//-mul 1 (2 ^ n) (pow_pos n)
+
+wide_32 : nat (2 ^ 40) ≤ largest binary32
+wide_32 = QL.nat_mono _ _ (NatL.le_of_lt (ltb→lt _ _ tt))
+
+wide_64 : nat (2 ^ 80) ≤ largest binary64
+wide_64 = QL.nat_mono _ _ (NatL.le_of_lt (ltb→lt _ _ tt))
+
+within_range : (f : Format) (x b : ℚ) → b ≤ largest f → x ≤ b → neg b ≤ x → InRange f x
+within_range f x b wide over_ under_ = (lin (wide & under_) (reify atom) unfold follows in tt , lin (wide & over_) (reify atom) unfold follows in tt)
+
+abbrev pub middle : (b s : Float) (z : ℤ) → Float
+middle b s z = div binary64 (rounded binary64 (mul binary32 b (of_int binary32 z))) (rounded binary64 s)
+
+abbrev pub middle_value : (b s : Float) (z : ℤ) → ℚ
+middle_value b s z = fl binary64 (fl binary64 (fl binary32 (val b * whole z)) * inv (val (rounded binary64 s)))
+
+abbrev pub step_of : (b s : Float) → ℚ
+step_of b s = val b * inv (val (rounded binary64 s))
+
+halved : 1 // (2 ^ 31) ≤ 1 // (2 ^ 30) * 1 // 2
+unfolding computes ◌≤◌ ◌*◌
+halved = tt
+
+smallest : 1 // (2 ^ 62) ≤ 1 // (2 ^ 30) * 1 // (2 ^ 31)
+unfolding computes ◌≤◌ ◌*◌
+smallest = tt
+
+middle_is : (b s : Float) (z : ℤ) → OrdinaryScale b → OrdinaryScale s → N.◌≤◌ (magnitude z) 256
+    → HasVal (middle b s z) (middle_value b s z) × (𝟘 ≤ inv (val (rounded binary64 s))) × (1 // (2 ^ 62) ≤ step_of b s)
+        × (val (middle b s z) ≤ (whole z + nat 4 * part) * step_of b s) × (whole z * step_of b s ≤ val (middle b s z) + nat 4 * part * step_of b s)
+        × (inv (val (rounded binary64 s)) * val (rounded binary64 s) ≡ 𝟙) × (val s ≤ (𝟙 + nat 2 * part) * val (rounded binary64 s)) × (val (rounded binary64 s) ≤ (𝟙 + part) * val s)
+middle_is b s z (fine_b, b_least, b_most) (fine_s, s_least, s_most) few =
+    let B = val b in
+    let Z = whole z in
+    let (z_most, z_least) = between z 256 few in
+    let least_low : 𝟘 ≤ least = QL.//_nonneg 1 (2 ^ 30) in
+    let tiny_ : 1 // (2 ^ 62) ≤ least = (//_le_iff 1 (2 ^ 62) 1 (2 ^ 30) (ltb→lt _ _ tt) (ltb→lt _ _ tt)).1 (NatL.le_of_lt (ltb→lt _ _ tt)) in
+    let b_low : 𝟘 ≤ B = QL.≤_trans _ _ _ least_low b_least in
+    let s_low : 𝟘 ≤ val s = QL.≤_trans _ _ _ least_low s_least in
+    let one_low : 𝟘 ≤ 𝟙 = QL.//_nonneg 1 1 in
+    let next_ : nat 257 ≡ nat 256 + 𝟙 = QL.nat-add 256 1 in
+    let two_ : nat 258 ≡ nat 257 + 𝟙 = QL.nat-add 257 1 in
+    let parts : part * nat 1024 ≡ 𝟙 = QL.//-mul 1 1024 omega in
+    let part_small : nat 4 * part ≤ 𝟙 = lin (part_low ✕ QL.nat_mono 4 1024 omega & parts) (reify atom) unfold follows in tt in
+    let four : nat 4 ≡ 𝟙 + 𝟙 + 𝟙 + 𝟙 = QL.nat-add 3 1 ∙ ap (λ z. z + 𝟙) (QL.nat-add 2 1 ∙ ap (λ z. z + 𝟙) (QL.nat-add 1 1)) in
+    let size_ : nat (2 ^ 40) ≡ nat 1024 * nat (2 ^ 30) = QL.nat-mul 1024 (2 ^ 30) in
+    let reach : nat 258 * B ≤ nat (2 ^ 40) = lin (QL.nat_mono 258 1024 omega ✕ b_low & QL.//_nonneg 1024 1 ✕ b_most & size_) (reify atom) unfold follows in tt in
+    let t = of_int binary32 z in
+    let (fine_t, is_t) = int_value binary32 z (NatL.le_trans few (NatL.le_of_lt (ltb→lt 256 _ tt))) in
+    let p = mul binary32 b t in
+    let x = B * Z in
+    let x_most : x ≤ nat 256 * B = lin (z_most ✕ b_low) (reify atom) unfold follows in tt in
+    let x_least : neg (nat 256 * B) ≤ x = lin (z_least ✕ b_low) (reify atom) unfold follows in tt in
+    let made_p = subst (λ t. Made binary32 p (B * t)) is_t (mul_made binary32 b t fine_b fine_t) in
+    let (fine_p, is_p) = known_val binary32 p x made_p (within_range binary32 x (nat 258 * B) (QL.≤_trans _ _ _ reach wide_32) (lin (x_most & b_low & multiple B next_ & multiple B two_) (reify atom) unfold follows in tt) (lin (x_least & b_low & multiple B next_ & multiple B two_) (reify atom) unfold follows in tt)) in
+    let ends = step_part binary32 x B small_32.0 small_32.1 (QL.≤_trans _ _ _ tiny_ b_least) (Ord.abs-≤ ℚ_algebra _ _ (lin (x_most & b_low & multiple B next_) (reify atom) unfold follows in tt) (lin (x_least & b_low & multiple B next_) (reify atom) unfold follows in tt)) (QL.//_nonneg 1 _) in
+    let P = fl binary32 x in
+    let bp_low : 𝟘 ≤ part * B = lin (part_low ✕ b_low) (reify atom) unfold follows in tt in
+    let bp_most : nat 4 * part * B ≤ B = lin (part_small ✕ b_low) (reify atom) unfold follows in tt in
+    let P_most : P ≤ nat 257 * B = lin (ends.0 & x_most & bp_most & bp_low & multiple B next_ & multiple (part * B) four) (reify atom) unfold follows in tt in
+    let P_least : neg (nat 257 * B) ≤ P = lin (ends.1 & x_least & bp_most & bp_low & multiple B next_ & multiple (part * B) four) (reify atom) unfold follows in tt in
+    let w = rounded binary64 p in
+    let made_w = subst (Made binary64 w) is_p (rounded_made binary64 p fine_p) in
+    let wide_40 : nat (2 ^ 40) ≤ largest binary64 = QL.≤_trans _ _ _ (QL.nat_mono _ _ (NatL.le_of_lt (ltb→lt _ _ tt))) wide_64 in
+    let (fine_w, is_w) = known_val binary64 w P made_w (within_range binary64 P (nat 258 * B) (QL.≤_trans _ _ _ reach wide_40) (lin (P_most & b_low & multiple B two_) (reify atom) unfold follows in tt) (lin (P_least & b_low & multiple B two_) (reify atom) unfold follows in tt)) in
+    let ends_w = step_part binary64 P B small_64.0 small_64.1 (QL.≤_trans _ _ _ tiny_ b_least) (Ord.abs-≤ ℚ_algebra _ _ P_most (lin P_least (reify atom) unfold follows in tt)) (QL.//_nonneg 1 _) in
+    let W = fl binary64 P in
+    let W_most : W ≤ x + nat 2 * part * B = lin (ends.0 & ends_w.0 & multiple (part * B) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let W_least : x ≤ W + nat 2 * part * B = lin (ends.1 & ends_w.1 & multiple (part * B) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let s' = rounded binary64 s in
+    let s_near = step_part binary64 (val s) (val s) small_64.0 small_64.1 (QL.≤_trans _ _ _ tiny_ s_least)
+          (Ord.abs-≤ ℚ_algebra _ _ (lin (s_low ✕ QL.nat_mono 1 257 omega) (reify atom) unfold follows in tt) (lin (s_low ✕ QL.//_nonneg 257 1 & s_low) (reify atom) unfold follows in tt)) (QL.//_nonneg 1 _) in
+    let s_wide : val s ≤ nat (2 ^ 80) = QL.≤_trans _ _ _ s_most (QL.nat_mono _ _ (NatL.le_of_lt (ltb→lt _ _ tt))) in
+    let (fine_s', is_s) = known_val binary64 s' (val s) (rounded_made binary64 s fine_s) (within_range binary64 (val s) (nat (2 ^ 80)) wide_64 s_wide (lin (s_low & QL.//_nonneg (2 ^ 80) 1) (reify atom) unfold follows in tt)) in
+    let v = val s' in
+    let v_most : v ≤ (𝟙 + part) * val s = subst (λ v. v ≤ (𝟙 + part) * val s) (sym is_s) (lin s_near.0 (reify atom) unfold follows in tt) in
+    let v_least : (𝟙 - part) * val s ≤ v = subst (λ v. (𝟙 - part) * val s ≤ v) (sym is_s) (lin s_near.1 (reify atom) unfold follows in tt) in
+    let half_most : nat 2 * part ≤ 𝟙 = lin (part_small & part_low & multiple part four & multiple part (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let ps_low : 𝟘 ≤ part * val s = lin (part_low ✕ s_low) (reify atom) unfold follows in tt in
+    let back : val s ≤ (𝟙 + nat 2 * part) * v = lin (v_least ✕ part_low & v_least & half_most ✕ ps_low & multiple (part * v) (QL.nat-add 1 1) & multiple (part * val s) (QL.nat-add 1 1) & multiple (part * part * val s) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let v_far : 1 // (2 ^ 31) ≤ v = lin (v_least & half_most ✕ s_low & multiple (part * val s) (QL.nat-add 1 1) & s_least ✕ QL.//_nonneg 1 2 & halved & QL.//-mul 1 2 omega) (reify atom) unfold follows in tt in
+    let v_top : v ≤ nat (2 ^ 31) = lin (v_most & part_small ✕ s_low & ps_low & multiple (part * val s) four & s_most & QL.nat-mul 2 (2 ^ 30) & multiple (nat (2 ^ 30)) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let there : ¬ (v ≡ 𝟘) = λ gone. //_pos 1 (2 ^ 31) omega (ltb→lt _ _ tt) (QL.≤_trans _ _ _ v_far (Ord.≤_of_≡ ℚ_algebra _ _ gone)) in
+    let T = inv v in
+    let one_ : v * T ≡ 𝟙 = mul-inv v there in
+    let v_low : 𝟘 ≤ v = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 31)) v_far in
+    let T_low : 𝟘 ≤ T = elim (QL.≤_dec 𝟘 T) [ inl le_ ↦ le_ | inr less ↦ absurd (//_pos 1 1 omega omega (lin (v_low ✕ QL.total 𝟘 T less & one_) (reify atom) unfold follows in tt)) ] in
+    let T_far : 1 // (2 ^ 31) ≤ T = lin (v_top ✕ T_low ✕ QL.//_nonneg 1 (2 ^ 31) & multiple (1 // (2 ^ 31)) one_ & multiple T (power 31)) (reify atom) unfold follows in tt in
+    let T_most : T ≤ nat (2 ^ 31) = lin (v_far ✕ T_low ✕ QL.//_nonneg (2 ^ 31) 1 & multiple (nat (2 ^ 31)) one_ & multiple T (power 31)) (reify atom) unfold follows in tt in
+    let U = B * T in
+    let U_low : 𝟘 ≤ U = lin (b_low ✕ T_low) (reify atom) unfold follows in tt in
+    let U_far : 1 // (2 ^ 62) ≤ U = QL.≤_trans _ _ _ smallest (lin (b_least ✕ T_low & T_far ✕ least_low) (reify atom) unfold follows in tt) in
+    let y = W * T in
+    let y_most : y ≤ nat 257 * U = lin (W_most ✕ T_low & x_most ✕ T_low & part_small ✕ U_low & part_low ✕ U_low & multiple U next_ & multiple (part * U) four & multiple (part * U) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let y_least : neg (nat 257 * U) ≤ y = lin (W_least ✕ T_low & x_least ✕ T_low & part_small ✕ U_low & part_low ✕ U_low & multiple U next_ & multiple (part * U) four & multiple (part * U) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let U_most : nat 257 * U ≤ nat (2 ^ 80) = QL.≤_trans _ (nat 257 * (nat (2 ^ 30) * nat (2 ^ 31))) _ (lin (b_most ✕ T_low ✕ QL.//_nonneg 257 1 & T_most ✕ QL.//_nonneg (2 ^ 30) 1 ✕ QL.//_nonneg 257 1) (reify atom) unfold follows in tt)
+          (subst (λ z. z ≤ nat (2 ^ 80)) (QL.nat-mul 257 _ ∙ ap (λ z. nat 257 * z) (QL.nat-mul (2 ^ 30) (2 ^ 31))) (QL.nat_mono _ _ (NatL.le_of_lt (ltb→lt _ _ tt)))) in
+    let q = middle b s z in
+    let made_q = subst (Made binary64 q) (ap (λ w. w / v) is_w ∙ by_inverse W v) (div_made binary64 w s' fine_w fine_s' there) in
+    let made_q' = subst (λ P. Made binary64 q (fl binary64 P * T)) refl made_q in
+    let (fine_q, is_q) = known_val binary64 q y made_q' (within_range binary64 y (nat 257 * U) (QL.≤_trans _ _ _ U_most wide_64) y_most y_least) in
+    let ends_q = step_part binary64 y U small_64.0 small_64.1 U_far (Ord.abs-≤ ℚ_algebra _ _ y_most (lin y_least (reify atom) unfold follows in tt)) (QL.//_nonneg 1 _) in
+    let up_ : fl binary64 y ≤ (Z + nat 4 * part) * U = lin (ends_q.0 & W_most ✕ T_low & part_low ✕ U_low & multiple (part * U) four & multiple (part * U) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let down_ : Z * U ≤ fl binary64 y + nat 4 * part * U = lin (ends_q.1 & W_least ✕ T_low & part_low ✕ U_low & multiple (part * U) four & multiple (part * U) (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    ((fine_q, is_q), T_low, U_far, subst (λ x. x ≤ (Z + nat 4 * part) * U) (sym is_q) up_, subst (λ x. Z * U ≤ x + nat 4 * part * U) (sym is_q) down_, lin one_ (reify atom) unfold follows in tt, back, v_most)
+  where
+    by_inverse : (w v : ℚ) → w / v ≡ w * inv v
+    by_inverse w v = ring (reify atom) unfold alike in tt
+
+whole_mono : (z w : ℤ) → z ≤ℤ w → whole z ≤ whole w
+whole_mono (pos a) (pos b) under = QL.nat_mono a b (omega under)
+whole_mono (negsuc a) (pos b) under = lin (QL.//_nonneg (suc a) 1 & QL.//_nonneg b 1) (reify atom) unfold follows in tt
+whole_mono (negsuc a) (negsuc b) under = lin (QL.nat_mono (suc b) (suc a) (omega under)) (reify atom) unfold follows in tt
+whole_mono (pos a) (negsuc b) under = absurd (omega under)
+
+middle_order : (b s : Float) (z w : ℤ) → OrdinaryScale b → OrdinaryScale s → N.◌≤◌ (magnitude z) 256 → N.◌≤◌ (magnitude w) 256 → z ≤ℤ w
+    → IsFinite (middle b s z) × IsFinite (middle b s w) × (val (middle b s z) ≤ val (middle b s w))
+middle_order b s z w good good' few few' under =
+    let ((fine, is), T_low, _, _, _, _, _, _) = middle_is b s z good good' few in
+    let ((fine', is'), _, _, _, _, _, _, _) = middle_is b s w good good' few' in
+    let b_low : 𝟘 ≤ val b = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 30)) good.1 in
+    let steps = fl_mono binary64 _ _ (fl_mono binary32 (val b * whole z) (val b * whole w) (lin (whole_mono z w under ✕ b_low) (reify atom) unfold follows in tt)) in
+    (fine, fine', subst₂ ◌≤◌ (sym is) (sym is') (fl_mono binary64 _ _ (lin (steps ✕ T_low) (reify atom) unfold follows in tt)))
+
+-- The next code's middle is at least half a step above.
+middle_next : (b s : Float) (z w : ℤ) → OrdinaryScale b → OrdinaryScale s → N.◌≤◌ (magnitude z) 256 → N.◌≤◌ (magnitude w) 256 → z +ℤ pos 1 ≤ℤ w
+    → val (middle b s z) + 1 // 2 * step_of b s ≤ val (middle b s w)
+middle_next b s z w good good' few few' under =
+    let (_, _, U_far, up_, _, _, _, _) = middle_is b s z good good' few in
+    let (_, _, _, _, down_, _, _, _) = middle_is b s w good good' few' in
+    let U_low : 𝟘 ≤ step_of b s = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 62)) U_far in
+    lin (up_ & down_ & whole_step z w under ✕ U_low & eight_ ✕ U_low) (reify atom) unfold follows in tt
+  where
+    eight_ : nat 4 * part + nat 4 * part ≤ 1 // 2
+    eight_ = eight_parts
+
+-- ---- Half sizes
+
+twice_small : nat 2 * unit ≤ 𝟙
+unfolding computes ◌≤◌ ◌*◌
+twice_small = tt
+
+spread_less : nat 2 * unit + nat 2 * unit ≤ 1 // (2 ^ 32) * (𝟙 - nat 2 * unit)
+unfolding computes ◌≤◌ ◌*◌ ◌+◌ ◌-◌
+spread_less = tt
+
+top_fits : nat 2 * nat (3 ^ 600) ≤ largest binary64
+unfolding computes ◌≤◌ ◌*◌
+top_fits = tt
+
+more_fits : nat 2 * nat (3 ^ 600) + nat (3 ^ 600) ≤ largest binary64
+unfolding computes ◌≤◌ ◌*◌ ◌+◌
+more_fits = tt
+
+top_less : nat 2 * nat (3 ^ 600) ≤ nat 257 * nat (3 ^ 600)
+unfolding computes ◌≤◌ ◌*◌
+top_less = tt
+
+far_one : 1 // (2 ^ 62) ≤ nat (3 ^ 600)
+unfolding computes ◌≤◌
+far_one = tt
+
+part_one : part ≤ 𝟙
+unfolding computes ◌≤◌
+part_one = tt
+
+half_step : 1 // (2 ^ 32) ≤ 1 // (2 ^ 31) * 1 // 2
+unfolding computes ◌≤◌ ◌*◌
+half_step = tt
+
+part_two : nat 2 * part ≤ 𝟙
+unfolding computes ◌≤◌ ◌*◌
+part_two = tt
+
+-- With the codes' scale at most the anchor's, no input is above 600.
+middle_reach : (b s : Float) (z : ℤ) → OrdinaryScale b → OrdinaryScale s → val b ≤ val s → N.◌≤◌ (magnitude z) 256 → val (middle b s z) ≤ nat 600
+middle_reach b s z good good' less few =
+    let (_, T_low, U_far, up_, _, one_, back, _) = middle_is b s z good good' few in
+    let v = val (rounded binary64 s) in
+    let U = step_of b s in
+    let U_low : 𝟘 ≤ U = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 62)) U_far in
+    let U_most : U ≤ 𝟙 + nat 2 * part = lin (less ✕ T_low & back ✕ T_low & multiple (𝟙 + nat 2 * part) one_) (reify atom) unfold follows in tt in
+    let (z_most, _) = between z 256 few in
+    let next_ : nat 257 ≡ nat 256 + 𝟙 = QL.nat-add 256 1 in
+    let four_ : nat 4 ≡ nat 2 + nat 2 = QL.nat-add 2 2 in
+    let two_ : nat 2 ≡ 𝟙 + 𝟙 = QL.nat-add 1 1 in
+    let enough : nat 258 * nat 2 ≤ nat 600 = subst (λ z. z ≤ nat 600) (QL.nat-mul 258 2) (QL.nat_mono _ _ omega) in
+    let wide : whole z + nat 4 * part ≤ nat 258 = lin (z_most & part_two & part_two & multiple part four_ & two_ & QL.nat-add 256 2) (reify atom) unfold follows in tt in
+    lin (up_ & wide ✕ U_low & U_most ✕ QL.//_nonneg 258 1 & part_two ✕ QL.//_nonneg 258 1 & multiple (nat 258) two_ & enough) (reify atom) unfold follows in tt
+
+-- Two codes in a row are far enough apart.
+step_far : (b s : Float) (z : ℤ) → OrdinaryScale b → OrdinaryScale s → val s ≤ nat (2 ^ 30) * val b → N.◌≤◌ (magnitude z) 256
+    → val (middle b s z) + 1 // (2 ^ 32) ≤ val (middle b s z) + 1 // 2 * step_of b s
+step_far b s z good good' few_ few =
+    let (_, T_low, U_far, _, _, one_, _, v_most) = middle_is b s z good good' few in
+    let v = val (rounded binary64 s) in
+    let U = step_of b s in
+    let U_low : 𝟘 ≤ U = QL.≤_trans _ _ _ (QL.//_nonneg 1 (2 ^ 62)) U_far in
+    let grown : 𝟙 ≤ (𝟙 + part) * nat (2 ^ 30) * U = lin (v_most ✕ T_low & few_ ✕ T_low & few_ ✕ T_low ✕ part_low & one_) (reify atom) unfold follows in tt in
+    let G = nat (2 ^ 30) * U in
+    let G_low : 𝟘 ≤ G = lin (QL.//_nonneg (2 ^ 30) 1 ✕ U_low) (reify atom) unfold follows in tt in
+    let doubled : nat (2 ^ 31) ≡ nat (2 ^ 30) * nat 2 = QL.nat-mul (2 ^ 30) 2 in
+    let most_ : 𝟙 ≤ nat (2 ^ 31) * U = lin (grown & part_one ✕ G_low & multiple U doubled & multiple G (QL.nat-add 1 1)) (reify atom) unfold follows in tt in
+    let far : 1 // (2 ^ 31) ≤ U = lin (most_ ✕ QL.//_nonneg 1 (2 ^ 31) & multiple U (power 31)) (reify atom) unfold follows in tt in
+    lin (half_step & far ✕ QL.//_nonneg 1 2) (reify atom) unfold follows in tt
+
+abbrev twice_unit : ℚ
+twice_unit = nat 2 * unit
+
+part_53 : (e : ℕ) → N.◌≤◌ 52 e → bit e ≤ twice_unit
+part_53 e enough = subst (λ z. bit e ≤ z) (sym (nat-mul-// 2 1 (2 ^ 53))) ((//_le_iff 1 (2 ^ e) (2 N.* 1) (2 ^ 53) (pow_pos e) (ltb→lt _ _ tt)).1 (small_part e enough))
+
+-- The number that is rounded, for a result near `y`: off by a share of `y`.
+abbrev Spot : (y : ℝ) (r : Float) (q : ℚ) → Type 0
+Spot y r q = (R.rat q R.≤ y R.* (R.𝟙 R.+ R.rat twice_unit)) × (y R.* (R.𝟙 R.- R.rat twice_unit) R.≤ R.rat q) × (r ≡ round_rat binary64 q)
+
+spot : (y : ℝ) (r : Float) {P : Type 0} → R.𝟘 R.≤ y → Stable P → Near64 (near y) r → ((q : ℚ) → Spot y r q → P) → P
+unfolding RoundsWithin
+spot y r {P} y_low stable_ clause then_ = elim (Near64-weaker y r clause) [ inl it ↦ within 56 omega it | inr (_ , it) ↦ within 52 omega it ]
+  where
+    itself : (y : ℝ) → R.𝟘 R.≤ y → R.abs y R.≤ y
+    itself y y_low = Reals.abs_le y y (low_ y y_low) (Ord.≤_refl (Laws.algebra ℝ) y)
+      where
+        low_ : (y : ℝ) → R.𝟘 R.≤ y → R.neg y R.≤ y
+        low_ = over (Laws.algebra ℝ) 1 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h. Lin.lin h unfold real_follows in tt
+    up_ : (y a b c q : ℝ) → a R.≤ y → R.rat 𝟘 R.≤ b → b R.≤ c → R.𝟘 R.≤ y → q R.≤ y R.+ b R.* a → q R.≤ y R.* (R.𝟙 R.+ c)
+    up_ = over (Laws.algebra ℝ) 5 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l m n. Lin.lin (h Lin.✕ k Lin.& l Lin.✕ m Lin.& n) unfold real_follows in tt
+    down_ : (y a b c q : ℝ) → a R.≤ y → R.rat 𝟘 R.≤ b → b R.≤ c → R.𝟘 R.≤ y → y R.- b R.* a R.≤ q → y R.* (R.𝟙 R.- c) R.≤ q
+    down_ = over (Laws.algebra ℝ) 5 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l m n. Lin.lin (h Lin.✕ k Lin.& l Lin.✕ m Lin.& n) unfold real_follows in tt
+    within : (e : ℕ) → N.◌≤◌ 52 e → RoundsWithin binary64 e y r → P
+    within e enough it = obtain stable_ it λ (q, there, is).
+        let (under, over_) = bounds_of_Within e y q there in
+        let few = Reals.rat_mono _ _ (part_53 e enough) in
+        let bit_low = Reals.rat_nonneg _ (QL.//_nonneg 1 (2 ^ e)) in
+        then_ q (up_ _ _ _ _ _ (itself y y_low) bit_low few y_low over_ , down_ _ _ _ _ _ (itself y y_low) bit_low few y_low under , sym is)
+
+-- `exp` up to 600 is within the format.
+three_power : (n : ℕ) → exp (R.rat {R = ℝ} (nat n)) R.≤ R.rat (nat (3 ^ n))
+three_power zero = subst (λ y. y R.≤ R.rat (nat 1)) (sym exp-zero) (Ord.≤_refl (Laws.algebra ℝ) _)
+three_power (suc n) = subst₂ R.◌≤◌ (sym (ap exp (ap R.rat (ap nat omega ∙ QL.nat-add n 1) ∙ Reals.rat-add _ _) ∙ exp-add _ _)) (sym (Reals.rat-mul _ _) ∙ ap R.rat (sym (QL.nat-mul (3 ^ n) 3) ∙ ap nat (sym (NatL.pow-suc 3 n))))
+    (times _ _ _ _ (three_power n) one_most (exp_nonneg _) (exp_nonneg _))
+  where
+    times : (a b c d : ℝ) → a R.≤ c → b R.≤ d → R.𝟘 R.≤ a → R.𝟘 R.≤ b → a R.* b R.≤ c R.* d
+    times = over (Laws.algebra ℝ) 4 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l m. Lin.lin (h Lin.✕ m Lin.& h Lin.✕ k Lin.& k Lin.✕ l) unfold real_follows in tt
+    one_most : exp (R.rat {R = ℝ} (nat 1)) R.≤ R.rat (nat 3)
+    one_most = go _ (subst (λ e. exp (R.rat (nat 1)) R.≤ e R.* (R.𝟙 R.+ R.whole 2 R.* R.𝟙)) exp-zero (exp_near (R.rat (nat 1)) R.𝟘 R.𝟙 (easy _ (Ord.≤_refl (Laws.algebra ℝ) _)) (Reals.rat_nonneg 𝟙 (QL.//_nonneg 1 1)) (Ord.≤_refl (Laws.algebra ℝ) _)))
+      where
+        easy : (x : ℝ) → x R.≤ x → x R.≤ R.𝟘 R.+ x
+        easy = over (Laws.algebra ℝ) 1 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h. Lin.lin h unfold real_follows in tt
+        go : (e : ℝ) → e R.≤ R.𝟙 R.* (R.𝟙 R.+ R.whole 2 R.* R.𝟙) → e R.≤ R.rat (nat 3)
+        go = over (Laws.algebra ℝ) 1 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h. Lin.lin h unfold real_follows in tt
+
+exp_clause_of : (x r : Float) → IsFinite x → Near64 (Elementary.exp x) r → Near64 (near (exp (real x))) r
+exp_clause_of (fin _ _ _) r _ clause = clause
+exp_clause_of (inf _) r never _ = absurd never
+exp_clause_of (nan _ _ _) r never _ = absurd never
+
+abbrev top_ : ℚ
+top_ = nat 2 * nat (3 ^ 600)
+
+-- What is rounded for `exp x`, and that it stays within the format.
+exp_spot : (x r : Float) {P : Type 0} → IsFinite x → val x ≤ nat 600 → Stable P → Near64 (Elementary.exp x) r
+    → ((q : ℚ) → Spot (exp (real x)) r q → 𝟘 ≤ q → q ≤ top_ → HasVal r (fl binary64 q) → P) → P
+exp_spot x r fine most stable_ clause then_ =
+    let y = exp (real x) in
+    let y_low = exp_nonneg (real x) in
+    let y_most = Reals.≤_trans _ _ _ (exp_mono _ _ (Reals.rat_mono _ _ most)) (three_power 600) in
+    spot y r y_low stable_ (exp_clause_of x r fine clause) λ q (above_, below_, is).
+        let small : twice_unit ≤ 𝟙 = twice_small in
+        let q_low : 𝟘 ≤ q = Reals.rat_reflects _ _ (low_ _ _ _ y_low (Reals.rat_mono _ _ small) below_) in
+        let q_most : q ≤ top_ = Reals.rat_reflects _ _ (subst (λ z. R.rat q R.≤ z) (sym (Reals.rat-mul _ _)) (high _ _ _ _ y_low (Reals.rat_mono _ _ small) y_most above_)) in
+        let wide = QL.≤_trans _ _ _ q_most top_fits in
+        then_ q (above_, below_, is) q_low q_most (subst (λ r. HasVal r (fl binary64 q)) (sym is) (HasVal-round_rat binary64 q q_low wide))
+  where
+    low_ : (y c q : ℝ) → R.𝟘 R.≤ y → c R.≤ R.rat 𝟙 → y R.* (R.𝟙 R.- c) R.≤ q → R.rat 𝟘 R.≤ q
+    low_ = over (Laws.algebra ℝ) 3 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l. Lin.lin (h Lin.✕ k Lin.& l) unfold real_follows in tt
+    high : (y c t q : ℝ) → R.𝟘 R.≤ y → c R.≤ R.rat 𝟙 → y R.≤ t → q R.≤ y R.* (R.𝟙 R.+ c) → q R.≤ R.rat (nat 2) R.* t
+    high = over (Laws.algebra ℝ) 4 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l m. Lin.lin (h Lin.✕ k Lin.& l Lin.& m) unfold real_follows in tt
+
+half_one : 1 // 2 ≤ 𝟙
+half_one = (//_le_iff 1 2 1 1 omega omega).1 omega
+
+-- Half of it is a float too.
+half_made : (r : Float) (q : ℚ) → HasVal r (fl binary64 q) → 𝟘 ≤ q → q ≤ top_ → HasVal (mul binary64 half_fl r) (fl binary64 (1 // 2 * fl binary64 q))
+half_made r q (fine, is) low_ high =
+    let (up_, _) = step_part binary64 q (nat (3 ^ 600)) small_64.0 small_64.1 far_one (Ord.abs-≤ ℚ_algebra _ _ (QL.≤_trans _ _ _ high top_less) (lin (low_ & QL.//_nonneg 257 1 ✕ QL.//_nonneg (3 ^ 600) 1) (reify atom) unfold follows in tt)) (QL.//_nonneg 1 _) in
+    let v_low : 𝟘 ≤ fl binary64 q = fl_nonneg binary64 q low_ in
+    let v_high : fl binary64 q ≤ top_ + nat (3 ^ 600) = lin (up_ & high & part_one ✕ QL.//_nonneg (3 ^ 600) 1) (reify atom) unfold follows in tt in
+    let product = subst₂ (λ h v. Made binary64 (mul binary64 half_fl r) (h * v)) half_value.1 is (mul_made binary64 half_fl r half_value.0 fine) in
+    known_val binary64 _ _ product (within_range binary64 _ (top_ + nat (3 ^ 600)) more_fits (lin (v_high & half_one ✕ v_low) (reify atom) unfold follows in tt) (lin (v_low ✕ QL.//_nonneg 1 2 & v_low & v_high) (reify atom) unfold follows in tt))
+
+-- Two inputs that are far enough apart give half sizes in their order.
+half_order : (x x' r r' : Float) → IsFinite x → IsFinite x' → val x + 1 // (2 ^ 32) ≤ val x' → val x' ≤ nat 600
+    → Near64 (Elementary.exp x) r → Near64 (Elementary.exp x') r' → IsFinite (mul binary64 half_fl r) × IsFinite (mul binary64 half_fl r') × (val (mul binary64 half_fl r) ≤ val (mul binary64 half_fl r'))
+half_order x x' r r' fine fine' apart most clause clause' =
+    let gap : 𝟘 ≤ 1 // (2 ^ 32) = QL.//_nonneg 1 (2 ^ 32) in
+    exp_spot x r fine (lin (apart & most & gap) (reify atom) unfold follows in tt) stable_ clause λ q (above_, _, _) q_low q_most it.
+    exp_spot x' r' fine' most stable_ clause' λ q' (_, below_, _) q_low' q_most' it'.
+        let grows = Reals.≤_trans _ _ _ (subst (λ z. exp (real x) R.* (R.𝟙 R.+ R.rat (1 // (2 ^ 32))) R.≤ z) (sym (ap exp (Reals.rat-add _ _) ∙ exp-add _ _)) (times _ _ _ (exp_nonneg _) (exp_lower _))) (exp_mono _ _ (Reals.rat_mono _ _ apart)) in
+        let order : q ≤ q' = Reals.rat_reflects _ _ (go _ _ _ _ _ _ (exp_nonneg _) grows (Reals.rat_mono _ _ twice_small) spread above_ below_) in
+        let (fine_h, is) = half_made r q it q_low q_most in
+        let (fine_h', is') = half_made r' q' it' q_low' q_most' in
+        (fine_h, fine_h', subst₂ ◌≤◌ (sym is) (sym is') (fl_mono binary64 _ _ (lin (fl_mono binary64 q q' order ✕ QL.//_nonneg 1 2) (reify atom) unfold follows in tt)))
+  where
+    stable_ : Stable (IsFinite (mul binary64 half_fl r) × IsFinite (mul binary64 half_fl r') × (val (mul binary64 half_fl r) ≤ val (mul binary64 half_fl r')))
+    stable_ it = (finite_stable _ (λ not_. it (λ all. not_ all.0)), finite_stable _ (λ not_. it (λ all. not_ all.1)), QL.stable _ _ (λ not_. it (λ all. not_ all.2)))
+    times : (y g e : ℝ) → R.𝟘 R.≤ y → R.𝟙 R.+ g R.≤ e → y R.* (R.𝟙 R.+ g) R.≤ y R.* e
+    times = over (Laws.algebra ℝ) 3 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k. Lin.lin (h Lin.✕ k) unfold real_follows in tt
+    spread : R.rat {R = ℝ} twice_unit R.+ R.rat twice_unit R.≤ R.rat (1 // (2 ^ 32)) R.* (R.rat 𝟙 R.- R.rat twice_unit)
+    spread = subst₂ R.◌≤◌ (Reals.rat-add _ _) (Reals.rat-mul _ _ ∙ ap (λ z. R.rat (1 // (2 ^ 32)) R.* z) (Reals.rat-sub _ _)) (Reals.rat_mono _ _ spread_less)
+    go : (y y' q q' g c : ℝ) → R.𝟘 R.≤ y → y R.* (R.𝟙 R.+ g) R.≤ y' → c R.≤ R.rat 𝟙 → c R.+ c R.≤ g R.* (R.rat 𝟙 R.- c) → q R.≤ y R.* (R.𝟙 R.+ c) → y' R.* (R.𝟙 R.- c) R.≤ q' → q R.≤ q'
+    go = over (Laws.algebra ℝ) 6 _ λ ρ. simp (Laws.reify, Laws.fold-rat ρ) λ h k l m n p. Lin.lin (k Lin.✕ l Lin.& h Lin.✕ m Lin.& n Lin.& p) unfold real_follows in tt
+
+half_fine : (x r : Float) → IsFinite x → val x ≤ nat 600 → Near64 (Elementary.exp x) r → IsFinite (mul binary64 half_fl r) × IsFinite r
+half_fine x r fine most clause = exp_spot x r fine most (finite_and (mul binary64 half_fl r) _ (finite_stable r)) clause λ q _ q_low q_most it. ((half_made r q it q_low q_most).0, it.0)
+
+-- ---- The tables
+
+abbrev code_of : (zero_point : ℤ) (k : ℕ) → ℤ
+code_of zero_point k = pos k -ℤ pos 128 -ℤ zero_point
+
+small_code : (zero_point : ℤ) (k : ℕ) → N.◌<◌ k 256 → IsCode zero_point → N.◌≤◌ (magnitude (code_of zero_point k)) 256
+small_code zero_point k small (low_, high) = grind (small, low_, high)
+
+-- A table whose entries, up to a NaN's bits, are the finite floats `f k` in order.
+rising_of : (table : List Float) (f : ℕ → Float) → map canonicalize table ≡ map f (indices 0 256) → ((k : ℕ) → N.◌<◌ k 256 → IsFinite (f k))
+    → ((i j : ℕ) → N.◌<◌ i j → N.◌<◌ j 256 → val (f i) ≤ val (f j)) → Rising table
+rising_of table f is fine order i j under small =
+    let first = at i (omega (under, small)) in
+    let second = at j small in
+    subst₂ (λ x y. le x y ≡ true) (sym first) (sym second) (true_of_T _ ((le_iff (f i) (f j) (fine i (omega (under, small))) (fine j small)).1 (elim (NatL.eq-or-lt_of_le under) [
+        | inl same ↦ Ord.≤_of_≡ ℚ_algebra _ _ (ap (λ i. val (f i)) same)
+        | inr less ↦ order i j less small ])))
+  where
+    nothing : Float
+    nothing = of_int binary64 (pos 0)
+    long : length table ≡ 256
+    long = sym (length-map table canonicalize) ∙ ap length is ∙ entries_long f 0 256
+    plain : (x v : Float) → IsFinite v → canonicalize x ≡ v → x ≡ v
+    plain (fin _ _ _) v _ is = is
+    plain (inf _) v _ is = is
+    plain (nan _ _ _) v fine is = absurd (subst IsFinite (sym is) fine)
+    at : (k : ℕ) → N.◌<◌ k 256 → get_or table k nothing ≡ f k
+    at k small = plain _ (f k) (fine k small) (sym (mapped_or canonicalize table k nothing nothing (subst (λ n. N.◌<◌ k n) (sym long) small)) ∙ ap (λ line. get_or line k nothing) is ∙ taken_place f nothing 256 k small)
+
+pub middles_rise : (table : List Float) (b s : Float) (zero_point : ℤ) → map canonicalize table ≡ centre_table b s zero_point → OrdinaryScale b → OrdinaryScale s → IsCode zero_point → Rising table
+middles_rise table b s zero_point is good good' held =
+    rising_of table (centre_entry b s zero_point) is (λ k small. (middle_is b s (code_of zero_point k) good good' (small_code zero_point k small held)).0.0)
+        (λ i j under small. (middle_order b s (code_of zero_point i) (code_of zero_point j) good good' (small_code zero_point i (omega (under, small)) held) (small_code zero_point j small held) (grind (under))).2)
+
+pub half_sizes_rise : (table : List Float) (b s : Float) (zero_point : ℤ) → map canonicalize table ≡ map (half_size_entry b s zero_point) (indices 0 256) → HalfScales b s → IsCode zero_point
+    → ((k : ℕ) → N.◌<◌ k 256 → Near64 (Elementary.exp (centre_entry b s zero_point k)) (exp_fl (centre_entry b s zero_point k))) → Rising table
+half_sizes_rise table b s zero_point is (good, good', less, few) held clauses =
+    rising_of table (half_size_entry b s zero_point) is (λ k small. (half_fine _ _ (fine k small) (reach k small) (clauses k small)).0)
+        (λ i j under small. let small' : N.◌<◌ i 256 = omega (under, small) in
+            (half_order _ _ _ _ (fine i small') (fine j small) (apart i j under small) (reach j small) (clauses i small') (clauses j small)).2)
+  where
+    fine : (k : ℕ) → N.◌<◌ k 256 → IsFinite (centre_entry b s zero_point k)
+    fine k small = (middle_is b s (code_of zero_point k) good good' (small_code zero_point k small held)).0.0
+    U : ℚ
+    U = step_of b s
+    reach : (k : ℕ) → N.◌<◌ k 256 → val (centre_entry b s zero_point k) ≤ nat 600
+    reach k small = middle_reach b s (code_of zero_point k) good good' less (small_code zero_point k small held)
+    apart : (i j : ℕ) → N.◌<◌ i j → N.◌<◌ j 256 → val (centre_entry b s zero_point i) + 1 // (2 ^ 32) ≤ val (centre_entry b s zero_point j)
+    apart i j under small = QL.≤_trans _ _ _ (step_far b s (code_of zero_point i) good good' few (small_code zero_point i (omega (under, small)) held))
+        (middle_next b s (code_of zero_point i) (code_of zero_point j) good good' (small_code zero_point i (omega (under, small)) held) (small_code zero_point j small held) (grind (under)))
+
+-- The clause at the input that the definition names, from the one of the call.
+pub exp_clause : (x v r : Float) → IsFinite v → val v ≤ nat 600 → canonicalize x ≡ canonicalize v → Near64 (Elementary.exp x) r → canonicalize r ≡ canonicalize (exp_fl v) → Near64 (Elementary.exp v) (exp_fl v)
+exp_clause x v r fine most same clause is =
+    let here_ = subst (λ x. Near64 (Elementary.exp x) r) (same_number x v fine same) clause in
+    let (_, fine_r) = half_fine v r fine most here_ in
+    subst (λ r. Near64 (Elementary.exp v) r) (sym (same_number (exp_fl v) r fine_r (sym is))) here_
+
+pub half_reach : (b s : Float) (zero_point : ℤ) (k : ℕ) → N.◌<◌ k 256 → HalfScales b s → IsCode zero_point → IsFinite (centre_entry b s zero_point k) × (val (centre_entry b s zero_point k) ≤ nat 600)
+half_reach b s zero_point k small (good, good', less, _) held =
+    let few = small_code zero_point k small held in
+    ((middle_is b s (code_of zero_point k) good good' few).0.0, middle_reach b s (code_of zero_point k) good good' less few)

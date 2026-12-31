@@ -1158,7 +1158,7 @@
      let mut codes = [[0i8; N]; C];
      let mut scales = [0f32; C];
      for ((row, scale), w) in codes.iter_mut().zip(scales.iter_mut()).zip(weights) {
-@@ -1339,11 +1735,14 @@
+@@ -1339,11 +1735,15 @@
  /// let table = build_detection_half_size_table(0.05, 0, 5.0);
  /// assert_eq!(table[128], 0.5); // the value 0: 0.5 * exp(0)
  /// ```
@@ -1170,11 +1170,12 @@
 -) -> [f64; 256] {
 +) -> [f64; 256]
 +    ensures { map canonicalize result ≡ map (specs.half_size_entry box_scale size_scale box_zero_point) (specs.up_to 256) }
++    ensures rising { specs.functions.HalfScales box_scale size_scale → specs.functions.IsCode box_zero_point → specs.Rising result }
 +{
      core::array::from_fn(|k| {
          let value = box_scale * offset_from(k as i32 - 128, box_zero_point);
          0.5 * (f64::from(value) / f64::from(size_scale)).exp()
-@@ -1355,11 +1754,14 @@
+@@ -1355,11 +1755,18 @@
  /// `buildQDetectionCenterTable`): entry `k` is `v / center_scale` for the
  /// int8 value `k - 128` dequantized to `f32` as `v`, the quotient in `f64`.
  /// `center_scale` is TFLite's `y_scale` or `x_scale`.
@@ -1186,11 +1187,15 @@
 -) -> [f64; 256] {
 +) -> [f64; 256]
 +    ensures { map canonicalize result ≡ specs.centre_table box_scale center_scale box_zero_point }
++    ensures rising {
++        specs.functions.OrdinaryScale box_scale → specs.functions.OrdinaryScale center_scale
++            → specs.functions.IsCode box_zero_point → specs.Rising result
++    }
 +{
      core::array::from_fn(|k| {
          let value = box_scale * offset_from(k as i32 - 128, box_zero_point);
          f64::from(value) / f64::from(center_scale)
-@@ -1377,16 +1779,27 @@
+@@ -1377,16 +1784,27 @@
  /// assert_eq!(detection_score_threshold(1.0 / 256.0, -128, 0.3), -51);
  /// assert_eq!(detection_score_threshold(1.0 / 256.0, -128, 1.0), 128);
  /// ```
@@ -1223,7 +1228,7 @@
      let magnitude = if ratio < 0.0 { -ratio } else { ratio };
      let (m, shift) = quantize_multiplier(magnitude);
      // quantize_multiplier's multiplier is 0 or at least 2^30: no overflow.
-@@ -1424,6 +1837,7 @@
+@@ -1424,6 +1842,7 @@
  /// assert_eq!((p.c.multiplier, p.c.shift), ([-(1 << 30)], [-1]));
  /// assert!(p.d.is_none());
  /// ```
@@ -1231,7 +1236,7 @@
  pub fn build_ssm_params<const C: usize>(
      a: &[f32; C],
      b: &[f32; C],
-@@ -1432,24 +1846,31 @@
+@@ -1432,24 +1851,31 @@
      x_scale: f32,
      s_scale: f32,
      y_scale: f32,
@@ -1279,7 +1284,7 @@
      }
  }
  
-@@ -1466,11 +1887,17 @@
+@@ -1466,11 +1892,17 @@
  /// let (gate, bias) = build_selective_gate_params(&[1.0], &[0.5], 1.0 / 32768.0);
  /// assert_eq!((gate.multiplier, gate.shift, bias), ([1 << 30], [-1], [16384]));
  /// ```
@@ -1298,7 +1303,7 @@
      const Q15: f64 = 32768.0;
      let mut gate = SsmCoefficients {
          multiplier: [0; C],
-@@ -1492,7 +1919,10 @@
+@@ -1492,7 +1924,10 @@
  /// Quantize a [`QLayerNorm1D`] `gamma` to Q1.14 (C++ `quantizeLayerNormGamma`):
  /// `round(gamma * 2^14)`, saturated to `i16`. Fills as many entries as both
  /// slices hold.
@@ -1310,7 +1315,7 @@
      for (o, &g) in out.iter_mut().zip(gamma) {
          *o = round_to_range(f64::from(g) * f64::from(1 << 14), -32768, 32767) as i16;
      }
-@@ -1501,7 +1931,10 @@
+@@ -1501,7 +1936,10 @@
  /// Quantize a [`QLayerNorm1D`] `beta` to output codes (C++
  /// `quantizeLayerNormBeta`): `round(beta / output_scale)`. Fills as many
  /// entries as both slices hold.
@@ -1322,7 +1327,7 @@
      for (o, &b) in out.iter_mut().zip(beta) {
          *o = round_to_i32(f64::from(b) / f64::from(output_scale));
      }
-@@ -1511,7 +1944,10 @@
+@@ -1511,7 +1949,10 @@
  /// `buildQLayerNormOutputParams`): [`quantize_multiplier`] of
  /// `1 / (2^28 * output_scale)`, which undoes the Q?.28 of the normalized value
  /// times `gamma`.
@@ -1334,7 +1339,7 @@
      quantize_multiplier(1.0 / (f64::from(1u32 << 28) * f64::from(output_scale)))
  }
  
-@@ -1519,7 +1955,10 @@
+@@ -1519,7 +1960,10 @@
  /// `round(epsilon / input_scale^2)`, at least 1 (also for a scale whose
  /// square is not positive), so a constant row never divides by zero, and at
  /// most `i32::MAX`.
@@ -1346,7 +1351,7 @@
      let s2 = f64::from(input_scale) * f64::from(input_scale);
      if s2 <= 0.0 {
          return 1;
-@@ -1532,14 +1971,22 @@
+@@ -1532,14 +1976,22 @@
  /// `f32`: `out[pos * dim + 2i] = sin(pos / 10000^(2i / dim))` and
  /// `out[pos * dim + 2i + 1] = cos(...)`, for `pos < seq_len` and as many
  /// entries as `out` holds. Quantize it onto the table's grid before use.
@@ -1377,7 +1382,7 @@
      }
  }
  
-@@ -1549,7 +1996,10 @@
+@@ -1549,7 +2001,10 @@
  /// [`softmax_lut_index`](super::softmax_lut_index). Used by
  /// [`QAttentionSoftmax1D`](super::QAttentionSoftmax1D) and
  /// [`QCausalAttentionSoftmax1D`](super::QCausalAttentionSoftmax1D).
@@ -1389,7 +1394,7 @@
      let scale = f64::from(1u32 << 30);
      core::array::from_fn(|idx| {
          let diff = idx as i32 - 255;
-@@ -1561,13 +2011,19 @@
+@@ -1561,13 +2016,19 @@
  
  /// `1 / sqrt(n)` (C++ `qAttentionInvSqrt`), the factor a softmax
  /// attention's score requantizer folds in for a projection width `n`.
@@ -1411,7 +1416,7 @@
      gamma / (variance + epsilon).sqrt()
  }
  
-@@ -1579,6 +2035,7 @@
+@@ -1579,6 +2040,7 @@
  ///
  /// [`QBatchNorm1D`]: super::QBatchNorm1D
  /// [`QBatchNorm2D`]: super::QBatchNorm2D
@@ -1419,7 +1424,7 @@
  pub fn build_batch_norm_params<const C: usize>(
      gamma: &[f32; C],
      beta: &[f32; C],
-@@ -1587,8 +2044,10 @@
+@@ -1587,8 +2049,10 @@
      epsilon: f32,
      input_scale: f32,
      output_scale: f32,
@@ -1432,7 +1437,7 @@
          let scale = batch_norm_scale(gamma[c], variance[c], epsilon);
          let ratio = f64::from(scale) * f64::from(input_scale) / f64::from(output_scale);
          let (multiplier, shift) = quantize_multiplier(ratio);
-@@ -1609,6 +2068,7 @@
+@@ -1609,6 +2073,7 @@
  /// must be a multiple of `F`; otherwise nothing changes and the result is
  /// `false`. Pass zero biases for a convolution without them. The folded
  /// float weights and biases are then quantized as any others.
@@ -1440,7 +1445,7 @@
  pub fn fold_batch_norm<const F: usize>(
      weights: &mut [f32],
      biases: &mut [f32; F],
-@@ -1617,19 +2077,23 @@
+@@ -1617,19 +2082,23 @@
      mean: &[f32; F],
      variance: &[f32; F],
      epsilon: f32,
@@ -1472,7 +1477,7 @@
      }
      true
  }
-@@ -1640,8 +2104,18 @@
+@@ -1640,8 +2109,18 @@
  pub fn build_affine_to_qvalue_int_params<Q: QFormat>(
      scale: f32,
      zero_point: i32,
@@ -1493,7 +1498,7 @@
      let (multiplier, shift) = quantize_multiplier(f64::from(scale) * frac);
      AffineToQValueIntParams {
          multiplier,
-@@ -1659,8 +2133,18 @@
+@@ -1659,8 +2138,18 @@
      zero_point: i32,
      qmin: i32,
      qmax: i32,
