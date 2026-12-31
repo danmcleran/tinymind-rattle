@@ -1,0 +1,101 @@
+--- a/int8/conv/depthwise.rt
++++ b/int8/conv/depthwise.rt
+@@ -1,4 +1,11 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
++ghost { from native.List use get_or, set };
++ghost { from std.List use [] };
++ghost { from std.Bool use cond, false };
++ghost { from RattleGenerated.Prelude use eqb };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
+ //! The depthwise convolution.
+ use crate::int8::conv::{Window, bias_of, folded_bias, prepared, tap, window_fits};
+ use crate::int8::{Requantizer, held_total, weight_sum_fits};
+@@ -57,12 +64,21 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+-    ) {
++    )
++        total_if { (0 < C) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (KH * KW ≤ 65793) × (OH * OW < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (specs.depth_total self.now.input_zero_point input.now PT PL c self.now.biases (oh * SH) (ow * SW) (get_or self.now.weights.now c []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+                 "QDepthwiseConv2D: the output size does not match the input, kernel, strides and padding, or the layer is invalid"
+             );
++            assert!(OH.checked_mul(OW).is_some(), "QDepthwiseConv2D: the output has too many pixels");
+             assert!(
+                 weight_sum_fits(&[KH, KW]),
+                 "QDepthwiseConv2D: too many weights per channel, the i32 sum could overflow (at most 65,793)"
+@@ -84,7 +100,7 @@
+             let folded = if OH * OW == 1 {
+                 bias
+             } else {
+-                folded_bias(bias, zero_point, taps.iter().flatten().copied())
++                folded_bias(bias, zero_point, taps.as_flattened())
+             };
+             let k = DepthwiseChannel {
+                 c,
+@@ -121,6 +137,7 @@
+     /// for the sum's headroom: rare, so kept out of line and cold, which keeps the common loop's code from doubling.
+     #[cold]
+     #[inline(never)]
++    #[total]
+     fn run_general<
+         const H: usize,
+         const W: usize,
+@@ -132,7 +149,19 @@
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+         rq: Requantizer,
+-    ) {
++    )
++        requires inside { ((oh : ℕ) → oh < OH → oh * self.now.window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * self.now.window.stride_w + KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) }
++        requires few { KH * KW ≤ 65793 }
++        ensures {
++            self.now.c < C → self.now.folded ≡ cond (eqb (OH * OW) 1) self.now.bias
++                    (specs.wrapped_32 (self.now.bias -ℤ self.now.zero_point *ℤ specs.sum_of (flattened self.now.taps.now)))
++                → (self.now.window.padded ≡ false → (self.now.window.pad_top ≡ 0) × (self.now.window.pad_left ≡ 0)
++                    × specs.AllFitIn H KH self.now.window.stride_h OH × specs.AllFitIn W KW self.now.window.stride_w OW)
++                → specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. new ≡ set old self.now.c (specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                    (saturated 32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
++                    self.now.c (oh * self.now.window.stride_h) (ow * self.now.window.stride_w) self.now.taps.now)))) 0 old_row new_row) 0 output.old output.new
++        }
++    {
+         self.run(input, output, |acc| rq.apply(held_total(acc, self.bias)));
+     }
+ 
+@@ -141,12 +170,24 @@
+     /// on the folded bias; one that reaches into the padding takes the
+     /// general form, skipping the padded taps.
+     #[inline(always)]
++    #[total]
+     fn run<const H: usize, const W: usize, const C: usize, const OH: usize, const OW: usize>(
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; C]; OW]; OH],
+         requantize: impl Fn(i32) -> i8,
+-    ) {
++    )
++        requires inside { ((oh : ℕ) → oh < OH → oh * self.now.window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * self.now.window.stride_w + KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) }
++        ensures {
++            self.now.c < C → self.now.folded ≡ cond (eqb (OH * OW) 1) self.now.bias
++                    (specs.wrapped_32 (self.now.bias -ℤ self.now.zero_point *ℤ specs.sum_of (flattened self.now.taps.now)))
++                → (self.now.window.padded ≡ false → (self.now.window.pad_top ≡ 0) × (self.now.window.pad_left ≡ 0)
++                    × specs.AllFitIn H KH self.now.window.stride_h OH × specs.AllFitIn W KW self.now.window.stride_w OW)
++                → specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. (made : ℤ) × impl-Fn-Fn.post requantize
++                    (specs.wrapped_32 (self.now.bias +ℤ specs.depth_sum self.now.zero_point input.now self.now.window.pad_top self.now.window.pad_left
++                    self.now.c (oh * self.now.window.stride_h) (ow * self.now.window.stride_w) self.now.taps.now)) made × (new ≡ set old self.now.c made)) 0 old_row new_row) 0 output.old output.new
++        }
++    {
+         let Window {
+             stride_h,
+             stride_w,

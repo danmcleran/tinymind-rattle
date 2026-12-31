@@ -1,0 +1,119 @@
+--- a/int16x8/dense.rt
++++ b/int16x8/dense.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from native.List use length };
++ghost { from RattleIntegers.Integer use negsuc, pos, ◌≤ℤ◌, ℤ };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
+ //! 16x8 dense layers and the dot products of all 16x8 weight layers. The layers are
+ //! re-exported from [`int16x8`](super).
+ 
+@@ -14,7 +17,12 @@
+ /// `sum_i (x[i] - zp) * w[i]` in `i32`, for at most [`SUM32_TERMS`] terms
+ /// (more would wrap).
+ #[inline]
+-pub(crate) fn dot32(x: &[i16], w: &[i8], zp: i32) -> i32 {
++#[total]
++pub(crate) fn dot32(x: &[i16], w: &[i8], zp: i32) -> i32
++    requires { (negsuc 32767 ≤ℤ zp) × (zp ≤ℤ pos 32767) }
++    ensures wraps { length w.now ≡ length x.now → result ≡ wrapped 32 (specs.dot zp x.now w.now) }
++    ensures exact { length w.now ≡ length x.now → length x.now ≤ 255 → result ≡ specs.dot zp x.now w.now }
++{
+     let mut acc = 0i32;
+     for (&v, &wi) in x.iter().zip(w) {
+         acc = acc.wrapping_add((i32::from(v) - zp) * i32::from(wi));
+@@ -24,7 +32,10 @@
+ 
+ /// [`dot32`] for a zero point of 0.
+ #[inline]
+-pub(crate) fn dot32_zp0(x: &[i16], w: &[i8]) -> i32 {
++#[total]
++pub(crate) fn dot32_zp0(x: &[i16], w: &[i8]) -> i32
++    ensures { length w.now ≡ length x.now → length x.now ≤ 255 → result ≡ specs.dot (pos 0) x.now w.now }
++{
+     let mut acc = 0i32;
+     for (&v, &wi) in x.iter().zip(w) {
+         acc = acc.wrapping_add(i32::from(v) * i32::from(wi));
+@@ -35,7 +46,11 @@
+ /// `sum_i (x[i] - zp) * w[i]` in `i64`, [`SUM32_TERMS`] products at a time
+ /// in `i32`.
+ #[inline]
+-pub(crate) fn dot(x: &[i16], w: &[i8], zp: i32) -> i64 {
++#[total]
++pub(crate) fn dot(x: &[i16], w: &[i8], zp: i32) -> i64
++    requires { (negsuc 32767 ≤ℤ zp) × (zp ≤ℤ pos 32767) }
++    ensures { length w.now ≡ length x.now → result ≡ wrapped 64 (specs.dot zp x.now w.now) }
++{
+     let mut acc = 0i64;
+     for (xs, ws) in x.chunks(SUM32_TERMS).zip(w.chunks(SUM32_TERMS)) {
+         acc = acc.wrapping_add(i64::from(dot32(xs, ws, zp)));
+@@ -45,7 +60,10 @@
+ 
+ /// `biases[i]`, or 0 without biases.
+ #[inline]
+-pub(crate) fn bias_of<B: Copy + Default, const N: usize>(biases: Option<&[B; N]>, i: usize) -> B {
++#[total]
++pub(crate) fn bias_of<B: Copy + Default, const N: usize>(biases: Option<&[B; N]>, i: usize) -> B
++    ensures { specs.BiasIs B-Default.is_default biases i result }
++{
+     biases.and_then(|b| b.get(i)).copied().unwrap_or_default()
+ }
+ 
+@@ -55,6 +73,7 @@
+ /// It returns a copy, where the convolutions' returns a reference. Each form was
+ /// the faster and smaller one in its place on a Cortex-M0+ and a Cortex-M4.
+ #[inline]
++#[total]
+ fn dense<const IN: usize, const OUT: usize, R: LayerRequantizer>(
+     input: &[i16; IN],
+     weights: &[[i8; IN]; OUT],
+@@ -63,7 +82,15 @@
+     requantizers: &[R],
+     requantizer: impl Fn(usize) -> Option<R>,
+     output: &mut [i16; OUT],
+-) {
++)
++    ensures {
++        ((o : ℕ) (picked : _) → o < OUT → impl-Fn-Fn.post requantizer o picked → (rq : R) × (picked ≡ Some rq) × (specs.own_or_first requantizers.now o ≡ Some rq))
++            → specs.Each
++                (λ o row made. (rq : R) × (specs.own_or_first requantizers.now o ≡ Some rq)
++                    × (made ≡ R-LayerRequantizer.settled rq biases o (specs.dot input_zero_point input.now row)))
++                0 weights.now output.new
++    }
++{
+     let zp = i32::from(input_zero_point);
+     for (o, (y, w)) in output.iter_mut().zip(weights).enumerate() {
+         let bias = bias_of(biases, o);
+@@ -108,7 +135,14 @@
+ 
+ impl<const IN: usize, const OUT: usize, R: LayerRequantizer> QDense<'_, IN, OUT, R> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i16; IN], output: &mut [i16; OUT]) {
++    #[total]
++    pub fn forward(&self, input: &[i16; IN], output: &mut [i16; OUT])
++        ensures {
++            specs.Each
++                (λ o row made. made ≡ R-LayerRequantizer.settled self.now.requantizer self.now.biases o (specs.dot self.now.input_zero_point input.now row))
++                0 self.now.weights.now output.new
++        }
++    {
+         dense(
+             input,
+             self.weights,
+@@ -142,7 +176,15 @@
+ 
+ impl<const IN: usize, const OUT: usize, R: LayerRequantizer> QDensePerChannel<'_, IN, OUT, R> {
+     /// One forward pass.
+-    pub fn forward(&self, input: &[i16; IN], output: &mut [i16; OUT]) {
++    #[total]
++    pub fn forward(&self, input: &[i16; IN], output: &mut [i16; OUT])
++        ensures {
++            specs.Each
++                (λ o row made. (rq : _) → specs.At self.now.requantizers.now o rq
++                    → made ≡ R-LayerRequantizer.settled rq self.now.biases o (specs.dot self.now.input_zero_point input.now row))
++                0 self.now.weights.now output.new
++        }
++    {
+         dense(
+             input,
+             self.weights,

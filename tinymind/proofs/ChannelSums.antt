@@ -1,0 +1,132 @@
+-- What `filter_map` gives, and the sum of a channel that the global average pool takes with it.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use inl, inr, refl, ⊤, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use lists_keep
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Traits.Iterator use Answers, Mapping, Runs, SeeksMapped, Steps
+from Rattle.tinymind.crate.proofs.Pooling use Items
+from Rattle.tinymind.crate.proofs.PoolValues use Between, Map, Values, Within, map_small, numbers_long
+from Rattle.tinymind.specs use MapWithin, map_sum, numbers, row_sum
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, get_or, length
+from std.List use List, foldl, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+mod _ {B D : Type 0} (pick : B → Option D) where
+  abbrev pub joined : (made : Option D) (rest : List D) → List D
+  joined (some y) rest = y ∷ rest
+  joined none rest = rest
+
+  -- What is made of the items of which something is made.
+  abbrev pub chosen : (list : List B) → List D
+  chosen [] = []
+  chosen (x ∷ xs) = joined (pick x) (chosen xs)
+
+abbrev pub seen_as : {C D : Type 0} (seen : C → D) (made : Option C) → Option D
+seen_as seen (some y) = some (seen y)
+seen_as seen none = none
+
+pub picked {ℓ} : {S A B F C D : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} {function : F}
+    (pick : B → Option D) (seen : C → D) (post : F → A → Option C → F → Type ℓ) {it : Mapping S F}
+    → it ≡ record { source = source; function = function } → Lists steps view source list
+    → ((x : A) (made : Option C) (after : F) → post function x made after → (after ≡ function) × (pick (view x) ≡ seen_as seen made))
+    → Lists (SeeksMapped steps post) seen it (chosen pick list)
+picked {S = S} {B = B} {F = F} {D = D} {steps = steps} {view = view} {source = source} {list = list} {function = function} pick seen post {it} is lists gives = record {
+  Has = Good;
+  starts = subst (λ s. Good s (chosen pick list)) (sym is) (refl , list , lists.starts , refl);
+  gives = λ before left x after (same , all , has , left_is) (rest , f , _ , runs , last).
+      let (later , has_later , (keeps , left_later)) = passed before left all same has left_is rest f runs in
+      elim last [
+          inl (_ , ended) ↦ absurd (grind only (ended.lower.0))
+        | inr (y , step , (_ , called)) ↦
+            let (more , has_more , parts) = lists.gives rest later y after.source has_later step in
+            let (kept , made) = gives y (some x) after.function (subst (λ g. post g y (some x) after.function) keeps called) in
+            (chosen pick more , (kept , more , has_more , refl)
+                , left_later ∙ ap (chosen pick) parts ∙ ap (λ m. joined pick m (chosen pick more)) made)
+      ];
+  ends = λ before left after (same , all , has , left_is) (rest , f , _ , runs , last).
+      let (later , has_later , (keeps , left_later)) = passed before left all same has left_is rest f runs in
+      elim last [
+          inl (step , _) ↦ left_later ∙ ap (chosen pick) (lists.ends rest later after.source has_later step)
+        | inr (_ , _ , (some_ , _)) ↦ absurd (some_ refl)
+      ];
+}
+  where
+    Good : Mapping S F → List D → Type 0
+    Good at left = (at.function ≡ function) × (all : List B) × lists.Has at.source all × (left ≡ chosen pick all)
+
+    passed : (before : Mapping S F) (left : List D) (all : List B) → before.function ≡ function → lists.Has before.source all → left ≡ chosen pick all
+        → (rest : S) (f : F) → Runs steps (Answers post none) before.source before.function tt rest f tt
+        → (later : List B) × lists.Has rest later × ((f ≡ function) × (left ≡ chosen pick later))
+    passed before left all same has left_is rest f runs =
+        lists_keep lists (λ later g _. (g ≡ function) × (left ≡ chosen pick later)) has (same , left_is)
+            (λ x later f kept g next (keeps , so_far) turned.
+                let (still , made) = gives x none g (subst (λ h. post h x none g) keeps turned) in
+                (still , so_far ∙ ap (λ m. joined pick m (chosen pick later)) made))
+            runs
+
+mod _ {A : Type 0} (number : A → ℤ) (channel : ℕ) where
+  -- The value of a channel, if the pixel has it.
+  abbrev pub of_channel : (pixel : List A) → Option ℤ
+  of_channel pixel = seen_as number (get_elem? pixel channel)
+
+  abbrev pub added : (kept value : ℤ) → ℤ
+  added kept value = wrapped 32 (kept +ℤ value)
+
+  pub channel_total : (start : ℤ) (pixels : List (List A))
+      → wrapped 32 (foldl added start (chosen of_channel pixels)) ≡ wrapped 32 (start +ℤ row_sum channel (map (map number) pixels))
+  channel_total start [] = grind integers
+  channel_total start (pixel ∷ pixels) =
+      by_value (λ start. channel_total start pixels) (get_elem? pixel channel) (get_or (map number pixel) channel (pos 0)) (value_of pixel channel)
+    where
+      or_zero : (made : Option A) → ℤ
+      or_zero (some x) = number x
+      or_zero none = pos 0
+
+      value_of : (pixel : List A) (channel : ℕ) → get_or (map number pixel) channel (pos 0) ≡ or_zero (get_elem? pixel channel)
+      value_of [] channel = refl
+      value_of (x ∷ pixel) zero = refl
+      value_of (x ∷ pixel) (suc channel) = value_of pixel channel
+
+      by_value : ((start : ℤ) → wrapped 32 (foldl added start (chosen of_channel pixels)) ≡ wrapped 32 (start +ℤ row_sum channel (map (map number) pixels)))
+          → (made : Option A) (value : ℤ) → value ≡ or_zero made
+          → wrapped 32 (foldl added start (joined of_channel (seen_as number made) (chosen of_channel pixels)))
+            ≡ wrapped 32 (start +ℤ (value +ℤ row_sum channel (map (map number) pixels)))
+      by_value later none value is = later start ∙ grind (integers, is)
+      by_value later (some x) value is = later (added start (number x)) ∙ grind (integers, is)
+
+-- A map whose values are all small.
+pub within_map : (big width channel : ℕ) (rows : List (List (List ℤ))) → Items (λ row. length row ≡ width) rows → MapWithin big rows → Map big rows width channel
+within_map big width channel [] wide small = tt
+within_map big width channel (row ∷ rows) wide small =
+    (wide 0 row refl , of_row row (λ column. small 0 column channel) , within_map big width channel rows (λ i item at. wide (suc i) item at) (λ i. small (suc i)))
+  where
+    of_row : (pixels : List (List ℤ)) → ((column : ℕ) → Within big (get_or (get_or pixels column []) channel (pos 0))) → Values big pixels channel
+    of_row [] small = tt
+    of_row (pixel ∷ pixels) small = (small 0 , of_row pixels (λ column. small (suc column)))
+
+pub whole_small : {A : Type 0} (number : A → ℤ) (big height width channel : ℕ) (rows : List (List (List A))) → length rows ≡ height
+    → Items (λ row. length row ≡ width) rows → MapWithin big (numbers number rows) → Between big (height * width) (map_sum channel (numbers number rows))
+whole_small number big height width channel rows tall wide small =
+    subst (λ n. Between big (n * width) (map_sum channel (numbers number rows))) (numbers_long (map (map number)) rows ∙ tall)
+        (map_small big channel width (numbers number rows) (within_map big width channel (numbers number rows) (widths rows wide) small))
+  where
+    widths : {A : Type 0} {number : A → ℤ} {width : ℕ} (rows : List (List (List A))) → Items (λ row. length row ≡ width) rows → Items (λ row. length row ≡ width) (numbers number rows)
+    widths [] wide i item at = absurd (grind only (at))
+    widths {number = number} (row ∷ rows) wide zero item at = ap length (sym (grind only (at))) ∙ numbers_long (map number) row ∙ wide 0 row refl
+    widths (row ∷ rows) wide (suc i) item at = widths rows (λ i item at. wide (suc i) item at) i item at
+
+pub got_channel : {A : Type 0} (number : A → ℤ) (channel : ℕ) (pixel : List A) (made : Option (RefValue A)) → Gets (channel < length pixel) (λ y. HasAt pixel channel y.now) made
+    → of_channel number channel pixel ≡ seen_as (λ (r : RefValue A). number r.now) made
+got_channel number channel pixel (some y) (_ , at) = ap (seen_as number) at
+got_channel {A = A} number channel pixel none gone = ap (seen_as number) (beyond pixel channel gone)
+  where
+    beyond : (pixel : List A) (channel : ℕ) → (channel < length pixel → ⊥) → get_elem? pixel channel ≡ none
+    beyond [] channel gone = refl
+    beyond (x ∷ pixel) zero gone = absurd (gone omega)
+    beyond (x ∷ pixel) (suc channel) gone = beyond pixel channel (λ inside. gone (omega inside))

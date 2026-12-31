@@ -1,0 +1,106 @@
+--- a/connection.rt
++++ b/connection.rt
+@@ -1,11 +1,14 @@
+ #![dialect(Rust)]
++ghost { from std.Option use Option };
+ //! What the trainable networks store for each weight and each neuron, and the plain SGD
+ //! step, which the feed-forward and the recurrent networks share.
+ 
+ use crate::qformat::Scalar;
+ 
+ /// One weighted edge to a neuron in the next layer (C++ `TrainableConnection`).
+-#[derive(Clone, Copy, Debug, Default)]
++// A macro derives `Debug`, and the mark that covers what is derived refuses that, so it is below.
++#[derive(Clone, Copy, Default)]
++#[total]
+ pub(crate) struct Connection<V> {
+     pub weight: V,
+     pub delta_weight: V,
+@@ -13,9 +16,27 @@
+     pub gradient: V,
+ }
+ 
++impl<V: core::fmt::Debug> core::fmt::Debug for Connection<V> {
++    #[total]
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        f.debug_struct("Connection")
++            .field("weight", &self.weight)
++            .field("delta_weight", &self.delta_weight)
++            .field("previous_delta_weight", &self.previous_delta_weight)
++            .field("gradient", &self.gradient)
++            .finish()
++    }
++}
++
+ impl<V: Copy> Connection<V> {
+     /// C++ `setDeltaWeight`: the old delta becomes the previous delta.
+-    pub(crate) fn set_delta_weight(&mut self, value: V) {
++    #[total]
++    pub(crate) fn set_delta_weight(&mut self, value: V)
++        ensures {
++            (self.new.weight ≡ self.old.weight) × (self.new.gradient ≡ self.old.gradient) × (self.new.delta_weight ≡ value)
++                × (self.new.previous_delta_weight ≡ self.old.delta_weight)
++        }
++    {
+         self.previous_delta_weight = self.delta_weight;
+         self.delta_weight = value;
+     }
+@@ -30,6 +51,9 @@
+ }
+ 
+ impl<V: Scalar, const N: usize> Default for Neuron<V, N> {
++    ghost is_default = { λ it. V-Scalar.is_zero it.output };
++
++    #[total]
+     fn default() -> Self {
+         Self {
+             output: V::zero(),
+@@ -42,7 +66,11 @@
+ impl<V: Scalar, const N: usize> Neuron<V, N> {
+     /// C++ `TrainableNeuron::initializeWeights`: one random weight per connection,
+     /// in connection order, then zero the delta weights.
+-    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V) {
++    #[total]
++    pub(crate) fn initialize_weights(&mut self, random_weight: &mut impl FnMut() -> V)
++        ensures { self.new.output ≡ self.old.output }
++        ensures drawn { specs.Drawn impl-FnMut-FnMut.post random_weight.old (specs.row_weights self.new.connections) random_weight.new }
++    {
+         for c in &mut self.connections {
+             c.weight = random_weight();
+         }
+@@ -58,11 +86,15 @@
+ ///
+ /// `clip` is the gradient clipping range, `(min, max)` (C++
+ /// `GradientClipByValue`), applied to weights and bias weights alike.
++#[total]
+ pub(crate) fn update_connection<V: Scalar>(
+     c: &mut Connection<V>,
+-    (lr, momentum, acceleration): (V, V, V),
++    rates: (V, V, V),
+     clip: Option<(V, V)>,
+-) {
++)
++    ensures { specs.ConnectionMoves V-Scalar.steps V-Scalar.fades V-Add.gives V-Scalar.is_above rates.0 rates.1 rates.2 clip c.old c.new }
++{
++    let (lr, momentum, acceleration) = rates;
+     let gradient = match clip {
+         Some(range) => clip_gradient(c.gradient, range),
+         None => c.gradient,
+@@ -81,10 +113,14 @@
+ /// C++ `GradientClipByValue::clip`: two tests, max first, so a range with
+ /// `min > max` gives `max` for large gradients and `min` for small ones rather
+ /// than panicking as `clamp` would.
+-pub(crate) fn clip_gradient<V: Scalar>(gradient: V, (min, max): (V, V)) -> V {
+-    if gradient > max {
++#[total]
++pub(crate) fn clip_gradient<V: Scalar>(gradient: V, range: (V, V)) -> V
++    ensures { specs.ClipGives V-Scalar.is_above gradient range.0 range.1 result }
++{
++    let (min, max) = range;
++    if gradient.above(max) {
+         max
+-    } else if gradient < min {
++    } else if min.above(gradient) {
+         min
+     } else {
+         gradient

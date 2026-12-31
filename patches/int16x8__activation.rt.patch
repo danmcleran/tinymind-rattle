@@ -1,0 +1,139 @@
+--- a/int16x8/activation.rt
++++ b/int16x8/activation.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from native.List use take };
++ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ◌≤ℤ◌, ℤ, ◌+ℤ◌ };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
+ //! 16x8 lookup tables, sigmoid, tanh and softmax. Re-exported from [`int16x8`](super).
+ 
+ use super::{sigmoid_table, softmax_tables};
+@@ -10,7 +13,11 @@
+ 
+ /// Two's-complement wrap to `i16`, as TFLite's int16 arithmetic does.
+ #[inline]
+-fn wrap16(v: i32) -> i32 {
++#[never_panics]
++#[total]
++fn wrap16(v: i32) -> i32
++    ensures { result ≡ wrapped 16 v }
++{
+     i32::from(v as i16)
+ }
+ 
+@@ -27,7 +34,15 @@
+ /// let lut: [i16; LUT_SIZE] = core::array::from_fn(|i| (-32768 + 128 * i as i32).min(32767) as i16);
+ /// assert_eq!(apply_lut(1234, &lut), 1234);
+ /// ```
+-pub fn apply_lut(x: i16, lut: &[i16; LUT_SIZE]) -> i16 {
++#[never_panics]
++#[total]
++pub fn apply_lut(x: i16, lut: &[i16; LUT_SIZE]) -> i16
++    ensures value { result ≡ specs.interpolated lut.now (positive_part (x +ℤ pos 32768)) }
++    ensures between {
++        specs.knot lut.now x 0 ≤ℤ specs.knot lut.now x 1 → specs.knot lut.now x 1 ≤ℤ specs.knot lut.now x 0 +ℤ pos 32767
++            → (specs.knot lut.now x 0 ≤ℤ result) × (result ≤ℤ specs.knot lut.now x 1)
++    }
++{
+     let biased = (i32::from(x) + 32768) as u32;
+     let index = (biased >> 7) as usize; // 0..=511
+     let offset = (biased & 0x7F) as i32;
+@@ -44,8 +59,13 @@
+ /// end. The product of an `i16` and a multiplier below 2^15 fits an `i32`, with
+ /// the rounding term of any such shift; other multipliers take 64 bits.
+ #[inline]
+-fn sigmoid_int16_input(x: i16, multiplier: i32, shift: i32) -> i32 {
+-    if !(0..=32767).contains(&multiplier) || !(0..=31).contains(&shift) {
++#[total]
++fn sigmoid_int16_input(x: i16, multiplier: i32, shift: i32) -> i32
++    ensures { result ≡ specs.clipped (negsuc 2147483646) (pos 2147483647) (specs.curve_input x multiplier (specs.curve_shift shift)) }
++{
++    // Upstream has `!(0..=32767).contains(&multiplier) || !(0..=31).contains(&shift)`,
++    // whose contract isn't in reach.
++    if multiplier < 0 || multiplier > 32767 || shift < 0 || shift > 31 {
+         return sigmoid_int16_input_wide(x, multiplier, shift);
+     }
+     let round = if shift > 0 { 1i32 << (shift - 1) } else { 0 };
+@@ -57,7 +77,10 @@
+ /// `detail::sigmoidInt16InputWide`): exact, and limited to `i32::MAX` either
+ /// way, far past the end of the table.
+ #[inline(never)]
+-fn sigmoid_int16_input_wide(x: i16, multiplier: i32, shift: i32) -> i32 {
++#[total]
++fn sigmoid_int16_input_wide(x: i16, multiplier: i32, shift: i32) -> i32
++    ensures { result ≡ specs.clipped (negsuc 2147483646) (pos 2147483647) (specs.curve_input x multiplier (specs.curve_shift shift)) }
++{
+     let shift = shift.clamp(0, 31) as u32;
+     let round = if shift > 0 { 1i64 << (shift - 1) } else { 0 };
+     let scaled = (i64::from(x) * i64::from(multiplier)).wrapping_add(round) >> shift;
+@@ -83,7 +106,10 @@
+ /// assert_eq!(sigmoid_int16(32767, 3, 0), 32757); // sigmoid(8) = 0.99966
+ /// assert_eq!(sigmoid_int16(-32768, 3, 0), 11); // sigmoid(-8) = 0.00034
+ /// ```
+-pub fn sigmoid_int16(x: i16, multiplier: i32, shift: i32) -> i16 {
++#[total]
++pub fn sigmoid_int16(x: i16, multiplier: i32, shift: i32) -> i16
++    ensures { result ≡ specs.sigmoid_16 types.int16x8-sigmoid_table-SIGMOID_INT16 (specs.curve_input x multiplier (specs.curve_shift shift)) }
++{
+     let input = sigmoid_int16_input(x, multiplier, shift);
+     let magnitude = input.unsigned_abs();
+     let index = (magnitude >> 9) as usize;
+@@ -117,7 +143,10 @@
+ /// assert_eq!(tanh_int16(-32768, 6, 0), -32767); // tanh(-16)
+ /// assert_eq!(tanh_int16(1, 6, 0), 16); // tanh(2^-11) = 2^-11
+ /// ```
+-pub fn tanh_int16(x: i16, multiplier: i32, shift: i32) -> i16 {
++#[total]
++pub fn tanh_int16(x: i16, multiplier: i32, shift: i32) -> i16
++    ensures { result ≡ specs.tanh_16 types.int16x8-sigmoid_table-SIGMOID_INT16 (specs.curve_input x multiplier (specs.curve_shift shift)) }
++{
+     let input = sigmoid_int16_input(x, multiplier, shift);
+     let magnitude = input.unsigned_abs();
+     let index = (magnitude >> 8) as usize;
+@@ -172,7 +201,11 @@
+ impl QSoftmax {
+     /// The softmax of one row of `N` values into `output`, `N` in
+     /// `1..65536` (checked at compile time).
+-    pub fn forward<const N: usize>(&self, input: &[i16; N], output: &mut [i16; N]) {
++    pub fn forward<const N: usize>(&self, input: &[i16; N], output: &mut [i16; N])
++        total_if { (0 < N) × (N < 65536) }
++        panics_only_if { ¬ ((0 < N) × (N < 65536)) }
++        ensures { output.new ≡ specs.softmax_16 types.int16x8-softmax_tables-EXP types.int16x8-softmax_tables-RECIPROCAL (specs.larger (pos 0) self.now.input_multiplier) self.now.input_shift input.now }
++    {
+         self.forward_with(input, output, &softmax_tables::RECIPROCAL);
+     }
+ 
+@@ -182,7 +215,11 @@
+     /// Micro's reciprocal table, which it builds in float (entries 160 and
+     /// 294 one step apart from TFLite's). The TFLite importer uses it for a
+     /// 16x8 model, so that model matches TFLite Micro bit for bit.
+-    pub fn forward_micro<const N: usize>(&self, input: &[i16; N], output: &mut [i16; N]) {
++    pub fn forward_micro<const N: usize>(&self, input: &[i16; N], output: &mut [i16; N])
++        total_if { (0 < N) × (N < 65536) }
++        panics_only_if { ¬ ((0 < N) × (N < 65536)) }
++        ensures { output.new ≡ specs.softmax_16 types.int16x8-softmax_tables-EXP types.int16x8-softmax_tables-RECIPROCAL_MICRO (specs.larger (pos 0) self.now.input_multiplier) self.now.input_shift input.now }
++    {
+         self.forward_with(input, output, &softmax_tables::RECIPROCAL_MICRO);
+     }
+ 
+@@ -192,9 +229,18 @@
+         input: &[i16; N],
+         output: &mut [i16; N],
+         reciprocal_table: &[i16; LUT_SIZE],
+-    ) {
++    )
++        total_if { (0 < N) × (N < 65536) }
++        panics_only_if { ¬ ((0 < N) × (N < 65536)) }
++        ensures { output.new ≡ specs.softmax_16 types.int16x8-softmax_tables-EXP reciprocal_table.now (specs.larger (pos 0) self.now.input_multiplier) self.now.input_shift input.now }
++    {
+         { assert!(N > 0 && N < 65536, "a row of 1 to 65535 values") };
+-        let max = input.iter().copied().max().map_or(0, i32::from);
++        // Upstream has `input.iter().copied().max().map_or(0, i32::from)`, but the library's
++        // `max` says nothing about its result. They agree on a row that isn't empty.
++        let mut max = i32::from(i16::MIN);
++        for &x in input {
++            max = max.max(i32::from(x));
++        }
+         let multiplier = self.input_multiplier.max(0);
+         let mut sum = 0i32;
+         for (e, &x) in output.iter_mut().zip(input) {

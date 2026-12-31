@@ -1,0 +1,356 @@
+--- a/int8/train/pool.rt
++++ b/int8/train/pool.rt
+@@ -1,4 +1,6 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use quotient, wrapped };
++ghost { from RattleIeee.Convert use of_int };
+ //! Pools.
+ 
+ use super::steps::clear;
+@@ -39,7 +41,17 @@
+         output_deltas: &[[[V; C]; OW]; OH],
+         input_deltas: &mut [[[V; C]; W]; H],
+         accumulate: bool,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _ _ _. ((PH * PW ≤ 2147483647) × (PH * PW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end call) (λ call _ _ _ _ _. panics_only_if (¬ ((PH * PW ≤ 2147483647) × (PH * PW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of output_deltas.now → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of input_deltas.old
++                → specs.PlaneBack V-TrainArith.bits V-TrainArith.raw_of accumulate (specs.max_back V-TrainArith.raw_of H W PH PW SH SW PT PL input.now output.now output_deltas.now) input_deltas.old input_deltas.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatPlaneBack V-TrainArith.format V-TrainArith.real_of accumulate (specs.float_max_back V-TrainArith.format V-TrainArith.real_of H W PH PW SH SW PT PL input.now output.now output_deltas.now) input_deltas.old input_deltas.new }
++    {
+         {
+             assert!(
+                 padding_fits((H, W), (PH, PW), (PT, PB), (PL, PR))
+@@ -57,17 +69,13 @@
+         );
+         // The input of output `(oh, ow, c)`'s window that takes its delta.
+         let taken = |oh: usize, ow: usize, c: usize, y: i8| {
+-            let (ih0, ih1) = pool_window(oh, SH, PT, PH, H);
+-            let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
+-            let mut taps = (ih0..ih1).flat_map(|ih| (iw0..iw1).map(move |iw| (ih, iw)));
+-            taps.find(|&(ih, iw)| {
+-                let pixel = input.get(ih).and_then(|x| x.get(iw));
+-                pixel.and_then(|x| x.get(c)) == Some(&y)
+-            })
++            let (ih0, ih1) = window_of(oh, SH, PT, PH, H);
++            let (iw0, iw1) = window_of(ow, SW, PL, PW, W);
++            first_equal(input, (ih0, ih1), (iw0, iw1), c, y)
+         };
+         if !fits {
+             exact_deltas(input_deltas, accumulate, |ih, iw, c, sum| {
+-                pool_outputs((ih + PT, iw + PL), (PH, PW), (SH, SW)).fold(sum, |sum, (oh, ow)| {
++                exact_pool_delta((ih.wrapping_add(PT), iw.wrapping_add(PL)), (PH, PW), (SH, SW), sum, |oh, ow| {
+                     let y = output
+                         .get(oh)
+                         .and_then(|y| y.get(ow))
+@@ -77,10 +85,10 @@
+                         .and_then(|d| d.get(ow))
+                         .and_then(|d| d.get(c));
+                     match (y, d) {
+-                        (Some(&y), Some(d)) if taken(oh, ow, c, y) == Some((ih, iw)) => {
+-                            d.add_to(1, sum)
++                        (Some(&y), Some(d)) if matches!(taken(oh, ow, c, y), Some((row, col)) if row == ih && col == iw) => {
++                            Some(*d)
+                         }
+-                        _ => sum,
++                        _ => None,
+                     }
+                 })
+             });
+@@ -95,44 +103,164 @@
+             for (ow, (out, deltas)) in out_row.iter().zip(delta_row).enumerate() {
+                 let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
+                 for (c, (&y, &d)) in out.iter().zip(deltas).enumerate() {
+-                    'window: for ih in ih0..ih1 {
+-                        for iw in iw0..iw1 {
+-                            let at = |t: &[[[i8; C]; W]; H]| {
+-                                t.get(ih)
+-                                    .and_then(|t| t.get(iw))
+-                                    .and_then(|t| t.get(c))
+-                                    .copied()
+-                            };
+-                            if at(input) == Some(y) {
+-                                if let Some(x) = input_deltas
+-                                    .get_mut(ih)
+-                                    .and_then(|x| x.get_mut(iw))
+-                                    .and_then(|x| x.get_mut(c))
+-                                {
+-                                    *x = x.limited_add(d);
+-                                }
+-                                break 'window;
+-                            }
+-                        }
+-                    }
++                    add_to_first(input, input_deltas, (ih0, ih1), (iw0, iw1), c, y, d);
+                 }
+             }
+         }
+     }
+ }
+ 
+-/// The outputs `(row, column)` whose windows read the input at `position` (its
+-/// row and column plus the leading padding), and some past the last ones.
+-fn pool_outputs(
++/// `sum` and what the outputs whose windows read the input at `position` (its
++/// row and column plus the leading padding) give back to it: `share_of` says
++/// what an output gives, and is asked for some past the last ones.
++#[total]
++fn exact_pool_delta<V: TrainValue>(
+     position: (usize, usize),
+     window: (usize, usize),
+     stride: (usize, usize),
+-) -> impl Iterator<Item = (usize, usize)> {
+-    let axis = move |position: usize, window: usize, stride: usize| {
+-        (0..window).filter_map(move |tap| output_of(position, tap, stride))
++    mut sum: V::Wide,
++    share_of: impl Fn(usize, usize) -> Option<V>,
++) -> V::Wide
++    ensures {
++        V-TrainArith.fixed ≡ true → 0 < stride.0 → 0 < stride.1 → wrapped 64 (V-TrainArith.wide_of sum) ≡ V-TrainArith.wide_of sum → (part : ℕ → ℕ → ℤ)
++            → ((kh kw : ℕ) → ((oh : ℕ) → oh * stride.0 + kh ≡ position.0 → ⊥) → part kh kw ≡ pos 0)
++            → ((kh kw : ℕ) → ((ow : ℕ) → ow * stride.1 + kw ≡ position.1 → ⊥) → part kh kw ≡ pos 0)
++            → ((kh kw oh ow : ℕ) (share : Option V) → kh < window.0 → kw < window.1 → oh * stride.0 + kh ≡ position.0 → ow * stride.1 + kw ≡ position.1
++                → impl-Fn-Fn.post share_of (oh, ow) share → part kh kw ≡ specs.raw_or V-TrainArith.raw_of share)
++            → V-TrainArith.wide_of result ≡ wrapped 64 (V-TrainArith.wide_of sum +ℤ specs.count_sum (λ kh. specs.count_sum (λ kw. part kh kw) 0 window.1) 0 window.0)
++    }
++{
++    for kh in 0..window.0 {
++        let Some(oh) = output_of(position.0, kh, stride.0) else {
++            continue;
++        };
++        for kw in 0..window.1 {
++            let Some(ow) = output_of(position.1, kw, stride.1) else {
++                continue;
++            };
++            if let Some(share) = share_of(oh, ow) {
++                sum = share.add_to(1, sum);
++            }
++        }
++    }
++    sum
++}
++
++/// The first input of a window (rows `rows.0..rows.1`, columns
++/// `cols.0..cols.1`), row by row, whose channel `c` is `y`.
++#[total]
++fn first_equal<const H: usize, const W: usize, const C: usize>(
++    input: &[[[i8; C]; W]; H],
++    rows: (usize, usize),
++    cols: (usize, usize),
++    c: usize,
++    y: i8,
++) -> Option<(usize, usize)>
++    ensures { c < C → rows.1 ≤ H → cols.1 ≤ W → result ≡ specs.max_place input.now c y rows.0 rows.1 cols.0 cols.1 }
++{
++    for ih in rows.0..rows.1 {
++        for iw in cols.0..cols.1 {
++            let pixel = input.get(ih).and_then(|x| x.get(iw));
++            if matches!(pixel.and_then(|x| x.get(c)), Some(&x) if x == y) {
++                return Some((ih, iw));
++            }
++        }
++    }
++    None
++}
++
++/// Adds `d` to channel `c` of the first input of a window whose own channel
++/// `c` is `y`.
++#[allow(clippy::too_many_arguments)]
++#[total]
++fn add_to_first<V: TrainValue, const H: usize, const W: usize, const C: usize>(
++    input: &[[[i8; C]; W]; H],
++    input_deltas: &mut [[[V; C]; W]; H],
++    rows: (usize, usize),
++    cols: (usize, usize),
++    c: usize,
++    y: i8,
++    d: V,
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → c < C → rows.1 ≤ H → cols.1 ≤ W
++            → specs.Raised V-TrainArith.bits V-TrainArith.raw_of H W C (λ row column. specs.is_place row column (specs.max_place input.now c y rows.0 rows.1 cols.0 cols.1)) c (V-TrainArith.raw_of d)
++                input_deltas.old input_deltas.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → c < C → rows.1 ≤ H → cols.1 ≤ W → specs.FloatRaised V-TrainArith.format V-TrainArith.real_of H W C (λ row column. specs.is_place row column (specs.max_place input.now c y rows.0 rows.1 cols.0 cols.1)) c (V-TrainArith.real_of d) input_deltas.old input_deltas.new }
++{
++    for ih in rows.0..rows.1 {
++        for iw in cols.0..cols.1 {
++            let at = |t: &[[[i8; C]; W]; H]| {
++                t.get(ih)
++                    .and_then(|t| t.get(iw))
++                    .and_then(|t| t.get(c))
++                    .copied()
++            };
++            if matches!(at(input), Some(x) if x == y) {
++                if let Some(x) = input_deltas
++                    .get_mut(ih)
++                    .and_then(|x| x.get_mut(iw))
++                    .and_then(|x| x.get_mut(c))
++                {
++                    *x = x.limited_add(d);
++                }
++                return;
++            }
++        }
++    }
++}
++
++/// Adds `share` to channel `c` of every input of a window.
++#[total]
++fn add_to_window<V: TrainValue, const H: usize, const W: usize, const C: usize>(
++    input_deltas: &mut [[[V; C]; W]; H],
++    rows: (usize, usize),
++    cols: (usize, usize),
++    c: usize,
++    share: V,
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → rows.1 ≤ H → cols.1 ≤ W
++            → specs.Raised V-TrainArith.bits V-TrainArith.raw_of H W C (λ row column. cond (specs.in_span rows.0 rows.1 row) (specs.in_span cols.0 cols.1 column) false) c (V-TrainArith.raw_of share)
++                input_deltas.old input_deltas.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → rows.1 ≤ H → cols.1 ≤ W → specs.FloatRaised V-TrainArith.format V-TrainArith.real_of H W C (λ row column. cond (specs.in_span rows.0 rows.1 row) (specs.in_span cols.0 cols.1 column) false) c (V-TrainArith.real_of share) input_deltas.old input_deltas.new }
++{
++    let Some(taken) = input_deltas.get_mut(rows.0..rows.1) else {
++        return;
+     };
+-    axis(position.0, window.0, stride.0)
+-        .flat_map(move |oh| axis(position.1, window.1, stride.1).map(move |ow| (oh, ow)))
++    for x in taken.iter_mut() {
++        let Some(taken) = x.get_mut(cols.0..cols.1) else {
++            continue;
++        };
++        for x in taken.iter_mut() {
++            if let Some(x) = x.get_mut(c) {
++                *x = x.limited_add(share);
++            }
++        }
++    }
++}
++
++/// [`pool_window`] for a closure, which can't rest on a condition: it never
++/// panics, and is right for any window that starts in the padded input.
++#[total]
++fn window_of(o: usize, s: usize, p: usize, k: usize, n: usize) -> (usize, usize)
++    ensures { o * s < 2 ^ usize_bits → n + p < 2 ^ usize_bits → result ≡ (specs.pool_first o s p , specs.pool_last o s p k n) }
++{
++    let start = o.saturating_mul(s); // in padded coordinates
++    (start.saturating_sub(p), start.saturating_add(k).saturating_sub(p).min(n))
++}
++
++/// The input taps under a pool's window that spans these rows and columns.
++#[total]
++fn taps_of(rows: (usize, usize), cols: (usize, usize)) -> i32
++    ensures {
++        specs.window_taps rows.0 rows.1 cols.0 cols.1 ≤ 2147483647
++            → result ≡ pos (specs.window_taps rows.0 rows.1 cols.0 cols.1)
++    }
++{
++    rows.1.saturating_sub(rows.0).wrapping_mul(cols.1.saturating_sub(cols.0)) as i32
+ }
+ 
+ /// Shares each output's delta equally among its window's input taps
+@@ -152,15 +280,26 @@
+     output_deltas: &[[[V; C]; OW]; OH],
+     input_deltas: &mut [[[V; C]; W]; H],
+     accumulate: bool,
+-) {
++)
++    spec {
++        λ run. total_if (λ call window stride pad windows _ _ _. ((windows < 2 ^ 63) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × ((oh : ℕ) → oh < OH → oh * stride.0 + window.0 < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * stride.1 + window.1 < 2 ^ usize_bits)) × bounds-end call) (λ call window stride pad windows _ _ _. panics_only_if (¬ ((windows < 2 ^ 63) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × ((oh : ℕ) → oh < OH → oh * stride.0 + window.0 < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * stride.1 + window.1 < 2 ^ usize_bits)) ⊎ bounds-panic call))
++            requires run ensures
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of output_deltas.now → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of input_deltas.old
++            → 0 < stride.0 → 0 < stride.1 → window.0 * window.1 ≤ 2147483647 → H + pad.0 < 2 ^ usize_bits → W + pad.1 < 2 ^ usize_bits → windows ≡ specs.windows_on window.0 stride.0 OH * specs.windows_on window.1 stride.1 OW
++            → specs.PlaneBack V-TrainArith.bits V-TrainArith.raw_of accumulate (specs.average_back V-TrainArith.raw_of H W window.0 window.1 stride.0 stride.1 pad.0 pad.1 output_deltas.now) input_deltas.old input_deltas.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → window.0 * window.1 ≤ 2147483647 → specs.FloatPlaneBack V-TrainArith.format V-TrainArith.real_of accumulate (specs.float_average_back V-TrainArith.format V-TrainArith.real_of H W window.0 window.1 stride.0 stride.1 pad.0 pad.1 output_deltas.now) input_deltas.old input_deltas.new }
++{
+     let share_of = |oh: usize, ow: usize, c: usize| {
+-        let (ih0, ih1) = pool_window(oh, stride.0, pad.0, window.0, H);
+-        let (iw0, iw1) = pool_window(ow, stride.1, pad.1, window.1, W);
++        let (ih0, ih1) = window_of(oh, stride.0, pad.0, window.0, H);
++        let (iw0, iw1) = window_of(ow, stride.1, pad.1, window.1, W);
+         let d = output_deltas
+             .get(oh)
+             .and_then(|d| d.get(ow))
+             .and_then(|d| d.get(c));
+-        d.map(|d| d.div_int(((ih1 - ih0) * (iw1 - iw0)) as i32))
++        d.map(|d| d.div_int(taps_of((ih0, ih1), (iw0, iw1))))
+     };
+     let fits = pool_deltas_fit(
+         output_deltas.as_flattened().as_flattened(),
+@@ -170,8 +309,8 @@
+     );
+     if !fits {
+         exact_deltas(input_deltas, accumulate, |ih, iw, c, sum| {
+-            pool_outputs((ih + pad.0, iw + pad.1), window, stride).fold(sum, |sum, (oh, ow)| {
+-                share_of(oh, ow, c).map_or(sum, |share| share.add_to(1, sum))
++            exact_pool_delta((ih.wrapping_add(pad.0), iw.wrapping_add(pad.1)), window, stride, sum, |oh, ow| {
++                share_of(oh, ow, c)
+             })
+         });
+         return;
+@@ -184,16 +323,10 @@
+         let (ih0, ih1) = pool_window(oh, stride.0, pad.0, window.0, H);
+         for (ow, deltas) in row.iter().enumerate() {
+             let (iw0, iw1) = pool_window(ow, stride.1, pad.1, window.1, W);
+-            let taps = ((ih1 - ih0) * (iw1 - iw0)) as i32;
++            let taps = taps_of((ih0, ih1), (iw0, iw1));
+             for (c, &d) in deltas.iter().enumerate() {
+                 let share = d.div_int(taps);
+-                for x in input_deltas.get_mut(ih0..ih1).into_iter().flatten() {
+-                    for x in x.get_mut(iw0..iw1).into_iter().flatten() {
+-                        if let Some(x) = x.get_mut(c) {
+-                            *x = x.limited_add(share);
+-                        }
+-                    }
+-                }
++                add_to_window(input_deltas, (ih0, ih1), (iw0, iw1), c, share);
+             }
+         }
+     }
+@@ -227,7 +360,17 @@
+         output_deltas: &[[[V; C]; OW]; OH],
+         input_deltas: &mut [[[V; C]; W]; H],
+         accumulate: bool,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _. ((PH * PW ≤ 2147483647) × (PH * PW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end call) (λ call _ _ _. panics_only_if (¬ ((PH * PW ≤ 2147483647) × (PH * PW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of output_deltas.now → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of input_deltas.old
++                → specs.PlaneBack V-TrainArith.bits V-TrainArith.raw_of accumulate (specs.average_back V-TrainArith.raw_of H W PH PW SH SW PT PL output_deltas.now) input_deltas.old input_deltas.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatPlaneBack V-TrainArith.format V-TrainArith.real_of accumulate (specs.float_average_back V-TrainArith.format V-TrainArith.real_of H W PH PW SH SW PT PL output_deltas.now) input_deltas.old input_deltas.new }
++    {
+         {
+             assert!(
+                 padding_fits((H, W), (PH, PW), (PT, PB), (PL, PR))
+@@ -257,7 +400,17 @@
+         output_deltas: &[V; C],
+         input_deltas: &mut [[[V; C]; W]; H],
+         accumulate: bool,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _. ((0 < H) × (0 < W) × (0 < C) × (H * W ≤ 2147483647) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) × bounds-end call) (λ call _ _ _. panics_only_if (¬ ((0 < H) × (0 < W) × (0 < C) × (H * W ≤ 2147483647) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of [ [ output_deltas.now ] ] → specs.PlaneFits V-TrainArith.bits V-TrainArith.raw_of input_deltas.old
++                → specs.PlaneBack V-TrainArith.bits V-TrainArith.raw_of accumulate (λ row column i. quotient (specs.raw_at V-TrainArith.raw_of output_deltas.now i) (pos (H * W))) input_deltas.old input_deltas.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatPlaneBack V-TrainArith.format V-TrainArith.real_of accumulate (λ _ _ i sum. specs.float_add V-TrainArith.format sum (specs.float_div V-TrainArith.format (specs.float_at V-TrainArith.format V-TrainArith.real_of output_deltas.now i) (of_int V-TrainArith.format (pos (H * W))))) input_deltas.old input_deltas.new }
++    {
+         {
+             assert!(
+                 H > 0 && W > 0 && C > 0,

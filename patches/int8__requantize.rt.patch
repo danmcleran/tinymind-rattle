@@ -1,0 +1,200 @@
+--- a/int8/requantize.rt
++++ b/int8/requantize.rt
+@@ -1,10 +1,17 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped };
++ghost { from RattleIntegers.Integer use ◌*ℤ◌, negative, negsuc };
++ghost { from native.Bool use leb };
++ghost { from std.List use [], ◌∷◌ };
+ //! Rescaling a sum to 8 bits: the gemmlowp operations and `Requantizer`.
+ 
+ /// Saturating rounding doubling high multiply: `(a * b + 2^30) >> 31`, the Q0.31 multiply
+ /// of gemmlowp and TFLite, with `i32::MIN * i32::MIN` saturated to `i32::MAX`.
+ #[doc(alias = "saturatingRoundingDoublingHighMul")]
+-pub fn saturating_rounding_doubling_high_mul(a: i32, b: i32) -> i32 {
++#[total]
++pub fn saturating_rounding_doubling_high_mul(a: i32, b: i32) -> i32
++    ensures { result ≡ specs.high_product a b }
++{
+     let overflow = a == i32::MIN && b == i32::MIN;
+     // |a * b| <= 2^62, so adding 2^30 cannot overflow i64.
+     let ab = i64::from(a) * i64::from(b);
+@@ -16,7 +23,10 @@
+ /// less returns `x`; the documented range ends at 31, and larger exponents are treated as
+ /// 31.
+ #[doc(alias = "roundingDivideByPOT")]
+-pub fn rounding_divide_by_pot(x: i32, exponent: i32) -> i32 {
++#[total]
++pub fn rounding_divide_by_pot(x: i32, exponent: i32) -> i32
++    ensures { result ≡ specs.divided exponent x }
++{
+     if exponent <= 0 {
+         return x;
+     }
+@@ -32,7 +42,12 @@
+ /// valid for `multiplier >= 0` and `2 <= exponent <= 31`, which
+ /// [`Requantizer::apply`] checks before calling it; the two forms then agree bit
+ /// for bit (a Kani proof checks that).
+-pub(crate) fn rounding_high_mul_divide_by_pot(x: i32, multiplier: i32, exponent: i32) -> i32 {
++pub(crate) fn rounding_high_mul_divide_by_pot(x: i32, multiplier: i32, exponent: i32) -> i32
++    total_if { (pos 2 ≤ℤ exponent) × (exponent ≤ℤ pos 31) }
++    panics_only_if { ¬ ((pos 2 ≤ℤ exponent) × (exponent ≤ℤ pos 31)) }
++    ensures value { specs.OneRounding multiplier exponent → result ≡ specs.rescaled multiplier exponent x }
++    ensures small { (pos 2 ≤ℤ exponent) × (exponent ≤ℤ pos 31) → (negsuc 1073741823 ≤ℤ result) × (result ≤ℤ pos 1073741824) }
++{
+     // nudge = 2^(30+e) + 2^30 - [x < 0] * 2^31, assembled from 32-bit halves.
+     let negative = (x as u32) >> 31;
+     let nudge_high = (1u32 << (exponent - 2)).wrapping_sub(negative);
+@@ -49,7 +64,10 @@
+ /// saturating to the `i32` range; a positive one divides the product with
+ /// rounding. Any shift is allowed: one above 31 rounds every `x` to 0, and one
+ /// below -31 gives what -31 gives.
+-pub fn multiply_by_quantized_multiplier(x: i32, multiplier: i32, shift: i32) -> i32 {
++#[total]
++pub fn multiply_by_quantized_multiplier(x: i32, multiplier: i32, shift: i32) -> i32
++    ensures { result ≡ specs.rescaled multiplier shift x }
++{
+     let left_shift = if shift < 0 { shift.unsigned_abs() } else { 0 };
+     let right_shift = shift.max(0);
+ 
+@@ -64,7 +82,10 @@
+ 
+ /// `x * 2^n`, saturated to the `i32` range, for [`QAdd`]: the left shift in
+ /// [`multiply_by_quantized_multiplier`].
+-pub(crate) fn saturating_shl(x: i32, n: u32) -> i32 {
++#[total]
++pub(crate) fn saturating_shl(x: i32, n: u32) -> i32
++    ensures { result ≡ saturated 32 (x *ℤ pos (2 ^ n)) }
++{
+     if n > 30 {
+         // Any non-zero x saturates; 2^31 itself is not representable.
+         if x > 0 {
+@@ -117,7 +138,10 @@
+ 
+ impl Requantizer {
+     /// Rescale `acc`, add the zero point and saturate to `[qmin, qmax]`.
+-    pub fn apply(&self, acc: i32) -> i8 {
++    #[total]
++    pub fn apply(&self, acc: i32) -> i8
++        ensures { result ≡ specs.requantized self.now.multiplier self.now.shift self.now.zero_point self.now.qmin self.now.qmax acc }
++    {
+         let scaled = if self.one_rounding() {
+             // The common case (a scale ratio below 0.25): one rounding, equal to
+             // the two-step form below bit for bit.
+@@ -136,8 +160,12 @@
+     /// non-negative multiplier and a shift in `2..=31` (a scale ratio below
+     /// 0.25), as in nearly every imported layer (C++ `oneRounding`).
+     #[inline]
+-    pub(crate) fn one_rounding(&self) -> bool {
+-        self.multiplier >= 0 && (2..=31).contains(&self.shift)
++    #[total]
++    pub(crate) fn one_rounding(&self) -> bool
++        ensures { result ≡ true ↔ specs.OneRounding self.now.multiplier self.now.shift }
++    {
++        // Upstream has `(2..=31).contains(&self.shift)`, whose contract isn't in reach.
++        self.multiplier >= 0 && self.shift >= 2 && self.shift <= 31
+     }
+ 
+     /// [`apply`](Self::apply) for a requantizer with [`one_rounding`] true:
+@@ -150,14 +178,21 @@
+     ///
+     /// [`one_rounding`]: Self::one_rounding
+     #[inline]
+-    pub(crate) fn apply_one_rounding(&self, acc: i32) -> i8 {
++    #[total]
++    pub(crate) fn apply_one_rounding(&self, acc: i32) -> i8
++        ensures { specs.OneRounding self.now.multiplier self.now.shift → result ≡ specs.requantized self.now.multiplier self.now.shift self.now.zero_point self.now.qmin self.now.qmax acc }
++    {
+         let shift = 2 + (self.shift.wrapping_sub(2) & 31).min(29);
+         self.add_zero_point_and_clamp(rounding_high_mul_divide_by_pot(acc, self.multiplier, shift))
+     }
+ 
+     /// Add the zero point to a rescaled accumulator and saturate.
+     #[inline]
+-    fn add_zero_point_and_clamp(&self, scaled: i32) -> i8 {
++    #[total]
++    fn add_zero_point_and_clamp(&self, scaled: i32) -> i8
++        requires { (negsuc 1073741823 ≤ℤ scaled) × (scaled ≤ℤ pos 1073741824) }
++        ensures { result ≡ specs.clipped self.now.qmin self.now.qmax (scaled +ℤ self.now.zero_point) }
++    {
+         let mut with_zp = scaled + i32::from(self.zero_point);
+         // Two separate tests, as in the C++: with qmin > qmax the result is
+         // qmax (and `clamp` would panic).
+@@ -192,8 +227,16 @@
+     /// The fast form, or `None` where `apply` must take its general path: a
+     /// negative multiplier, a shift outside `2..=31`, or a zero-point term
+     /// above 2^29 (which could carry out of the nudge's high word).
+-    pub(crate) fn new(rq: &Requantizer) -> Option<Self> {
+-        if rq.multiplier < 0 || !(2..=31).contains(&rq.shift) {
++    #[total]
++    pub(crate) fn new(rq: &Requantizer) -> Option<Self>
++        ensures {
++            (fast : _) → result ≡ Some fast
++                → specs.Prepared rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                    fast.multiplier fast.nudge_high fast.high_shift fast.qmin fast.qmax
++        }
++    {
++        // Upstream has `!(2..=31).contains(&rq.shift)`, whose contract isn't in reach.
++        if rq.multiplier < 0 || rq.shift < 2 || rq.shift > 31 {
+             return None;
+         }
+         let zp_term = i64::from(rq.zero_point) * (1i64 << (rq.shift - 1));
+@@ -211,7 +254,15 @@
+ 
+     /// `rq.apply(acc)` for the requantizer this was prepared from.
+     #[inline]
+-    pub(crate) fn apply(&self, acc: i32) -> i8 {
++    #[total]
++    pub(crate) fn apply(&self, acc: i32) -> i8
++        ensures {
++            (multiplier shift zero_point low high : ℤ)
++                → specs.Prepared multiplier shift zero_point low high
++                    self.now.multiplier self.now.nudge_high self.now.high_shift self.now.qmin self.now.qmax
++                → result ≡ specs.requantized multiplier shift zero_point low high acc
++        }
++    {
+         let negative = (acc as u32) >> 31;
+         let high = self.nudge_high.wrapping_sub(negative);
+         let low = (negative << 31) | 0x4000_0000;
+@@ -233,7 +284,13 @@
+ /// `i8` weight and an `i8` input less its zero point: 65,793 of them, each at
+ /// most 128 * 255 in size. Every layer that adds up such products in an `i32`
+ /// asserts it at compile time.
+-pub(crate) const fn weight_sum_fits(sizes: &[usize]) -> bool {
++#[never_panics]
++#[total]
++pub(crate) const fn weight_sum_fits(sizes: &[usize]) -> bool
++    ensures bounds { result ≡ true → specs.product_of sizes.now ≤ 65793 }
++    ensures single { (n : ℕ) → sizes.now ≡ n ∷ [] → result ≡ leb n 65793 }
++    ensures fits { specs.AllAre (λ n. 0 < n) sizes.now → specs.product_of sizes.now ≤ 65793 → result ≡ true }
++{
+     let mut products = 1usize;
+     let mut i = 0;
+     while i < sizes.len() {
+@@ -251,7 +308,13 @@
+ /// always fits (see [`weight_sum_fits`]), so it is what `total` differs from
+ /// `bias` by, and only adding a very large bias can leave the range.
+ #[inline]
+-pub(crate) fn held_total(total: i32, bias: i32) -> i32 {
++#[total]
++pub(crate) fn held_total(total: i32, bias: i32) -> i32
++    ensures {
++        (sum : ℤ) → least 32 ≤ℤ sum → sum ≤ℤ greatest 32 → total ≡ wrapped 32 (bias +ℤ sum)
++            → result ≡ saturated 32 (bias +ℤ sum)
++    }
++{
+     bias.saturating_add(total.wrapping_sub(bias))
+ }
+ 
+@@ -259,7 +322,10 @@
+ /// that the total needs no [`held_total`]. True of every bias a converted
+ /// model has in practice; one test per filter instead of one per output.
+ #[inline]
+-pub(crate) fn bias_never_overflows(bias: i32, products: usize) -> bool {
++#[total]
++pub(crate) fn bias_never_overflows(bias: i32, products: usize) -> bool
++    ensures { result ≡ true → specs.Roomy bias products }
++{
+     let largest = products.saturating_mul(128 * 255).min(i32::MAX as usize) as u32;
+     bias.unsigned_abs() <= i32::MAX as u32 - largest
+ }

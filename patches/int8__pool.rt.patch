@@ -1,15 +1,16 @@
 --- a/int8/pool.rt
 +++ b/int8/pool.rt
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,9 @@
  #![dialect(Rust)]
 +ghost { from RattleIntegers.Integer use negsuc, positive_part };
 +ghost { from RattleGenerated.Prelude use usize_bits };
 +ghost { from Prim.Native.Nat use min };
 +ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from RattleIntegers.Integer use negative, ◌≤ℤ◌, ◌<ℤ◌, ℤ };
  //! Int8 pooling over NHWC tensors, ported from tinymind (C++) `cpp/qpool2d.hpp`.
  //! Re-exported from [`int8`](super).
  //!
-@@ -16,7 +20,14 @@
+@@ -16,7 +21,14 @@
  /// denominator (C++ `detail::roundedDivide`). Total: where the C++ would
  /// overflow (a numerator within `denominator / 2` of the `i32` rails) the sum
  /// wraps, and `i32::MIN / -1` gives 0.
@@ -25,31 +26,195 @@
      let half = denominator / 2;
      let biased = if numerator >= 0 {
          numerator.wrapping_add(half)
-@@ -28,7 +39,10 @@
+@@ -26,64 +38,135 @@
+     biased.checked_div(denominator).unwrap_or(0)
+ }
  
- /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ does: with
- /// `qmin > qmax` the result is `qmax` (and `clamp` would panic).
--fn saturate(v: i32, qmin: i8, qmax: i8) -> i8 {
-+#[total]
-+fn saturate(v: i32, qmin: i8, qmax: i8) -> i8
-+    ensures { result ≡ specs.clipped qmin qmax v }
-+{
-     let mut v = v;
-     if v < i32::from(qmin) {
-         v = i32::from(qmin);
-@@ -43,7 +57,10 @@
- /// (v > qmax ? qmax : v)`: with `qmin > qmax` a value below `qmin` gives
- /// `qmin`, where [`saturate`] (the unpadded pools') gives `qmax`. Results
- /// differ only for such an empty range.
--fn saturate_low_first(v: i32, qmin: i8, qmax: i8) -> i8 {
-+#[total]
-+fn saturate_low_first(v: i32, qmin: i8, qmax: i8) -> i8
-+    ensures { qmin ≤ℤ qmax → result ≡ specs.clipped qmin qmax v }
-+{
-     if v < i32::from(qmin) {
-         qmin
-     } else if v > i32::from(qmax) {
-@@ -57,12 +74,20 @@
+-/// A value the pools take: `i8`, or `i16` for the pools of [`int16x8`](crate::int16x8).
+-pub(crate) trait PoolValue: Copy + Ord + Into<i32> + Into<i64> {
+-    /// The lowest value.
+-    const LOWEST: Self;
+-    /// The most taps whose sum, with half of their count added to round it, always fits an
+-    /// `i32`: `n * |lowest| + n / 2 <= i32::MAX`.
+-    const MAX_TAPS: u32;
+-
+-    /// `v`, cut to this type.
+-    fn truncate(v: i32) -> Self;
+-
+-    /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ does: with
+-    /// `qmin > qmax` the result is `qmax` (and `clamp` would panic).
+-    #[inline]
+-    fn saturate(v: i32, (qmin, qmax): (Self, Self)) -> Self {
+-        let mut v = v;
+-        if v < qmin.into() {
+-            v = qmin.into();
+-        }
+-        if v > qmax.into() {
+-            v = qmax.into();
+-        }
+-        Self::truncate(v)
+-    }
+-
+-    /// Clamp to `[qmin, qmax]` as the C++ padded pool does, `v < qmin ? qmin :
+-    /// (v > qmax ? qmax : v)`: with `qmin > qmax` a value below `qmin` gives
+-    /// `qmin`, where [`saturate`](Self::saturate) (the unpadded pools') gives `qmax`.
+-    /// Results differ only for such an empty range.
+-    #[inline]
+-    fn saturate_low_first(v: i32, (qmin, qmax): (Self, Self)) -> Self {
+-        if v < qmin.into() {
+-            qmin
+-        } else if v > qmax.into() {
+-            qmax
+-        } else {
++// Upstream the trait is not in a module of its own. In this dialect `Ord` has laws.
++pub(crate) use value::PoolValue;
++
++mod value {
++    #![dialect(Rattle)]
++    ghost { from RattleIntegers.Integer use negative, pos, ◌≤ℤ◌, ℤ };
++
++    /// A value the pools take: `i8`, or `i16` for the pools of [`int16x8`](crate::int16x8).
++    pub(crate) trait PoolValue: Copy + Ord + Into<i32> + Into<i64> {
++        ghost number: { Self → ℤ };
++        ghost big: { ℕ };
++        ghost most: { ℤ };
++        ghost taps: { ℕ };
++        ghost laws: { specs.IsPoolValue number big taps most Self-Ord.cmp };
++
++        /// The lowest value.
++        // Upstream this and the next are constants, whose values a contract can't name.
++        fn lowest() -> Self
++            ensures { number result ≡ negative big };
++        /// The most taps whose sum, with half of their count added to round it, always fits an
++        /// `i32`: `n * |lowest| + n / 2 <= i32::MAX`.
++        fn max_taps() -> u32
++            ensures { result ≡ taps };
++
++        /// The value as an `i32`.
++        // Upstream the passes call `into`, whose result has no range in a contract.
++        fn widen(self) -> i32
++            ensures { result ≡ number self }
++            ensures ranged { (negative big ≤ℤ number self) × (number self ≤ℤ most) };
++
++        /// `v`, cut to this type.
++        fn truncate(v: i32) -> Self
++            requires { (negative big ≤ℤ v) × (v ≤ℤ most) }
++            ensures { number result ≡ v };
++
++        /// Clamp to `[qmin, qmax]` with two separate tests, as the C++ does: with
++        /// `qmin > qmax` the result is `qmax` (and `clamp` would panic).
++        #[inline]
++        #[total]
++        fn saturate(v: i32, range: (Self, Self)) -> Self
++            ensures { number result ≡ specs.clipped (number range.0) (number range.1) v }
++        {
++            let (qmin, qmax) = range;
++            let mut v = v;
++            if v < qmin.widen() {
++                v = qmin.widen();
++            }
++            if v > qmax.widen() {
++                v = qmax.widen();
++            }
+             Self::truncate(v)
+         }
++
++        /// Clamp to `[qmin, qmax]` as the C++ padded pool does, `v < qmin ? qmin :
++        /// (v > qmax ? qmax : v)`: with `qmin > qmax` a value below `qmin` gives
++        /// `qmin`, where [`saturate`](Self::saturate) (the unpadded pools') gives `qmax`.
++        /// Results differ only for such an empty range.
++        #[inline]
++        #[total]
++        fn saturate_low_first(v: i32, range: (Self, Self)) -> Self
++            ensures { number range.0 ≤ℤ number range.1 → number result ≡ specs.clipped (number range.0) (number range.1) v }
++        {
++            let (qmin, qmax) = range;
++            if v < qmin.widen() {
++                qmin
++            } else if v > qmax.widen() {
++                qmax
++            } else {
++                Self::truncate(v)
++            }
++        }
+     }
+-}
+ 
+-impl PoolValue for i8 {
+-    const LOWEST: Self = i8::MIN;
+-    const MAX_TAPS: u32 = 16_711_935;
+-
+-    #[inline]
+-    fn truncate(v: i32) -> Self {
+-        v as i8
++    impl PoolValue for i8 {
++        ghost number = { λ it. it };
++        ghost big = { 128 };
++        ghost most = { pos 127 };
++        ghost taps = { 16711935 };
++
++        #[total]
++        fn lowest() -> Self {
++            i8::MIN
++        }
++
++        #[total]
++        fn max_taps() -> u32 {
++            16_711_935
++        }
++
++        #[inline]
++        #[total]
++        fn truncate(v: i32) -> Self {
++            v as i8
++        }
++
++        #[inline]
++        #[total]
++        fn widen(self) -> i32 {
++            i32::from(self)
++        }
+     }
+-}
+ 
+-impl PoolValue for i16 {
+-    const LOWEST: Self = i16::MIN;
+-    const MAX_TAPS: u32 = 65_535;
+-
+-    #[inline]
+-    fn truncate(v: i32) -> Self {
+-        v as i16
++    impl PoolValue for i16 {
++        ghost number = { λ it. it };
++        ghost big = { 32768 };
++        ghost most = { pos 32767 };
++        ghost taps = { 65535 };
++
++        #[total]
++        fn lowest() -> Self {
++            i16::MIN
++        }
++
++        #[total]
++        fn max_taps() -> u32 {
++            65_535
++        }
++
++        #[inline]
++        #[total]
++        fn truncate(v: i32) -> Self {
++            v as i16
++        }
++
++        #[inline]
++        #[total]
++        fn widen(self) -> i32 {
++            i32::from(self)
++        }
+     }
+ }
+ 
+@@ -91,12 +174,20 @@
  /// columns, and the padding of each side is below the window's extent on its
  /// axis (the C++ asserts both). `padding_h` is (top, bottom), `padding_w` is
  /// (left, right).
@@ -73,7 +238,7 @@
      h > 0 && w > 0 && padding_h.0 < ph && padding_h.1 < ph && padding_w.0 < pw && padding_w.1 < pw
  }
  
-@@ -70,7 +95,11 @@
+@@ -104,7 +195,11 @@
  /// stride `s`, `p` rows of leading padding, a window of `k`, an input of `n`
  /// rows (C++ `detail::poolWindow`).
  #[inline]
@@ -86,7 +251,7 @@
      let start = o * s; // in padded coordinates
      let first = start.saturating_sub(p);
      let last = (start + k).saturating_sub(p).min(n);
-@@ -132,7 +161,30 @@
+@@ -166,7 +261,30 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -98,7 +263,7 @@
 +            PT + PB + PL + PR ≡ 0 → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
-+                        (λ channel made. made ≡ specs.max_over PH (λ kh. specs.max_over PW (λ kw.
++                        (λ channel made. made ≡ specs.most_over (negsuc 127) PH (λ kh. specs.most_over (negsuc 127) PW (λ kw.
 +                            specs.value (negsuc 127) input.now (oh * SH + kh) (ow * SW + kw) channel)))
 +                        0 pixel)
 +                    0 row)
@@ -108,7 +273,39 @@
 +            (PT + PB + PL + PR ≡ 0 → ⊥) → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
-+                        (λ channel made. made ≡ specs.map_max channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))
++                        (λ channel made. made ≡ specs.map_most (negsuc 127) channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++        ensures occupied { specs.Occupied H PH SH PT OH × specs.Occupied W PW SW PL OW }
++    {
+         Self::pool(input, output);
+     }
+ 
+@@ -181,7 +299,30 @@
+     >(
+         input: &[[[T; C]; W]; H],
+         output: &mut [[[T; C]; OW]; OH],
+-    ) {
++    )
++        total_if { ((0 < C) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ ((0 < C) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic }
++        ensures unpadded {
++            PT + PB + PL + PR ≡ 0 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. T-PoolValue.number made ≡ specs.most_over (negative T-PoolValue.big) PH (λ kh. specs.most_over (negative T-PoolValue.big) PW (λ kw.
++                            specs.value (negative T-PoolValue.big) (specs.numbers T-PoolValue.number input.now) (oh * SH + kh) (ow * SW + kw) channel)))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++        ensures padded {
++            (PT + PB + PL + PR ≡ 0 → ⊥) → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. T-PoolValue.number made ≡ specs.map_most (negative T-PoolValue.big) channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) (specs.numbers T-PoolValue.number input.now)))
 +                        0 pixel)
 +                    0 row)
 +                0 output.new
@@ -118,30 +315,28 @@
          {
              assert!(
                  C > 0
-@@ -147,8 +199,8 @@
-             return;
-         }
+@@ -198,7 +339,7 @@
          for (oh, out_row) in output.iter_mut().enumerate() {
--            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
--                for (c, out) in out_pixel.iter_mut().enumerate() {
-+            for (ow, out_pixel) in out_row.into_iter().enumerate() {
-+                for (c, out) in out_pixel.into_iter().enumerate() {
-                     let mut max = i8::MIN;
+             for (ow, out_pixel) in out_row.iter_mut().enumerate() {
+                 for (c, out) in out_pixel.iter_mut().enumerate() {
+-                    let mut max = T::LOWEST;
++                    let mut max = T::lowest();
                      for kh in 0..PH {
                          for kw in 0..PW {
-@@ -176,11 +228,23 @@
+                             let x = tap(input, oh * SH + kh, ow * SW + kw, 0, 0);
+@@ -226,13 +367,25 @@
      >(
-         input: &[[[i8; C]; W]; H],
-         output: &mut [[[i8; C]; OW]; OH],
+         input: &[[[T; C]; W]; H],
+         output: &mut [[[T; C]; OW]; OH],
 -    ) {
 +    )
-+        total_if { specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW }
-+        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) }
++        total_if { (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic }
 +        ensures {
 +            specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
-+                        (λ channel made. made ≡ specs.map_max channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))
++                        (λ channel made. T-PoolValue.number made ≡ specs.map_most (negative T-PoolValue.big) channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) (specs.numbers T-PoolValue.number input.now)))
 +                        0 pixel)
 +                    0 row)
 +                0 output.new
@@ -153,9 +348,12 @@
 -            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
 +            for (ow, out_pixel) in out_row.into_iter().enumerate() {
                  let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
-                 *out_pixel = [i8::MIN; C];
+-                *out_pixel = [T::LOWEST; C];
++                *out_pixel = [T::lowest(); C];
                  for row in rows {
-@@ -204,13 +268,17 @@
+                     for pixel in row.get(iw0..iw1).unwrap_or(&[]) {
+                         for (out, &x) in out_pixel.iter_mut().zip(pixel) {
+@@ -250,13 +403,17 @@
  /// than the input, but never holds more taps than all of it. The limit is a
  /// `u32` and the product a `u64`, as the int8 limit does not fit a 16-bit
  /// `usize`.
@@ -174,29 +372,36 @@
      let rows = if ph < h { ph } else { h };
      let cols = if pw < w { pw } else { w };
      match (rows as u64).checked_mul(cols as u64) {
-@@ -222,11 +290,20 @@
+@@ -268,17 +425,25 @@
  /// The mean of channel `c` over the pixels `cols.0..cols.1` of `rows`, rounded
  /// half away from zero: the average of a window too large for 32 bits, summed
  /// and divided in 64. 0 for a window without taps.
+-pub(crate) fn wide_mean<T: Copy + Into<i64>, const C: usize, const W: usize>(
 +#[total]
- pub(crate) fn wide_mean<T: Copy + Into<i64>, const C: usize, const W: usize>(
++pub(crate) fn wide_mean<T: PoolValue, const C: usize, const W: usize>(
      rows: &[[[T; C]; W]],
      cols: (usize, usize),
      c: usize,
 -) -> i32 {
 +) -> i32
++    requires ranged { specs.MapWithin T-PoolValue.big (specs.numbers T-PoolValue.number rows.now) }
 +    ensures {
-+        (read : T → ℤ) → ((x : T) (y : ℤ) → T-Into.into_gives x y → y ≡ read x)
-+            → c < C → cols.1 ≤ W → length rows.now * (cols.1 - cols.0) < 18446744073709551616
-+            → specs.Fits64 (specs.map_sum_by read c (specs.columns cols.0 cols.1 rows.now))
-+            → result ≡ wrapped 32 (specs.symmetric (length rows.now * (cols.1 - cols.0) / 2) (length rows.now * (cols.1 - cols.0))
-+                (specs.map_sum_by read c (specs.columns cols.0 cols.1 rows.now)))
++        c < C → cols.1 ≤ W → length rows.now * (cols.1 - cols.0) < 281474976710656
++            → result ≡ specs.symmetric (length rows.now * (cols.1 - cols.0) / 2) (length rows.now * (cols.1 - cols.0))
++                (specs.map_sum c (specs.columns cols.0 cols.1 (specs.numbers T-PoolValue.number rows.now)))
 +    }
 +{
      let mut sum = 0i64;
      let mut taps = 0u64;
      for row in rows {
-@@ -297,7 +374,31 @@
+         for pixel in row.get(cols.0..cols.1).unwrap_or(&[]) {
+             if let Some(&x) = pixel.get(c) {
+-                sum = sum.wrapping_add(x.into());
++                sum = sum.wrapping_add(i64::from(x.widen()));
+                 taps = taps.wrapping_add(1);
+             }
+         }
+@@ -342,7 +507,31 @@
          &self,
          input: &[[[i8; C]; W]; H],
          output: &mut [[[i8; C]; OW]; OH],
@@ -226,33 +431,75 @@
 +        }
 +        ensures occupied { specs.Occupied H PH SH PT OH × specs.Occupied W PW SW PL OW }
 +    {
+         Self::average(input, output, (self.qmin, self.qmax));
+     }
+ 
+@@ -358,7 +547,32 @@
+         input: &[[[T; C]; W]; H],
+         output: &mut [[[T; C]; OW]; OH],
+         range: (T, T),
+-    ) {
++    )
++        requires ranged { specs.MapWithin T-PoolValue.big (specs.numbers T-PoolValue.number input.now) }
++        total_if { ((0 < C) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ ((0 < C) × specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic }
++        ensures unpadded {
++            PT + PB + PL + PR ≡ 0 → PH * PW < 281474976710656 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1) (specs.symmetric (PH * PW / 2) (PH * PW)
++                            (specs.sum_over PH (λ kh. specs.sum_over PW (λ kw.
++                                specs.value (pos 0) (specs.numbers T-PoolValue.number input.now) (oh * SH + kh) (ow * SW + kw) channel)))))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++        ensures padded {
++            (PT + PB + PL + PR ≡ 0 → ⊥) → PH * PW < 281474976710656 → T-PoolValue.number range.0 ≤ℤ T-PoolValue.number range.1 → specs.Every
++                (λ oh row. specs.Every
++                    (λ ow pixel. specs.Every
++                        (λ channel made. T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1) (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) (specs.numbers T-PoolValue.number input.now)))))
++                        0 pixel)
++                    0 row)
++                0 output.new
++        }
++        ensures occupied { specs.Occupied H PH SH PT OH × specs.Occupied W PW SW PL OW }
++    {
          {
              assert!(
                  C > 0
-@@ -318,8 +419,8 @@
-         // As the C++ casts the window area to int32_t.
-         let area = { PH.wrapping_mul(PW) as i32 };
-         for (oh, out_row) in output.iter_mut().enumerate() {
--            for (ow, out_pixel) in out_row.iter_mut().enumerate() {
--                for (c, out) in out_pixel.iter_mut().enumerate() {
-+            for (ow, out_pixel) in out_row.into_iter().enumerate() {
-+                for (c, out) in out_pixel.into_iter().enumerate() {
-                     let mut sum = 0i32;
-                     for kh in 0..PH {
+@@ -368,7 +582,7 @@
+                 "QAvgPool2D: the output size does not match the input, window, strides and padding, or the layer is invalid"
+             )
+         };
+-        if { !averages_in_32_bits(PH, H, PW, W, T::MAX_TAPS) } {
++        if { !averages_in_32_bits(PH, H, PW, W, T::max_taps()) } {
+             Self::forward_wide(input, output, range);
+             return;
+         }
+@@ -386,7 +600,7 @@
                          for kw in 0..PW {
-@@ -347,11 +448,23 @@
-         &self,
-         input: &[[[i8; C]; W]; H],
-         output: &mut [[[i8; C]; OW]; OH],
+                             let x = tap(input, oh * SH + kh, ow * SW + kw, 0, 0);
+                             if let Some(&x) = x.and_then(|p| p.get(c)) {
+-                                sum = sum.wrapping_add(x.into());
++                                sum = sum.wrapping_add(x.widen());
+                             }
+                         }
+                     }
+@@ -409,11 +623,24 @@
+         input: &[[[T; C]; W]; H],
+         output: &mut [[[T; C]; OW]; OH],
+         range: (T, T),
 -    ) {
 +    )
-+        total_if { specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW }
-+        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) }
++        requires ranged { specs.MapWithin T-PoolValue.big (specs.numbers T-PoolValue.number input.now) }
++        total_if { (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic }
 +        ensures {
-+            min PH H * min PW W ≤ 16711935 → self.now.qmin ≤ℤ self.now.qmax → specs.Every
++            min PH H * min PW W ≤ T-PoolValue.taps → T-PoolValue.number range.0 ≤ℤ T-PoolValue.number range.1 → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
-+                        (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now))))
++                        (λ channel made. T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1) (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) (specs.numbers T-PoolValue.number input.now)))))
 +                        0 pixel)
 +                    0 row)
 +                0 output.new
@@ -266,24 +513,34 @@
                  let (iw0, iw1) = pool_window(ow, SW, PL, PW, W);
                  // As the C++ casts the tap count to int32_t.
                  let count = (rows.len().wrapping_mul(iw1.saturating_sub(iw0))) as i32;
-@@ -382,14 +495,31 @@
-         &self,
-         input: &[[[i8; C]; W]; H],
-         output: &mut [[[i8; C]; OW]; OH],
+@@ -421,7 +648,7 @@
+                 for row in rows {
+                     for pixel in row.get(iw0..iw1).unwrap_or(&[]) {
+                         for (sum, &x) in sums.iter_mut().zip(pixel) {
+-                            *sum = sum.wrapping_add(x.into());
++                            *sum = sum.wrapping_add(x.widen());
+                         }
+                     }
+                 }
+@@ -445,14 +672,32 @@
+         input: &[[[T; C]; W]; H],
+         output: &mut [[[T; C]; OW]; OH],
+         range: (T, T),
 -    ) {
 +    )
-+        total_if { specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW }
-+        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) }
++        requires ranged { specs.MapWithin T-PoolValue.big (specs.numbers T-PoolValue.number input.now) }
++        total_if { (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ (specs.PoolFits (2 ^ usize_bits) H PH SH PT PB OH × specs.PoolFits (2 ^ usize_bits) W PW SW PL PR OW) ⊎ bounds-panic }
 +        ensures {
 +            PH * PW < 281474976710656 → specs.Every
 +                (λ oh row. specs.Every
 +                    (λ ow pixel. specs.Every
 +                        (λ channel made.
 +                            (PT + PB + PL + PR ≡ 0 → specs.AllFitIn (H + PT + PB) PH SH OH → specs.AllFitIn (W + PL + PR) PW SW OW
-+                                → made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (PH * PW / 2) (PH * PW)
++                                → T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1) (specs.symmetric (PH * PW / 2) (PH * PW)
 +                                    (specs.sum_over PH (λ kh. specs.sum_over PW (λ kw.
-+                                        specs.value (pos 0) input.now (oh * SH + kh) (ow * SW + kw) channel)))))
-+                            × (self.now.qmin ≤ℤ self.now.qmax → made ≡ specs.clipped self.now.qmin self.now.qmax (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) input.now)))))
++                                        specs.value (pos 0) (specs.numbers T-PoolValue.number input.now) (oh * SH + kh) (ow * SW + kw) channel)))))
++                            × (T-PoolValue.number range.0 ≤ℤ T-PoolValue.number range.1 → T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1) (specs.symmetric (((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) / 2) ((specs.pool_last oh SH PT PH H - specs.pool_first oh SH PT) * (specs.pool_last ow SW PL PW W - specs.pool_first ow SW PL)) (specs.map_sum channel (specs.cut (specs.pool_first oh SH PT) (specs.pool_last oh SH PT PH H) (specs.pool_first ow SW PL) (specs.pool_last ow SW PL PW W) (specs.numbers T-PoolValue.number input.now))))))
 +                        0 pixel)
 +                    0 row)
 +                0 output.new
@@ -300,45 +557,72 @@
 +                for (c, out) in out_pixel.into_iter().enumerate() {
                      let avg = wide_mean(rows, cols, c);
                      *out = if PT | PB | PL | PR != 0 {
-                         saturate_low_first(avg, self.qmin, self.qmax)
-@@ -419,7 +549,17 @@
-     pub fn forward<const H: usize, const W: usize, const C: usize>(
+                         T::saturate_low_first(avg, range)
+@@ -482,7 +727,17 @@
          &self,
          input: &[[[i8; C]; W]; H],
--    ) -> [i8; C] {
-+    ) -> [i8; C]
+         output: &mut [i8; C],
+-    ) {
++    )
 +        ensures {
 +            H * W < 281474976710656
 +                → specs.Every
 +                    (λ channel made. made ≡ specs.clipped self.now.qmin self.now.qmax
 +                        (specs.symmetric (H * W / 2) (H * W) (specs.map_sum channel input.now)))
-+                    0 result
++                    0 output.new
 +        }
 +        total_if { (0 < H) × (0 < W) × (0 < C) }
 +        panics_only_if { ¬ ((0 < H) × (0 < W) × (0 < C)) }
 +    {
+         Self::average(input, output, (self.qmin, self.qmax));
+     }
+ 
+@@ -491,14 +746,25 @@
+         input: &[[[T; C]; W]; H],
+         output: &mut [T; C],
+         range: (T, T),
+-    ) {
++    )
++        requires ranged { specs.MapWithin T-PoolValue.big (specs.numbers T-PoolValue.number input.now) }
++        ensures {
++            H * W < 281474976710656
++                → specs.Every
++                    (λ channel made. T-PoolValue.number made ≡ specs.clipped (T-PoolValue.number range.0) (T-PoolValue.number range.1)
++                        (specs.symmetric (H * W / 2) (H * W) (specs.map_sum channel (specs.numbers T-PoolValue.number input.now))))
++                    0 output.new
++        }
++        total_if { ((0 < H) × (0 < W) × (0 < C)) × bounds-end }
++        panics_only_if { ¬ ((0 < H) × (0 < W) × (0 < C)) ⊎ bounds-panic }
++    {
          {
              assert!(
                  H > 0 && W > 0 && C > 0,
-@@ -438,11 +578,16 @@
+                 "QGlobalAvgPool2D: every size must be above zero"
+             )
+         };
+-        if { !averages_in_32_bits(H, H, W, W, T::MAX_TAPS) } {
++        if { !averages_in_32_bits(H, H, W, W, T::max_taps()) } {
+             for (c, out) in output.iter_mut().enumerate() {
+                 *out = T::saturate(wide_mean(input, (0, W), c), range);
+             }
+@@ -508,11 +774,15 @@
+         // Channel by channel, as the C++ runs it, so no per-channel sums are
          // kept on the stack.
-         let mut output = [0i8; C];
          for (c, out) in output.iter_mut().enumerate() {
 -            let sum = input
 -                .iter()
 -                .flatten()
 -                .filter_map(|pixel| pixel.get(c))
--                .fold(0i32, |sum, &x| sum.wrapping_add(i32::from(x)));
-+            // Upstream has `input.iter().flatten().filter_map(..).fold(..)`, for which
-+            // Rattle's library has no lemmas.
+-                .fold(0i32, |sum, &x| sum.wrapping_add(x.into()));
++            // Upstream folds over `input.iter().flatten()`. Rattle's library has no
++            // bound on how many items that gives, so it couldn't tell that this ends.
 +            let mut sum = 0i32;
 +            for row in input {
-+                for pixel in row {
-+                    if let Some(&x) = pixel.get(c) {
-+                        sum = sum.wrapping_add(i32::from(x));
-+                    }
-+                }
++                sum = row
++                    .iter()
++                    .filter_map(|pixel| pixel.get(c))
++                    .fold(sum, |sum, &x| sum.wrapping_add(x.widen()));
 +            }
-             *out = saturate(rounded_divide(sum, area), self.qmin, self.qmax);
+             *out = T::saturate(rounded_divide(sum, area), range);
          }
-         output
+     }

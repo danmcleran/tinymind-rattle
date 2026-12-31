@@ -1,0 +1,70 @@
+--- a/int8/calibration/detection.rt
++++ b/int8/calibration/detection.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from RattleIeee.Float use canonicalize };
++ghost { from std.List use map };
++ghost { from Prim.Native.Nat use ◌-◌ };
+ //! Tables of the detection post-processing.
+ 
+ use super::error::{CalibrationError, check_scale};
+@@ -19,11 +22,16 @@
+ /// assert_eq!(table[128], 0.5); // the value 0: 0.5 * exp(0)
+ /// ```
+ #[doc(alias = "buildQDetectionHalfSizeTable")]
++#[total]
+ pub fn build_detection_half_size_table(
+     box_scale: f32,
+     box_zero_point: i32,
+     size_scale: f32,
+-) -> Result<[f64; 256], CalibrationError> {
++) -> Result<[f64; 256], CalibrationError>
++    ensures { specs.passed result ≡ (specs.is_step box_scale && specs.is_step size_scale) }
++    ensures entries { (table : _) → result ≡ Ok table → map canonicalize table ≡ map (specs.half_size_entry box_scale size_scale box_zero_point) (specs.up_to 256) }
++    ensures rising { (table : _) → result ≡ Ok table → specs.functions.HalfScales box_scale size_scale → specs.functions.IsCode box_zero_point → specs.Rising table }
++{
+     check_scale("box_scale", box_scale)?;
+     check_scale("size_scale", size_scale)?;
+     Ok(core::array::from_fn(|k| {
+@@ -39,11 +47,19 @@
+ ///
+ /// An error for a scale that is not finite and above zero.
+ #[doc(alias = "buildQDetectionCenterTable")]
++#[total]
+ pub fn build_detection_center_table(
+     box_scale: f32,
+     box_zero_point: i32,
+     center_scale: f32,
+-) -> Result<[f64; 256], CalibrationError> {
++) -> Result<[f64; 256], CalibrationError>
++    ensures { specs.passed result ≡ (specs.is_step box_scale && specs.is_step center_scale) }
++    ensures entries { (table : _) → result ≡ Ok table → map canonicalize table ≡ specs.centre_table box_scale center_scale box_zero_point }
++    ensures rising {
++        (table : _) → result ≡ Ok table → specs.functions.OrdinaryScale box_scale → specs.functions.OrdinaryScale center_scale
++            → specs.functions.IsCode box_zero_point → specs.Rising table
++    }
++{
+     check_scale("box_scale", box_scale)?;
+     check_scale("center_scale", center_scale)?;
+     Ok(core::array::from_fn(|k| {
+@@ -63,8 +79,16 @@
+ /// assert_eq!(detection_score_threshold(1.0 / 256.0, -128, 1.0), 128);
+ /// ```
+ #[doc(alias = "qDetectionScoreThreshold")]
+-pub fn detection_score_threshold(score_scale: f32, score_zero_point: i32, threshold: f32) -> i32 {
+-    (-128..=127)
+-        .find(|&v| score_scale * offset_from(v, score_zero_point) >= threshold)
+-        .unwrap_or(128)
++#[total]
++pub fn detection_score_threshold(score_scale: f32, score_zero_point: i32, threshold: f32) -> i32
++    ensures { specs.LowestPassing (specs.score_passes score_scale score_zero_point threshold) result }
++{
++    let mut v = -128;
++    while v <= 127 {
++        if score_scale * offset_from(v, score_zero_point) >= threshold {
++            return v;
++        }
++        v += 1;
++    }
++    128
+ }

@@ -17,6 +17,9 @@ does. These rewrites turn each into code that runs and gives the same value:
   can't leave the folder of its crate's root, so sync.sh copies examples/ there.
 - A test in tests/ that reads its golden file as it runs, by `std::fs::read` or
   `read_to_string`, compiles it in by `include_str!`, so that it needs no files.
+- An item that is only there for the documentation (`#[cfg(doc)]`,
+  `#[cfg(doctest)]`) or for the `libm` feature, which Rattle doesn't build,
+  is left out: a contract file takes no condition but `cfg(test)`.
 
 So an assertion that rustc checked at compile time runs when the code does.
 Comment lines are left alone. tinymind-rs itself keeps every compile-time check.
@@ -54,6 +57,8 @@ GOLDEN = re.compile(
     r'std::fs::(read|read_to_string)\(\s*(?:concat!\(\s*env!\("CARGO_MANIFEST_DIR"\),\s*"/|")'
     r'tests/(golden/[^"]+)"\s*(?:\)\s*)?\)\s*\.unwrap\(\)'
 )
+# The conditions of the items that are left out.
+LEFT_OUT = re.compile(r'^\s*#\[cfg\((?:doc|doctest|all\(feature = "libm", .*\))\)\]\n', re.M)
 
 
 def is_comment(line):
@@ -125,6 +130,25 @@ def definitions(lines):
     return out
 
 
+def item_end(text, start):
+    """The index just past the item that starts at text[start], with its line's end."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(text[i], 0)
+        closed = depth == 0 and text[i] == "}" and not text.startswith(";", i + 1)
+        if closed or (depth == 0 and text[i] == ";"):
+            return text.index("\n", i) + 1
+    raise ValueError("no end to the item at %d" % start)
+
+
+def without_left_out(text):
+    while True:
+        m = LEFT_OUT.search(text)
+        if not m:
+            return text
+        text = text[: m.start()] + text[item_end(text, m.end()):]
+
+
 def repeated(line):
     """`[X::zero(); N]` to `{ let z = X::zero(); [z; N] }`, outermost bracket first."""
     while True:
@@ -144,6 +168,7 @@ def repeated(line):
 
 
 def rewrite(text):
+    text = without_left_out(text)
     text = GOLDEN.sub(
         lambda m: f'include_str!("{m.group(2)}")' + (".as_bytes().to_vec()" if m.group(1) == "read" else ""),
         text,

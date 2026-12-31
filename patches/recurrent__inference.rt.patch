@@ -1,0 +1,85 @@
+--- a/recurrent/inference.rt
++++ b/recurrent/inference.rt
+@@ -66,13 +66,20 @@
+ {
+     /// A network with these weights, laid out as the [`ElmanNetwork`] weight
+     /// getters return them.
++    #[total]
+     pub const fn new(
+         input_weights: [[V; HID]; IN],
+         input_bias_weights: [V; HID],
+         recurrent_weights: [[V; HID]; HID],
+         hidden_weights: [[V; OUT]; HID],
+         hidden_bias_weights: [V; OUT],
+-    ) -> Self {
++    ) -> Self
++        ensures {
++            (result.input_weights ≡ input_weights) × (result.input_bias_weights ≡ input_bias_weights)
++                × (result.recurrent_weights ≡ recurrent_weights)
++                × (result.hidden_weights ≡ hidden_weights) × (result.hidden_bias_weights ≡ hidden_bias_weights)
++        }
++    {
+         Self {
+             input_weights,
+             input_bias_weights,
+@@ -94,7 +101,14 @@
+     /// One time step: reads the previous step's hidden outputs from `state`,
+     /// leaves this step's there, and returns the output-layer activations.
+     /// Start a new sequence with a `state` of zeros.
+-    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT] {
++    #[total]
++    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT]
++        ensures {
++            specs.ElmanGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates
++                self.now.input_weights self.now.input_bias_weights self.now.recurrent_weights self.now.hidden_weights self.now.hidden_bias_weights
++                inputs.now state.old state.new result
++        }
++    {
+         // The same sums, in the same order, as the trainable network: the bias
+         // neuron's output (1) times its weight, plus each layer's sum from zero.
+         let mut input_sums = { let z = V::zero(); [z; HID] };
+@@ -127,6 +141,9 @@
+ impl<V: Copy, H, O, const IN: usize, const HID: usize, const OUT: usize> Clone
+     for InferenceElman<V, H, O, IN, HID, OUT>
+ {
++    ghost is_clone = { λ it clone. clone ≡ it };
++
++    #[total]
+     fn clone(&self) -> Self {
+         *self
+     }
+@@ -140,6 +157,7 @@
+ impl<V: PartialEq, H, O, const IN: usize, const HID: usize, const OUT: usize> PartialEq
+     for InferenceElman<V, H, O, IN, HID, OUT>
+ {
++    #[total]
+     fn eq(&self, other: &Self) -> bool {
+         self.input_weights == other.input_weights
+             && self.input_bias_weights == other.input_bias_weights
+@@ -157,6 +175,7 @@
+ impl<V: core::fmt::Debug, H, O, const IN: usize, const HID: usize, const OUT: usize>
+     core::fmt::Debug for InferenceElman<V, H, O, IN, HID, OUT>
+ {
++    #[total]
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_struct("InferenceElman")
+             .field("input_weights", &self.input_weights)
+@@ -170,11 +189,17 @@
+ 
+ /// Adds every source's `value * weight` to each target's sum:
+ /// `weights[source][target]`.
++#[total]
+ fn accumulate_rows<V: Scalar, const N: usize>(
+     sources: &[V],
+     weights: &[[V; N]],
+     sums: &mut [V; N],
+-) {
++)
++    ensures {
++        (target : ℕ) (start total : V) → specs.At sums.old target start → specs.At sums.new target total
++            → specs.SumsTo V-Mul.gives V-AddAssign.gives target sources.now weights.now start total
++    }
++{
+     for (&x, row) in sources.iter().zip(weights) {
+         for (sum, &w) in sums.iter_mut().zip(row) {
+             *sum += x * w;

@@ -1,0 +1,204 @@
+-- An iterator whose every step is known to give something, but not always the same: the rows that it gave, for recurrent.rs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, Lift, refl, inl, inr, ℕ, ◌+◌, ◌≤◌, ◌<◌, ◌≡◌, ◌⊎◌
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Sequences.Array use Steps as ArraySteps
+from Rattle.core.specs.Traits.Iterator use Counting, LimitsBack, Lending, Lifted, Mapping, Maps, Runs, Seeks, Steps, Turn, begins, turns, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from Rattle.tinymind.types use connection-Connection, recurrent-GatedNeuron, recurrent-HiddenCell
+from Rattle.tinymind.specs use AllSend, At, GatedGradient, GatedLayerMoves, GatedLearned, GatedMoves, GradientOf, HiddenMoves, Stepped, hidden_with, Passes, GivenBy, Matched
+from Rattle.tinymind.crate.proofs.Training use OwedFrom, both_map, both_then
+from Rattle.tinymind.crate.proofs.Gated use cells_keep, gated_bias_learns, matched_put, matched_none, owed_put
+from native.List use drop, get_or, length
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The next row that is lent, and what the other iterator gives with it.
+pub follow_next {ℓ} : {S A B : Type 0} (steps : Steps {ℓ} S B) (count at : ℕ) (first : S) (state_at : ℕ → S)
+    (before after : Zipping (Lending A) S) (result : Option (MutValue A × B)) (row : MutValue A) (item : B)
+    → Passes steps count first state_at → at + length before.left.rest.old ≡ count → before.right ≡ state_at at
+    → Zips (Lifted {ℓ} (YieldsFirstMut {A = A})) steps before result after → result ≡ some (row , item)
+    → steps (state_at at) (some item) (state_at (suc at)) × (after.right ≡ state_at (suc at)) × (before.left.rest.old ≡ row.old ∷ after.left.rest.old) × (before.left.rest.new ≡ row.new ∷ after.left.rest.new)
+follow_next {S} {A} {B} steps count at first state_at before after result row item follows placed right_is step is =
+    let (left , right) = subst (λ r. Zips (Lifted {ℓ} (YieldsFirstMut {A = A})) steps before r after) is step in
+    let olds : before.left.rest.old ≡ row.old ∷ after.left.rest.old = grind (left.lower) in
+    let stepped = subst (λ s. steps s (some item) after.right) right_is right in
+    let given_ = follows.1 at (some item) after.right (grind only (olds, placed)) stepped in
+    (subst (λ s. steps (state_at at) (some item) s) given_.0 stepped , given_.0 , olds , grind (left.lower))
+
+pub follow_end {ℓ} : {S A B : Type 0} (steps : Steps {ℓ} S B) (count at : ℕ) (first : S) (state_at : ℕ → S)
+    (before after : Zipping (Lending A) S) (result : Option (MutValue A × B))
+    → Passes steps count first state_at → at + length before.left.rest.old ≡ count → before.right ≡ state_at at
+    → Zips (Lifted {ℓ} (YieldsFirstMut {A = A})) steps before result after → result ≡ none → (before.left.rest.old ≡ []) × (before.left.rest.new ≡ [])
+follow_end {S} {A} {B} steps count at first state_at before after result follows placed right_is step is = ends (subst (λ r. Zips (Lifted {ℓ} (YieldsFirstMut {A = A})) steps before r after) is step)
+  where
+    ends : Zips (Lifted {ℓ} (YieldsFirstMut {A = A})) steps before none after → (before.left.rest.old ≡ []) × (before.left.rest.new ≡ [])
+    ends (inl (left , _)) = (grind (left.lower) , grind (left.lower))
+    ends (inr (x , left , right)) =
+        let olds : before.left.rest.old ≡ x.old ∷ after.left.rest.old = grind (left.lower) in
+        let given_ = follows.1 at none after.right (grind only (olds, placed)) (subst (λ s. steps s none after.right) right_is right) in
+        absurd (grind only (given_.2))
+
+-- ---- The rows so far
+
+pub longer : {B : Type 0} (rows : List B) (r : B) → length (rows ++ (r ∷ [])) ≡ suc (length rows)
+longer [] r = refl
+longer (x ∷ rows) r = ap suc (longer rows r)
+
+then_more : {B : Type 0} (rows : List B) (r : B) (later : List B) → (rows ++ (r ∷ [])) ++ later ≡ rows ++ (r ∷ later)
+then_more [] r later = refl
+then_more (x ∷ rows) r later = ap (λ l. x ∷ l) (then_more rows r later)
+
+pub got_there : {B : Type 0} (rows : List B) (r : B) (later : List B) (d : B) → get_or (rows ++ (r ∷ later)) (length rows) d ≡ r
+got_there [] r later d = refl
+got_there (x ∷ rows) r later d = got_there rows r later d
+
+pub none_later : {B : Type 0} (rows : List B) → rows ++ [] ≡ rows
+none_later [] = refl
+none_later (x ∷ rows) = ap (λ l. x ∷ l) (none_later rows)
+
+pub given_none_yet {ℓ} : {S B : Type 0} (steps : Steps {ℓ} S B) (state_at : ℕ → S) → GivenBy steps state_at []
+given_none_yet steps state_at i row at = absurd (grind only (at))
+
+pub given_more {ℓ} : {S B : Type 0} (steps : Steps {ℓ} S B) (state_at : ℕ → S) (rows : List B) (r : B) → GivenBy steps state_at rows
+    → steps (state_at (length rows)) (some r) (state_at (suc (length rows))) → GivenBy steps state_at (rows ++ (r ∷ []))
+given_more steps state_at [] r all one zero row at = subst (λ x. steps (state_at 0) (some x) (state_at 1)) (grind only (at)) one
+given_more steps state_at [] r all one (suc i) row at = absurd (grind only (at))
+given_more steps state_at (x ∷ rows) r all one zero row at = all zero row at
+given_more steps state_at (x ∷ rows) r all one (suc i) row at = given_more steps (λ n. state_at (suc n)) rows r (λ i row at. all (suc i) row at) one i row at
+
+-- One more row: what the rows after it still owe is owed with it among the rows that were given.
+pub rows_step : {A B : Type 0} (R : List B → ℕ → A → A → Type 0) (rows : List B) (r : B) (olds olds' news news' : List A) (o n : A) (whole_old whole_new : List A)
+    → olds ≡ o ∷ olds' → news ≡ n ∷ news' → ((later : List B) → R (rows ++ (r ∷ later)) (length rows) o n)
+    → ((later : List B) → OwedFrom (R (rows ++ later)) (length rows) olds news → Matched (R (rows ++ later)) whole_old whole_new)
+    → (later : List B) → OwedFrom (R ((rows ++ (r ∷ [])) ++ later)) (length (rows ++ (r ∷ []))) olds' news' → Matched (R ((rows ++ (r ∷ [])) ++ later)) whole_old whole_new
+rows_step R rows r olds olds' news news' o n whole_old whole_new olds_is news_is one pays later rest =
+    let same = then_more rows r later in
+    let rest' : OwedFrom (R (rows ++ (r ∷ later))) (suc (length rows)) olds' news' =
+          subst (λ k. OwedFrom (R (rows ++ (r ∷ later))) k olds' news') (longer rows r) (subst (λ l. OwedFrom (R l) (length (rows ++ (r ∷ []))) olds' news') same rest) in
+    subst (λ l. Matched (R l) whole_old whole_new) (sym same)
+        (pays (r ∷ later) (owed_put (R (rows ++ (r ∷ later))) (length rows) olds olds' news news' o n olds_is news_is (one later) rest'))
+
+-- ---- An iterator over a list, each item mapped by a closure that keeps its state
+
+mod _ {ℓ} {A B F : Type 0} (post : F → RefValue A → B → F → Type ℓ) (f : F) (Is : A → B → Type 0)
+    (each : (x : RefValue A) (y : B) (h : F) → post f x y h → Is x.now y × (h ≡ f)) where
+
+  state : List A → ℕ → Mapping (List A) F
+  state items n = record { source = drop n items; function = f }
+
+  at_next : (items : List A) (n : ℕ) (x : A) (rest : List A) → drop n items ≡ x ∷ rest → At items n x × (drop (suc n) items ≡ rest)
+  at_next [] zero x rest is = absurd (grind only (is))
+  at_next [] (suc n) x rest is = absurd (grind only (is))
+  at_next (y ∷ items) zero x rest is = (grind only (is) , grind only (is))
+  at_next (y ∷ items) (suc n) x rest is = at_next items n x rest is
+
+  has_next : (items : List A) (n : ℕ) → n < length items → drop n items ≡ [] → ⊥
+  has_next [] n less is = omega less
+  has_next (y ∷ items) zero less is = absurd (grind only (is))
+  has_next (y ∷ items) (suc n) less is = has_next items n (omega less) is
+
+  next_ : (items : List A) (n : ℕ) (item : Option B) (next : Mapping (List A) F) → n < length items → Maps (Lifted {ℓ} (YieldsFirstRef {A = A})) post (record { source = drop n items; function = f }) item next
+      → (next ≡ record { source = drop (suc n) items; function = f }) × (row : B) × (item ≡ some row)
+  next_ items n none next less (gone , _) = absurd (has_next items n less (grind (gone.lower)))
+  next_ items n (some y) next less (x , first , made) =
+      let kept = (each x y next.function made).1 in
+      let rest_is = (at_next items n x.now next.source (grind (first.lower))).1 in
+      (grind only (kept, rest_is) , y , refl)
+
+  pub maps_follow : (it : Mapping (List A) F) (items : List A) (count : ℕ) → it.source ≡ items → it.function ≡ f → length items ≡ count
+      → Passes (Maps (Lifted {ℓ} (YieldsFirstRef {A = A})) post) count it (λ n. record { source = drop n items; function = f })
+  maps_follow it items count source_is function_is long = (grind only (source_is, function_is) , λ n item next less step. next_ items n item next (omega (less, long)) step)
+
+  -- What the closure made of each item.
+  pub maps_gave : (items : List A) (rows : List B) → length rows ≡ length items
+      → GivenBy (Maps (Lifted {ℓ} (YieldsFirstRef {A = A})) post) (λ n. record { source = drop n items; function = f }) rows → Matched (λ _ x y. Is x y) items rows
+  maps_gave items rows long gave = (long , λ i x y at_x at_y.
+      let (seen , first , made) = gave i y at_y in
+      let there = (at_next items i seen.now (drop (suc i) items) (grind (first.lower))).0 in
+      subst (λ x. Is x y) (grind only (there, at_x)) (each seen y f made).0)
+
+pub each_mapped : {A B : Type 0} (value : A → B) (items : List A) (rows : List B) → Matched (λ _ x y. y ≡ value x) items rows → rows ≡ map value items
+each_mapped value [] [] all = refl
+each_mapped value [] (y ∷ rows) all = absurd (grind only (all.0))
+each_mapped value (x ∷ items) [] all = absurd (grind only (all.0))
+each_mapped value (x ∷ items) (y ∷ rows) (long , all) =
+    ap (λ h. h ∷ rows) (all 0 x y refl refl) ∙ ap (λ t. value x ∷ t) (each_mapped value items rows (grind only (long) , λ i a b at_a at_b. all (suc i) a b at_a at_b))
+
+-- Cells with the same states and gate deltas send the same.
+pub sends_same : {A S : Type 0} (Sends : S → List A → List A → Type 0) (xs ys : List (recurrent-HiddenCell A S)) (sent : List (List A))
+    → map (λ c. c.state) xs ≡ map (λ c. c.state) ys → map (λ c. c.gate_deltas) xs ≡ map (λ c. c.gate_deltas) ys → AllSend Sends xs sent → AllSend Sends ys sent
+sends_same Sends [] [] sent states deltas all = all
+sends_same Sends [] (y ∷ ys) sent states deltas all = absurd (grind only (states))
+sends_same Sends (x ∷ xs) [] sent states deltas all = absurd (grind only (states))
+sends_same Sends (x ∷ xs) (y ∷ ys) [] states deltas all = absurd (grind only (all.0))
+sends_same Sends (x ∷ xs) (y ∷ ys) (s ∷ sent) states deltas (long , all) =
+    let first : Sends y.state y.gate_deltas s = subst (λ a. Sends a y.gate_deltas s) (grind only (states)) (subst (λ d. Sends x.state d s) (grind only (deltas)) (all 0 x s refl refl)) in
+    matched_put (λ _ c row. Sends c.state c.gate_deltas row) y s ys sent first
+        (sends_same Sends xs ys sent (grind only (states)) (grind only (deltas)) (grind only (long) , λ i a b at_a at_b. all (suc i) a b at_a at_b))
+
+-- ---- Gradients from rows of deltas
+
+abbrev pub RowsMove : {A : Type 0} (Times : A → A → A → Type 0) (out : A) (rows : List (List A)) (cell : ℕ) (olds news : List (connection-Connection A)) → Type 0
+RowsMove Times out rows cell olds news = Matched (GradientOf Times (get_or rows cell []) out) olds news
+
+-- How a neuron moves, given the rows that these cells send.
+abbrev pub BySent : {A S : Type 0} (Sends : S → List A → List A → Type 0) (cells : List (recurrent-HiddenCell A S)) (Moves : List (List A) → recurrent-GatedNeuron A → recurrent-GatedNeuron A → Type 0) (old new : recurrent-GatedNeuron A) → Type 0
+BySent {A} Sends cells Moves old new = (sent : List (List A)) × AllSend Sends cells sent × Moves sent old new
+
+abbrev pub SentGradients : {A S : Type 0} (Sends : S → List A → List A → Type 0) (Times : A → A → A → Type 0) (cells : List (recurrent-HiddenCell A S)) (old new : recurrent-GatedNeuron A) → Type 0
+SentGradients Sends Times cells old new = BySent Sends cells (λ sent. GatedMoves (GatedGradient Times sent)) old new
+
+pub sent_over : {A S : Type 0} (Sends : S → List A → List A → Type 0) (xs ys : List (recurrent-HiddenCell A S)) (Moves : List (List A) → recurrent-GatedNeuron A → recurrent-GatedNeuron A → Type 0) (olds news : List (recurrent-GatedNeuron A))
+    → map (λ c. c.state) xs ≡ map (λ c. c.state) ys → map (λ c. c.gate_deltas) xs ≡ map (λ c. c.gate_deltas) ys
+    → Matched (λ _. BySent Sends xs Moves) olds news → Matched (λ _. BySent Sends ys Moves) olds news
+sent_over Sends xs ys Moves olds news states deltas all = both_map _ _ olds news (λ i x y at_x at_y (sent , given_ , moves). (sent , sends_same Sends xs ys sent states deltas given_ , moves)) all
+
+pub sent_learns : {A S : Type 0} (Sends : S → List A → List A → Type 0) (cells : List (recurrent-HiddenCell A S)) (Times Minus : A → A → A → Type 0) (Steps_ : connection-Connection A → connection-Connection A → Type 0) (rate : A) (lambda : Option A) (xs ys zs : List (recurrent-GatedNeuron A))
+    → Matched (λ _. SentGradients Sends Times cells) xs ys → GatedLayerMoves (λ _ _ _. Stepped Times Minus Steps_ rate lambda) ys zs
+    → Matched (λ _. BySent Sends cells (λ sent. GatedMoves (GatedLearned Times Minus Steps_ rate lambda sent))) xs zs
+sent_learns Sends cells Times Minus Steps_ rate lambda xs ys zs = both_then _ _ _ xs ys zs
+    (λ i x y z at_x at_y at_z (sent , given_ , moves) stepped. (sent , given_ , gated_bias_learns Times Minus Steps_ rate lambda sent x y z moves stepped))
+
+pub hidden_keep : {A S B : Type 0} (get : recurrent-HiddenCell A S → B) → ((c : recurrent-HiddenCell A S) (a : List (connection-Connection A)) → get (hidden_with c a) ≡ get c)
+    → (Moves : A → ℕ → connection-Connection A → connection-Connection A → Type 0) (xs ys : List (recurrent-HiddenCell A S)) → Matched (λ _. HiddenMoves Moves) xs ys → map get ys ≡ map get xs
+hidden_keep get keeps = cells_keep (λ c. c.output) (λ c. c.connections) hidden_with get keeps
+
+-- What an array's items are read as, when each is made so that it reads as `f` of the item that it was made from.
+pub steps_read {ℓ} : {State A B C : Type 0} (gives : State → A → B → State → Type ℓ) (read : B → C) (f : A → C)
+    → ((state : State) (item : A) (one : B) (next : State) → gives state item one next → read one ≡ f item)
+    → (state : State) (items : List A) (made : List B) → ArraySteps gives state items made → map read made ≡ map f items
+steps_read gives read f each state [] [] steps = refl
+steps_read gives read f each state [] (one ∷ made) steps = absurd (steps.lower)
+steps_read gives read f each state (item ∷ items) [] steps = absurd (steps.lower)
+steps_read gives read f each state (item ∷ items) (one ∷ made) (next , step , rest) =
+    ap (λ h. h ∷ map read made) (each state item one next step) ∙ ap (λ t. f item ∷ t) (steps_read gives read f each next items made rest)
+
+-- What a filter over the last places of a `take` leaves: one place fewer for each item it gave or dropped.
+limit_fewer {ℓ} : {S A : Type 0} (steps : Steps {ℓ} S A) (has_len : S → ℕ → Type 0) (before after : Counting S) (it : Option A)
+    → LimitsBack steps has_len before it after → after.count + elim it [ | some _ ↦ 1 | none ↦ 0 ] ≤ before.count
+limit_fewer steps has_len before after it (inl (_ , none_ , same)) = grind (none_, same)
+limit_fewer steps has_len before after none (inr (_ , _ , _ , one)) = omega (one)
+limit_fewer steps has_len before after (some _) (inr (_ , _ , _ , one)) = omega (one)
+
+run_fewer {ℓ} : {S F K A : Type 0} (steps : Steps {ℓ} S A) (has_len : S → ℕ → Type 0) (turn : Turn {ℓ} F K A) (source : Counting S) (function : F) (start : K) (rest : Counting S) (f : F) (kept : K)
+    → Runs (LimitsBack steps has_len) turn source function start rest f kept → rest.count ≤ source.count
+run_fewer steps has_len turn source function start _ _ _ begins = omega
+run_fewer steps has_len turn source function start _ _ _ (turns rest f kept x after g next earlier step _) =
+    let one = limit_fewer steps has_len rest after (some x) step in
+    let so_far = run_fewer steps has_len turn source function start rest f kept earlier in
+    omega (one, so_far)
+
+pub filter_fewer {ℓ} : {S F K A : Type 0} (steps : Steps {ℓ} S A) (has_len : S → ℕ → Type 0) (turn : Turn {ℓ} F K A) (source : Counting S) (function : F) (start : K) (rest : Counting S) (f : F) (kept : K)
+    (it : Option A) (after : Counting S) → Runs (LimitsBack steps has_len) turn source function start rest f kept
+    → (LimitsBack steps has_len rest none after × (it ≡ none)) ⊎ ((x : A) × LimitsBack steps has_len rest (some x) after × (it ≡ some x))
+    → after.count + elim it [ | some _ ↦ 1 | none ↦ 0 ] ≤ source.count
+filter_fewer steps has_len turn source function start rest f kept it after run (inl (step , is)) =
+    let so_far = run_fewer steps has_len _ _ _ _ _ _ _ run in
+    let one = limit_fewer steps has_len rest after none step in
+    grind (so_far, one, is)
+filter_fewer steps has_len turn source function start rest f kept it after run (inr (x , step , is)) =
+    let so_far = run_fewer steps has_len _ _ _ _ _ _ _ run in
+    let one = limit_fewer steps has_len rest after (some x) step in
+    grind (so_far, one, is)

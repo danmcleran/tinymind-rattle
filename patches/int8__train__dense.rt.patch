@@ -1,0 +1,233 @@
+--- a/int8/train/dense.rt
++++ b/int8/train/dense.rt
+@@ -1,4 +1,8 @@
+ #![dialect(Rust)]
++ghost { from native.List use get_or, length };
++ghost { from std.List use [], ◌∷◌ };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from RattleIeee.Convert use of_int };
+ //! Dense and pointwise layers.
+ 
+ use super::steps::{QTrainScales, clear, for_each_channel, step_weight, update_biases_with};
+@@ -16,7 +20,18 @@
+     output_deltas: &[[V; OUT]],
+     input_deltas: &mut [[V; IN]],
+     accumulate: bool,
+-) {
++)
++    spec {
++        λ run. total_if (λ call weights scales output_deltas input_deltas accumulate. ((V-TrainArith.fixed ≡ true → (OUT ≤ 2 ^ 55)) × (length output_deltas.now * OUT < 2 ^ usize_bits) × (length input_deltas.old * IN < 2 ^ usize_bits)) × bounds-end call) (λ call weights scales output_deltas input_deltas accumulate. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → (OUT ≤ 2 ^ 55)) × (length output_deltas.now * OUT < 2 ^ usize_bits) × (length input_deltas.old * IN < 2 ^ usize_bits)) ⊎ bounds-panic call))
++            requires run ensures
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → length input_deltas.old ≤ length output_deltas.now
++            → specs.Along (specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now)
++                input_deltas.old output_deltas.now input_deltas.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → length input_deltas.old ≤ length output_deltas.now → specs.Along (specs.FloatPixelBack V-TrainArith.format V-TrainArith.real_of accumulate scales.now.weight_scales.now weights.now) input_deltas.old output_deltas.now input_deltas.new }
++{
+     let fits = deltas_fit(
+         output_deltas.as_flattened(),
+         scales.weight_scales,
+@@ -28,7 +43,7 @@
+         for (out, inp) in output_deltas.iter().zip(input_deltas) {
+             clear(inp, accumulate);
+             for ((&d, &s), row) in out.iter().zip(scales.weight_scales).zip(weights) {
+-                if d == V::zero() {
++                if !d.differs_from(V::zero()) {
+                     continue;
+                 }
+                 let scaled = d * s;
+@@ -56,6 +71,7 @@
+ /// One SGD step on the weights of the listed output channels over the
+ /// pixels (C++ `QPointwiseBackward::updateWeights`).
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn pointwise_update_weights<V: TrainValue, const IN: usize, const OUT: usize>(
+     weights: &mut [[i8; IN]; OUT],
+     input: &[[i8; IN]],
+@@ -65,8 +81,17 @@
+     learning_rate: V,
+     channels: Option<&[u16]>,
+     limit: u64,
+-) {
+-    for_each_channel(channels, OUT, |o| {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → length output_deltas.now ≤ 2 ^ 24
++            → limit ≡ specs.most_of V-TrainArith.bits 255 (length output_deltas.now) 1
++            → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now output_deltas.now input.now
++                (specs.trained_channels channels OUT) weights.old
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → weights.new ≡ specs.float_weights_trained V-TrainArith.format V-TrainArith.real_of (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now output_deltas.now input.now (specs.trained_channels channels OUT) weights.old }
++{
++    let mut step = |o: usize| {
+         let (Some(row), Some(&inverse)) = (weights.get_mut(o), scales.inverse_weight_scales.get(o))
+         else {
+             return;
+@@ -95,11 +120,13 @@
+                 o,
+             );
+         }
+-    });
++    };
++    for_each_channel(channels, OUT, &mut step);
+ }
+ 
+ /// The step on one output's weights, with the arithmetic
+ /// [`pointwise_update_weights`] chose.
++#[total]
+ fn pointwise_step_channel<S: Sums<V>, V: TrainValue, const IN: usize, const OUT: usize>(
+     row: &mut [i8; IN],
+     input: &[[i8; IN]],
+@@ -108,10 +135,20 @@
+     output_deltas: &[[V; OUT]],
+     learning_rate: V,
+     o: usize,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → specs.Each
++                (λ i before after. (after ≡ specs.int8_weight_after V-TrainArith.frac before
++                    (S-Sums.step_of (V-TrainArith.raw_of learning_rate) (specs.gradient_of V-TrainArith.raw_of input_zero_point o i output_deltas.now input.now))
++                    (V-TrainArith.raw_of factor)) × specs.ColumnWithin V-TrainArith.raw_of (2 ^ (V-TrainArith.bits - 1)) o output_deltas.now input.now)
++                0 row.old row.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → o < OUT → specs.Each (λ i before after. after ≡ specs.float_weight_after V-TrainArith.format before (S-Sums.float_step (V-TrainArith.real_of learning_rate) (specs.float_gradient V-TrainArith.format V-TrainArith.real_of input_zero_point o i (of_int V-TrainArith.format (pos 0)) output_deltas.now input.now)) (V-TrainArith.real_of factor)) 0 row.old row.new }
++{
+     let zp = i32::from(input_zero_point);
+     for (i, w) in row.iter_mut().enumerate() {
+-        let mut sum = S::EMPTY;
++        let mut sum = S::empty();
+         for (out, x) in output_deltas.iter().zip(input) {
+             let (Some(&d), Some(&x)) = (out.get(o), x.get(i)) else {
+                 continue;
+@@ -136,7 +173,17 @@
+                 output_deltas: &[V; OUT],
+                 input_deltas: &mut [V; IN],
+                 accumulate: bool,
+-            ) {
++            )
++                spec {
++                    λ run. total_if (λ call _ _ _ _ _. (V-TrainArith.fixed ≡ true → (OUT ≤ 2 ^ 55)) × bounds-end call) (λ call _ _ _ _ _. panics_only_if (¬ (V-TrainArith.fixed ≡ true → (OUT ≤ 2 ^ 55)) ⊎ bounds-panic call))
++                        requires run ensures
++                }
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now input_deltas.old output_deltas.now input_deltas.new
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatPixelBack V-TrainArith.format V-TrainArith.real_of accumulate scales.now.weight_scales.now weights.now input_deltas.old output_deltas.now input_deltas.new }
++            {
+                 pointwise_input_deltas(
+                     weights,
+                     scales,
+@@ -147,12 +194,20 @@
+             }
+ 
+             /// One SGD step on every bias.
++            #[total]
+             pub fn update_biases<V: TrainValue>(
+                 biases: &mut [i32; OUT],
+                 scales: &QTrainScales<'_, V, OUT>,
+                 output_deltas: &[V; OUT],
+                 learning_rate: V,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of 1 (λ _ o. specs.raw_at V-TrainArith.raw_of output_deltas.now o) (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatBiasesTrained V-TrainArith.format V-TrainArith.real_of 1 (λ _ o. specs.float_at V-TrainArith.format V-TrainArith.real_of output_deltas.now o) (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new }
++            {
+                 update_biases_with(biases, scales, 1, learning_rate, |_, o| {
+                     output_deltas.get(o).copied().unwrap_or(V::zero())
+                 });
+@@ -163,6 +218,7 @@
+             /// or past `OUT` is skipped). `input` is the layer's int8 input
+             /// from the forward pass.
+             #[allow(clippy::too_many_arguments)]
++            #[total]
+             pub fn update_weights<V: TrainValue>(
+                 weights: &mut [[i8; IN]; OUT],
+                 input: &[i8; IN],
+@@ -171,7 +227,15 @@
+                 output_deltas: &[V; OUT],
+                 learning_rate: V,
+                 channels: Option<&[u16]>,
+-            ) {
++            )
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (output_deltas.now ∷ []) (input.now ∷ [])
++                            (specs.trained_channels channels OUT) weights.old
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → weights.new ≡ specs.float_weights_trained V-TrainArith.format V-TrainArith.real_of (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (output_deltas.now ∷ []) (input.now ∷ []) (specs.trained_channels channels OUT) weights.old }
++            {
+                 pointwise_update_weights(
+                     weights,
+                     core::slice::from_ref(input),
+@@ -203,7 +267,18 @@
+                 output_deltas: &[[[V; F]; W]; H],
+                 input_deltas: &mut [[[V; C]; W]; H],
+                 accumulate: bool,
+-            ) {
++            )
++                spec {
++                    λ run. total_if (λ call _ _ _ _ _. ((V-TrainArith.fixed ≡ true → (F ≤ 2 ^ 55)) × (H * W < 2 ^ usize_bits) × (H * W * F < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) × bounds-end call) (λ call _ _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → (F ≤ 2 ^ 55)) × (H * W < 2 ^ usize_bits) × (H * W * F < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) ⊎ bounds-panic call))
++                        requires run ensures
++                }
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.Along (specs.PixelBack V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of accumulate scales.now.weight_scales.now weights.now)
++                            (flattened input_deltas.old) (flattened output_deltas.now) (flattened input_deltas.new)
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → specs.Along (specs.FloatPixelBack V-TrainArith.format V-TrainArith.real_of accumulate scales.now.weight_scales.now weights.now) (flattened input_deltas.old) (flattened output_deltas.now) (flattened input_deltas.new) }
++            {
+                 pointwise_input_deltas(
+                     weights,
+                     scales,
+@@ -220,7 +295,18 @@
+                 scales: &QTrainScales<'_, V, F>,
+                 output_deltas: &[[[V; F]; W]; H],
+                 learning_rate: V,
+-            ) {
++            )
++                spec {
++                    λ run. total_if (λ call _ _ _ _. ((V-TrainArith.fixed ≡ true → H * W ≤ 2 ^ 24) × (H * W < 2 ^ usize_bits)) × bounds-end call) (λ call _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → H * W ≤ 2 ^ 24) × (H * W < 2 ^ usize_bits)) ⊎ bounds-panic call))
++                        requires run ensures
++                }
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (H * W) (λ p o. specs.raw_at V-TrainArith.raw_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatBiasesTrained V-TrainArith.format V-TrainArith.real_of (H * W) (λ p o. specs.float_at V-TrainArith.format V-TrainArith.real_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new }
++            {
+                 { step_limit::<V>(H * W) };
+                 let deltas = output_deltas.as_flattened();
+                 update_biases_with(biases, scales, deltas.len(), learning_rate, |p, f| {
+@@ -244,7 +330,19 @@
+                 output_deltas: &[[[V; F]; W]; H],
+                 learning_rate: V,
+                 channels: Option<&[u16]>,
+-            ) {
++            )
++                spec {
++                    λ run. total_if (λ call _ _ _ _ _ _ _. ((V-TrainArith.fixed ≡ true → (H * W ≤ 2 ^ 24)) × (H * W < 2 ^ usize_bits)) × bounds-end call) (λ call _ _ _ _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → (H * W ≤ 2 ^ 24)) × (H * W < 2 ^ usize_bits)) ⊎ bounds-panic call))
++                        requires run ensures
++                }
++                ensures {
++                    V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                        → weights.new ≡ specs.weights_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                            (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (flattened output_deltas.now) (flattened input.now)
++                            (specs.trained_channels channels F) weights.old
++                }
++                ensures of_float { V-TrainArith.fixed ≡ false → weights.new ≡ specs.float_weights_trained V-TrainArith.format V-TrainArith.real_of (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (flattened output_deltas.now) (flattened input.now) (specs.trained_channels channels F) weights.old }
++            {
+                 pointwise_update_weights(
+                     weights,
+                     input.as_flattened(),

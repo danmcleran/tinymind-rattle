@@ -1,0 +1,314 @@
+--- a/int8/calibration/signal.rt
++++ b/int8/calibration/signal.rt
+@@ -1,4 +1,11 @@
+ #![dialect(Rust)]
++ghost { from RattleIeee.Convert use rounded };
++ghost { from RattleIeee.Float use canonicalize };
++ghost { from RattleIntegers.Integer use pos };
++ghost { from std.List use map };
++ghost { from std.Bool use cond };
++ghost { from Prim.Native.Nat use ◌-◌ };
++ghost { from native.List use get_or, length, take };
+ //! Tables of the FFTs, the mel filters and the frequency bands.
+ 
+ use super::error::{CalibrationError, check_finite, check_scale};
+@@ -23,22 +30,28 @@
+ /// # let _ = fft;
+ /// ```
+ #[doc(alias = "buildQFFTTwiddles")]
+-pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> ([i16; HALF], [i16; HALF]) {
++pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> ([i16; HALF], [i16; HALF])
++    total_if { specs.IsFftSize N HALF }
++    panics_only_if { ¬ (specs.IsFftSize N HALF) }
++    ensures {
++        (result.0 ≡ map (λ k. specs.fifteen_bits (specs.cos_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
++            × (result.1 ≡ map (λ k. specs.fifteen_bits (specs.sin_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
++    }
++    ensures near {
++        N ≤ 2 ^ 32 → (k : ℕ) → k < HALF
++            → specs.functions.IsFifteen (specs.functions.cos_turn N k) (get_or result.0 k (pos 0))
++            × specs.functions.IsFifteen (specs.functions.minus (specs.functions.sin_turn N k)) (get_or result.1 k (pos 0))
++    }
++{
+     {
+         assert!(N >= 2, "FFT length must be at least 2");
+         assert!(N.is_power_of_two(), "FFT length must be a power of two");
+         assert!(HALF == N / 2, "HALF must be N / 2");
+     }
+-    // C `lround`, then the C++ clamp to the i16 range.
+     let q15 = |x: f64| (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+-    let mut cos = [0i16; HALF];
+-    let mut sin = [0i16; HALF];
+-    for (k, (c, s)) in cos.iter_mut().zip(sin.iter_mut()).enumerate() {
+-        // The C++ literal 6.283185307179586476925286766559 is TAU as an f64.
+-        let phase = -core::f64::consts::TAU * k as f64 / N as f64;
+-        *c = q15(phase.cos());
+-        *s = q15(phase.sin());
+-    }
++    let phase = |k: usize| -core::f64::consts::TAU * k as f64 / N as f64;
++    let cos = core::array::from_fn(|k| q15(phase(k).cos()));
++    let sin = core::array::from_fn(|k| q15(phase(k).sin()));
+     (cos, sin)
+ }
+ 
+@@ -64,7 +77,16 @@
+ /// assert!(spectrum.iter().all(|&[re, im]| re == 125 && im == 0));
+ /// ```
+ pub fn build_signal_rfft_twiddles<const HALF: usize, const QUARTER: usize>()
+--> ([[i16; 2]; HALF], [[i16; 2]; QUARTER]) {
++-> ([[i16; 2]; HALF], [[i16; 2]; QUARTER])
++    total_if { (QUARTER * 2 ≡ HALF) × specs.IsFftSize HALF QUARTER }
++    panics_only_if { ¬ ((QUARTER * 2 ≡ HALF) × specs.IsFftSize HALF QUARTER) }
++    ensures { (result.0 ≡ map (λ i. specs.turn_pair (specs.whole_turn_phase HALF i)) (specs.up_to HALF)) × (result.1 ≡ map (λ i. specs.turn_pair (specs.half_turn_phase HALF i)) (specs.up_to QUARTER)) }
++    ensures near {
++        HALF ≤ 2 ^ 32
++            → ((i : ℕ) → i < HALF → specs.functions.IsPair (specs.functions.turn_angle HALF i) (get_or result.0 i []))
++            × ((i : ℕ) → i < QUARTER → specs.functions.IsPair (specs.functions.split_angle HALF i) (get_or result.1 i []))
++    }
++{
+     {
+         assert!(
+             HALF >= 2 && HALF.is_power_of_two(),
+@@ -96,7 +118,15 @@
+ /// assert_eq!(build_hann_window::<4>(true), [0, 16384, 32767, 16384]);
+ /// ```
+ #[doc(alias = "buildQHannWindow")]
+-pub fn build_hann_window<const N: usize>(periodic: bool) -> [i16; N] {
++#[total]
++pub fn build_hann_window<const N: usize>(periodic: bool) -> [i16; N]
++    ensures one { N ≡ 1 → result ≡ pos 32767 ∷ [] }
++    ensures more { ¬ (N ≡ 1) → result ≡ map (specs.hann_entry (cond periodic N (N - 1))) (specs.up_to N) }
++    ensures near {
++        ¬ (N ≡ 1) → N ≤ 2 ^ 32 → (k : ℕ) → k < N
++            → specs.functions.IsFifteen (specs.functions.hann (cond periodic N (N - 1)) k) (get_or result k (pos 0))
++    }
++{
+     if N == 1 {
+         return [32767; N];
+     }
+@@ -111,7 +141,10 @@
+ /// A frequency in Hz on the HTK mel scale, the scale [`build_mel_filterbank`] spaces its
+ /// filters on.
+ #[doc(alias = "qmelHzToMel")]
+-pub fn hz_to_mel(hz: f64) -> f64 {
++#[total]
++pub fn hz_to_mel(hz: f64) -> f64
++    ensures { canonicalize result ≡ specs.mel_of hz }
++{
+     2595.0 * (1.0 + hz / 700.0).log10()
+ }
+ 
+@@ -128,7 +161,10 @@
+ /// assert_eq!(edges, [1, 10, 20, 32, 46, 63, 81, 103, 128]);
+ /// ```
+ #[doc(alias = "qmelMelToHz")]
+-pub fn mel_to_hz(mel: f64) -> f64 {
++#[total]
++pub fn mel_to_hz(mel: f64) -> f64
++    ensures { canonicalize result ≡ specs.hz_of mel }
++{
+     700.0 * (10f64.powf(mel / 2595.0) - 1.0)
+ }
+ 
+@@ -145,7 +181,11 @@
+     f_max: f64,
+     band: usize,
+     bin: usize,
+-) -> f64 {
++) -> f64
++    total_if { (bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits) }
++    panics_only_if { ¬ ((bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits)) }
++    ensures { canonicalize result ≡ specs.mel_weight n_fft sample_rate bands f_min f_max band bin }
++{
+     let mel_min = hz_to_mel(f_min);
+     let mel_max = hz_to_mel(f_max);
+     let step = (mel_max - mel_min) / (bands + 1) as f64;
+@@ -178,7 +218,10 @@
+ 
+ impl<const BANDS: usize, const CAP: usize> MelFilterbank<BANDS, CAP> {
+     /// The weights the bands use, for [`QLogMelSpectrogram::weights`].
+-    pub fn weights(&self) -> &[u16] {
++    #[total]
++    pub fn weights(&self) -> &[u16]
++        ensures { result.now ≡ take self.now.len self.now.weight_storage }
++    {
+         self.weight_storage
+             .get(..self.len)
+             .unwrap_or(&self.weight_storage)
+@@ -217,7 +260,14 @@
+     sample_rate: f64,
+     f_min: f64,
+     f_max: f64,
+-) -> Result<MelFilterbank<BANDS, CAP>, CalibrationError> {
++) -> Result<MelFilterbank<BANDS, CAP>, CalibrationError>
++    total_if { (N / 2 < 65535) × (BANDS + 1 < 2 ^ usize_bits) × (CAP + N / 2 + 1 < 2 ^ usize_bits) }
++    panics_only_if { ¬ ((N / 2 < 65535) × (BANDS + 1 < 2 ^ usize_bits) × (CAP + N / 2 + 1 < 2 ^ usize_bits)) }
++    ensures {
++        specs.made result ≡ cond (specs.is_positive sample_rate && specs.is_band f_min f_max)
++            (specs.filter_bank (specs.mel_code N sample_rate BANDS f_min f_max) (N / 2 + 1) BANDS CAP) None
++    }
++{
+     {
+         assert!(
+             N / 2 < 65535,
+@@ -234,9 +284,6 @@
+         return Err(CalibrationError::new("f_min", f_min, "below f_max"));
+     }
+     let bins = N / 2 + 1;
+-    let weight = |m: usize, k: usize| {
+-        (mel_filter_weight(N, sample_rate, BANDS, f_min, f_max, m, k) * 65536.0).round() as i64
+-    };
+     let mut fb = MelFilterbank {
+         band_start: [0; BANDS],
+         band_length: [0; BANDS],
+@@ -244,14 +291,7 @@
+         len: 0,
+     };
+     for m in 0..BANDS {
+-        let mut first = bins;
+-        let mut last = 0;
+-        for k in 0..bins {
+-            if weight(m, k) > 0 {
+-                first = first.min(k);
+-                last = k;
+-            }
+-        }
++        let (first, last) = mel_span(N, sample_rate, BANDS, f_min, f_max, m);
+         if first == bins {
+             continue;
+         }
+@@ -260,9 +300,7 @@
+             let must_be = "large enough for every weight";
+             return Err(CalibrationError::new("CAP", CAP as f64, must_be));
+         };
+-        for (slot, k) in slots.iter_mut().zip(first..=last) {
+-            *slot = weight(m, k).min(65535) as u16;
+-        }
++        write_mel_weights(slots, N, sample_rate, BANDS, f_min, f_max, m, first);
+         fb.band_start[m] = first as u16;
+         fb.band_length[m] = length as u16;
+         fb.len += length;
+@@ -270,6 +308,59 @@
+     Ok(fb)
+ }
+ 
++/// A filter's weight in Q0.16, before it is held within a `u16`. A closure of
++/// [`build_mel_filterbank`] upstream.
++fn mel_code(n_fft: usize, sample_rate: f64, bands: usize, f_min: f64, f_max: f64, band: usize, bin: usize) -> i64
++    total_if { (bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits) }
++    panics_only_if { ¬ ((bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits)) }
++    ensures { result ≡ specs.mel_code n_fft sample_rate bands f_min f_max band bin }
++{
++    (mel_filter_weight(n_fft, sample_rate, bands, f_min, f_max, band, bin) * 65536.0).round() as i64
++}
++
++/// The first and the last bin whose weight is above 0, or the number of bins
++/// and 0. Part of [`build_mel_filterbank`]'s loop upstream.
++fn mel_span(n_fft: usize, sample_rate: f64, bands: usize, f_min: f64, f_max: f64, band: usize) -> (usize, usize)
++    total_if { (bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits) }
++    panics_only_if { ¬ ((bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits)) }
++    ensures {
++        (result.0 ≡ specs.first_above (specs.mel_code n_fft sample_rate bands f_min f_max band) 0 (n_fft / 2 + 1))
++            × (result.1 ≡ specs.last_above (specs.mel_code n_fft sample_rate bands f_min f_max band) (n_fft / 2 + 1))
++    }
++{
++    let bins = n_fft / 2 + 1;
++    let mut first = bins;
++    let mut last = 0;
++    for k in 0..bins {
++        if mel_code(n_fft, sample_rate, bands, f_min, f_max, band, k) > 0 {
++            first = first.min(k);
++            last = k;
++        }
++    }
++    (first, last)
++}
++
++/// One band's weights, from bin `first` on. Part of
++/// [`build_mel_filterbank`]'s loop upstream.
++fn write_mel_weights(
++    slots: &mut [u16],
++    n_fft: usize,
++    sample_rate: f64,
++    bands: usize,
++    f_min: f64,
++    f_max: f64,
++    band: usize,
++    first: usize,
++)
++    total_if { (bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits) × (first + length slots.old ≤ 2 ^ usize_bits) }
++    panics_only_if { ¬ ((bands + 1 < 2 ^ usize_bits) × (band + 2 < 2 ^ usize_bits) × (first + length slots.old ≤ 2 ^ usize_bits)) }
++    ensures { slots.new ≡ specs.weight_words (specs.mel_code n_fft sample_rate bands f_min f_max band) first (length slots.old) }
++{
++    for (i, slot) in slots.iter_mut().enumerate() {
++        *slot = mel_code(n_fft, sample_rate, bands, f_min, f_max, band, first + i).min(65535) as u16;
++    }
++}
++
+ /// Orthonormal DCT-II matrix in Q1.15 for [`QMfcc`]: row `c` is
+ /// `cos(π / M * (m + 1/2) * c)` times `sqrt(1 / M)` for `c = 0` and `sqrt(2 / M)`
+ /// otherwise, `M = BANDS` (torchaudio's `create_dct` with `norm="ortho"`).
+@@ -280,7 +371,14 @@
+ /// assert_eq!(build_dct_matrix::<2, 2>(), [[23170, 23170], [23170, -23170]]);
+ /// ```
+ #[doc(alias = "buildQDctMatrix")]
+-pub fn build_dct_matrix<const BANDS: usize, const COEFFS: usize>() -> [[i16; BANDS]; COEFFS] {
++#[total]
++pub fn build_dct_matrix<const BANDS: usize, const COEFFS: usize>() -> [[i16; BANDS]; COEFFS]
++    ensures { result ≡ map (λ c. map (specs.dct_entry BANDS c) (specs.up_to BANDS)) (specs.up_to COEFFS) }
++    ensures near {
++        COEFFS ≤ BANDS → BANDS ≤ 65536 → (c b : ℕ) → c < COEFFS → b < BANDS
++            → specs.functions.IsFifteen (specs.functions.cosine_row BANDS c b) (get_or (get_or result c []) b (pos 0))
++    }
++{
+     let m = BANDS as f64;
+     core::array::from_fn(|c| {
+         let scale = (if c == 0 { 1.0 } else { 2.0 } / m).sqrt();
+@@ -311,17 +409,24 @@
+ /// assert_eq!((start, length), ([1, 8], [7, 121]));
+ /// ```
+ #[doc(alias = "buildQBandEdgesFromHz")]
++#[total]
+ pub fn build_band_edges_from_hz<const N: usize, const EDGES: usize>(
+     sample_rate: f64,
+     edges_hz: &[f64; EDGES],
+-) -> Result<[u16; EDGES], CalibrationError> {
++) -> Result<[u16; EDGES], CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_positive sample_rate && specs.not_falling edges_hz.now) (map (specs.edge_bin N sample_rate) edges_hz.now) }
++{
+     check_scale("sample_rate", sample_rate)?;
+-    let refused = |hz, must_be| Err(CalibrationError::new("edges_hz", hz, must_be));
+-    if let Some(&hz) = edges_hz.iter().find(|hz| hz.is_nan()) {
+-        return refused(hz, "a number");
++    // Upstream has `find` for these two loops, whose contract isn't in reach.
++    for &hz in edges_hz {
++        if hz.is_nan() {
++            return Err(CalibrationError::new("edges_hz", hz, "a number"));
++        }
+     }
+-    if let Some(pair) = edges_hz.windows(2).find(|pair| pair[1] < pair[0]) {
+-        return refused(pair[1], "at least the edge before it");
++    for i in 1..EDGES {
++        if edges_hz[i] < edges_hz[i - 1] {
++            return Err(CalibrationError::new("edges_hz", edges_hz[i], "at least the edge before it"));
++        }
+     }
+     let limit = (N / 2 + 1) as f64;
+     Ok(edges_hz.map(|hz| {
+@@ -351,7 +456,15 @@
+ pub fn build_log_spaced_band_edges<const EDGES: usize>(
+     first_bin: u16,
+     end_bin: u16,
+-) -> Result<[u16; EDGES], CalibrationError> {
++) -> Result<[u16; EDGES], CalibrationError>
++    total_if { 2 ≤ EDGES }
++    panics_only_if { ¬ (2 ≤ EDGES) }
++    ensures { specs.made result ≡ cond (specs.has_bands first_bin end_bin (EDGES - 1)) (Some (map (specs.log_edge usize_bits first_bin end_bin (EDGES - 1)) (specs.up_to EDGES))) None }
++    ensures rising {
++        (edges : List ℕ) → result ≡ Ok edges
++            → (get_or edges 0 0 ≡ first_bin) × (get_or edges (EDGES - 1) 0 ≡ end_bin) × ((j : ℕ) → j < EDGES - 1 → get_or edges j 0 < get_or edges (j + 1) 0)
++    }
++{
+     { assert!(EDGES >= 2, "at least one band") };
+     let bands = EDGES - 1;
+     if first_bin == 0 {

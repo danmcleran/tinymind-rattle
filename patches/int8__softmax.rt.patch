@@ -1,0 +1,77 @@
+--- a/int8/softmax.rt
++++ b/int8/softmax.rt
+@@ -1,4 +1,6 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use least, saturated };
++ghost { from RattleIntegers.Integer use ◌*ℤ◌, negative, negative_part, positive_part };
+ //! The softmax.
+ 
+ use super::requantize::{rounding_divide_by_pot, saturating_rounding_doubling_high_mul};
+@@ -6,7 +8,11 @@
+ /// `x * 2^exponent`, saturating to the `i32` range, for `1 <= exponent <= 30`
+ /// (gemmlowp `SaturatingRoundingMultiplyByPOT`, C++
+ /// `fixedPointMulByPOTSaturating`).
+-fn mul_by_pot_saturating(x: i32, exponent: u32) -> i32 {
++fn mul_by_pot_saturating(x: i32, exponent: u32) -> i32
++    total_if { exponent ≤ 31 }
++    panics_only_if { 31 < exponent }
++    ensures { result ≡ saturated 32 (x *ℤ pos (2 ^ exponent)) }
++{
+     let threshold = ((1u32 << (31 - exponent)) - 1) as i32;
+     if x > threshold {
+         i32::MAX
+@@ -21,7 +27,11 @@
+ /// `exp_on_negative_values`, C++ `fixedPointExpOnNegativeValues`). A Taylor
+ /// series around -1/8 covers the fraction within a quarter; each whole quarter
+ /// multiplies in a constant `exp(-2^k)`.
+-pub(crate) fn exp_on_negative_values(a: i32) -> i32 {
++#[total]
++pub(crate) fn exp_on_negative_values(a: i32) -> i32
++    ensures value { a ≤ℤ pos 0 → result ≡ specs.exp_below (negative_part a) }
++    ensures positive { pos 0 ≤ℤ result }
++{
+     const ONE_QUARTER: i32 = 1 << 24;
+     // exp(-1/8) in Q0.31.
+     const EXP_OF_MINUS_ONE_EIGHTH: i32 = 1_895_147_668;
+@@ -66,7 +76,10 @@
+ /// `1 / (1 + a)` for `a` in `[0, 1)`, both in Q0.31, by three Newton-Raphson
+ /// steps (gemmlowp `one_over_one_plus_x_for_x_in_0_1`, C++
+ /// `fixedPointOneOverOnePlusX`).
+-pub(crate) fn one_over_one_plus_x(a: i32) -> i32 {
++#[total]
++pub(crate) fn one_over_one_plus_x(a: i32) -> i32
++    ensures { pos 0 ≤ℤ a → result ≡ specs.one_over ((positive_part a + 2 ^ 31) / 2) }
++{
+     // (1 + a) / 2, rounded half away from zero; fits i32 for every a.
+     let sum = i64::from(a) + i64::from(i32::MAX);
+     let half_denominator = ((sum + if sum >= 0 { 1 } else { -1 }) / 2) as i32;
+@@ -119,7 +132,11 @@
+     /// Softmax over one row of `N` int8 logits in the input tensor's grid. `N`
+     /// must be in `1..512` (a compile error otherwise), as in TFLite: the sum
+     /// of the exponentials must fit its Q12.19 accumulator.
+-    pub fn forward<const N: usize>(&self, input: &[i8; N], output: &mut [i8; N]) {
++    pub fn forward<const N: usize>(&self, input: &[i8; N], output: &mut [i8; N])
++        total_if { (0 < N) × (N < 512) }
++        panics_only_if { ¬ ((0 < N) × (N < 512)) }
++        ensures { output.new ≡ specs.softmax_8 (specs.larger (pos 0) self.now.input_multiplier) self.now.input_left_shift self.now.diff_min input.now }
++    {
+         { assert!(N > 0 && N < 512, "QSoftmax needs 1 to 511 logits per row") };
+         const ACCUMULATION_INTEGER_BITS: i32 = 12;
+ 
+@@ -131,7 +148,15 @@
+         // than this limit. Above 0, not even the maximum would count.
+         let left_shift = self.input_left_shift.clamp(0, 30) as u32;
+         let diff_min = self.diff_min.clamp(-(i32::MAX >> left_shift), 0);
+-        let exp_of = |diff: i32| {
++        let exp_of = |diff: i32| -> i32
++            total_if { left_shift.now < 32 }
++            panics_only_if { 32 ≤ left_shift.now }
++            ensures value {
++                pos 0 ≤ℤ multiplier.now → diff ≤ℤ pos 0 → negative (2147483647 / 2 ^ left_shift.now) ≤ℤ diff → left_shift.now ≤ 30
++                    → result ≡ specs.power_below multiplier.now left_shift.now diff
++            }
++            ensures positive { pos 0 ≤ℤ result }
++        {
+             let scaled = saturating_rounding_doubling_high_mul(
+                 diff.wrapping_mul(1 << left_shift),
+                 multiplier,

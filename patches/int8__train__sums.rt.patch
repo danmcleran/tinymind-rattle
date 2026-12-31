@@ -1,0 +1,378 @@
+--- a/int8/train/sums.rt
++++ b/int8/train/sums.rt
+@@ -1,4 +1,12 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use saturated, wrapped };
++ghost { from std.List use List, [] };
++ghost { from Rattle.core.specs.Traits.Iterator use Drains };
++ghost { from Rattle.core.specs.Traits.Iterator.Ending use RunsOut };
++ghost { from RattleGenerated.Logic.Conditions use effects_with };
++ghost { from RattleOwnership.References use RefValue };
++ghost { from RattleIeee.Convert use of_int };
++ghost { from RattleIeee.Float use Float };
+ //! Sums that stay in their format: which way of adding is exact, and which one is needed.
+ use super::values::{TrainValue, sealed};
+ 
+@@ -7,12 +15,22 @@
+ pub(crate) trait Sums<V: TrainValue> {
+     /// A sum of deltas times inputs.
+     type Sum: Copy;
++    ghost holds: { Self-Sum → ℤ → Type 0 };
++    ghost step_of: { ℤ → ℤ → ℤ };
++    ghost real_sum: { Self-Sum → Float };
++    ghost float_step: { Float → Float → Float };
+     /// An empty sum.
+-    const EMPTY: Self::Sum;
++    fn empty() -> Self::Sum
++        ensures { V-TrainArith.fixed ≡ true → holds result (pos 0) }
++        ensures of_float { V-TrainArith.fixed ≡ false → real_sum result ≡ of_int V-TrainArith.format (pos 0) };
+     /// `sum + delta * x`.
+-    fn add(sum: Self::Sum, delta: V, x: i32) -> Self::Sum;
++    fn add(sum: Self::Sum, delta: V, x: i32) -> Self::Sum
++        ensures { V-TrainArith.fixed ≡ true → ((n : ℤ) → holds sum n → holds result (n +ℤ V-TrainArith.raw_of delta *ℤ x)) × (specs.size (V-TrainArith.raw_of delta) ≤ 2 ^ (V-TrainArith.bits - 1)) }
++        ensures of_float { V-TrainArith.fixed ≡ false → real_sum result ≡ specs.float_add V-TrainArith.format (real_sum sum) (specs.float_mul V-TrainArith.format (V-TrainArith.real_of delta) (of_int V-TrainArith.format x)) };
+     /// `learning_rate * sum`, rounded to nearest.
+-    fn step(learning_rate: V, sum: Self::Sum) -> V;
++    fn step(learning_rate: V, sum: Self::Sum) -> V
++        ensures { V-TrainArith.fixed ≡ true → (n : ℤ) → holds sum n → V-TrainArith.raw_of result ≡ step_of (V-TrainArith.raw_of learning_rate) n }
++        ensures of_float { V-TrainArith.fixed ≡ false → V-TrainArith.real_of result ≡ float_step (V-TrainArith.real_of learning_rate) (real_sum sum) };
+ }
+ 
+ /// Sums in the value type itself: always for a float, and for a Q format
+@@ -21,10 +39,19 @@
+ 
+ impl<V: TrainValue> Sums<V> for Direct {
+     type Sum = V;
+-    const EMPTY: V = V::zero();
++    ghost holds = { λ sum n. V-TrainArith.raw_of sum ≡ wrapped V-TrainArith.bits n };
++    ghost step_of = { λ rate n. wrapped V-TrainArith.bits (specs.nearest V-TrainArith.frac (rate *ℤ wrapped V-TrainArith.bits n)) };
++    ghost real_sum = { V-TrainArith.real_of };
++    ghost float_step = { specs.float_mul V-TrainArith.format };
++    #[total]
++    fn empty() -> V {
++        V::zero()
++    }
++    #[total]
+     fn add(sum: V, delta: V, x: i32) -> V {
+         sum + sealed::TrainArith::mul_int(delta, x)
+     }
++    #[total]
+     fn step(learning_rate: V, sum: V) -> V {
+         learning_rate.mul_round_nearest(sum)
+     }
+@@ -35,32 +62,84 @@
+ 
+ impl<V: TrainValue> Sums<V> for Limited {
+     type Sum = V::Wide;
+-    const EMPTY: V::Wide = <V as sealed::TrainArith>::EMPTY;
++    ghost holds = { λ sum n. V-TrainArith.wide_of sum ≡ wrapped 64 n };
++    ghost step_of = { λ rate n. specs.descended V-TrainArith.bits V-TrainArith.frac rate (wrapped 64 n) };
++    ghost real_sum = { V-TrainArith.wide_real };
++    ghost float_step = { specs.float_descended V-TrainArith.format };
++    #[total]
++    fn empty() -> V::Wide {
++        <V as sealed::TrainArith>::empty()
++    }
++    #[total]
+     fn add(sum: V::Wide, delta: V, x: i32) -> V::Wide {
+         delta.add_to(x, sum)
+     }
++    #[total]
+     fn step(learning_rate: V, sum: V::Wide) -> V {
+         V::zero().limited_step(learning_rate, V::limited(sum))
+     }
+ }
+ 
+ /// The largest magnitude among `values`, in LSBs.
+-fn largest<'a, V: TrainValue + 'a>(values: impl IntoIterator<Item = &'a V>) -> u64 {
+-    let of = |most: u32, v: &V| most.max(v.magnitude());
++fn largest<'a, V: TrainValue + 'a>(values: impl IntoIterator<Item = &'a V>) -> u64
++    total_if {
++            ((a : _) → V-TrainArith.magnitude-total_if this-call a)
++            × impl-IntoIterator-IntoIterator.into_iter-total_if this-call values
++            × ((made : _) → impl-IntoIterator-IntoIterator.into_iter_gives values made → RunsOut impl-IntoIterator-IntoIter-Iterator.remaining (impl-IntoIterator-IntoIter-Iterator.next-total_if this-call) made)
++            × ((a : _) → impl-IntoIterator-IntoIter-Drop.drop-total_if this-call a)
++    }
++    panics_only_if {
++            ((a : _) × V-TrainArith.magnitude-allows this-call a panic)
++            ⊎ impl-IntoIterator-IntoIterator.into_iter-allows this-call values panic
++            ⊎ ((a : _) × impl-IntoIterator-IntoIter-Iterator.next-allows this-call a panic) ⊎ ((a : _) × impl-IntoIterator-IntoIter-Iterator.size_hint-allows this-call a panic)
++            ⊎ effects_with impl-IntoIterator-IntoIter-Iterator.nth-allows this-call [] [] panic ⊎ ((a : _) × impl-IntoIterator-IntoIter-Drop.drop-allows this-call a panic)
++    }
++    ensures small { result < 2 ^ 32 }
++    ensures {
++        V-TrainArith.fixed ≡ true → (from : _) × impl-IntoIterator-IntoIterator.into_iter_gives values from
++            × (items : List (RefValue V)) × Drains impl-IntoIterator-IntoIter-Iterator.next_gives from items
++            × specs.AllWithin V-TrainArith.raw_of result items
++    }
++{
++    let of = |most: u32, v: &V| -> u32
++        total_if { V-TrainArith.magnitude-total_if this-call v.now }
++        panics_only_if { V-TrainArith.magnitude-allows this-call v.now panic }
++    { most.max(v.magnitude()) };
+     u64::from(values.into_iter().fold(0, of))
+ }
+ 
+ /// The largest value, in LSBs, of which `terms` products with an integer of at
+ /// most `factor` stay within `1 / share` of the format.
+-pub(super) const fn most<V: TrainValue>(factor: u64, terms: usize, share: u64) -> u64 {
++pub(super) fn most<V: TrainValue>(factor: u64, terms: usize, share: u64) -> u64
++    total_if {
++        ((0 < factor) × (0 < share))
++            × V-TrainArith.largest_raw-total_if this-call
++    }
++    panics_only_if {
++        (¬ ((0 < factor) × (0 < share)))
++            ⊎ V-TrainArith.largest_raw-allows this-call panic
++    }
++    ensures { V-TrainArith.fixed ≡ true → result ≡ specs.most_of V-TrainArith.bits factor terms share }
++{
+     let terms = if terms == 0 { 1 } else { terms as u64 };
+-    V::LARGEST / share / factor / terms
++    V::largest_raw() / share / factor / terms
+ }
+ 
+ /// The limits [`deltas_fit`] checks, for a layer in which `taps` weights read
+ /// an input: for deltas that are written, and for deltas that are added to
+ /// others, which may take one half of the format.
+-pub(crate) const fn delta_limits<V: TrainValue>(taps: usize) -> (u64, u64, u64) {
++pub(crate) fn delta_limits<V: TrainValue>(taps: usize) -> (u64, u64, u64)
++    total_if {
++            V-TrainArith.largest_raw-total_if this-call
++    }
++    panics_only_if {
++            V-TrainArith.largest_raw-allows this-call panic
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → V-TrainArith.bits ≤ 32 → (result.0 ≡ specs.most_of V-TrainArith.bits 128 taps 1) × (result.1 ≡ specs.most_of V-TrainArith.bits 128 taps 2)
++            × (result.2 ≡ specs.most_of V-TrainArith.bits 1 1 2)
++    }
++{
+     (
+         most::<V>(128, taps, 1),
+         most::<V>(128, taps, 2),
+@@ -72,11 +151,21 @@
+ /// `taps` of them times a weight take at most 2^62 of an `i64` (C++
+ /// `QTrainWide::tap`'s `most`). A layer in which more weights than an `i64` has
+ /// room for read an input does not compile in fixed point.
+-pub(crate) const fn tap_limit<V: TrainValue>(taps: usize) -> i64 {
++pub(crate) fn tap_limit<V: TrainValue>(taps: usize) -> i64
++    total_if {
++        (V-TrainArith.fixed ≡ true → taps ≤ 2 ^ 55)
++            × V-TrainArith.float-total_if this-call
++    }
++    panics_only_if {
++        (¬ (V-TrainArith.fixed ≡ true → taps ≤ 2 ^ 55))
++            ⊎ V-TrainArith.float-allows this-call panic
++    }
++    ensures { V-TrainArith.fixed ≡ true → (result ≡ specs.tap_most taps) × (pos 1 ≤ℤ result) }
++{
+     let taps = if taps == 0 { 1 } else { taps as u64 };
+     let most = (1u64 << 62) / 128 / taps;
+     assert!(
+-        V::FLOAT || most > 0,
++        V::float() || most > 0,
+         "training: an input feeds too many weights"
+     );
+     most as i64
+@@ -90,12 +179,26 @@
+     input_deltas: &[V],
+     accumulate: bool,
+     limits: (u64, u64, u64),
+-) -> bool {
+-    if V::FLOAT {
++) -> bool
++    total_if {
++            V-TrainArith.float-total_if this-call × V-TrainArith.frac_bits-total_if this-call × ((a : _) → V-TrainArith.magnitude-total_if this-call a)
++    }
++    panics_only_if {
++            V-TrainArith.float-allows this-call panic ⊎ V-TrainArith.frac_bits-allows this-call panic ⊎ ((a : _) × V-TrainArith.magnitude-allows this-call a panic)
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → result ≡ true
++            → (delta scale : ℕ) × specs.ListWithin V-TrainArith.raw_of delta output_deltas.now × specs.ListWithin V-TrainArith.raw_of scale weight_scales.now
++                × (delta * scale / 2 ^ V-TrainArith.frac + 1 ≤ cond accumulate limits.1 limits.0)
++                × (accumulate ≡ true → specs.ListWithin V-TrainArith.raw_of limits.2 input_deltas.now)
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → result ≡ true }
++{
++    if V::float() {
+         return true;
+     }
+     // One more than the product, for either way of rounding it.
+-    let scaled = ((largest(output_deltas) * largest(weight_scales)) >> V::FRAC) + 1;
++    let scaled = (largest(output_deltas) * largest(weight_scales)).wrapping_shr(V::frac_bits()) + 1;
+     let (written, added, others) = limits;
+     if accumulate {
+         scaled <= added && largest(input_deltas) <= others
+@@ -114,8 +217,19 @@
+     window: (usize, usize),
+     stride: (usize, usize),
+     outputs: (usize, usize),
+-) -> usize {
+-    const fn axis(window: usize, stride: usize, outputs: usize) -> usize {
++) -> usize
++    total_if { (0 < stride.0) × (0 < stride.1) × (window.0 * window.1 ≤ 2147483647) × (window.0 * window.1 < 2 ^ usize_bits) }
++    panics_only_if { ¬ ((0 < stride.0) × (0 < stride.1) × (window.0 * window.1 ≤ 2147483647) × (window.0 * window.1 < 2 ^ usize_bits)) }
++    ensures {
++        0 < stride.0 → 0 < stride.1
++            → (window.0 * window.1 ≤ 2147483647) × (result ≡ specs.windows_on window.0 stride.0 outputs.0 * specs.windows_on window.1 stride.1 outputs.1)
++    }
++{
++    const fn axis(window: usize, stride: usize, outputs: usize) -> usize
++        total_if { 0 < stride }
++        panics_only_if { ¬ (0 < stride) }
++        ensures { 0 < stride → result ≡ specs.windows_on window stride outputs }
++    {
+         let windows = window.div_ceil(stride);
+         if windows < outputs { windows } else { outputs }
+     }
+@@ -134,14 +248,34 @@
+     input_deltas: &[V],
+     accumulate: bool,
+     windows: usize,
+-) -> bool {
+-    if V::FLOAT || windows <= 1 {
++) -> bool
++    total_if {
++        (windows < 2 ^ 63)
++            × V-TrainArith.float-total_if this-call × V-TrainArith.largest_raw-total_if this-call × ((a : _) → V-TrainArith.magnitude-total_if this-call a)
++    }
++    panics_only_if {
++        (¬ (windows < 2 ^ 63))
++            ⊎ V-TrainArith.float-allows this-call panic ⊎ V-TrainArith.largest_raw-allows this-call panic
++            ⊎ ((a : _) × V-TrainArith.magnitude-allows this-call a panic)
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → result ≡ true
++            → (windows ≤ 1) ⊎ ((delta others : ℕ) × specs.ListWithin V-TrainArith.raw_of delta output_deltas.now
++                × (cond accumulate others 0 + windows * delta ≤ 2 ^ (V-TrainArith.bits - 1) - 1)
++                × (accumulate ≡ true → specs.ListWithin V-TrainArith.raw_of others input_deltas.now))
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → result ≡ true }
++{
++    if V::float() || windows <= 1 {
+         return true;
+     }
+     let delta = largest(output_deltas);
+-    let most = |share: u64| V::LARGEST.checked_div(share * windows as u64).unwrap_or(0);
++    let most = |share: u64| -> u64
++        total_if { (share * windows.now < 2 ^ 64) × V-TrainArith.largest_raw-total_if this-call }
++        panics_only_if { (¬ (share * windows.now < 2 ^ 64)) ⊎ V-TrainArith.largest_raw-allows this-call panic }
++    { V::largest_raw().checked_div(share * windows as u64).unwrap_or(0) };
+     if accumulate {
+-        delta <= most(2) && largest(input_deltas) <= V::LARGEST / 2
++        delta <= most(2) && largest(input_deltas) <= V::largest_raw() / 2
+     } else {
+         delta <= most(1)
+     }
+@@ -150,9 +284,19 @@
+ /// The largest delta [`steps_fit`] allows, for sums over `pixels` outputs.
+ /// More than 2^24 of them do not compile in fixed point: up to there a sum of
+ /// raw deltas (at most 2^31) times inputs (at most 255) fits an `i64`.
+-pub(crate) const fn step_limit<V: TrainValue>(pixels: usize) -> u64 {
++pub(crate) fn step_limit<V: TrainValue>(pixels: usize) -> u64
++    total_if {
++        (V-TrainArith.fixed ≡ true → pixels ≤ 2 ^ 24)
++            × V-TrainArith.float-total_if this-call × V-TrainArith.largest_raw-total_if this-call
++    }
++    panics_only_if {
++        (¬ (V-TrainArith.fixed ≡ true → pixels ≤ 2 ^ 24))
++            ⊎ V-TrainArith.float-allows this-call panic ⊎ V-TrainArith.largest_raw-allows this-call panic
++    }
++    ensures { V-TrainArith.fixed ≡ true → (pixels ≤ 2 ^ 24) × (result ≡ specs.most_of V-TrainArith.bits 255 pixels 1) }
++{
+     assert!(
+-        V::FLOAT || pixels <= 1 << 24,
++        V::float() || pixels <= 1 << 24,
+         "training: an output plane may hold at most 2^24 pixels"
+     );
+     most::<V>(255, pixels, 1)
+@@ -166,19 +310,49 @@
+     deltas: impl IntoIterator<Item = &'a V>,
+     learning_rate: V,
+     limit: u64,
+-) -> bool {
+-    V::FLOAT || (learning_rate.magnitude() <= 1 << V::FRAC && largest(deltas) <= limit)
++) -> bool
++    total_if {
++            V-TrainArith.float-total_if this-call × V-TrainArith.frac_bits-total_if this-call × ((a : _) → V-TrainArith.magnitude-total_if this-call a)
++            × ((a : _) → impl-IntoIterator-Drop.drop-total_if this-call a)
++            × impl-IntoIterator-IntoIterator.into_iter-total_if this-call deltas
++            × ((made : _) → impl-IntoIterator-IntoIterator.into_iter_gives deltas made → RunsOut impl-IntoIterator-IntoIter-Iterator.remaining (impl-IntoIterator-IntoIter-Iterator.next-total_if this-call) made)
++            × ((a : _) → impl-IntoIterator-IntoIter-Drop.drop-total_if this-call a)
++    }
++    panics_only_if {
++            V-TrainArith.float-allows this-call panic ⊎ V-TrainArith.frac_bits-allows this-call panic ⊎ ((a : _) × V-TrainArith.magnitude-allows this-call a panic)
++            ⊎ ((a : _) × impl-IntoIterator-Drop.drop-allows this-call a panic)
++            ⊎ impl-IntoIterator-IntoIterator.into_iter-allows this-call deltas panic
++            ⊎ ((a : _) × impl-IntoIterator-IntoIter-Iterator.next-allows this-call a panic) ⊎ ((a : _) × impl-IntoIterator-IntoIter-Iterator.size_hint-allows this-call a panic)
++            ⊎ effects_with impl-IntoIterator-IntoIter-Iterator.nth-allows this-call [] [] panic ⊎ ((a : _) × impl-IntoIterator-IntoIter-Drop.drop-allows this-call a panic)
++    }
++    ensures {
++        V-TrainArith.fixed ≡ true → result ≡ true
++            → (specs.size (V-TrainArith.raw_of learning_rate) ≤ 2 ^ V-TrainArith.frac)
++                × (from : _) × impl-IntoIterator-IntoIterator.into_iter_gives deltas from
++                × (items : List (RefValue V)) × Drains impl-IntoIterator-IntoIter-Iterator.next_gives from items
++                × specs.AllWithin V-TrainArith.raw_of limit items
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → result ≡ true }
++{
++    V::float() || (learning_rate.magnitude() <= 1u32.wrapping_shl(V::frac_bits()) && largest(deltas) <= limit)
+ }
+ 
+ /// An input delta from its exact sum, which `sum` adds to what it is given: the
+ /// delta itself with `accumulate`, else nothing. Limited to the format once
+ /// (C++ `QTrainArithmetic::wideInputDeltas`).
++#[total]
+ pub(super) fn exact_delta<V: TrainValue>(
+     delta: &mut V,
+     accumulate: bool,
+     sum: impl FnOnce(V::Wide) -> V::Wide,
+-) {
+-    let empty = <V as sealed::TrainArith>::EMPTY;
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → (start total : V-Wide) × (V-TrainArith.wide_of start ≡ specs.started accumulate (V-TrainArith.raw_of delta.old))
++            × (specs.size (specs.started accumulate (V-TrainArith.raw_of delta.old)) ≤ 2 ^ (V-TrainArith.bits - 1))
++            × impl-FnOnce-FnOnce.post sum start total × (V-TrainArith.raw_of delta.new ≡ saturated V-TrainArith.bits (V-TrainArith.wide_of total))
++    }
++{
++    let empty = <V as sealed::TrainArith>::empty();
+     let start = if accumulate {
+         delta.add_to(1, empty)
+     } else {
+@@ -189,11 +363,20 @@
+ 
+ /// [`exact_delta`] for every input of a plane; `sum(row, column, channel,
+ /// start)` adds the input's terms.
++#[total]
+ pub(super) fn exact_deltas<V: TrainValue, const C: usize, const W: usize>(
+     input_deltas: &mut [[[V; C]; W]],
+     accumulate: bool,
+     sum: impl Fn(usize, usize, usize, V::Wide) -> V::Wide,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.Each (λ ih row made. specs.Each (λ iw pixel done. specs.Each
++                (λ i before after. (start total : V-Wide) × (V-TrainArith.wide_of start ≡ specs.started accumulate (V-TrainArith.raw_of before))
++                    × (specs.size (specs.started accumulate (V-TrainArith.raw_of before)) ≤ 2 ^ (V-TrainArith.bits - 1))
++                    × impl-Fn-Fn.post sum (ih, iw, i, start) total × (V-TrainArith.raw_of after ≡ saturated V-TrainArith.bits (V-TrainArith.wide_of total)))
++                0 pixel done) 0 row made) 0 input_deltas.old input_deltas.new
++    }
++{
+     for (ih, row) in input_deltas.iter_mut().enumerate() {
+         for (iw, pixel) in row.iter_mut().enumerate() {
+             for (c, x) in pixel.iter_mut().enumerate() {
+@@ -207,7 +390,10 @@
+ /// index plus the leading padding) with tap `tap`, or `None`: the way back from
+ /// [`input_tap`] (C++ `detail::qTrainOutputOf`). It may be past the last output.
+ #[inline(always)]
+-pub(super) fn output_of(position: usize, tap: usize, stride: usize) -> Option<usize> {
++#[total]
++pub(super) fn output_of(position: usize, tap: usize, stride: usize) -> Option<usize>
++    ensures { 0 < stride → specs.OutputAt position tap stride result }
++{
+     let start = position.checked_sub(tap)?;
+     if start.checked_rem(stride)? != 0 {
+         return None;

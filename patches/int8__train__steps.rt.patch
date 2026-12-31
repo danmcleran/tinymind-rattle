@@ -1,0 +1,188 @@
+--- a/int8/train/steps.rt
++++ b/int8/train/steps.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
++ghost { from native.List use length };
++ghost { from RattleIeee.Float use Float };
+ //! What every layer shares: the scales, the steps of a weight and a bias, and the masks.
+ 
+ use super::values::{TrainValue, sealed};
+@@ -17,7 +20,14 @@
+ /// assert_eq!(sum, [Q16_16::from_int(3), Q16_16::from_raw(i32::MAX)]);
+ /// ```
+ #[doc(alias = "qAddDeltas")]
+-pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V]) {
++#[total]
++pub fn add_deltas<V: TrainValue>(deltas: &[V], sum: &mut [V])
++    ensures {
++        V-TrainArith.fixed ≡ true → length sum.old ≤ length deltas.now
++            → specs.Along (λ old delta new. V-TrainArith.raw_of new ≡ saturated V-TrainArith.bits (V-TrainArith.raw_of old +ℤ V-TrainArith.raw_of delta)) sum.old deltas.now sum.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → length sum.old ≤ length deltas.now → specs.Along (λ old delta new. V-TrainArith.real_of new ≡ specs.float_add V-TrainArith.format (V-TrainArith.real_of old) (V-TrainArith.real_of delta)) sum.old deltas.now sum.new }
++{
+     for (s, &d) in sum.iter_mut().zip(deltas) {
+         *s = s.limited_add(d);
+     }
+@@ -40,14 +50,28 @@
+ 
+ /// `bias += round(step / (s_x * s_w))`, the step in real units, saturated to
+ /// the `i32` range.
+-fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V) {
++#[total]
++fn step_bias<V: TrainValue>(bias: &mut i32, step: V, inverse_input_scale: V, inverse_weight: V)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → bias.new ≡ specs.int8_bias_after V-TrainArith.bits V-TrainArith.up V-TrainArith.frac bias.old (V-TrainArith.raw_of step) (V-TrainArith.raw_of inverse_input_scale) (V-TrainArith.raw_of inverse_weight)
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → bias.new ≡ specs.float_bias_after V-TrainArith.format bias.old (V-TrainArith.real_of step) (V-TrainArith.real_of inverse_input_scale) (V-TrainArith.real_of inverse_weight) }
++{
+     let per_input = step.limited_product(inverse_input_scale);
+     let value = i64::from(*bias).saturating_add(per_input.round_product(inverse_weight));
+     *bias = value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+ }
+ 
+ /// `weight += round(step * s_x / s_w)`, saturated to `[-127, 127]`.
+-pub(super) fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V) {
++#[total]
++pub(super) fn step_weight<V: TrainValue>(weight: &mut i8, step: V, input_over_weight_scale: V)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++            → weight.new ≡ specs.int8_weight_after V-TrainArith.frac weight.old (V-TrainArith.raw_of step) (V-TrainArith.raw_of input_over_weight_scale)
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → weight.new ≡ specs.float_weight_after V-TrainArith.format weight.old (V-TrainArith.real_of step) (V-TrainArith.real_of input_over_weight_scale) }
++{
+     let value = i64::from(*weight).saturating_add(step.round_product(input_over_weight_scale));
+     *weight = value.clamp(-127, 127) as i8;
+ }
+@@ -55,19 +79,38 @@
+ /// Calls `f` with each listed channel below `count`, or with every channel
+ /// when `channels` is `None`. A listed channel at or past `count` is
+ /// skipped, as in the C++.
+-pub(super) fn for_each_channel(channels: Option<&[u16]>, count: usize, mut f: impl FnMut(usize)) {
++// Upstream takes `f` by value: what a function has borrowed is known to end as it was left
++// only where the function itself was made.
++#[total]
++pub(super) fn for_each_channel(channels: Option<&[u16]>, count: usize, f: &mut impl FnMut(usize))
++    ensures { specs.CalledWith impl-FnMut-FnMut.post f.old (specs.trained_channels channels count) f.new }
++{
+     match channels {
+-        Some(list) => list
+-            .iter()
+-            .map(|&c| usize::from(c))
+-            .filter(|&c| c < count)
+-            .for_each(f),
+-        None => (0..count).for_each(&mut f),
++        // Upstream has `for_each` on both, whose contract in Rattle's library
++        // doesn't say what the function has become at the end.
++        Some(list) => {
++            for &c in list {
++                let c = usize::from(c);
++                if c < count {
++                    f(c);
++                }
++            }
++        }
++        None => {
++            for c in 0..count {
++                f(c);
++            }
++        }
+     }
+ }
+ 
+ /// Sets every delta to zero unless `accumulate`.
+-pub(super) fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool) {
++#[total]
++pub(super) fn clear<V: TrainValue>(deltas: &mut [V], accumulate: bool)
++    ensures {
++        (accumulate ≡ true → deltas.new ≡ deltas.old) × (accumulate ≡ false → specs.Each (λ _ before after. V-Scalar.is_zero after) 0 deltas.old deltas.new)
++    }
++{
+     if !accumulate {
+         deltas.iter_mut().for_each(|d| *d = V::zero());
+     }
+@@ -77,11 +120,20 @@
+ /// output and deltas are `[pixels][C]`, one requantizer per channel (C++
+ /// `qMaskSaturatedDeltas`, per channel). Pixels past the shorter of the two
+ /// are left alone.
++#[total]
+ pub fn mask_saturated_deltas_per_channel<V: TrainValue, const C: usize>(
+     output: &[[i8; C]],
+     requantizers: &[Requantizer; C],
+     deltas: &mut [[V; C]],
+-) {
++)
++    ensures {
++        length deltas.old ≤ length output.now
++            → specs.Along
++                (λ old pixel new. length new ≡ length old → specs.Along (λ delta at made. specs.Masked V-Scalar.is_zero at.1.qmin at.1.qmax delta at.0 made)
++                    old (specs.item_pairs pixel requantizers.now) new)
++                deltas.old output.now deltas.new
++    }
++{
+     for (pixel, d) in output.iter().zip(deltas) {
+         for ((&y, rq), d) in pixel.iter().zip(requantizers).zip(d) {
+             if y == rq.qmin || y == rq.qmax {
+@@ -94,11 +146,17 @@
+ /// The same for a per-tensor layer: one requantizer for every output. Outputs past the
+ /// shorter slice are left alone.
+ #[doc(alias = "qMaskSaturatedDeltas")]
++#[total]
+ pub fn mask_saturated_deltas<V: TrainValue>(
+     output: &[i8],
+     requantizer: &Requantizer,
+     deltas: &mut [V],
+-) {
++)
++    ensures {
++        length deltas.old ≤ length output.now
++            → specs.Along (specs.Masked V-Scalar.is_zero requantizer.now.qmin requantizer.now.qmax) deltas.old output.now deltas.new
++    }
++{
+     mask_clamped_deltas(output, requantizer.qmin, requantizer.qmax, deltas);
+ }
+ 
+@@ -106,7 +164,10 @@
+ /// delta. A fused activation's clamp is the same for every channel of a layer, and a
+ /// standalone ReLU's is `(zero point, 127)`.
+ #[doc(alias = "qMaskClampedDeltas")]
+-pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V]) {
++#[total]
++pub fn mask_clamped_deltas<V: TrainValue>(output: &[i8], qmin: i8, qmax: i8, deltas: &mut [V])
++    ensures { length deltas.old ≤ length output.now → specs.Along (specs.Masked V-Scalar.is_zero qmin qmax) deltas.old output.now deltas.new }
++{
+     for (&y, d) in output.iter().zip(deltas) {
+         if y == qmin || y == qmax {
+             *d = V::zero();
+@@ -117,19 +178,28 @@
+ /// One SGD step on every bias, the gradient of `b[o]` being the sum of its
+ /// deltas over `pixels` (C++ `updateBiases`, every layer). `delta(p, o)` is
+ /// output `o`'s delta at pixel `p`.
++#[total]
+ pub(super) fn update_biases_with<V: TrainValue, const N: usize>(
+     biases: &mut [i32; N],
+     scales: &QTrainScales<'_, V, N>,
+     pixels: usize,
+     learning_rate: V,
+     delta: impl Fn(usize, usize) -> V,
+-) {
++)
++    ensures {
++        V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac → pixels ≤ 2 ^ 31
++            → (deltas : ℕ → ℕ → ℤ) → ((p o : ℕ) (d : V) → impl-Fn-Fn.post delta (p, o) d → V-TrainArith.raw_of d ≡ deltas p o)
++            → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of pixels deltas (V-TrainArith.raw_of learning_rate) (V-TrainArith.raw_of scales.now.inverse_input_scale)
++                biases.old scales.now.inverse_weight_scales.now biases.new
++    }
++    ensures of_float { V-TrainArith.fixed ≡ false → (deltas : ℕ → ℕ → Float) → ((p o : ℕ) (d : V) → impl-Fn-Fn.post delta (p, o) d → V-TrainArith.real_of d ≡ deltas p o) → specs.FloatBiasesTrained V-TrainArith.format V-TrainArith.real_of pixels deltas (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new }
++{
+     for (o, (b, &inverse)) in biases
+         .iter_mut()
+         .zip(scales.inverse_weight_scales)
+         .enumerate()
+     {
+-        let mut sum = <V as sealed::TrainArith>::EMPTY;
++        let mut sum = <V as sealed::TrainArith>::empty();
+         for p in 0..pixels {
+             sum = delta(p, o).add_to(1, sum);
+         }

@@ -1,17 +1,25 @@
 --- a/recurrent.rt
 +++ b/recurrent.rt
-@@ -89,6 +89,10 @@
- //! the fixed-point sigmoid table is flat beyond ±6, so confident outputs tie.
- //! ([`InferenceElman`] returns only the activated outputs.)
- 
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
 +ghost { from native.List use length };
-+ghost { from std.List use List, ◌++◌ };
++ghost { from std.List use List, [], map, ◌∷◌ };
 +ghost { from std.Option use Option, none };
-+
- use core::marker::PhantomData;
+ //! Recurrent networks, which read a sequence one step at a time. Ported from
+ //! tinymind (C++)'s `cpp/neuralnet.hpp`.
+ //!
+@@ -110,8 +113,8 @@
  
- use crate::activation::{Activation, Sigmoid, Tanh};
-@@ -119,7 +123,10 @@
+ pub use cells::{
+     Cell, CellKind, Elman, GATE_CANDIDATE, GATE_FORGET, GATE_INPUT, GATE_OUTPUT,
+-    GRU_GATE_CANDIDATE, GRU_GATE_RESET, GRU_GATE_UPDATE, GRU_GATES, GatedCell, Gru, LSTM_GATES,
+-    Lstm,
++    GRU_GATE_CANDIDATE, GRU_GATE_RESET, GRU_GATE_UPDATE, GRU_GATES, GateWeights, GatedCell, Gru,
++    LSTM_GATES, Lstm,
+ };
+ pub use inference::InferenceElman;
+ 
+@@ -256,7 +259,10 @@
  }
  
  impl<V: Scalar, const HID: usize, const G: usize> GatedNeuron<V, HID, G> {
@@ -23,7 +31,7 @@
          Self {
              output: V::zero(),
              connections: [[Connection::default(); G]; HID],
-@@ -128,19 +135,35 @@
+@@ -265,19 +271,35 @@
  
      /// C++ `TrainableNeuron::initializeWeights`: one draw per connection in
      /// connection order (cell, then gate), then zero delta weights.
@@ -65,23 +73,23 @@
          for (cell_sums, cell_connections) in sums.iter_mut().zip(&self.connections) {
              for (sum, c) in cell_sums.iter_mut().zip(cell_connections) {
                  *sum += self.output * c.weight;
-@@ -152,9 +175,14 @@
-     /// giving each cell's gate deltas in cell order (C++
-     /// `calculateAndUpdateGradientsGated` and, with the recurrent deltas,
-     /// `calculateAndUpdateRecurrentGradientsGated`).
--    fn set_gradients<'a>(&mut self, deltas: impl Iterator<Item = &'a [V; G]>)
+@@ -290,7 +312,14 @@
+     ///
+     /// `deltas` gives one item per cell, computed as it is needed: an array of them would
+     /// take as much stack as the layer has gates.
+-    fn set_gradients(&mut self, deltas: impl Iterator<Item = [V; G]>) {
 +    #[total]
-+    fn set_gradients<'a, I: Iterator<Item = &'a [V; G]>>(&mut self, deltas: I)
-     where
-         V: 'a,
++    fn set_gradients<I: Iterator<Item = [V; G]>>(&mut self, deltas: I)
 +        ensures {
-+            (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives (λ _ _. ⊥) HID deltas state_at item_at
-+                → specs.GatedMoves (λ out cell gate old new. specs.GradientOf V-Mul.gives (item_at cell).now out gate old new) self.old self.new
++            (state_at : ℕ → I) → specs.Passes I-Iterator.next_gives HID deltas state_at
++                → (rows : List (List V)) × (length rows ≡ HID) × specs.GivenBy I-Iterator.next_gives state_at rows
++                        × specs.GatedMoves (specs.GatedGradient V-Mul.gives rows) self.old self.new
 +        }
-     {
++    {
          let output = self.output;
          for (cell_connections, cell_deltas) in self.connections.iter_mut().zip(deltas) {
-@@ -164,11 +192,17 @@
+             for (c, delta) in cell_connections.iter_mut().zip(cell_deltas) {
+@@ -299,11 +328,17 @@
          }
      }
  
@@ -101,19 +109,21 @@
          for (cell_connections, cell_weights) in self.connections.iter_mut().zip(weights) {
              for (c, &w) in cell_connections.iter_mut().zip(cell_weights) {
                  c.weight = w;
-@@ -195,7 +229,10 @@
- }
- 
- impl<V: Scalar, const OUT: usize> LstmCell<V, OUT> {
--    fn new() -> Self {
-+    #[total]
-+    fn new() -> Self
-+        ensures { V-Scalar.is_zero result.output × V-Scalar.is_zero result.state }
-+    {
-         Self {
-             output: V::zero(),
-             state: V::zero(),
-@@ -255,7 +292,20 @@
+@@ -342,11 +377,11 @@
+     const G: usize,
+     Opt = Sgd,
+ > where
+-    C: CellKind,
++    C: CellKind<V>,
+ {
+     input: [GatedNeuron<V, HID, G>; IN],
+     input_bias: GatedNeuron<V, HID, G>,
+-    hidden: [HiddenCell<V, C::State<V>, OUT, G>; HID],
++    hidden: [HiddenCell<V, C::State, OUT, G>; HID],
+     hidden_bias: Neuron<V, OUT>,
+     /// Output neurons own one connection that is never used, as in the C++,
+     /// whose initialisation consumes a random draw.
+@@ -374,7 +409,20 @@
      /// connections, the input bias's, each hidden cell's connections to the
      /// outputs, the hidden bias's, the output neurons' (one unused each), and
      /// last each recurrent connection.
@@ -121,11 +131,11 @@
 +    #[total]
 +    pub fn new(random_weight: impl FnMut() -> V) -> Self
 +        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.lstm_weights result.hidden) result.hidden_bias result.output result.recurrent) last
++            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.hidden_weights result.hidden) result.hidden_bias result.output result.recurrent) last
 +        }
 +        ensures {
 +            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.lstm_outputs result.hidden) × specs.AllAre V-Scalar.is_zero (specs.lstm_states result.hidden)
++                × specs.AllAre V-Scalar.is_zero (specs.hidden_outputs result.hidden)
 +        }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
@@ -135,19 +145,19 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -272,7 +322,20 @@
+@@ -389,7 +437,20 @@
  {
-     /// As [`new`](LstmNetwork::new), trained with `optimizer`, for example
+     /// As [`new`](RecurrentNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
 -    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
 +    #[total]
 +    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
 +        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.lstm_weights result.hidden) result.hidden_bias result.output result.recurrent) last
++            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.hidden_weights result.hidden) result.hidden_bias result.output result.recurrent) last
 +        }
 +        ensures {
 +            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.lstm_outputs result.hidden) × specs.AllAre V-Scalar.is_zero (specs.lstm_states result.hidden)
++                × specs.AllAre V-Scalar.is_zero (specs.hidden_outputs result.hidden)
 +        }
 +        ensures settings {
 +            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
@@ -157,100 +167,48 @@
          let mut nn = Self {
              input: [GatedNeuron::new(); IN],
              input_bias: GatedNeuron::new(),
-@@ -315,39 +378,62 @@
- 
-     /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
-     /// `DefaultNetworkInitializer`).
--    pub fn set_learning_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_learning_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { learning_rate = rate } }
-+    {
-         self.learning_rate = rate;
-     }
- 
-     /// Replace the momentum rate (default `2^-1`).
--    pub fn set_momentum_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_momentum_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { momentum_rate = rate } }
-+    {
-         self.momentum_rate = rate;
-     }
- 
-     /// Replace the acceleration rate, the weight on the delta weight from two
-     /// steps back (default `2^-4`).
--    pub fn set_acceleration_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_acceleration_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { acceleration_rate = rate } }
-+    {
-         self.acceleration_rate = rate;
-     }
- 
-     /// Clip each weight's and bias weight's gradient to `[min, max]` before
-     /// the update, or `None` (the default) to leave gradients alone. C++
-     /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
--    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>) {
-+    #[total]
-+    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>)
-+        ensures { self.new ≡ record self.old { gradient_clip = range } }
-+    {
-         self.gradient_clip = range;
-     }
- 
-     /// The learning rate the next training step will use: the one set with
-     /// [`set_learning_rate`](Self::set_learning_rate), as a
-     /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
--    pub fn learning_rate(&self) -> V {
-+    #[total]
-+    pub fn learning_rate(&self) -> V
-+        ensures { result ≡ self.now.learning_rate }
-+    {
-         self.learning_rate
-     }
- 
-     /// Clear the recurrent state: every cell's output h and state c become 0,
-     /// so the next [`feed_forward`](Self::feed_forward) starts a new sequence
-     /// (C++ `resetState`). Weights and optimizer state are kept.
+@@ -441,7 +502,15 @@
+     /// [`feed_forward`](Self::feed_forward) starts a new sequence. Weights and optimizer state
+     /// are kept.
+     #[doc(alias = "resetState")]
 -    pub fn reset_state(&mut self) {
 +    #[total]
 +    pub fn reset_state(&mut self)
-+        ensures { specs.AllAre V-Scalar.is_zero (specs.lstm_outputs self.new.hidden) × specs.AllAre V-Scalar.is_zero (specs.lstm_states self.new.hidden) }
++        ensures { specs.AllAre V-Scalar.is_zero (specs.hidden_outputs self.new.hidden) × specs.AllAre C-Cell.fresh (specs.hidden_states self.new.hidden) }
 +        ensures weights {
 +            (specs.gated_weights self.new.input ≡ specs.gated_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
 +                × (specs.gated_weights self.new.recurrent ≡ specs.gated_weights self.old.recurrent)
-+                × (specs.lstm_weights self.new.hidden ≡ specs.lstm_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
++                × (specs.hidden_weights self.new.hidden ≡ specs.hidden_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
 +        }
 +    {
          for cell in &mut self.hidden {
-             cell.state = V::zero();
              cell.output = V::zero();
-@@ -360,7 +446,22 @@
+             C::reset(&mut cell.state);
+@@ -453,7 +522,22 @@
+ 
      /// One time step: load `inputs`, latch the previous step's hidden outputs
-     /// as h[t-1], update every cell and compute the outputs. Read them with
-     /// [`learned_values`](Self::learned_values).
--    pub fn feed_forward(&mut self, inputs: &[V; IN]) {
+     /// as h[t-1], update every cell, and compute and return the outputs.
+-    pub fn feed_forward(&mut self, inputs: &[V; IN]) -> [V; OUT] {
 +    #[total]
-+    pub fn feed_forward(&mut self, inputs: &[V; IN])
++    pub fn feed_forward(&mut self, inputs: &[V; IN]) -> [V; OUT]
 +        ensures {
 +            V-Scalar.is_one self.old.input_bias.output → V-Scalar.is_one self.old.hidden_bias.output
-+                → specs.LstmGives V-Mul.gives V-AddAssign.gives V-Add.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates Sigmoid-Activation.activates Tanh-Activation.activates O-Activation.activates
++                → specs.RecurrentGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one G C-Cell.steps O-Activation.activates
 +                    (specs.gated_weights self.old.input) (specs.gates_from self.old.input_bias) (specs.gated_weights self.old.recurrent)
-+                    (specs.lstm_weights self.old.hidden) (specs.weights_from self.old.hidden_bias)
-+                    inputs.now (specs.lstm_outputs self.old.hidden) (specs.lstm_states self.old.hidden)
-+                    (specs.lstm_outputs self.new.hidden) (specs.lstm_states self.new.hidden) (specs.layer_outputs self.new.output)
++                    (specs.hidden_weights self.old.hidden) (specs.weights_from self.old.hidden_bias)
++                    inputs.now self.old.hidden self.new.hidden result
 +        }
++        ensures kept { specs.layer_outputs self.new.output ≡ result }
 +        ensures weights {
 +            (specs.gated_weights self.new.input ≡ specs.gated_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
 +                × (specs.gated_weights self.new.recurrent ≡ specs.gated_weights self.old.recurrent)
-+                × (specs.lstm_weights self.new.hidden ≡ specs.lstm_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
++                × (specs.hidden_weights self.new.hidden ≡ specs.hidden_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
 +        }
 +    {
          for (neuron, &value) in self.input.iter_mut().zip(inputs) {
              neuron.output = value;
          }
-@@ -430,7 +531,10 @@
+@@ -497,7 +581,10 @@
  
      /// The output-layer activations from the latest
      /// [`feed_forward`](Self::feed_forward).
@@ -262,32 +220,32 @@
          self.output.map(|n| n.output)
      }
  
-@@ -441,7 +545,14 @@
-     ///
+@@ -509,7 +596,14 @@
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
+     #[doc(alias = "getOutputPreActivations")]
 -    pub fn output_pre_activations(&self) -> [V; OUT] {
 +    #[total]
 +    pub fn output_pre_activations(&self) -> [V; OUT]
 +        ensures {
 +            (target : ℕ) (sum : V) → specs.At result target sum
-+                → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target self.now.hidden_bias.output (specs.lstm_outputs self.now.hidden)
-+                    (specs.lstm_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) sum
++                → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target self.now.hidden_bias.output (specs.hidden_outputs self.now.hidden)
++                    (specs.hidden_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) sum
 +        }
 +    {
          let mut layer_sums = { let z = V::zero(); [z; OUT] };
          for cell in &self.hidden {
              for (sum, c) in layer_sums.iter_mut().zip(&cell.connections) {
-@@ -467,25 +578,40 @@
-     ///
+@@ -535,20 +629,32 @@
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
+     #[doc(alias = "getPredictedClass")]
 -    pub fn predicted_class(&self) -> usize {
 +    #[total]
 +    pub fn predicted_class(&self) -> usize
 +        ensures {
-+            (logits : List V) × specs.PreActivations V-Mul.gives V-AddAssign.gives V-Scalar.is_zero OUT self.now.hidden_bias.output (specs.lstm_outputs self.now.hidden)
-+                (specs.lstm_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) logits × specs.ArgmaxGives V-Scalar.is_above logits result
++            (logits : List V) × specs.PreActivations V-Mul.gives V-AddAssign.gives V-Scalar.is_zero OUT self.now.hidden_bias.output (specs.hidden_outputs self.now.hidden)
++                (specs.hidden_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) logits × specs.ArgmaxGives V-Scalar.is_above logits result
 +        }
 +    {
          argmax(&self.output_pre_activations())
@@ -298,23 +256,14 @@
 -    pub fn hidden_outputs(&self) -> [V; HID] {
 +    #[total]
 +    pub fn hidden_outputs(&self) -> [V; HID]
-+        ensures { result ≡ specs.lstm_outputs self.now.hidden }
++        ensures { result ≡ specs.hidden_outputs self.now.hidden }
 +    {
-         self.hidden.map(|cell| cell.output)
+         self.hidden.each_ref().map(|cell| cell.output)
      }
  
-     /// The hidden cells' states c from the latest
-     /// [`feed_forward`](Self::feed_forward).
--    pub fn cell_states(&self) -> [V; HID] {
-+    #[total]
-+    pub fn cell_states(&self) -> [V; HID]
-+        ensures { result ≡ specs.lstm_states self.now.hidden }
-+    {
-         self.hidden.map(|cell| cell.state)
-     }
- 
-     /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
-     /// In a Q format an error that does not fit is the format's largest value.
+     /// Mean-squared error against `targets`. In a Q format an error that does not fit is the
+     /// format's largest value.
+     #[doc(alias = "MeanSquaredErrorCalculator")]
 -    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
 +    #[total]
 +    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
@@ -323,14 +272,14 @@
          V::mean_squared_error(targets, &self.learned_values())
      }
  
-@@ -493,7 +619,27 @@
-     /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
-     /// gates of the current step and to the weights from the inputs, the
-     /// biases and h[t-1], not further back in time.
+@@ -556,7 +662,28 @@
+     /// the current step and to the weights from the inputs, the biases and h[t-1], not further
+     /// back in time.
+     #[doc(alias = "ChainBackPropagationThruTimePolicy")]
 -    pub fn train(&mut self, targets: &[V; OUT]) {
 +    pub fn train(&mut self, targets: &[V; OUT])
 +        spec {
-+            λ run. total_if (λ call _ _. (4 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ (4 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++            λ run. total_if (λ call _ _. (G * HID < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ (G * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
 +                requires run ensures
 +        }
 +        ensures output {
@@ -339,12 +288,13 @@
 +        }
 +        ensures trained {
 +            (stepped : Opt) × (lambda : Option V) × Opt-OptimizerImpl.begins self.old.optimizer stepped × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.Matched (λ _ old new. (ready : _) × specs.LstmDeltas V-Mul.gives V-AddAssign.gives V-Scalar.is_zero H-Activation.derives Sigmoid-Activation.derives Tanh-Activation.derives Tanh-Activation.activates (specs.layer_deltas self.new.output) old ready
-+                        × specs.LstmMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.output)) ready new) self.old.hidden self.new.hidden
++                × specs.Matched (λ _ old new. (ready : _) × specs.CellDeltas V-Mul.gives V-AddAssign.gives V-Scalar.is_zero C-Cell.deltas (specs.layer_deltas self.new.output) old ready
++                        × specs.HiddenMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.output)) ready new) self.old.hidden self.new.hidden
 +                × specs.NeuronMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.layer_deltas self.new.output)) self.old.hidden_bias self.new.hidden_bias
-+                × specs.GatedLayerMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.lstm_gate_deltas self.new.hidden)) self.old.recurrent self.new.recurrent
-+                × specs.GatedLayerMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.lstm_gate_deltas self.new.hidden)) self.old.input self.new.input
-+                × specs.GatedMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.lstm_gate_deltas self.new.hidden)) self.old.input_bias self.new.input_bias
++                × specs.Matched (λ _ old new. (sent : List (List V)) × specs.AllSend C-Cell.sends self.new.hidden sent
++                        × specs.GatedMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda sent) old new) self.old.recurrent self.new.recurrent
++                × specs.GatedLayerMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.hidden_gate_deltas self.new.hidden)) self.old.input self.new.input
++                × specs.GatedMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.hidden_gate_deltas self.new.hidden)) self.old.input_bias self.new.input_bias
 +                × Opt-OptimizerImpl.next_rate stepped self.old.learning_rate self.new.learning_rate self.new.optimizer
 +        }
 +        ensures rest { (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip) }
@@ -352,7 +302,7 @@
          self.calculate_deltas(targets);
          self.calculate_gradients();
          self.update_weights();
-@@ -501,7 +647,18 @@
+@@ -564,7 +691,18 @@
          self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
      }
  
@@ -363,7 +313,7 @@
 +            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
 +                self.old.output self.new.output
 +        }
-+        ensures hidden { specs.Matched (λ _. specs.LstmDeltas V-Mul.gives V-AddAssign.gives V-Scalar.is_zero H-Activation.derives Sigmoid-Activation.derives Tanh-Activation.derives Tanh-Activation.activates (specs.layer_deltas self.new.output)) self.old.hidden self.new.hidden }
++        ensures hidden { specs.Matched (λ _. specs.CellDeltas V-Mul.gives V-AddAssign.gives V-Scalar.is_zero C-Cell.deltas (specs.layer_deltas self.new.output)) self.old.hidden self.new.hidden }
 +        ensures rest {
 +            (self.new.input ≡ self.old.input) × (self.new.input_bias ≡ self.old.input_bias) × (self.new.hidden_bias ≡ self.old.hidden_bias) × (self.new.recurrent ≡ self.old.recurrent)
 +                × (self.new.optimizer ≡ self.old.optimizer) × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
@@ -372,18 +322,21 @@
          for (neuron, &target) in self.output.iter_mut().zip(targets) {
              let error = target.limited_difference(neuron.output);
              neuron.node_delta = error * O::derivative(neuron.output);
-@@ -532,7 +689,18 @@
+@@ -580,7 +718,21 @@
          // input layer. Nothing reads them, so they are skipped.
      }
  
 -    fn calculate_gradients(&mut self) {
 +    #[total]
 +    fn calculate_gradients(&mut self)
-+        ensures hidden { specs.Matched (λ _. specs.LstmMoves (specs.GradientOf V-Mul.gives (specs.layer_deltas self.old.output))) self.old.hidden self.new.hidden }
++        ensures hidden { specs.Matched (λ _. specs.HiddenMoves (specs.GradientOf V-Mul.gives (specs.layer_deltas self.old.output))) self.old.hidden self.new.hidden }
 +        ensures hidden_bias { specs.NeuronMoves (specs.GradientOf V-Mul.gives (specs.layer_deltas self.old.output)) self.old.hidden_bias self.new.hidden_bias }
-+        ensures recurrent { specs.GatedLayerMoves (specs.GatedGradient V-Mul.gives (specs.lstm_gate_deltas self.old.hidden)) self.old.recurrent self.new.recurrent }
-+        ensures input { specs.GatedLayerMoves (specs.GatedGradient V-Mul.gives (specs.lstm_gate_deltas self.old.hidden)) self.old.input self.new.input }
-+        ensures input_bias { specs.GatedMoves (specs.GatedGradient V-Mul.gives (specs.lstm_gate_deltas self.old.hidden)) self.old.input_bias self.new.input_bias }
++        ensures recurrent {
++            specs.Matched (λ _ old new. (sent : List (List V)) × specs.AllSend C-Cell.sends self.old.hidden sent × specs.GatedMoves (specs.GatedGradient V-Mul.gives sent) old new)
++                self.old.recurrent self.new.recurrent
++        }
++        ensures input { specs.GatedLayerMoves (specs.GatedGradient V-Mul.gives (specs.hidden_gate_deltas self.old.hidden)) self.old.input self.new.input }
++        ensures input_bias { specs.GatedMoves (specs.GatedGradient V-Mul.gives (specs.hidden_gate_deltas self.old.hidden)) self.old.input_bias self.new.input_bias }
 +        ensures rest {
 +            (self.new.output ≡ self.old.output) × (self.new.optimizer ≡ self.old.optimizer)
 +                × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
@@ -392,20 +345,20 @@
          // Hidden -> output, then the hidden bias.
          for cell in &mut self.hidden {
              let out = cell.output;
-@@ -558,7 +726,22 @@
-             .set_gradients(self.hidden.iter().map(|cell| &cell.gate_deltas));
+@@ -608,7 +760,22 @@
+         self.input_bias.set_gradients(deltas);
      }
  
 -    fn update_weights(&mut self) {
 +    fn update_weights(&mut self)
 +        spec {
-+            λ run. total_if (λ call _. (4 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ (4 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
++            λ run. total_if (λ call _. (G * HID < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ (G * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
 +                requires run ensures
 +        }
 +        ensures begun { Opt-OptimizerImpl.begins self.old.optimizer self.new.optimizer }
 +        ensures moved {
 +            (lambda : Option V) × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.Matched (λ _. specs.LstmMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda)) self.old.hidden self.new.hidden
++                × specs.Matched (λ _. specs.HiddenMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda)) self.old.hidden self.new.hidden
 +                × specs.NeuronMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none) self.old.hidden_bias self.new.hidden_bias
 +                × specs.GatedLayerMoves (λ _ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.recurrent self.new.recurrent
 +                × specs.GatedLayerMoves (λ _ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.input self.new.input
@@ -416,8 +369,12 @@
          let rates = (
              self.learning_rate,
              self.momentum_rate,
-@@ -614,58 +797,88 @@
-     LstmNetwork<V, H, O, IN, HID, OUT, Opt>
+@@ -662,27 +829,39 @@
+     RecurrentNetwork<V, C, O, IN, HID, OUT, G, Opt>
+ where
+     V: Scalar,
+-    C: CellKind,
++    C: CellKind<V>,
  {
      /// The optimizer, with its state.
 -    pub fn optimizer(&self) -> &Opt {
@@ -428,41 +385,15 @@
          &self.optimizer
      }
  
-     /// `[input][cell][gate]`: the weights from each input to each gate.
--    pub fn input_weights(&self) -> [[[V; LSTM_GATES]; HID]; IN] {
-+    #[total]
-+    pub fn input_weights(&self) -> [[[V; LSTM_GATES]; HID]; IN]
-+        ensures { result ≡ specs.gated_weights self.now.input }
-+    {
-         self.input.map(|n| n.weights())
-     }
- 
-     /// `[cell][gate]`: the input bias weights.
--    pub fn input_bias_weights(&self) -> [[V; LSTM_GATES]; HID] {
-+    #[total]
-+    pub fn input_bias_weights(&self) -> [[V; LSTM_GATES]; HID]
-+        ensures { result ≡ specs.gates_from self.now.input_bias }
-+    {
-         self.input_bias.weights()
-     }
- 
-     /// `[from cell][to cell][gate]`: the weights from each cell's previous
-     /// output h[t-1] to each gate.
--    pub fn recurrent_weights(&self) -> [[[V; LSTM_GATES]; HID]; HID] {
-+    #[total]
-+    pub fn recurrent_weights(&self) -> [[[V; LSTM_GATES]; HID]; HID]
-+        ensures { result ≡ specs.gated_weights self.now.recurrent }
-+    {
-         self.recurrent.map(|n| n.weights())
-     }
- 
      /// `[cell][output]`: the weights from the cells to the outputs.
 -    pub fn hidden_weights(&self) -> [[V; OUT]; HID] {
 +    #[total]
 +    pub fn hidden_weights(&self) -> [[V; OUT]; HID]
-+        ensures { result ≡ specs.lstm_weights self.now.hidden }
++        ensures { result ≡ specs.hidden_weights self.now.hidden }
 +    {
-         self.hidden.map(|cell| cell.connections.map(|c| c.weight))
+         self.hidden
+             .each_ref()
+             .map(|cell| cell.connections.map(|c| c.weight))
      }
  
      /// `[output]`: the hidden bias weights.
@@ -474,48 +405,16 @@
          self.hidden_bias.connections.map(|c| c.weight)
      }
  
-     /// Replace the input weights (see [`input_weights`](Self::input_weights)).
--    pub fn set_input_weights(&mut self, weights: &[[[V; LSTM_GATES]; HID]; IN]) {
-+    #[total]
-+    pub fn set_input_weights(&mut self, weights: &[[[V; LSTM_GATES]; HID]; IN])
-+        ensures { self.new ≡ record self.old { input = specs.laid_over specs.regated weights.now self.old.input } }
-+    {
-         for (n, w) in self.input.iter_mut().zip(weights) {
-             n.set_weights(w);
-         }
-     }
- 
-     /// Replace the input bias weights.
--    pub fn set_input_bias_weights(&mut self, weights: &[[V; LSTM_GATES]; HID]) {
-+    #[total]
-+    pub fn set_input_bias_weights(&mut self, weights: &[[V; LSTM_GATES]; HID])
-+        ensures { self.new ≡ record self.old { input_bias = specs.regated weights.now self.old.input_bias } }
-+    {
-         self.input_bias.set_weights(weights);
-     }
- 
-     /// Replace the recurrent weights (see
-     /// [`recurrent_weights`](Self::recurrent_weights)).
--    pub fn set_recurrent_weights(&mut self, weights: &[[[V; LSTM_GATES]; HID]; HID]) {
-+    #[total]
-+    pub fn set_recurrent_weights(&mut self, weights: &[[[V; LSTM_GATES]; HID]; HID])
-+        ensures { self.new ≡ record self.old { recurrent = specs.laid_over specs.regated weights.now self.old.recurrent } }
-+    {
-         for (n, w) in self.recurrent.iter_mut().zip(weights) {
-             n.set_weights(w);
-         }
-     }
- 
      /// Replace the weights from the cells to the outputs.
 -    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID]) {
 +    #[total]
 +    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID])
-+        ensures { self.new ≡ record self.old { hidden = specs.laid_over specs.lstm_reweighted weights.now self.old.hidden } }
++        ensures { self.new ≡ record self.old { hidden = specs.laid_over specs.hidden_reweighted weights.now self.old.hidden } }
 +    {
          for (cell, w) in self.hidden.iter_mut().zip(weights) {
              for (c, &w) in cell.connections.iter_mut().zip(w) {
                  c.weight = w;
-@@ -674,7 +887,10 @@
+@@ -691,7 +870,10 @@
      }
  
      /// Replace the hidden bias weights.
@@ -527,269 +426,108 @@
          for (c, &w) in self.hidden_bias.connections.iter_mut().zip(weights) {
              c.weight = w;
          }
-@@ -773,7 +989,20 @@
-     /// connections, the input bias's, each hidden neuron's connections to the
-     /// outputs, the hidden bias's, the output neurons' (one unused each), and
-     /// last each recurrent connection.
--    pub fn new(random_weight: impl FnMut() -> V) -> Self {
+@@ -701,45 +883,67 @@
+ /// The weights of cells with gates: LSTM ([`GATE_CANDIDATE`], [`GATE_INPUT`],
+ /// [`GATE_FORGET`] and [`GATE_OUTPUT`]) and GRU ([`GRU_GATE_UPDATE`], [`GRU_GATE_RESET`] and
+ /// [`GRU_GATE_CANDIDATE`]).
++//
++// Upstream this impl is for a `GatedCell`, and an Elman network has methods of the same names in
++// an impl of its own. Rattle refuses that, so `GateWeights` says how the weights are shown.
+ impl<V, C, O, const IN: usize, const HID: usize, const OUT: usize, const G: usize, Opt>
+     RecurrentNetwork<V, C, O, IN, HID, OUT, G, Opt>
+ where
+     V: Scalar,
+-    C: GatedCell,
++    C: CellKind<V> + GateWeights<V, G>,
+ {
+-    /// `[input][cell][gate]`: the weights from each input to each gate.
+-    pub fn input_weights(&self) -> [[[V; G]; HID]; IN] {
+-        self.input.map(|n| n.weights())
++    /// `[input][cell][gate]`: the weights from each input to each gate. For an Elman network,
++    /// `[input][hidden]`.
 +    #[total]
-+    pub fn new(random_weight: impl FnMut() -> V) -> Self
-+        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output ++ specs.in_a_row (specs.layer_weights result.recurrent)) last
-+        }
-+        ensures {
-+            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.layer_outputs result.hidden)
-+        }
-+        ensures settings {
-+            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
-+                × (result.gradient_clip ≡ None)
-+        }
++    pub fn input_weights(&self) -> [[C::Shown; HID]; IN]
++        ensures { map (map C-GateWeights.read) result ≡ specs.gated_weights self.now.input }
 +    {
-         Self::with_optimizer(random_weight, Sgd)
++        self.input.map(|n| n.weights().map(C::show))
+     }
+ 
+-    /// `[cell][gate]`: the input bias weights.
+-    pub fn input_bias_weights(&self) -> [[V; G]; HID] {
+-        self.input_bias.weights()
++    /// `[cell][gate]`: the input bias weights. For an Elman network, `[hidden]`.
++    #[total]
++    pub fn input_bias_weights(&self) -> [C::Shown; HID]
++        ensures { map C-GateWeights.read result ≡ specs.gates_from self.now.input_bias }
++    {
++        self.input_bias.weights().map(C::show)
+     }
+ 
+     /// `[from cell][to cell][gate]`: the weights from each cell's previous
+-    /// output h[t-1] to each gate.
+-    pub fn recurrent_weights(&self) -> [[[V; G]; HID]; HID] {
+-        self.recurrent.map(|n| n.weights())
++    /// output h[t-1] to each gate. For an Elman network, `[from hidden][to hidden]`.
++    #[total]
++    pub fn recurrent_weights(&self) -> [[C::Shown; HID]; HID]
++        ensures { map (map C-GateWeights.read) result ≡ specs.gated_weights self.now.recurrent }
++    {
++        self.recurrent.map(|n| n.weights().map(C::show))
+     }
+ 
+     /// Replace the input weights (see [`input_weights`](Self::input_weights)).
+-    pub fn set_input_weights(&mut self, weights: &[[[V; G]; HID]; IN]) {
++    #[total]
++    pub fn set_input_weights(&mut self, weights: &[[C::Shown; HID]; IN])
++        ensures { self.new ≡ record self.old { input = specs.laid_over (λ shown. specs.regated (map C-GateWeights.read shown)) weights.now self.old.input } }
++    {
+         for (n, w) in self.input.iter_mut().zip(weights) {
+-            n.set_weights(w);
++            n.set_weights(&w.map(C::gates));
+         }
+     }
+ 
+     /// Replace the input bias weights.
+-    pub fn set_input_bias_weights(&mut self, weights: &[[V; G]; HID]) {
+-        self.input_bias.set_weights(weights);
++    #[total]
++    pub fn set_input_bias_weights(&mut self, weights: &[C::Shown; HID])
++        ensures { self.new ≡ record self.old { input_bias = specs.regated (map C-GateWeights.read weights.now) self.old.input_bias } }
++    {
++        self.input_bias.set_weights(&weights.map(C::gates));
+     }
+ 
+     /// Replace the recurrent weights (see
+     /// [`recurrent_weights`](Self::recurrent_weights)).
+-    pub fn set_recurrent_weights(&mut self, weights: &[[[V; G]; HID]; HID]) {
++    #[total]
++    pub fn set_recurrent_weights(&mut self, weights: &[[C::Shown; HID]; HID])
++        ensures { self.new ≡ record self.old { recurrent = specs.laid_over (λ shown. specs.regated (map C-GateWeights.read shown)) weights.now self.old.recurrent } }
++    {
+         for (n, w) in self.recurrent.iter_mut().zip(weights) {
+-            n.set_weights(w);
++            n.set_weights(&w.map(C::gates));
+         }
      }
  }
-@@ -788,7 +1017,20 @@
+@@ -749,19 +953,30 @@
  {
-     /// As [`new`](ElmanNetwork::new), trained with `optimizer`, for example
-     /// [`Adam`](crate::Adam).
--    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
-+    #[total]
-+    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
-+        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.perceptron_draws result.input result.input_bias result.hidden result.hidden_bias result.output ++ specs.in_a_row (specs.layer_weights result.recurrent)) last
-+        }
-+        ensures {
-+            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.layer_outputs result.hidden)
-+        }
-+        ensures settings {
-+            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
-+                × (result.gradient_clip ≡ None) × (result.optimizer ≡ optimizer)
-+        }
-+    {
-         let mut nn = Self {
-             input: [Neuron::default(); IN],
-             input_bias: Neuron::default(),
-@@ -826,39 +1068,62 @@
- 
-     /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
-     /// `DefaultNetworkInitializer`).
--    pub fn set_learning_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_learning_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { learning_rate = rate } }
-+    {
-         self.learning_rate = rate;
-     }
- 
-     /// Replace the momentum rate (default `2^-1`).
--    pub fn set_momentum_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_momentum_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { momentum_rate = rate } }
-+    {
-         self.momentum_rate = rate;
-     }
- 
-     /// Replace the acceleration rate, the weight on the delta weight from two
-     /// steps back (default `2^-4`).
--    pub fn set_acceleration_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_acceleration_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { acceleration_rate = rate } }
-+    {
-         self.acceleration_rate = rate;
-     }
- 
-     /// Clip each weight's and bias weight's gradient to `[min, max]` before
-     /// the update, or `None` (the default) to leave gradients alone. C++
-     /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
--    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>) {
-+    #[total]
-+    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>)
-+        ensures { self.new ≡ record self.old { gradient_clip = range } }
-+    {
-         self.gradient_clip = range;
-     }
- 
-     /// The learning rate the next training step will use: the one set with
-     /// [`set_learning_rate`](Self::set_learning_rate), as a
-     /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
--    pub fn learning_rate(&self) -> V {
-+    #[total]
-+    pub fn learning_rate(&self) -> V
-+        ensures { result ≡ self.now.learning_rate }
-+    {
-         self.learning_rate
-     }
- 
-     /// Clear the recurrent state: every hidden output h becomes 0, so the next
-     /// [`feed_forward`](Self::feed_forward) starts a new sequence (C++
-     /// `resetState`). Weights and optimizer state are kept.
--    pub fn reset_state(&mut self) {
-+    #[total]
-+    pub fn reset_state(&mut self)
-+        ensures { specs.AllAre V-Scalar.is_zero (specs.layer_outputs self.new.hidden) }
-+        ensures weights {
-+            (self.new.input ≡ self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
-+                × (specs.layer_weights self.new.recurrent ≡ specs.layer_weights self.old.recurrent)
-+                × (specs.layer_weights self.new.hidden ≡ specs.layer_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
-+        }
-+    {
-         for n in &mut self.hidden {
-             n.output = V::zero();
-         }
-@@ -870,7 +1135,21 @@
-     /// One time step: load `inputs`, latch the previous step's hidden outputs
-     /// as h[t-1], update the hidden layer and compute the outputs. Read them
-     /// with [`learned_values`](Self::learned_values).
--    pub fn feed_forward(&mut self, inputs: &[V; IN]) {
-+    #[total]
-+    pub fn feed_forward(&mut self, inputs: &[V; IN])
-+        ensures {
-+            V-Scalar.is_one self.old.input_bias.output → V-Scalar.is_one self.old.hidden_bias.output
-+                → specs.ElmanGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates
-+                    (specs.layer_weights self.old.input) (specs.weights_from self.old.input_bias) (specs.layer_weights self.old.recurrent)
-+                    (specs.layer_weights self.old.hidden) (specs.weights_from self.old.hidden_bias)
-+                    inputs.now (specs.layer_outputs self.old.hidden) (specs.layer_outputs self.new.hidden) (specs.layer_outputs self.new.output)
-+        }
-+        ensures weights {
-+            (specs.layer_weights self.new.input ≡ specs.layer_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
-+                × (specs.layer_weights self.new.recurrent ≡ specs.layer_weights self.old.recurrent)
-+                × (specs.layer_weights self.new.hidden ≡ specs.layer_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
-+        }
-+    {
-         for (neuron, &value) in self.input.iter_mut().zip(inputs) {
-             neuron.output = value;
-         }
-@@ -909,7 +1188,10 @@
- 
-     /// The output-layer activations from the latest
+     /// The hidden cells' states c from the latest
      /// [`feed_forward`](Self::feed_forward).
--    pub fn learned_values(&self) -> [V; OUT] {
+-    pub fn cell_states(&self) -> [V; HID] {
 +    #[total]
-+    pub fn learned_values(&self) -> [V; OUT]
-+        ensures { result ≡ specs.layer_outputs self.now.output }
++    pub fn cell_states(&self) -> [V; HID]
++        ensures { result ≡ map (λ cell. cell.state.state) self.now.hidden }
 +    {
-         self.output.map(|n| n.output)
+         self.hidden.each_ref().map(|cell| cell.state.state)
      }
+ }
  
-@@ -920,7 +1202,14 @@
-     ///
-     /// Call it before [`train`](Self::train): training changes the weights it
-     /// is recomputed from.
--    pub fn output_pre_activations(&self) -> [V; OUT] {
-+    #[total]
-+    pub fn output_pre_activations(&self) -> [V; OUT]
-+        ensures {
-+            (target : ℕ) (sum : V) → specs.At result target sum
-+                → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target self.now.hidden_bias.output (specs.layer_outputs self.now.hidden)
-+                    (specs.layer_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) sum
-+        }
-+    {
-         let mut layer_sums = { let z = V::zero(); [z; OUT] };
-         for h in &self.hidden {
-             for (sum, c) in layer_sums.iter_mut().zip(&h.connections) {
-@@ -942,19 +1231,31 @@
-     ///
-     /// Call it before [`train`](Self::train): training changes the weights it
-     /// is recomputed from.
--    pub fn predicted_class(&self) -> usize {
-+    #[total]
-+    pub fn predicted_class(&self) -> usize
-+        ensures {
-+            (logits : List V) × specs.PreActivations V-Mul.gives V-AddAssign.gives V-Scalar.is_zero OUT self.now.hidden_bias.output (specs.layer_outputs self.now.hidden)
-+                (specs.layer_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) logits × specs.ArgmaxGives V-Scalar.is_above logits result
-+        }
-+    {
-         argmax(&self.output_pre_activations())
-     }
- 
-     /// The hidden outputs h from the latest
-     /// [`feed_forward`](Self::feed_forward).
--    pub fn hidden_outputs(&self) -> [V; HID] {
-+    #[total]
-+    pub fn hidden_outputs(&self) -> [V; HID]
-+        ensures { result ≡ specs.layer_outputs self.now.hidden }
-+    {
-         self.hidden.map(|n| n.output)
-     }
- 
-     /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
-     /// In a Q format an error that does not fit is the format's largest value.
--    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
-+    #[total]
-+    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
-+        ensures { V-Scalar.averages targets.now (specs.layer_outputs self.now.output) result }
-+    {
-         V::mean_squared_error(targets, &self.learned_values())
-     }
- 
-@@ -962,7 +1263,26 @@
-     /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
-     /// hidden layer of the current step and to the weights from the inputs,
-     /// the biases and h[t-1], not further back in time.
--    pub fn train(&mut self, targets: &[V; OUT]) {
-+    #[total]
-+    pub fn train(&mut self, targets: &[V; OUT])
-+        ensures output {
-+            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
-+                self.old.output self.new.output
-+        }
-+        ensures trained {
-+            (stepped : Opt) × (lambda : Option V) × Opt-OptimizerImpl.begins self.old.optimizer stepped × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.Matched (λ _. specs.NeuronTrains (λ n delta. specs.HiddenDelta V-Mul.gives V-AddAssign.gives V-Scalar.is_zero H-Activation.derives (specs.weights_from n) (specs.layer_deltas self.new.output) n.output delta)
-+                        (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.output))) self.old.hidden self.new.hidden
-+                × specs.NeuronMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.layer_deltas self.new.output)) self.old.hidden_bias self.new.hidden_bias
-+                × specs.LayerMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.hidden)) self.old.recurrent self.new.recurrent
-+                × specs.LayerMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.hidden)) self.old.input self.new.input
-+                × specs.NeuronMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.layer_deltas self.new.hidden)) self.old.input_bias self.new.input_bias
-+                × Opt-OptimizerImpl.next_rate stepped self.old.learning_rate self.new.learning_rate self.new.optimizer
-+        }
-+        ensures rest {
-+            (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
-+        }
-+    {
-         for (neuron, &target) in self.output.iter_mut().zip(targets) {
-             let error = target.limited_difference(neuron.output);
-             neuron.node_delta = error * O::derivative(neuron.output);
-@@ -1006,7 +1326,22 @@
-         self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
-     }
- 
--    fn update_weights(&mut self) {
-+    #[total]
-+    fn update_weights(&mut self)
-+        ensures begun { Opt-OptimizerImpl.begins self.old.optimizer self.new.optimizer }
-+        ensures moved {
-+            (lambda : Option V) × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.LayerMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.hidden self.new.hidden
-+                × specs.NeuronMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none) self.old.hidden_bias self.new.hidden_bias
-+                × specs.LayerMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.recurrent self.new.recurrent
-+                × specs.LayerMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.input self.new.input
-+                × specs.NeuronMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none) self.old.input_bias self.new.input_bias
-+        }
-+        ensures rest {
-+            (self.new.output ≡ self.old.output) × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate)
-+                × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
-+        }
-+    {
-         let rates = (
-             self.learning_rate,
-             self.momentum_rate,
-@@ -1048,14 +1383,24 @@
+-/// The weights of a layer without gates, and the network that holds nothing else.
++/// The network that holds nothing but the weights.
+ impl<V: Scalar, H, O, const IN: usize, const HID: usize, const OUT: usize, Opt>
      ElmanNetwork<V, H, O, IN, HID, OUT, Opt>
  {
-     /// The optimizer, with its state.
--    pub fn optimizer(&self) -> &Opt {
-+    #[total]
-+    pub fn optimizer(&self) -> &Opt
-+        ensures { result.now ≡ self.now.optimizer }
-+    {
-         &self.optimizer
-     }
- 
      /// The trained network as an [`InferenceElman`]: the same weights and the
      /// same outputs, bit for bit, without the training state. The hidden state
      /// is not part of it: its sequences start from zeros.
@@ -797,637 +535,55 @@
 +    #[total]
 +    pub fn to_inference(&self) -> InferenceElman<V, H, O, IN, HID, OUT>
 +        ensures {
-+            (result.input_weights ≡ specs.layer_weights self.now.input) × (result.input_bias_weights ≡ specs.weights_from self.now.input_bias)
-+                × (result.recurrent_weights ≡ specs.layer_weights self.now.recurrent)
-+                × (result.hidden_weights ≡ specs.layer_weights self.now.hidden) × (result.hidden_bias_weights ≡ specs.weights_from self.now.hidden_bias)
++            (map (map (λ weight. weight ∷ [])) result.input_weights ≡ specs.gated_weights self.now.input)
++                × (map (λ weight. weight ∷ []) result.input_bias_weights ≡ specs.gates_from self.now.input_bias)
++                × (map (map (λ weight. weight ∷ [])) result.recurrent_weights ≡ specs.gated_weights self.now.recurrent)
++                × (result.hidden_weights ≡ specs.hidden_weights self.now.hidden) × (result.hidden_bias_weights ≡ specs.weights_from self.now.hidden_bias)
 +        }
 +    {
          InferenceElman::new(
              self.input_weights(),
              self.input_bias_weights(),
-@@ -1066,60 +1411,90 @@
+@@ -770,42 +985,6 @@
+             self.hidden_bias_weights(),
+         )
      }
- 
-     /// `[input][hidden]`: the weights from each input to each hidden neuron.
+-
+-    /// `[input][hidden]`: the weights from each input to each hidden neuron.
 -    pub fn input_weights(&self) -> [[V; HID]; IN] {
-+    #[total]
-+    pub fn input_weights(&self) -> [[V; HID]; IN]
-+        ensures { result ≡ specs.layer_weights self.now.input }
-+    {
-         self.input.map(|n| n.connections.map(|c| c.weight))
-     }
- 
-     /// `[hidden]`: the input bias weights.
+-        self.input.map(|n| n.weights().map(|[w]| w))
+-    }
+-
+-    /// `[hidden]`: the input bias weights.
 -    pub fn input_bias_weights(&self) -> [V; HID] {
-+    #[total]
-+    pub fn input_bias_weights(&self) -> [V; HID]
-+        ensures { result ≡ specs.weights_from self.now.input_bias }
-+    {
-         self.input_bias.connections.map(|c| c.weight)
-     }
- 
-     /// `[from hidden][to hidden]`: the weights from each hidden neuron's
-     /// previous output h[t-1] to each hidden neuron.
+-        self.input_bias.weights().map(|[w]| w)
+-    }
+-
+-    /// `[from hidden][to hidden]`: the weights from each hidden neuron's
+-    /// previous output h[t-1] to each hidden neuron.
 -    pub fn recurrent_weights(&self) -> [[V; HID]; HID] {
-+    #[total]
-+    pub fn recurrent_weights(&self) -> [[V; HID]; HID]
-+        ensures { result ≡ specs.layer_weights self.now.recurrent }
-+    {
-         self.recurrent.map(|n| n.connections.map(|c| c.weight))
-     }
- 
-     /// `[hidden][output]`: the weights from the hidden neurons to the outputs.
--    pub fn hidden_weights(&self) -> [[V; OUT]; HID] {
-+    #[total]
-+    pub fn hidden_weights(&self) -> [[V; OUT]; HID]
-+        ensures { result ≡ specs.layer_weights self.now.hidden }
-+    {
-         self.hidden.map(|n| n.connections.map(|c| c.weight))
-     }
- 
-     /// `[output]`: the hidden bias weights.
--    pub fn hidden_bias_weights(&self) -> [V; OUT] {
-+    #[total]
-+    pub fn hidden_bias_weights(&self) -> [V; OUT]
-+        ensures { result ≡ specs.weights_from self.now.hidden_bias }
-+    {
-         self.hidden_bias.connections.map(|c| c.weight)
-     }
- 
-     /// Replace the input weights (see [`input_weights`](Self::input_weights)).
+-        self.recurrent.map(|n| n.weights().map(|[w]| w))
+-    }
+-
+-    /// Replace the input weights (see [`input_weights`](Self::input_weights)).
 -    pub fn set_input_weights(&mut self, weights: &[[V; HID]; IN]) {
-+    #[total]
-+    pub fn set_input_weights(&mut self, weights: &[[V; HID]; IN])
-+        ensures { self.new ≡ record self.old { input = specs.laid_over specs.reweighted weights.now self.old.input } }
-+    {
-         for (n, w) in self.input.iter_mut().zip(weights) {
-             set_connection_weights(&mut n.connections, w);
-         }
-     }
- 
-     /// Replace the input bias weights.
+-        for (n, w) in self.input.iter_mut().zip(weights) {
+-            n.set_weights(&w.map(|w| [w]));
+-        }
+-    }
+-
+-    /// Replace the input bias weights.
 -    pub fn set_input_bias_weights(&mut self, weights: &[V; HID]) {
-+    #[total]
-+    pub fn set_input_bias_weights(&mut self, weights: &[V; HID])
-+        ensures { self.new ≡ record self.old { input_bias = specs.reweighted weights.now self.old.input_bias } }
-+    {
-         set_connection_weights(&mut self.input_bias.connections, weights);
-     }
- 
-     /// Replace the recurrent weights (see
-     /// [`recurrent_weights`](Self::recurrent_weights)).
+-        self.input_bias.set_weights(&weights.map(|w| [w]));
+-    }
+-
+-    /// Replace the recurrent weights (see
+-    /// [`recurrent_weights`](Self::recurrent_weights)).
 -    pub fn set_recurrent_weights(&mut self, weights: &[[V; HID]; HID]) {
-+    #[total]
-+    pub fn set_recurrent_weights(&mut self, weights: &[[V; HID]; HID])
-+        ensures { self.new ≡ record self.old { recurrent = specs.laid_over specs.reweighted weights.now self.old.recurrent } }
-+    {
-         for (n, w) in self.recurrent.iter_mut().zip(weights) {
-             set_connection_weights(&mut n.connections, w);
-         }
-     }
- 
-     /// Replace the weights from the hidden neurons to the outputs.
--    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID]) {
-+    #[total]
-+    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID])
-+        ensures { self.new ≡ record self.old { hidden = specs.laid_over specs.reweighted weights.now self.old.hidden } }
-+    {
-         for (n, w) in self.hidden.iter_mut().zip(weights) {
-             set_connection_weights(&mut n.connections, w);
-         }
-     }
- 
-     /// Replace the hidden bias weights.
--    pub fn set_hidden_bias_weights(&mut self, weights: &[V; OUT]) {
-+    #[total]
-+    pub fn set_hidden_bias_weights(&mut self, weights: &[V; OUT])
-+        ensures { self.new ≡ record self.old { hidden_bias = specs.reweighted weights.now self.old.hidden_bias } }
-+    {
-         set_connection_weights(&mut self.hidden_bias.connections, weights);
-     }
- }
-@@ -1185,13 +1560,20 @@
- {
-     /// A network with these weights, laid out as the [`ElmanNetwork`] weight
-     /// getters return them.
-+    #[total]
-     pub const fn new(
-         input_weights: [[V; HID]; IN],
-         input_bias_weights: [V; HID],
-         recurrent_weights: [[V; HID]; HID],
-         hidden_weights: [[V; OUT]; HID],
-         hidden_bias_weights: [V; OUT],
--    ) -> Self {
-+    ) -> Self
-+        ensures {
-+            (result.input_weights ≡ input_weights) × (result.input_bias_weights ≡ input_bias_weights)
-+                × (result.recurrent_weights ≡ recurrent_weights)
-+                × (result.hidden_weights ≡ hidden_weights) × (result.hidden_bias_weights ≡ hidden_bias_weights)
-+        }
-+    {
-         Self {
-             input_weights,
-             input_bias_weights,
-@@ -1213,7 +1595,14 @@
-     /// One time step: reads the previous step's hidden outputs from `state`,
-     /// leaves this step's there, and returns the output-layer activations.
-     /// Start a new sequence with a `state` of zeros.
--    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT] {
-+    #[total]
-+    pub fn feed_forward(&self, inputs: &[V; IN], state: &mut [V; HID]) -> [V; OUT]
-+        ensures {
-+            specs.ElmanGives V-Mul.gives V-AddAssign.gives V-Scalar.is_zero V-Scalar.is_one H-Activation.activates O-Activation.activates
-+                self.now.input_weights self.now.input_bias_weights self.now.recurrent_weights self.now.hidden_weights self.now.hidden_bias_weights
-+                inputs.now state.old state.new result
-+        }
-+    {
-         // The same sums, in the same order, as the trainable network: the bias
-         // neuron's output (1) times its weight, plus each layer's sum from zero.
-         let mut input_sums = { let z = V::zero(); [z; HID] };
-@@ -1246,6 +1635,9 @@
- impl<V: Copy, H, O, const IN: usize, const HID: usize, const OUT: usize> Clone
-     for InferenceElman<V, H, O, IN, HID, OUT>
- {
-+    ghost is_clone = { λ it clone. clone ≡ it };
-+
-+    #[total]
-     fn clone(&self) -> Self {
-         *self
-     }
-@@ -1259,6 +1651,7 @@
- impl<V: PartialEq, H, O, const IN: usize, const HID: usize, const OUT: usize> PartialEq
-     for InferenceElman<V, H, O, IN, HID, OUT>
- {
-+    #[total]
-     fn eq(&self, other: &Self) -> bool {
-         self.input_weights == other.input_weights
-             && self.input_bias_weights == other.input_bias_weights
-@@ -1276,6 +1669,7 @@
- impl<V: core::fmt::Debug, H, O, const IN: usize, const HID: usize, const OUT: usize>
-     core::fmt::Debug for InferenceElman<V, H, O, IN, HID, OUT>
- {
-+    #[total]
-     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-         f.debug_struct("InferenceElman")
-             .field("input_weights", &self.input_weights)
-@@ -1289,11 +1683,17 @@
- 
- /// Adds every source's `value * weight` to each target's sum:
- /// `weights[source][target]`.
-+#[total]
- fn accumulate_rows<V: Scalar, const N: usize>(
-     sources: &[V],
-     weights: &[[V; N]],
-     sums: &mut [V; N],
--) {
-+)
-+    ensures {
-+        (target : ℕ) (start total : V) → specs.At sums.old target start → specs.At sums.new target total
-+            → specs.SumsTo V-Mul.gives V-AddAssign.gives target sources.now weights.now start total
-+    }
-+{
-     for (&x, row) in sources.iter().zip(weights) {
-         for (sum, &w) in sums.iter_mut().zip(row) {
-             *sum += x * w;
-@@ -1330,7 +1730,10 @@
+-        for (n, w) in self.recurrent.iter_mut().zip(weights) {
+-            n.set_weights(&w.map(|w| [w]));
+-        }
+-    }
  }
  
- impl<V: Scalar, const OUT: usize> GruCell<V, OUT> {
--    fn new() -> Self {
-+    #[total]
-+    fn new() -> Self
-+        ensures { V-Scalar.is_zero result.output }
-+    {
-         Self {
-             output: V::zero(),
-             previous_output: V::zero(),
-@@ -1438,7 +1841,20 @@
-     /// connections, the input bias's, each hidden cell's connections to the
-     /// outputs, the hidden bias's, the output neurons' (one unused each), and
-     /// last each recurrent connection.
--    pub fn new(random_weight: impl FnMut() -> V) -> Self {
-+    #[total]
-+    pub fn new(random_weight: impl FnMut() -> V) -> Self
-+        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.gru_weights result.hidden) result.hidden_bias result.output result.recurrent) last
-+        }
-+        ensures {
-+            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.gru_outputs result.hidden)
-+        }
-+        ensures settings {
-+            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
-+                × (result.gradient_clip ≡ None)
-+        }
-+    {
-         Self::with_optimizer(random_weight, Sgd)
-     }
- }
-@@ -1454,7 +1870,20 @@
- {
-     /// As [`new`](GruNetwork::new), trained with `optimizer`, for example
-     /// [`Adam`](crate::Adam).
--    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self {
-+    #[total]
-+    pub fn with_optimizer(mut random_weight: impl FnMut() -> V, optimizer: Opt) -> Self
-+        ensures drawn {
-+            (last : impl-FnMut) × specs.Drawn impl-FnMut-FnMut.post random_weight (specs.gated_draws result.input result.input_bias (specs.gru_weights result.hidden) result.hidden_bias result.output result.recurrent) last
-+        }
-+        ensures {
-+            V-Scalar.is_one result.input_bias.output × V-Scalar.is_one result.hidden_bias.output
-+                × specs.AllAre V-Scalar.is_zero (specs.gru_outputs result.hidden)
-+        }
-+        ensures settings {
-+            V-Scalar.is_power 2 result.learning_rate × V-Scalar.is_power 1 result.momentum_rate × V-Scalar.is_power 4 result.acceleration_rate
-+                × (result.gradient_clip ≡ None) × (result.optimizer ≡ optimizer)
-+        }
-+    {
-         let mut nn = Self {
-             input: [GatedNeuron::new(); IN],
-             input_bias: GatedNeuron::new(),
-@@ -1497,39 +1926,62 @@
- 
-     /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
-     /// `DefaultNetworkInitializer`).
--    pub fn set_learning_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_learning_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { learning_rate = rate } }
-+    {
-         self.learning_rate = rate;
-     }
- 
-     /// Replace the momentum rate (default `2^-1`).
--    pub fn set_momentum_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_momentum_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { momentum_rate = rate } }
-+    {
-         self.momentum_rate = rate;
-     }
- 
-     /// Replace the acceleration rate, the weight on the delta weight from two
-     /// steps back (default `2^-4`).
--    pub fn set_acceleration_rate(&mut self, rate: V) {
-+    #[total]
-+    pub fn set_acceleration_rate(&mut self, rate: V)
-+        ensures { self.new ≡ record self.old { acceleration_rate = rate } }
-+    {
-         self.acceleration_rate = rate;
-     }
- 
-     /// Clip each weight's and bias weight's gradient to `[min, max]` before
-     /// the update, or `None` (the default) to leave gradients alone. C++
-     /// `GradientClipByValue<ValueType>` is `Some((-1.0, 1.0))`.
--    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>) {
-+    #[total]
-+    pub fn set_gradient_clip(&mut self, range: Option<(V, V)>)
-+        ensures { self.new ≡ record self.old { gradient_clip = range } }
-+    {
-         self.gradient_clip = range;
-     }
- 
-     /// The learning rate the next training step will use: the one set with
-     /// [`set_learning_rate`](Self::set_learning_rate), as a
-     /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
--    pub fn learning_rate(&self) -> V {
-+    #[total]
-+    pub fn learning_rate(&self) -> V
-+        ensures { result ≡ self.now.learning_rate }
-+    {
-         self.learning_rate
-     }
- 
-     /// Clear the recurrent state: every cell's output h becomes 0, so the
-     /// next [`feed_forward`](Self::feed_forward) starts a new sequence (C++
-     /// `resetState`). Weights and optimizer state are kept.
--    pub fn reset_state(&mut self) {
-+    #[total]
-+    pub fn reset_state(&mut self)
-+        ensures { specs.AllAre V-Scalar.is_zero (specs.gru_outputs self.new.hidden) }
-+        ensures weights {
-+            (specs.gated_weights self.new.input ≡ specs.gated_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
-+                × (specs.gated_weights self.new.recurrent ≡ specs.gated_weights self.old.recurrent)
-+                × (specs.gru_weights self.new.hidden ≡ specs.gru_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
-+        }
-+    {
-         for cell in &mut self.hidden {
-             cell.output = V::zero();
-             cell.previous_output = V::zero();
-@@ -1542,7 +1994,21 @@
-     /// One time step: load `inputs`, latch the previous step's hidden outputs
-     /// as h[t-1], update every cell and compute the outputs. Read them with
-     /// [`learned_values`](Self::learned_values).
--    pub fn feed_forward(&mut self, inputs: &[V; IN]) {
-+    #[total]
-+    pub fn feed_forward(&mut self, inputs: &[V; IN])
-+        ensures {
-+            V-Scalar.is_one self.old.input_bias.output → V-Scalar.is_one self.old.hidden_bias.output
-+                → specs.GruGives V-Mul.gives V-AddAssign.gives V-Add.gives V-Sub.gives V-Scalar.is_zero V-Scalar.is_one Sigmoid-Activation.activates Tanh-Activation.activates O-Activation.activates
-+                    (specs.gated_weights self.old.input) (specs.gates_from self.old.input_bias) (specs.gated_weights self.old.recurrent)
-+                    (specs.gru_weights self.old.hidden) (specs.weights_from self.old.hidden_bias)
-+                    inputs.now (specs.gru_outputs self.old.hidden) (specs.gru_outputs self.new.hidden) (specs.layer_outputs self.new.output)
-+        }
-+        ensures weights {
-+            (specs.gated_weights self.new.input ≡ specs.gated_weights self.old.input) × (self.new.input_bias ≡ self.old.input_bias)
-+                × (specs.gated_weights self.new.recurrent ≡ specs.gated_weights self.old.recurrent)
-+                × (specs.gru_weights self.new.hidden ≡ specs.gru_weights self.old.hidden) × (self.new.hidden_bias ≡ self.old.hidden_bias)
-+        }
-+    {
-         for (neuron, &value) in self.input.iter_mut().zip(inputs) {
-             neuron.output = value;
-         }
-@@ -1606,7 +2072,10 @@
- 
-     /// The output-layer activations from the latest
-     /// [`feed_forward`](Self::feed_forward).
--    pub fn learned_values(&self) -> [V; OUT] {
-+    #[total]
-+    pub fn learned_values(&self) -> [V; OUT]
-+        ensures { result ≡ specs.layer_outputs self.now.output }
-+    {
-         self.output.map(|n| n.output)
-     }
- 
-@@ -1617,7 +2086,14 @@
-     ///
-     /// Call it before [`train`](Self::train): training changes the weights it
-     /// is recomputed from.
--    pub fn output_pre_activations(&self) -> [V; OUT] {
-+    #[total]
-+    pub fn output_pre_activations(&self) -> [V; OUT]
-+        ensures {
-+            (target : ℕ) (sum : V) → specs.At result target sum
-+                → specs.Weighted V-Mul.gives V-AddAssign.gives V-Scalar.is_zero target self.now.hidden_bias.output (specs.gru_outputs self.now.hidden)
-+                    (specs.gru_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) sum
-+        }
-+    {
-         let mut layer_sums = { let z = V::zero(); [z; OUT] };
-         for cell in &self.hidden {
-             for (sum, c) in layer_sums.iter_mut().zip(&cell.connections) {
-@@ -1639,19 +2115,31 @@
-     ///
-     /// Call it before [`train`](Self::train): training changes the weights it
-     /// is recomputed from.
--    pub fn predicted_class(&self) -> usize {
-+    #[total]
-+    pub fn predicted_class(&self) -> usize
-+        ensures {
-+            (logits : List V) × specs.PreActivations V-Mul.gives V-AddAssign.gives V-Scalar.is_zero OUT self.now.hidden_bias.output (specs.gru_outputs self.now.hidden)
-+                (specs.gru_weights self.now.hidden) (specs.weights_from self.now.hidden_bias) logits × specs.ArgmaxGives V-Scalar.is_above logits result
-+        }
-+    {
-         argmax(&self.output_pre_activations())
-     }
- 
-     /// The hidden cells' outputs h from the latest
-     /// [`feed_forward`](Self::feed_forward).
--    pub fn hidden_outputs(&self) -> [V; HID] {
-+    #[total]
-+    pub fn hidden_outputs(&self) -> [V; HID]
-+        ensures { result ≡ specs.gru_outputs self.now.hidden }
-+    {
-         self.hidden.map(|cell| cell.output)
-     }
- 
-     /// Mean-squared error against `targets` (C++ `MeanSquaredErrorCalculator`).
-     /// In a Q format an error that does not fit is the format's largest value.
--    pub fn calculate_error(&self, targets: &[V; OUT]) -> V {
-+    #[total]
-+    pub fn calculate_error(&self, targets: &[V; OUT]) -> V
-+        ensures { V-Scalar.averages targets.now (specs.layer_outputs self.now.output) result }
-+    {
-         V::mean_squared_error(targets, &self.learned_values())
-     }
- 
-@@ -1659,7 +2147,27 @@
-     /// `ChainBackPropagationThruTimePolicy`): the error is propagated to the
-     /// gates of the current step and to the weights from the inputs, the
-     /// biases and h[t-1], not further back in time.
--    pub fn train(&mut self, targets: &[V; OUT]) {
-+    pub fn train(&mut self, targets: &[V; OUT])
-+        spec {
-+            λ run. total_if (λ call _ _. (3 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _ _. panics_only_if (¬ (3 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
-+                requires run ensures
-+        }
-+        ensures output {
-+            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
-+                self.old.output self.new.output
-+        }
-+        ensures trained {
-+            (stepped : Opt) × (lambda : Option V) × Opt-OptimizerImpl.begins self.old.optimizer stepped × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.Matched (λ _ old new. (ready : _) × specs.GruDeltas V-Mul.gives V-AddAssign.gives V-Sub.gives V-Scalar.is_zero Sigmoid-Activation.derives Tanh-Activation.derives (specs.layer_deltas self.new.output) old ready
-+                        × specs.GruMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.layer_deltas self.new.output)) ready new) self.old.hidden self.new.hidden
-+                × specs.NeuronMoves (specs.Learned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.layer_deltas self.new.output)) self.old.hidden_bias self.new.hidden_bias
-+                × specs.GatedLayerMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.gru_recurrent_deltas self.new.hidden)) self.old.recurrent self.new.recurrent
-+                × specs.GatedLayerMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda (specs.gru_gate_deltas self.new.hidden)) self.old.input self.new.input
-+                × specs.GatedMoves (specs.GatedLearned V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates stepped (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none (specs.gru_gate_deltas self.new.hidden)) self.old.input_bias self.new.input_bias
-+                × Opt-OptimizerImpl.next_rate stepped self.old.learning_rate self.new.learning_rate self.new.optimizer
-+        }
-+        ensures rest { (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip) }
-+    {
-         self.calculate_deltas(targets);
-         self.calculate_gradients();
-         self.update_weights();
-@@ -1667,7 +2175,18 @@
-         self.learning_rate = self.optimizer.next_learning_rate(self.learning_rate);
-     }
- 
--    fn calculate_deltas(&mut self, targets: &[V; OUT]) {
-+    #[total]
-+    fn calculate_deltas(&mut self, targets: &[V; OUT])
-+        ensures output {
-+            specs.Matched (specs.DeltaBecomes (λ o n delta. (target : V) → specs.At targets.now o target → specs.OutputDelta V-Scalar.leaves V-Mul.gives O-Activation.derives target n.output delta))
-+                self.old.output self.new.output
-+        }
-+        ensures hidden { specs.Matched (λ _. specs.GruDeltas V-Mul.gives V-AddAssign.gives V-Sub.gives V-Scalar.is_zero Sigmoid-Activation.derives Tanh-Activation.derives (specs.layer_deltas self.new.output)) self.old.hidden self.new.hidden }
-+        ensures rest {
-+            (self.new.input ≡ self.old.input) × (self.new.input_bias ≡ self.old.input_bias) × (self.new.hidden_bias ≡ self.old.hidden_bias) × (self.new.recurrent ≡ self.old.recurrent)
-+                × (self.new.optimizer ≡ self.old.optimizer) × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
-+        }
-+    {
-         let mut output_deltas = { let z = V::zero(); [z; OUT] };
-         for ((delta, neuron), &target) in output_deltas.iter_mut().zip(&self.output).zip(targets) {
-             let error = target.limited_difference(neuron.output);
-@@ -1702,7 +2221,18 @@
-         // input layer. Nothing reads them, so they are skipped.
-     }
- 
--    fn calculate_gradients(&mut self) {
-+    #[total]
-+    fn calculate_gradients(&mut self)
-+        ensures hidden { specs.Matched (λ _. specs.GruMoves (specs.GradientOf V-Mul.gives (specs.layer_deltas self.old.output))) self.old.hidden self.new.hidden }
-+        ensures hidden_bias { specs.NeuronMoves (specs.GradientOf V-Mul.gives (specs.layer_deltas self.old.output)) self.old.hidden_bias self.new.hidden_bias }
-+        ensures recurrent { specs.GatedLayerMoves (specs.GatedGradient V-Mul.gives (specs.gru_recurrent_deltas self.old.hidden)) self.old.recurrent self.new.recurrent }
-+        ensures input { specs.GatedLayerMoves (specs.GatedGradient V-Mul.gives (specs.gru_gate_deltas self.old.hidden)) self.old.input self.new.input }
-+        ensures input_bias { specs.GatedMoves (specs.GatedGradient V-Mul.gives (specs.gru_gate_deltas self.old.hidden)) self.old.input_bias self.new.input_bias }
-+        ensures rest {
-+            (self.new.output ≡ self.old.output) × (self.new.optimizer ≡ self.old.optimizer)
-+                × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip)
-+        }
-+    {
-         // Hidden -> output, then the hidden bias.
-         for cell in &mut self.hidden {
-             let out = cell.output;
-@@ -1727,7 +2257,22 @@
-             .set_gradients(self.hidden.iter().map(|cell| &cell.gate_deltas));
-     }
- 
--    fn update_weights(&mut self) {
-+    fn update_weights(&mut self)
-+        spec {
-+            λ run. total_if (λ call _. (3 * HID < 2 ^ usize_bits) × bounds-end call) (λ call _. panics_only_if (¬ (3 * HID < 2 ^ usize_bits) ⊎ bounds-panic call))
-+                requires run ensures
-+        }
-+        ensures begun { Opt-OptimizerImpl.begins self.old.optimizer self.new.optimizer }
-+        ensures moved {
-+            (lambda : Option V) × Opt-OptimizerImpl.decays self.old.optimizer lambda
-+                × specs.Matched (λ _. specs.GruMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda)) self.old.hidden self.new.hidden
-+                × specs.NeuronMoves (λ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none) self.old.hidden_bias self.new.hidden_bias
-+                × specs.GatedLayerMoves (λ _ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.recurrent self.new.recurrent
-+                × specs.GatedLayerMoves (λ _ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate lambda) self.old.input self.new.input
-+                × specs.GatedMoves (λ _ _ _. specs.Stepped V-Mul.gives V-Sub.gives (Opt-OptimizerImpl.updates self.new.optimizer (self.old.learning_rate , self.old.momentum_rate , self.old.acceleration_rate) self.old.gradient_clip) self.old.learning_rate none) self.old.input_bias self.new.input_bias
-+        }
-+        ensures rest { (self.new.output ≡ self.old.output) × (self.new.learning_rate ≡ self.old.learning_rate) × (self.new.momentum_rate ≡ self.old.momentum_rate) × (self.new.acceleration_rate ≡ self.old.acceleration_rate) × (self.new.gradient_clip ≡ self.old.gradient_clip) }
-+    {
-         let rates = (
-             self.learning_rate,
-             self.momentum_rate,
-@@ -1781,58 +2326,88 @@
-     GruNetwork<V, O, IN, HID, OUT, Opt>
- {
-     /// The optimizer, with its state.
--    pub fn optimizer(&self) -> &Opt {
-+    #[total]
-+    pub fn optimizer(&self) -> &Opt
-+        ensures { result.now ≡ self.now.optimizer }
-+    {
-         &self.optimizer
-     }
- 
-     /// `[input][cell][gate]`: the weights from each input to each gate.
--    pub fn input_weights(&self) -> [[[V; GRU_GATES]; HID]; IN] {
-+    #[total]
-+    pub fn input_weights(&self) -> [[[V; GRU_GATES]; HID]; IN]
-+        ensures { result ≡ specs.gated_weights self.now.input }
-+    {
-         self.input.map(|n| n.weights())
-     }
- 
-     /// `[cell][gate]`: the input bias weights.
--    pub fn input_bias_weights(&self) -> [[V; GRU_GATES]; HID] {
-+    #[total]
-+    pub fn input_bias_weights(&self) -> [[V; GRU_GATES]; HID]
-+        ensures { result ≡ specs.gates_from self.now.input_bias }
-+    {
-         self.input_bias.weights()
-     }
- 
-     /// `[from cell][to cell][gate]`: the weights from each cell's previous
-     /// output h[t-1] to each gate.
--    pub fn recurrent_weights(&self) -> [[[V; GRU_GATES]; HID]; HID] {
-+    #[total]
-+    pub fn recurrent_weights(&self) -> [[[V; GRU_GATES]; HID]; HID]
-+        ensures { result ≡ specs.gated_weights self.now.recurrent }
-+    {
-         self.recurrent.map(|n| n.weights())
-     }
- 
-     /// `[cell][output]`: the weights from the cells to the outputs.
--    pub fn hidden_weights(&self) -> [[V; OUT]; HID] {
-+    #[total]
-+    pub fn hidden_weights(&self) -> [[V; OUT]; HID]
-+        ensures { result ≡ specs.gru_weights self.now.hidden }
-+    {
-         self.hidden.map(|cell| cell.connections.map(|c| c.weight))
-     }
- 
-     /// `[output]`: the hidden bias weights.
--    pub fn hidden_bias_weights(&self) -> [V; OUT] {
-+    #[total]
-+    pub fn hidden_bias_weights(&self) -> [V; OUT]
-+        ensures { result ≡ specs.weights_from self.now.hidden_bias }
-+    {
-         self.hidden_bias.connections.map(|c| c.weight)
-     }
- 
-     /// Replace the input weights (see [`input_weights`](Self::input_weights)).
--    pub fn set_input_weights(&mut self, weights: &[[[V; GRU_GATES]; HID]; IN]) {
-+    #[total]
-+    pub fn set_input_weights(&mut self, weights: &[[[V; GRU_GATES]; HID]; IN])
-+        ensures { self.new ≡ record self.old { input = specs.laid_over specs.regated weights.now self.old.input } }
-+    {
-         for (n, w) in self.input.iter_mut().zip(weights) {
-             n.set_weights(w);
-         }
-     }
- 
-     /// Replace the input bias weights.
--    pub fn set_input_bias_weights(&mut self, weights: &[[V; GRU_GATES]; HID]) {
-+    #[total]
-+    pub fn set_input_bias_weights(&mut self, weights: &[[V; GRU_GATES]; HID])
-+        ensures { self.new ≡ record self.old { input_bias = specs.regated weights.now self.old.input_bias } }
-+    {
-         self.input_bias.set_weights(weights);
-     }
- 
-     /// Replace the recurrent weights (see
-     /// [`recurrent_weights`](Self::recurrent_weights)).
--    pub fn set_recurrent_weights(&mut self, weights: &[[[V; GRU_GATES]; HID]; HID]) {
-+    #[total]
-+    pub fn set_recurrent_weights(&mut self, weights: &[[[V; GRU_GATES]; HID]; HID])
-+        ensures { self.new ≡ record self.old { recurrent = specs.laid_over specs.regated weights.now self.old.recurrent } }
-+    {
-         for (n, w) in self.recurrent.iter_mut().zip(weights) {
-             n.set_weights(w);
-         }
-     }
- 
-     /// Replace the weights from the cells to the outputs.
--    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID]) {
-+    #[total]
-+    pub fn set_hidden_weights(&mut self, weights: &[[V; OUT]; HID])
-+        ensures { self.new ≡ record self.old { hidden = specs.laid_over specs.gru_reweighted weights.now self.old.hidden } }
-+    {
-         for (cell, w) in self.hidden.iter_mut().zip(weights) {
-             for (c, &w) in cell.connections.iter_mut().zip(w) {
-                 c.weight = w;
-@@ -1841,7 +2416,10 @@
-     }
- 
-     /// Replace the hidden bias weights.
--    pub fn set_hidden_bias_weights(&mut self, weights: &[V; OUT]) {
-+    #[total]
-+    pub fn set_hidden_bias_weights(&mut self, weights: &[V; OUT])
-+        ensures { self.new ≡ record self.old { hidden_bias = specs.reweighted weights.now self.old.hidden_bias } }
-+    {
-         for (c, &w) in self.hidden_bias.connections.iter_mut().zip(weights) {
-             c.weight = w;
-         }
-@@ -1849,7 +2427,13 @@
- }
- 
- /// Adds every source's `output * weight` to each target's sum.
--fn accumulate<V: Scalar, const N: usize>(sources: &[Neuron<V, N>], sums: &mut [V; N]) {
-+#[total]
-+fn accumulate<V: Scalar, const N: usize>(sources: &[Neuron<V, N>], sums: &mut [V; N])
-+    ensures {
-+        (target : ℕ) (start total : V) → specs.At sums.old target start → specs.At sums.new target total
-+            → specs.SumsTo V-Mul.gives V-AddAssign.gives target (specs.layer_outputs sources.now) (specs.layer_weights sources.now) start total
-+    }
-+{
-     for n in sources {
-         for (sum, c) in sums.iter_mut().zip(&n.connections) {
-             *sum += n.output * c.weight;
-@@ -1857,7 +2441,10 @@
-     }
- }
- 
--fn set_connection_weights<V: Copy>(connections: &mut [Connection<V>], weights: &[V]) {
-+#[total]
-+fn set_connection_weights<V: Copy>(connections: &mut [Connection<V>], weights: &[V])
-+    ensures { length weights.now ≡ length connections.old → connections.new ≡ specs.laid_over specs.put_weight weights.now connections.old }
-+{
-     for (c, &w) in connections.iter_mut().zip(weights) {
-         c.weight = w;
-     }
+ #[cfg(test)]

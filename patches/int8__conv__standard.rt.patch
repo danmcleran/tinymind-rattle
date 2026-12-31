@@ -1,0 +1,375 @@
+--- a/int8/conv/standard.rt
++++ b/int8/conv/standard.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use saturated };
++ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ℤ, ◌*ℤ◌ };
++ghost { from native.List use get_or, length, set };
++ghost { from std.List use [] };
++ghost { from std.Bool use false, true };
+ //! The convolution over all channels.
+ 
+ use super::pointwise::dot2;
+@@ -24,6 +29,7 @@
+ /// Filters run in pairs, so each window value loaded serves two. Same `i32`
+ /// sums modulo 2^32.
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn conv2d_gather<
+     'r,
+     const H: usize,
+@@ -34,23 +40,31 @@
+     const F: usize,
+     const OH: usize,
+     const OW: usize,
++    I: Iterator<Item = &'r Requantizer> + Clone,
+ >(
+     input: &[[[i8; C]; W]; H],
+     output: &mut [[[i8; F]; OW]; OH],
+     weights: &[[[[i8; C]; KW]; KH]; F],
+     biases: Option<&[i32; F]>,
+     zero_point: i8,
+-    rqs: impl Iterator<Item = &'r Requantizer> + Clone,
++    rqs: I,
+     window: Window,
+-) {
+-    let folded: [i32; F] = core::array::from_fn(|f| {
+-        let taps = weights
+-            .get(f)
+-            .into_iter()
+-            .flatten()
+-            .flatten()
+-            .flatten()
+-            .copied();
++)
++    requires inside { ((oh : ℕ) → oh < OH → oh * window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * window.stride_w + KW < 2 ^ usize_bits) × (0 < KH) × (0 < KW) × (0 < C) }
++    requires few { KH * KW * C ≤ 65793 }
++    ensures {
++        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives I-Clone.is_clone F rqs state_at item_at
++            → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized
++                (item_at f).now.multiplier (item_at f).now.shift (item_at f).now.zero_point (item_at f).now.qmin (item_at f).now.qmax
++                (specs.conv_total zero_point C input.now window.pad_top window.pad_left biases f (oh * window.stride_h) (ow * window.stride_w)
++                    (get_or weights.now f []))) 0 pixel) 0 row) 0 output.new
++    }
++{
++    let folded: [i32; F] = core::array::from_fn(|f| requires { (f < F) × (0 < C) × (KH * KW * C ≤ 65793) } {
++        let taps = match weights.get(f) {
++            Some(filter) => filter.as_flattened().as_flattened(),
++            None => &[],
++        };
+         folded_bias(bias_of(biases, f), zero_point, taps)
+     });
+     let requantize = |f: usize, acc: i32| rqs.clone().nth(f).map_or(0, |rq| rq.apply(acc));
+@@ -111,6 +125,7 @@
+ #[cold]
+ #[inline(never)]
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn conv2d_large_bias<
+     const H: usize,
+     const W: usize,
+@@ -129,7 +144,16 @@
+     zero_point: i8,
+     rq: &Requantizer,
+     window: Window,
+-) {
++)
++    requires inside { ((oh : ℕ) → oh < OH → oh * window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * window.stride_w + KW < 2 ^ usize_bits) }
++    requires few { KH * KW * C ≤ 65793 }
++    ensures {
++        specs.Each (λ oh old_row new_row. specs.Each (λ ow old new. new ≡ set old f
++            (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                (saturated 32 (bias +ℤ specs.window_sum zero_point C input.now window.pad_top window.pad_left (oh * window.stride_h) (ow * window.stride_w) filter.now))))
++            0 old_row new_row) 0 output.old output.new
++    }
++{
+     for (oh, out_row) in output.iter_mut().enumerate() {
+         for (ow, out_pixel) in out_row.iter_mut().enumerate() {
+             let (top, left) = (oh * window.stride_h, ow * window.stride_w);
+@@ -161,7 +185,10 @@
+ /// of adjacent `i16` products into one `SMLAD`, whose sum wraps like
+ /// `wrapping_add`.
+ #[inline(always)]
+-fn dot16(mut acc: i32, x: &[i16], w: &[i16]) -> i32 {
++#[total]
++fn dot16(mut acc: i32, x: &[i16], w: &[i16]) -> i32
++    ensures { result ≡ specs.wrapped_32 (acc +ℤ specs.dot (pos 0) x.now w.now) }
++{
+     let n = x.len().min(w.len());
+     let mut i = 0;
+     while i + 1 < n && i + 1 < x.len() && i + 1 < w.len() {
+@@ -188,11 +215,8 @@
+ /// host (see `lib.rs`), and `--cfg tinymind_unrolled_rows` selects it for builds
+ /// that raise LLVM's load limit (`-C
+ /// llvm-args=-arm-parallel-dsp-load-limit=512`), where whole rows pair better.
+-const BLOCKS: bool = cfg!(all(
+-    target_has_atomic = "32",
+-    not(tinymind_armv6m_paths),
+-    not(tinymind_unrolled_rows)
+-));
++// A `.rt` file has no `cfg!`, and this is its value on x86-64.
++const BLOCKS: bool = true;
+ 
+ /// [`dot16`] of two rows of the same length, eight products at a time, the most
+ /// that LLVM's parallel-DSP pass pairs in one basic block (16 loads). LLVM
+@@ -202,8 +226,18 @@
+ /// across. A plain index, because at `opt-level = "z"` the iterator adaptors'
+ /// `next` stays a call per pass.
+ #[inline(always)]
+-fn dot16_blocks(mut acc: i32, x: &[i16], w: &[i16], blocks: usize) -> i32 {
+-    let p = |x: i16, w: i16| i32::from(x) * i32::from(w);
++#[total]
++fn dot16_blocks(mut acc: i32, x: &[i16], w: &[i16], blocks: usize) -> i32
++    ensures {
++        length x.now ≡ length w.now → length x.now / 8 ≤ blocks
++            → result ≡ specs.wrapped_32 (acc +ℤ specs.dot (pos 0) x.now w.now)
++    }
++{
++    let p = |x: i16, w: i16| -> i32
++        ensures { result ≡ x *ℤ w }
++    {
++        i32::from(x) * i32::from(w)
++    };
+     let whole = (x.len() / BLOCK).min(w.len() / BLOCK);
+     let mut b = 0;
+     while b < whole && b < blocks {
+@@ -234,6 +268,7 @@
+ /// small against the `OW * KH * KW * C` products per filter; the scratch is
+ /// `2 * KH * (W + KW) * C` bytes of stack. Same `i32` sums modulo 2^32.
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn conv2d_band<
+     'r,
+     const H: usize,
+@@ -244,15 +279,26 @@
+     const F: usize,
+     const OH: usize,
+     const OW: usize,
++    I: Iterator<Item = &'r Requantizer> + Clone,
+ >(
+     input: &[[[i8; C]; W]; H],
+     output: &mut [[[i8; F]; OW]; OH],
+     weights: &[[[[i8; C]; KW]; KH]; F],
+     biases: Option<&[i32; F]>,
+     zero_point: i8,
+-    rqs: impl Iterator<Item = &'r Requantizer> + Clone,
++    rqs: I,
+     window: Window,
+-) {
++)
++    requires inside { ((oh : ℕ) → oh < OH → oh * window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * window.stride_w + KW < 2 ^ usize_bits) × (0 < KH) × (0 < KW) × (0 < C) × (W * C < 2 ^ usize_bits) }
++    requires few { KH * KW * C ≤ 65793 }
++    ensures {
++        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives I-Clone.is_clone F rqs state_at item_at
++            → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized
++                (item_at f).now.multiplier (item_at f).now.shift (item_at f).now.zero_point (item_at f).now.qmin (item_at f).now.qmax
++                (specs.conv_total zero_point C input.now window.pad_top window.pad_left biases f (oh * window.stride_h) (ow * window.stride_w)
++                    (get_or weights.now f []))) 0 pixel) 0 row) 0 output.new
++    }
++{
+     let mut band = [[[0i16; C]; W]; KH];
+     let mut valid = [false; KH];
+     let mut wide = [[[0i16; C]; KW]; KH];
+@@ -317,12 +363,20 @@
+     /// tap by tap (the same sums as `run`, in less code): rare, so small.
+     #[cold]
+     #[inline(never)]
++    #[total]
+     fn run_general<const F: usize, const OW: usize>(
+         &self,
+         out_row: &mut [[i8; F]; OW],
+         f: usize,
+         rq: &Requantizer,
+-    ) {
++    )
++        requires inside { (ow : ℕ) → ow < OW → ow * self.now.window.stride_w + KW < 2 ^ usize_bits }
++        ensures {
++            ((ow : ℕ) → specs.Fits32 (specs.band_sum self.now.window.pad_left (ow * self.now.window.stride_w) self.now.valid.now self.now.band.now self.now.wide.now))
++                → specs.Each (λ ow old new. new ≡ set old f (specs.requantized rq.now.multiplier rq.now.shift rq.now.zero_point rq.now.qmin rq.now.qmax
++                (saturated 32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left (ow * self.now.window.stride_w) self.now.valid.now self.now.band.now self.now.wide.now)))) 0 out_row.old out_row.new
++        }
++    {
+         for (ow, pixel) in out_row.iter_mut().enumerate() {
+             let acc = self.edge(ow * self.window.stride_w);
+             if let Some(out) = pixel.get_mut(f) {
+@@ -334,7 +388,15 @@
+     /// `bias + sum over the window` from column `c0`, for windows inside the
+     /// input's columns.
+     #[inline(always)]
+-    fn interior(&self, c0: usize) -> i32 {
++    #[total]
++    fn interior(&self, c0: usize) -> i32
++        requires inside { (c0 + KW < 2 ^ usize_bits) × (KW * C < 2 ^ usize_bits) }
++        ensures {
++            c0 + KW ≤ W
++                → result ≡ specs.wrapped_32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left (c0 + self.now.window.pad_left)
++                    self.now.valid.now self.now.band.now self.now.wide.now)
++        }
++    {
+         let mut acc = self.bias;
+         for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
+             if let (true, Some(xs)) = (ok, band_row.get(c0..c0 + KW)) {
+@@ -347,7 +409,15 @@
+     /// [`interior`](Self::interior) with [`dot16_blocks`]. Out of line, which
+     /// leaves it the registers.
+     #[inline(never)]
+-    fn interior_blocks(&self, c0: usize) -> i32 {
++    #[total]
++    fn interior_blocks(&self, c0: usize) -> i32
++        requires inside { (c0 + KW < 2 ^ usize_bits) × (KW * C < 2 ^ usize_bits) }
++        ensures {
++            c0 + KW ≤ W → self.now.blocks ≡ KW * C / 8
++                → result ≡ specs.wrapped_32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left (c0 + self.now.window.pad_left)
++                    self.now.valid.now self.now.band.now self.now.wide.now)
++        }
++    {
+         let mut acc = self.bias;
+         for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
+             if let (true, Some(xs)) = (ok, band_row.get(c0..c0 + KW)) {
+@@ -363,7 +433,15 @@
+     /// A function of its own, as with one for both kinds of window the
+     /// interior ones, the most, are slower.
+     #[inline(never)]
+-    fn edge_blocks(&self, left: usize) -> i32 {
++    #[total]
++    fn edge_blocks(&self, left: usize) -> i32
++        requires inside { (left + KW < 2 ^ usize_bits) × (KW * C < 2 ^ usize_bits) }
++        ensures {
++            self.now.blocks ≡ KW * C / 8
++                → result ≡ specs.wrapped_32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left left
++                    self.now.valid.now self.now.band.now self.now.wide.now)
++        }
++    {
+         let first = left.saturating_sub(self.window.pad_left);
+         let skip = self.window.pad_left.saturating_sub(left);
+         let columns = KW.saturating_sub(skip).min(W.saturating_sub(first));
+@@ -383,7 +461,14 @@
+     /// `bias + sum over the window` at padded column `left`, tap by tap: for
+     /// windows reaching into the padding.
+     #[inline(always)]
+-    fn edge(&self, left: usize) -> i32 {
++    #[total]
++    fn edge(&self, left: usize) -> i32
++        requires inside { left + KW < 2 ^ usize_bits }
++        ensures {
++            result ≡ specs.wrapped_32 (self.now.bias +ℤ specs.band_sum self.now.window.pad_left left
++                self.now.valid.now self.now.band.now self.now.wide.now)
++        }
++    {
+         let mut acc = self.bias;
+         for ((band_row, &ok), wide_row) in self.band.iter().zip(self.valid).zip(self.wide) {
+             if !ok {
+@@ -402,18 +487,24 @@
+     }
+ 
+     #[inline(always)]
++    #[total]
+     fn run<const F: usize, const OW: usize>(
+         &self,
+         out_row: &mut [[i8; F]; OW],
+         f: usize,
+         requantize: impl Fn(i32) -> i8,
+-    ) {
++    )
++        requires inside { (0 < KH) × (KW * C < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * self.now.window.stride_w + KW < 2 ^ usize_bits) }
++        ensures {
++            self.now.blocks ≡ KW * C / 8 → f < F → specs.Each (λ ow old new. (made : ℤ) × impl-Fn-Fn.post requantize (specs.band_total self.now.bias self.now.window.pad_left self.now.window.stride_w ow self.now.valid.now self.now.band.now self.now.wide.now) made × (new ≡ set old f made)) 0 out_row.old out_row.new
++        }
++    {
+         let pad_left = self.window.pad_left;
+         for (ow, pixel) in out_row.iter_mut().enumerate() {
+             let left = ow * self.window.stride_w;
+             let interior = left
+                 .checked_sub(pad_left)
+-                .and_then(|c| self.band[0].get(c..c + KW).map(|_| c));
++                .and_then(|c| requires { (0 < KH) × (c + KW < 2 ^ usize_bits) } { self.band[0].get(c..c + KW).map(|_| c) });
+             let acc = match interior {
+                 Some(c0) if BLOCKS && KW * C >= BLOCK => self.interior_blocks(c0),
+                 None if BLOCKS && KW * C >= BLOCK => self.edge_blocks(left),
+@@ -431,6 +522,7 @@
+ /// requantizer. Inlined, so that a layer known at compile time stays known here.
+ #[allow(clippy::too_many_arguments)]
+ #[inline(always)]
++#[total]
+ fn conv2d<
+     'r,
+     const H: usize,
+@@ -441,15 +533,26 @@
+     const F: usize,
+     const OH: usize,
+     const OW: usize,
++    I: Iterator<Item = &'r Requantizer> + Clone,
+ >(
+     input: &[[[i8; C]; W]; H],
+     output: &mut [[[i8; F]; OW]; OH],
+     weights: &[[[[i8; C]; KW]; KH]; F],
+     biases: Option<&[i32; F]>,
+     zero_point: i8,
+-    rqs: impl Iterator<Item = &'r Requantizer> + Clone,
++    rqs: I,
+     window: Window,
+-) {
++)
++    requires inside { ((oh : ℕ) → oh < OH → oh * window.stride_h + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * window.stride_w + KW < 2 ^ usize_bits) × (0 < KH) × (0 < KW) × (0 < C) × (W * C < 2 ^ usize_bits) }
++    requires few { KH * KW * C ≤ 65793 }
++    ensures {
++        (state_at : ℕ → I) (item_at : ℕ → _) → specs.HandsOut I-Iterator.next_gives I-Clone.is_clone F rqs state_at item_at
++            → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized
++                (item_at f).now.multiplier (item_at f).now.shift (item_at f).now.zero_point (item_at f).now.qmin (item_at f).now.qmax
++                (specs.conv_total zero_point C input.now window.pad_top window.pad_left biases f (oh * window.stride_h) (ow * window.stride_w)
++                    (get_or weights.now f []))) 0 pixel) 0 row) 0 output.new
++    }
++{
+     if C >= BAND_MIN_CHANNELS {
+         conv2d_band(input, output, weights, biases, zero_point, rqs, window);
+     } else {
+@@ -528,7 +631,15 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        total_if { (0 < C) × (0 < F) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (0 < F) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. made ≡ specs.requantized self.now.requantizer.multiplier self.now.requantizer.shift self.now.requantizer.zero_point self.now.requantizer.qmin self.now.requantizer.qmax
++                (specs.conv_total self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW)
++                    (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0
+@@ -537,6 +648,7 @@
+                     && window_fits(W, KW, SW, PL, PR, OW),
+                 "QConv2D: the output size does not match the input, kernel, strides and padding, or the layer is invalid"
+             );
++            assert!(W.checked_mul(C).is_some(), "QConv2D: a row of the input has too many values");
+             assert!(
+                 weight_sum_fits(&[KH, KW, C]),
+                 "QConv2D: too many weights per filter, the i32 sum could overflow (at most 65,793)"
+@@ -607,7 +719,15 @@
+         &self,
+         input: &[[[i8; C]; W]; H],
+         output: &mut [[[i8; F]; OW]; OH],
+-    ) {
++    )
++        total_if { (0 < C) × (0 < F) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW }
++        panics_only_if { ¬ ((0 < C) × (0 < F) × (KH * KW * C ≤ 65793) × (W * C < 2 ^ usize_bits) × (PT + PB + PL + PR < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) }
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → specs.At self.now.requantizers.now f rq → made ≡ specs.requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax
++                (specs.conv_total self.now.input_zero_point C input.now PT PL self.now.biases f (oh * SH) (ow * SW)
++                    (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0
+@@ -616,6 +736,7 @@
+                     && window_fits(W, KW, SW, PL, PR, OW),
+                 "QConv2DPerChannel: the output size does not match the input, kernel, strides and padding, or the layer is invalid"
+             );
++            assert!(W.checked_mul(C).is_some(), "QConv2DPerChannel: a row of the input has too many values");
+             assert!(
+                 weight_sum_fits(&[KH, KW, C]),
+                 "QConv2DPerChannel: too many weights per filter, the i32 sum could overflow (at most 65,793)"

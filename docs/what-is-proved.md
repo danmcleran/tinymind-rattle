@@ -22,21 +22,21 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,351 of the 1,429 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,316 of the 1,416 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,429 functions in the files with contracts | Functions |
+| Of the 1,416 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 626 |
-| Never panic if the operations of the types they are given don't | 352 |
-| State a condition for returning or for not panicking, or only that they don't panic | 373 |
-| Say nothing about it | 78 |
+| Never panic, whatever the arguments | 637 |
+| Never panic if the operations of the types they are given don't | 305 |
+| State a condition for returning or for not panicking, or only that they don't panic | 374 |
+| Say nothing about it | 100 |
 
-A function that a macro writes for many types counts once. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
+A function that a macro writes for many types counts once. The table for 0.8.0 was slightly off: it gave the condition of a function to four declarations in traits that stand before one, so 82 of the 1,429 functions said nothing, not 78. It also had some generic functions in the first row. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
 The second row is about generic code, such as the networks, the optimizers and Q-learning. There, `#[total]` assumes the same of each method of the function's type parameters, and of each closure. The number types keep that promise: each operation of the Q formats and of the floats that such code can call is proved never to panic. So the statement holds for real networks. As a check, functions that train a softmax head on `f32` or Q16.16, a Q8.8 network with Adam, a layered `f32` network, and the deltas of an int8 dense layer in Q16.16 and in `f32` were proved never to panic.
 
@@ -69,12 +69,12 @@ So every layer's `forward` says when it returns without a panic.
 
 Training says it too. A step of the two-layer networks, the recurrent ones, the stacks of layers and the heads never panics, whatever the inputs, targets and weights are, if a machine word counts the outputs of an LSTM's or a GRU's gates. The functions that train an int8 layer have the conditions of the layer's sizes: the pixels and values of its maps fit a machine word, and its windows fit its input. A pooling window has at most 2³¹ − 1 taps. For the Q formats there is one more condition, on how much is added up: at most 2⁵⁵ products for a delta, and at most 2²⁴ pixels for a weight's step.
 
-In the last row, 74 of the 78 are declarations: a trait names a function there and has no code for it. The proof is in each type's version. The other four are code:
+In the last row, 95 of the 100 are declarations: a trait names a function there and has no code for it. The proof is in each type's version. There are more of them than before because the kinds of cells and the requantizers of the 16x8 layers are traits now. The other five are code:
 
-- three functions of a [Q-learning network](#q-learning), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
-- the `Debug` output of `RangeObserver`, which writes to wherever the caller says.
+- three functions of a [Q-learning network](#q-values-from-a-network), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
+- `DenseParams::rust_source`, which writes a layer as Rust source, and the conversion of a `CalibrationError` into an `io::Error`. Both allocate, and Rattle's library doesn't promise that they return.
 
-Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` panics only if it is asked for fewer than two edges. For that, each edge is proved to stay close to the last one before it is pulled back below it, so that a machine word has room for one more.
+Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic (`build_dense` if a machine word counts the weights), and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` panics only if it is asked for fewer than two edges. For that, each edge is proved to stay close to the last one before it is pulled back below it, so that a machine word has room for one more.
 
 Forty breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, one that counts it without removing it, a pool's window whose end may wrap, a shift by all of a word's bits, a stack that leaves a layer one row too early, and a band edge whose power may go past the last edge. So were seventy-one conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, a softmax of 65,536 values, 2²⁶ pixels for a weight's step, a Q-table with one state, an LSTM with room for three gates in place of four, bands without room above their edges, and bands with any number of edges. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
@@ -210,7 +210,7 @@ tinymind-rs already has [Kani](https://github.com/model-checking/kani) proofs th
 
 ## The square root
 
-`sqrt_u64`, in `int8/tta.rs`, finds the integer square root of a `u64` one bit at a time, with no division. Layer norm and test-time adaptation use it. It is proved to return the exact floor of the root, for all 2⁶⁴ inputs, and never to panic or loop forever:
+`sqrt_u64`, in `int8/tta/statistics.rs`, finds the integer square root of a `u64` one bit at a time, with no division. Layer norm and test-time adaptation use it. It is proved to return the exact floor of the root, for all 2⁶⁴ inputs, and never to panic or loop forever:
 
 ```rust
 #[total]
@@ -505,7 +505,7 @@ Twelve breaks were refused in these functions, among them a tie that goes to the
 
 ## The abstention gate and two training helpers
 
-`QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. If the rate and its shift are in the range that `init` checks, the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
+`QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. `new` gives a gate exactly if the rate and its shift are in range. Then the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
 
 `ScheduledSampling::select_input` gives the prediction once the schedule has ended. Before that, it draws a number once, and gives the true value exactly if the draw modulo 1000 is below the share of steps that are left, in thousandths. The share is exact, rounded down, for a schedule of any length. Where 1000 times the steps that are left doesn't fit in a `usize`, the code works the share out one bit at a time, and that is proved to give the same. `step` never goes past the end.
 
@@ -565,14 +565,14 @@ The proof uses the contract of `sqrt_u64` [above](#the-square-root), and two lem
 `int8/weight_blob.rs` reads a model's weights from a file: a header of 32 bytes, then the numbers. A damaged file, or one for another model, must be refused, and nothing may be read past its end.
 
 - **The header.** `check_weight_blob` is proved to give what `checked_blob` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt) gives, for any bytes: the header if everything fits, or else the first error in the order of the checks: size, magic number, the header's checksum, version, layout, the payload's size, and the payload's checksum.
-- **The numbers.** `read_i32s`, `read_i16s` and `read_u8s` are proved to return `true` exactly if all the numbers lie inside of the payload, and then to give the little-endian numbers at their places. There is one exception: asked for no bytes at a place past the end, `read_u8s` returns `false`. `read_i32` and `read_i8` give a number only if it is in range.
-- **The rescaling settings.** `read_requantizers` returns `true` exactly if the bytes are there and every setting is one that the rescaling is defined for: a multiplier that isn't negative, a shift from -31 to 31, and limits in the right order.
+`i32_array`, `i16_array` and `u8_array` are proved to give an array exactly if all its numbers lie inside of the payload, and then the little-endian numbers at their places. There is one exception: asked for no bytes at a place past the end, `u8_array` gives `None`. `read_i32` and `read_i8` give a number only if it is in range.
+- **The rescaling settings.** `requantizer_array` gives the settings exactly if the bytes are there and every setting is one that the rescaling is defined for: a multiplier that isn't negative, a shift from -31 to 31, and limits in the right order.
 
 `blob_from_bytes`, which turns unsigned bytes into signed ones, is proved to keep their bits.
 
 Nine breaks were refused, among them an older version that is let through, the checksum of the header in place of the payload's, a wrong step between numbers, a shift of 32, and bytes that are missing but not reported. So was a false contract, that the last setting needs its unused twelfth byte.
 
-If one of the readers refuses, it may have written some of the numbers already, and the contracts don't say which. `read_u8s` is proved to leave the output as it was. The names of the errors are proved too. `read_f32` has [its own section](#the-same-through-floating-point). The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
+The names of the errors are proved too. `read_f32` has [its own section](#the-same-through-floating-point). The lemmas are in [`Files.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Files.antt).
 
 ## Convolution
 
@@ -716,7 +716,7 @@ ensures unpadded {
 }
 ```
 
-So every output, at its row, column and channel, is the sum over its window, divided by the window's size, rounded to nearest with ties away from zero, and clamped. `sum_over` adds up the first so many terms, and `value` is what the map has at a row, a column and a channel. The contract of the maximum is the same with `max_over`, and needs no bound. The global average sums over the whole map.
+So every output, at its row, column and channel, is the sum over its window, divided by the window's size, rounded to nearest with ties away from zero, and clamped. `sum_over` adds up the first so many terms, and `value` is what the map has at a row, a column and a channel. The contract of the maximum is the same with `most_over`, and needs no bound. The global average sums over the whole map.
 
 The bound is 2⁴⁸, about 281 trillion pixels, far more than any model has. The code adds up in 32 bits where the sum surely fits, which is up to 16,711,935 pixels, and [in 64 bits past that](#averages-of-any-size).
 
@@ -841,7 +841,7 @@ Five breaks were refused: a strict comparison, the children swapped, a leaf's va
 
 ### Ensembles
 
-`QGbdt` adds up many trees, each of which scores one class. `forward` is proved to start from the base scores, or zeros, and to add to them the leaf that each tree reaches, in order:
+`QGbdt` adds up many trees, each of which scores one class. `scores` is proved to start from the base scores, or zeros, and to add to them the leaf that each tree reaches, in order:
 
 ```
 Boosted Reaches (root ∷ roots) (class ∷ classes) scores result =
@@ -1228,8 +1228,8 @@ rounded_real x   = to_signed 31 (to_whole ties_away binary32 x)
 ```
 
 - **`qvalue_to_float`, `float_to_qvalue`, `affine_dequantize`, `affine_quantize`**, and the two that join a pair of them, `qvalue_to_affine` and `affine_to_qvalue`, give these for every input, infinities and NaN included. So do the six buffer forms, at each place that both buffers have.
-- **`to_f64`** is the raw word over `2^FRAC`, and **`from_f64_trunc`** drops the fraction of `x * 2^FRAC` and stops at the ends of the storage.
-- **`read_f32`** gives the float whose bits are the four bytes at its place in a weight file, and 0 past the end.
+- **`to_f64`** is the raw word over `2^FRAC`, and **`from_f64_trunc`** drops the fraction of `x * 2^FRAC` and stops at the ends of the storage. **`from_f64`**, new in 0.9.0, looks at the fraction that was dropped, and moves the word one away from zero if it is at least one half. The contract states these operations. That the result is the nearest value of the format isn't proved.
+- **`read_f32`** gives the float whose bits are the four bytes at its place in a weight file, and `None` past the end.
 - **`teacher_forcing_ratio`** is what is left of the schedule over all of it, and 0 at its end.
 
 `rounded_real` is the nearest whole number, with ties away from zero, held to the range of an `i32`. That is what the comments in the code say, and a [section below](#rounding-an-f32-to-the-nearest-whole-number) tells how it is proved.
@@ -1301,7 +1301,7 @@ Twelve breaks were refused: strides swapped in the copied window and in the laye
 
 ## Int16 layers with 32-bit biases
 
-`int16x8/acc32.rs` has a second set of the int16 layers, for models whose biases are 32-bit numbers: `QDense`, `QDensePerChannel`, `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D`. They end with a 32-bit sum and rescale it with `Requantizer32`. All five are proved for any size, and the convolutions for every stride and padding that their size check accepts.
+The module `int16x8::acc32` has a second set of the int16 layers, for models whose biases are 32-bit numbers: `QDense`, `QDensePerChannel`, `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D`. They end with a 32-bit sum and rescale it with `Requantizer32`. All five are proved for any size, and the convolutions for every stride and padding that their size check accepts.
 
 The definition of the sum is one line:
 
@@ -1318,7 +1318,7 @@ The code has two ways to add up:
 
 Both give what the one definition says. The `wrapped 64` in it is there for sums that no real layer has: up to 2⁴⁰ products, which is about a million times a million, it is proved to change nothing.
 
-No loop or calculation was changed. Besides the contracts, the patch gives the macro that writes the two convolutions one more argument, and its size check one more line, as [in the 64-bit layers](#convolution-for-int16). The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
+Since 0.9.0 both sets are the same code, with the requantizer as a parameter that also decides the type of the biases, and one proof covers both. No loop or calculation was changed. The size check is [a plain block here]({{ site.baseurl }}/what-rattle-needed#const----blocks-become-plain-blocks).
 
 Forty-four breaks were refused, and so were nine false contracts. Among the breaks are a bias that wraps in place of being held, 510 products added in 32 bits, a window's channels left out of the test that picks the accumulator, paddings or strides swapped, a sum that starts at 1, the 32-bit sum used where the 64-bit one belongs, and the first filter's bias or requantizer for all. The false contracts include one that says no sum ever wraps, and one that says 2⁴¹ products are always added exactly. Six more breaks were refused only because a fact that the proof names had gone, so they don't count here.
 
@@ -1756,7 +1756,7 @@ The lemmas are in [`BoxSizes.antt`](https://github.com/danmcleran/tinymind-rattl
 
 ## Finding anomalies
 
-`int8/anomaly.rs` tells how unusual a list of int8 features is. It has three models that give a score, a trainer that learns the first of them on the device, and the error of an autoencoder. Each is proved to give, to the last bit, what a short definition gives.
+The module `int8::anomaly` tells how unusual a list of int8 features is. It has three models that give a score, a trainer that learns the first of them on the device, and the error of an autoencoder. Each is proved to give, to the last bit, what a short definition gives.
 
 | Type | Proved result |
 |---|---|
@@ -1779,7 +1779,7 @@ gaussian_score xs (triangle ∷ triangles) (offset ∷ offsets) (shift ∷ shift
 The trainer, `QKMeansAnomalyTrainer`, learns the first model from a stream of samples:
 
 - **`learn`** takes the first samples as centers, one each. After that it moves the nearest center, the first one on a tie, toward the sample by their difference over the number of samples it has had, up to a limit, to nearest with halves away from zero. No other center moves. From a center's ninth sample on, it also adds up each feature's squared residual.
-- **`calibrate`** freezes the centers, rounds them to int8, and sets the feature weights at its first call. Then it adds each sample's distance to the nearest center, and sets that center's inverse radius from the mean so far.
+- **`calibrate`** freezes the centers, rounds them to int8, and sets the feature weights at its first call: 256 times the mean variance over the feature's own, rounded and held between 1 and 65,535. Since 0.9.0 a variance counts as at least 1/12, which is that of rounding to int8, so a feature that never varied no longer gets the largest weight. A theorem of its own (`never_zero` in `proofs/Anomalies.antt`) shows that no weight is divided by 0, for sums that `learn` leaves: the loop before the division halves at most 9 times, and not at all up to 2<sup>23</sup> samples. Then it adds each sample's distance to the nearest center, and sets that center's inverse radius from the mean so far.
 - **The sums never overflow.** The trainer stops adding after a fixed number of samples, and the proof shows that up to there no 64-bit sum wraps. That is proved from one call to the next, so for a stream of any length.
 
 Thirty-one breaks were refused, and so were three false contracts. Among the breaks are a tie that goes to the later center, a radius that is rounded down, a center that is cut to 8 bits and not rounded, the last entry of a triangle's row left out, one row's offset used for two, a square capped one bit too early, a residual counted from the eighth sample on, and a count that goes past its limit. The false contracts include sums that hold for 2³² samples.
@@ -1788,7 +1788,7 @@ Not proved: that the scores find what is unusual, or that the models fit their d
 
 ## Test-time adaptation
 
-`int8/tta.rs` lets a network adjust to a drifting sensor. For each channel of a convolution, it tracks the mean and the variance of the sums that the layer adds up, and moves the channel's bias and scale so that both come back to what they were on clean data. It uses no floating point. For each of the three kinds of layer that it takes (`QConv2DPerChannel`, `QDepthwiseConv2D` and `QPointwiseConv2DPerChannel`), it is proved to give, to the last bit, what short definitions give.
+The module `int8::tta` lets a network adjust to a drifting sensor. For each channel of a convolution, it tracks the mean and the variance of the sums that the layer adds up, and moves the channel's bias and scale so that both come back to what they were on clean data. It uses no floating point. For each of the three kinds of layer that it takes (`QConv2DPerChannel`, `QDepthwiseConv2D` and `QPointwiseConv2DPerChannel`), it is proved to give, to the last bit, what short definitions give.
 
 | Function | Proved result |
 |---|---|
@@ -1890,14 +1890,14 @@ The limits are those of self-attention: up to 2⁴⁷ rows and columns, and noth
 
 ## From real scales to integer settings
 
-An int8 layer computes with integers only. Its multipliers, shifts and codes are made beforehand from real numbers, by the builders in `int8/calibration.rs` and `int16x8/calibration.rs`. Every function in those two files now has a contract. It says which operations give the result, in which order, and with which rounding.
+An int8 layer computes with integers only. Its multipliers, shifts and codes are made beforehand from real numbers, by the builders in the modules `int8::calibration` and `int16x8::calibration`. Every builder there has a contract. It says which operations give the result, in which order, and with which rounding.
 
 At the bottom is **`quantize_multiplier`**, which writes a ratio as an integer and a shift, so that `multiplier / 2^(31 + shift)` is near the ratio. For every `f64`, the multiplier is the ratio's mantissa times 2³¹, rounded once to the nearest integer. A ratio too small for a shift of 31 gives 0, one that is too large gets a shift of -31, and an infinity the largest multiplier. The code takes the float apart by its bits, also the subnormal ones. The proof goes from there to the number that the bits stand for.
 
 What stands on it:
 
 - **`build_requantizer`, `build_rescaler`, `build_mul_requantizer` and `build_add`** give the settings of a layer from its scales. The products and quotients are taken in `f64`, and the zero points and limits are held to the `int8` range.
-- **`RangeObserver`** keeps the smallest and the largest value that it has seen, starting from the first one.
+- **`RangeObserver`** keeps the smallest and the largest value that it has seen, starting from the first one. Once it has seen a NaN, both are NaN.
 - **`affine_params_symmetric`, `affine_params_asymmetric` and `per_channel_symmetric_scales`** turn a range into a scale and a zero point, and **`quantize`** and **`dequantize`** use them for one value.
 - **`build_lstm_params`, `build_gru_params` and `quantize_gate_biases`** give the settings of the int8 LSTM and GRU cells, for each gate from its own weight scale.
 - **`build_selective_gate_params`** gives those of the state-space layer's input gate, with multipliers of either sign.
@@ -1905,7 +1905,7 @@ What stands on it:
 - **`quantize_layer_norm_gamma`, `quantize_layer_norm_beta`, `quantize_layer_norm_epsilon` and `build_layer_norm_output_params`** give the settings of the layer norm. The first two fill as much of the output as both slices cover.
 - **`build_band_edges_from_hz`** gives the first FFT bin at or above each frequency, and **`build_detection_center_table`** the box centre for each code.
 - **The int16 `build_requantizer`, `build_add` and `build_softmax`** do for int16 layers what their namesakes do for int8. **`build_sigmoid_int16_params` and `build_tanh_int16_params`** keep a scale that is near enough to a power of two as an exact multiplier, and else double the multiplier until it is large.
-- **`build_batch_norm_params`** gives each channel of a batch norm its multiplier, shift and bias, and **`build_reconstruction_error`** the setting of an autoencoder's error, or nothing if a scale isn't positive and finite or the multiplier is out of range.
+- **`build_batch_norm_params`** gives each channel of a batch norm its multiplier, shift and bias, and **`build_reconstruction_error`** the setting of an autoencoder's error, or an error if a scale isn't positive and finite or the multiplier is out of range.
 - **`build_affine_to_qvalue_int_params` and `build_qvalue_to_affine_int_params`** give the settings that take int8 codes to a Q format and back.
 
 **Builders with `exp`, `cos` and their like.** These make tables, or settings that need a root, a logarithm or a power:
@@ -1925,14 +1925,27 @@ Their contracts say which entry holds which value, with every operation and roun
 - **`fold_batch_norm`** scales each filter's weights and moves its bias, or changes nothing if the weights don't divide evenly.
 - **`build_ssm_params`** gives the settings of the state-space layer, for each channel from its own coefficients.
 - **`build_log_spaced_band_edges`** gives edges that grow by a constant factor. Two more facts are proved about them, for every choice of bins: the first and the last edge are the ones asked for, and each edge is above the one before it, so no band is empty.
-- **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives nothing if they don't fit. It takes at most 65,535 bins, and it is proved that 16 bits then hold each start and length. Up to 0.6.3 it took more, and cut them to 16 bits ([#463](https://github.com/danmcleran/tinymind/issues/463)).
-- **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives nothing if a pivot isn't a positive finite number, no power fits, or an offset isn't finite before it is rounded. Both refuse a fit whose scale isn't a positive finite number, or that has a weight that is negative, infinite or a NaN. The first one also refuses a mean that isn't finite on the grid, a variance that isn't positive and finite once it is floored, and a NaN for the least variance. The contracts say exactly when a fit is refused. In 0.7.0 both gave tables for some of these, such as a NaN for a weight.
+- **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives an error if they don't fit. It takes at most 65,535 bins, and it is proved that 16 bits then hold each start and length. Up to 0.6.3 it took more, and cut them to 16 bits ([#463](https://github.com/danmcleran/tinymind/issues/463)).
+- **`build_diag_gaussian_anomaly` and `build_gaussian_anomaly`** give the settings of the two Gaussian scores. The second one factors each covariance matrix by Cholesky's method, inverts the factor, and finds the largest power of two that keeps the inverse within 16 bits. It gives an error if a pivot isn't a positive finite number, no power fits, or an offset isn't finite before it is rounded. Both refuse a fit whose scale isn't a positive finite number, or that has a weight that is negative, infinite or a NaN. The first one also refuses a mean that isn't finite on the grid, a variance that isn't positive and finite once it is floored, and a NaN for the least variance. The contracts say exactly when a fit is refused. In 0.7.0 both gave tables for some of these, such as a NaN for a weight.
 
 The contract of `build_gaussian_anomaly` spells out each step of the factorization and the inversion, with its rounding. It doesn't say that the factor times its transpose is near the covariance matrix.
 
 The definitions, such as `multiplier_of`, are in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), and the lemmas in [`Calibrating.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Calibrating.antt) and [`Curving.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Curving.antt). Those for the last builders are in `Tabling.antt`, `Spacing.antt`, `Filtering.antt`, `Factoring.antt` and `Refusing.antt`, next to them. Floats are compared up to a NaN's bits, as in [the conversions](#the-same-through-floating-point).
 
 Seventy-seven breaks were refused, among them an exponent that is one off, a mask that drops a bit of the exponent, an infinity that loses its sign, a product taken in `f32` instead of `f64`, a gate that takes the other tensor's scale, a frequency that is divided by itself instead of the sample rate, a 4-bit scale for 8 instead of 7, a smallest epsilon of 0, a table that starts one code late, a window whose period is one too short, twiddles that turn the wrong way, a multiplier that is multiplied by four where it should be doubled, a band edge that isn't pushed past the one before it, a filter's band that is one bin short, an inverse that divides by the wrong corner, and a component that takes the first one's weight. Seventeen more were refused only because they changed the names that the proof uses, which shows nothing.
+
+**What is refused.** Since 0.9.0 the builders that take a scale or a range give a `CalibrationError` for one that fits nothing, such as a scale that isn't a positive finite number, a range with a NaN, or a smallest code above the largest. Before, such a value often gave a layer whose output never changes. The contracts say exactly when a builder refuses, and what it gives otherwise. Which argument the error names isn't proved.
+
+**A whole layer.** `build_dense`, new in 0.9.0, turns the real weights and biases of a trained dense layer into an int8 one. Its contract gives every number of the result:
+
+```
+scale of output o  = the larger of (its largest |weight| / 127) and (|its bias| / (input scale * 2^30)), or 1 if that is 0
+weight             = the weight over that scale, rounded, from -127 to 127
+bias               = the bias over (input scale * that scale), rounded, within 32 bits
+requantizer        = what build_requantizer gives for the three scales
+```
+
+Each operation has the format and the order of the code. It is also proved when `build_dense` refuses: exactly if one of the two scales isn't a positive finite number, a zero point isn't an int8 code, the limits are the wrong way round, a weight or a bias isn't finite, or the scale of an output isn't, as for a bias that is far too large. It isn't proved how close the int8 layer comes to the real one. The lemmas are in [`Denses.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Denses.antt).
 
 Not proved: how far a scale, a setting or a table is from the exact real numbers, but for the tables of the next section, or that a layer with these settings is close to the one with real weights.
 
@@ -1969,7 +1982,7 @@ Not proved: how near the tables of `exp` that depend on a scale come to the real
 
 ## Training int8 layers
 
-With `int8/train.rs`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. All of it now has contracts, for any size and every valid Q format, wrapping or saturating. For the dense, the pointwise, the standard and the depthwise convolution layers, `QDense`, `QPointwiseConv2D`, `QConv2D`, their per-channel forms and `QDepthwiseConv2D`, these are the three steps:
+With the module `int8::train`, a device can train an int8 layer in place. The weights stay `i8` and the biases `i32`. The deltas and the learning rate are Q values, and so are the scales that translate between the two. All of it now has contracts, for any size and every valid Q format, wrapping or saturating. For the dense, the pointwise, the standard and the depthwise convolution layers, `QDense`, `QPointwiseConv2D`, `QConv2D`, their per-channel forms and `QDepthwiseConv2D`, these are the three steps:
 
 - **`input_deltas`** hands the deltas back to the layer before. Each input's delta is the sum over the outputs of the output's delta times its weight's scale, rounded, times the weight. The sum is exact, and is limited to the format once, at the end. With `accumulate`, the old delta is part of that sum. In a convolution an input gets a share from every output whose window covers it, for any kernel, strides and padding, and a tap in the padding gives nothing.
 - **`update_biases`** adds up each output's deltas over the pixels, limits the sum to the format, multiplies it by the learning rate, and moves the bias by that step in the bias's own units, rounded to the nearest integer.
@@ -2031,7 +2044,7 @@ Not proved: that the deltas are the derivatives of a loss, that a float sum is n
 
 ## The trainable network and its inference copy
 
-tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without the training state, as an `InferencePerceptron`, which `to_inference` makes. Both now have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
+tinymind-rs trains a network with `MultilayerPerceptron` and runs it, without the training state, as an `InferencePerceptron`, which `to_inference` makes. Since 0.9.0 both are names for a [stack of layers](#training-the-stacks-of-layers), `NeuralNetwork` and `InferenceNetwork`, with one hidden layer. Both have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
 
 Each forward pass is proved to give what one definition says, `NetworkGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt). A neuron's output is the activation of its bias's weight times one, plus the sum of each input times its weight, which starts from zero and is added up in order. The output layer's inputs are the hidden layer's outputs. The definition fixes the order of the operations, because in fixed point a different order can give a different result.
 
@@ -2039,7 +2052,7 @@ Each forward pass is proved to give what one definition says, `NetworkGives` in 
 
 - `InferencePerceptron::feed_forward` gives those outputs for its weights.
 - `MultilayerPerceptron::feed_forward` stores them, and leaves every weight as it was. `learned_values` reads them. `evaluate`, which stores nothing, returns them too.
-- `to_inference` copies exactly the weights. `new` and `with_optimizer` set the bias neurons' outputs to one, which the trainable network's contracts ask for.
+- `to_inference` copies exactly the weights.
 
 **They agree.** The theorem `same_network`, in [`Networks.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Networks.antt), says that outputs that meet this definition for the same weights and inputs are equal. So the inference copy gives the trainable network's outputs, bit for bit. It asks one thing of the number type and of the activations: the same operands always give the same result.
 
@@ -2047,7 +2060,7 @@ That holds for the Q formats' addition, multiplication, zero and one, whose cont
 
 Twenty breaks were refused, among them a weight that is always the first neuron's, a gradient read for a weight, inputs that are never loaded, a sum that forgets what came before, an activation of the sum without its bias, the hidden layer's activation in the output layer, a bias output of zero, and a one that is two.
 
-How it trains is in [a later section](#training-the-feed-forward-network). That no other code changes a bias neuron's output can be read off the source, but no contract says it.
+How it trains is in [a later section](#training-the-feed-forward-network).
 
 ## The tables of Tanh and Sigmoid
 
@@ -2252,7 +2265,7 @@ A false theorem was refused, with a bound that doesn't grow with the number of c
 
 `DenseHead` is the classifier that these probabilities train. All of its arithmetic now has contracts, for any number of inputs and outputs and for every number type:
 
-- **`forward`** gives, for each output, the bias plus each of its weights times the input, added in order in 64 bits, and limited to the format at the end.
+- **`feed_forward`** gives, for each output, the bias plus each of its weights times the input, added in order in 64 bits, and limited to the format at the end.
 - **`predict`** gives the place of the first largest of those sums, before they are limited. So it tells two logits apart that are both beyond the format's largest value.
 - **`backward`** gives, for each input, the sum over the outputs of the weight times the output's delta, limited once in the same way.
 - **`update`** moves every weight by the learning rate times the product of its output's delta and its input, and every bias by the learning rate times the delta. The product with the learning rate is rounded to nearest, and each result is limited to the format.
@@ -2386,7 +2399,7 @@ Not proved: what is left open [for the feed-forward network](#training-the-feed-
 
 ### Setting the weights
 
-A network's weights can come from elsewhere, such as a training run on a computer. The methods that set them have contracts in all the networks: `MultilayerPerceptron`, `NeuralNetwork`, `ElmanNetwork`, `LstmNetwork`, `GruNetwork` and the dense head. Each puts every weight in its own place and changes nothing else: not the gradients, the earlier steps, or the outputs. The methods that read weights give them as they are.
+A network's weights can come from elsewhere, such as a training run on a computer. The methods that set them have contracts in all the networks: `MultilayerPerceptron`, `NeuralNetwork`, `ElmanNetwork`, `LstmNetwork`, `GruNetwork` and the dense head. In a `MultilayerPerceptron` they belong to its two layers. Each puts every weight in its own place and changes nothing else: not the gradients, the earlier steps, or the outputs. The methods that read weights give them as they are.
 
 Four breaks were refused: biases that are left out, in two places, and weights that are stored as the last step or as the gradient.
 
@@ -2401,10 +2414,9 @@ Drawn Post function (x ∷ items) last = (next : F) × Post function tt x next �
 
 `Post` is what the caller's function is known to do in one call: from the state `function` it gives `x` and is left in the state `next`. So `Drawn` says that the weights, read in the stated order, are the results of calls that follow each other, with none left out and none in between. The orders are:
 
-- **`MultilayerPerceptron`**: the input neurons, their bias neuron, the hidden neurons, their bias neuron, and the output neurons. Each neuron draws its connections in order.
-- **`ElmanNetwork`**: the same, and then the recurrent neurons.
+- **`ElmanNetwork`**: the input neurons, their bias neuron, the hidden neurons, their bias neuron, the output neurons, and the recurrent neurons. Each neuron draws its connections in order.
 - **`LstmNetwork` and `GruNetwork`**: the same as `ElmanNetwork`. A neuron that leads to the cells draws cell by cell, and for each cell gate by gate.
-- **`NeuralNetwork`**: layer by layer, each input's row of weights and then the bias row. Then come as many calls as the last layer has outputs, whose results are thrown away, as in tinymind (C++), where output neurons have weights that nothing uses. The contract says that too, for all eight depths.
+- **`NeuralNetwork`**: layer by layer, each input's row of weights and then the bias row. Then come as many calls as the last layer has outputs, whose results are thrown away, as in tinymind (C++), where output neurons have weights that nothing uses. The contract says that too, for all eight depths. A `MultilayerPerceptron` is the one with two layers.
 - **The dense head**: output by output. Its biases are zero.
 
 The invariants of most loops look back from the end: if what is left is drawn from here on, then everything is drawn from the start. For the stacks it is the other way round: the rows so far are drawn, and the rest are to come. The invariants and their lemmas are in [`Invariants.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Invariants.antt) and [`Drawing.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Drawing.antt).
@@ -2419,7 +2431,7 @@ The contract of `train` leaves open what the optimizer's step is. Each fixed-poi
 
 - **`Sgd`** takes [the step above](#one-step-of-gradient-descent).
 - **`Adam`** updates the running means of the gradient and of its square, divides each by 1 less the power of its beta if that is above 0, and moves the weight by the rate times the first over the root of the second plus epsilon. Before the first update of a step, each power is multiplied by its beta once more.
-- **`RmsProp`** does the same with the gradient itself over the root of the mean square, without the correction.
+- **`RmsProp`** does the same with the gradient itself over the root of the mean square, without the correction. The default settings for both, in Q16.16 and Q8.8, are proved to be the documented ones. Since 0.9.0 `RmsProp` has the epsilon of `Adam`.
 - **`WeightDecay`** and **`Scheduled`** take the step of the optimizer that they wrap. The first adds its lambda. The second multiplies the rate by a factor each time that an interval of steps is complete.
 
 Every operation is the number type's own, and the definitions, such as `AdamSteps` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), fix their order. The square root is [the exact one, rounded down](#the-fixed-point-square-root).
@@ -2462,13 +2474,13 @@ Nine breaks were refused, among them the least value, the last one on a tie, a t
 
 ### The update of a Q value
 
-`update_from_experience` learns from one step: a state, an action, a reward and the new state. If the learning rate is above 0 and the state is in the table, the new Q value of that action is
+`update_from_experience` learns from one step: a state, an action, a reward and the new state. If the learning rate is above 0 and the table has the state and the action, the new Q value of that action is
 
 ```
 (1 - rate) * old + rate * (reward + discount * future)
 ```
 
-with each operation the number type's own, in this order. `future` is the Q value, in the new state, of the action that `best_action` picks, or of the first valid one if all tie. If no action is valid, it is 0. Otherwise no Q value changes. The new state is stored either way, and the settings stay as they were. With a `QTable`, no other value in the table changes.
+with each operation the number type's own, in this order. `future` is the Q value, in the new state, of the action that `best_action` picks, or of the first valid one if all tie. If no action is valid, or the new state isn't one of the environment's, it is 0. Otherwise no Q value changes. The new state is stored either way, or none if the environment doesn't have it, and the settings stay as they were. With a `QTable`, no other value in the table changes.
 
 Seven breaks were refused, among them an old value that isn't faded, the best value of the old state, a discount that is left out, a value stored for the wrong state, one state too many, and action 0 in place of the first valid one.
 
@@ -2476,7 +2488,7 @@ Which actions are valid is up to the environment, so the contract only says that
 
 `take_action` returns only an action from the list that the environment gave, whether it was picked at random or as the best one. With a percentage of 0 it never explores, so an action is random only if all the best ones tie. A percentage above 100 is refused. Two breaks were refused, a percentage of 101 and a random action that is its place in the list.
 
-The setters of the rate and the discount store a value that isn't below 0 or above 1, and change nothing for any other. A new learner starts at 0, so a rate that was refused leaves 0. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
+The setters of the rate and the discount store a value from 0 to 1. For any other, a NaN included, they give an error and change nothing. A new learner is made only if all three of its settings are in range. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
 
 A format without integer bits, such as Q1.15, has no 1 to compare with, and is refused. Up to 0.6.3 its 1 wrapped to -1, so every rate was refused there and the learner never learned ([#455](https://github.com/danmcleran/tinymind/issues/455)).
 
@@ -2496,7 +2508,7 @@ Eight breaks of these and of `initialize` were refused. Six of them for a reason
 
 ## The recurrent network and its inference copy
 
-An Elman network remembers: its hidden layer also reads its own outputs from the step before. `recurrent.rs` has one that trains, `ElmanNetwork`, and an `InferenceElman` that `to_inference` makes from it, which keeps only the weights and leaves the hidden outputs to its caller, in `state`. Both have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
+An Elman network remembers: its hidden layer also reads its own outputs from the step before. There is one that trains, `ElmanNetwork`, and an `InferenceElman` that `to_inference` makes from it, which keeps only the weights and leaves the hidden outputs to its caller, in `state`. Both have contracts, for any number of inputs, hidden neurons and outputs, and for any number type and activations.
 
 One definition, `ElmanGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), says what a step gives. A hidden neuron's sum is its bias's weight times one, plus the sum over the inputs, plus the sum over the previous step's hidden outputs, in that order, and each of the two sums starts from zero. Its output is the activation of that. The output layer is as in the [network above](#the-trainable-network-and-its-inference-copy).
 
@@ -2506,6 +2518,8 @@ One definition, `ElmanGives` in [`Lib.antt`](https://github.com/danmcleran/tinym
 
 **They agree.** The theorem `same_elman`, in [`Recurrent.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Recurrent.antt), is about whole sequences: two runs with the same weights that both start from zeros, and whose steps meet the definition, have the same outputs at every step, however long the sequence is. As above, it asks that the same operands always give the same result. The Q formats' operations are proved to do so, and so are `Linear`, `Relu`, `Tanh` and `Sigmoid` in those formats, so there nothing is assumed (`same_fixed_elman`). For `f32` and `f64` it is assumed throughout.
 
+Since 0.9.0 `ElmanNetwork` is one kind of [`RecurrentNetwork`](#networks-with-gates-lstm-and-gru), whose contract speaks of cells with any number of gates. An Elman network's cells have one. The theorems `elman_gives` and `elman_runs`, in [`Gates.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Gates.antt), say that a step and a sequence of steps by that contract are ones by `ElmanGives`. That joins the two contracts, so `same_elman` holds for the network and its copy.
+
 The code goes through its lists with nested loops that write through borrowed slices, up to four lists side by side. The invariants say what must hold of the entries that are left for the whole list to come out right, so nothing has to be said about positions until the end.
 
 Nineteen breaks were refused, among them the previous step left out, or added before the inputs, which can give another result where sums saturate or are floats, hidden outputs that are not passed on to the next step, inputs that are never loaded, a sum that forgets what came before, the hidden layer's activation in the output layer, a gradient read for a weight, a step that changes a weight, and a reset that keeps the hidden outputs.
@@ -2514,7 +2528,7 @@ Nineteen breaks were refused, among them the previous step left out, or added be
 
 ## Networks with gates: LSTM and GRU
 
-`LstmNetwork` and `GruNetwork` are recurrent networks whose hidden cells decide with gates what to keep and what to replace. tinymind-rs has no inference copy of them to compare with. So the proof compares each step with a written definition, `LstmGives` and `GruGives` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), for any number of inputs, cells and outputs, and for any number type.
+`LstmNetwork` and `GruNetwork` are recurrent networks whose hidden cells decide with gates what to keep and what to replace. Since 0.9.0 they and `ElmanNetwork` are names for one type, `RecurrentNetwork`, with the kind of cell as a parameter. One contract and one proof cover all three, and each kind says what a step of its cell does. tinymind-rs has no inference copy of them to compare with. So the proof compares each step with a written definition, `RecurrentGives` with the steps of the two kinds of cell, in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), for any number of inputs, cells and outputs, and for any number type.
 
 Every gate has a sum: its bias's weight times one, plus the sum over the inputs, plus the sum over the cells' outputs of the previous step, in that order, and each of the two sums starts from zero. Then, for each cell of an LSTM:
 
@@ -2537,9 +2551,9 @@ The operations are the number type's own, with their rounding, and the definitio
 
 - `feed_forward` stores exactly that for every cell and every output, and leaves every weight as it was. `learned_values`, `hidden_outputs`, `output_pre_activations`, the LSTM's `cell_states` and the methods that return weights read what they say.
 - A new network and one after `reset_state` have outputs of zero, and an LSTM states of zero too. A reset keeps the weights.
-- **The definition leaves no choice.** The theorems `same_lstm` and `same_gru`, in [`Gates.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Gates.antt), say that two runs with the same weights, from the same state, whose steps meet the definition, have the same outputs at every step, however long the sequence is. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) applies them to the code's own operations and tables in the six formats that have tables, where nothing is assumed about those.
+- **The definition leaves no choice.** The theorem `same_recurrent`, in [`Gates.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Gates.antt), says that two runs with the same weights, from the same state, whose steps meet the definition, have the same outputs at every step, however long the sequence is. [`Instances.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Instances.antt) applies it to the two networks, with the code's own operations and tables in the six formats that have tables, where nothing is assumed about those.
 
-The step's contract asks that the bias neurons' outputs are one, as those of the other networks do. A new network has that, and a step keeps it.
+The step's contract asks that the bias neurons' outputs are one. A new network has that, and a step keeps it.
 
 Twenty-three breaks were refused, among them an input's or the previous step's part left out of a gate's sum, two gates swapped, the candidate through the wrong activation, an output made from the state before the step, a state that isn't stored, the update gate used for the reset gate, a difference taken the other way round, and a reset that keeps the state.
 
@@ -2732,16 +2746,43 @@ The proofs of 0.7.0 are kept under the tag [`tinymind-rs-v0.7.0`](https://github
 
 For the two builders, 14 breaks were refused, and so were three false contracts. Among the breaks are a test for a NaN that looks at the scale instead of the least variance, a test of the first component's variances for every component, a first feature that isn't tested, a pivot or an offset that may be infinite, and offsets that stop at 2²⁹ instead of 2³⁰. The false contracts are that a weight of 0 is refused, that an infinite one isn't, and that an offset is tested without its last product. Two more were refused only because the proof spells those definitions out, which shows nothing. The breaks of the box check are in [its section](#boxes-that-are-never-empty).
 
+## The move to tinymind-rs 0.9.0
+
+The proofs of 0.8.0 are kept in the commit [`f692697`](https://github.com/danmcleran/tinymind-rattle/tree/f692697). Version 0.9.0 moves much of the crate into more and smaller files, and turns several copies of the same code into one:
+
+- **One recurrent network.** `ElmanNetwork`, `LstmNetwork` and `GruNetwork` are names for one type, with [one contract and one proof](#networks-with-gates-lstm-and-gru). Two new theorems join it to the contract of [the Elman network's inference copy](#the-recurrent-network-and-its-inference-copy).
+- **One feed-forward network.** `MultilayerPerceptron` and `InferencePerceptron` are [stacks of two layers](#the-trainable-network-and-its-inference-copy).
+- **One set of 16x8 layers.** Those with [32-bit biases](#int16-layers-with-32-bit-biases) are the same code as those with 64-bit ones.
+
+These functions do something else now, or are new:
+
+| Function | For 0.8.0 | For 0.9.0 |
+|---|---|---|
+| [The builders that take a scale or a range](#from-real-scales-to-integer-settings) | Settings for any input, or nothing in a few cases | Settings, or an error for input that fits nothing. It is proved which |
+| [`build_dense`](#from-real-scales-to-integer-settings) | | A whole int8 layer from real weights. Every number is proved |
+| [`RangeObserver`](#from-real-scales-to-integer-settings) and `per_channel_symmetric_scales` | Leave a NaN out | Give a NaN |
+| [`from_f64`, `to_f64`](#the-same-through-floating-point) of all number types | | The operations are proved, not that `from_f64` gives the nearest value |
+| [`QLearner`](#the-update-of-a-q-value) | Keeps its setting if a new one is refused | Also gives an error. A new state that the environment doesn't have counts 0 |
+| [`RmsProp`](#the-adaptive-optimizers) in fixed point | A default epsilon of one raw unit | That of `Adam` |
+| The windowed pools | Accept a map without rows or columns | Refuse it |
+| `QKMeansAnomalyTrainer`'s [weights](#finding-anomalies) | A feature that never varied gets the largest one | Its variance counts as at least 1/12 |
+| How a Q format is printed | The raw word | The number, such as `1.5`. It is proved that this never panics, but not that the digits are right |
+
+For these changes, 30 breaks were refused. Among them are a value rounded away from zero from a quarter on, a NaN that is lost, a check for infinities that lets everything through, a learning rate of 1 that is refused, an action that isn't checked, a recurrent network whose bias takes the place of its inputs, two gates of an LSTM swapped, a weight scale without the absolute value or over 128, an unusable scale that is accepted, a column of weights read as a row, one scale for all biases, a least variance of 1/24, and one that doesn't grow with the samples. Six more were refused only because they changed the names that the proof uses, which shows nothing. Two wrong digits in a printed number were accepted, since no contract speaks of the digits.
+
+**One mistake in the copy got past the proofs.** 0.9.0 refuses a learning rate or discount that is a NaN. When the copy was moved to it, that line kept its old form, which lets a NaN through, and the contract described the old form too. So the proof passed. A unit test of tinymind-rs failed, and code and contract are now right. After that, every line that is new in 0.9.0 and that the copy writes in another way was compared once more by hand, and no other difference in what they do was found.
+
 ## How much is covered
 
-Of the 1,350 functions in this copy of tinymind-rs, 1,337 have a contract that says something about their result, or 99%. They hold 99.5% of the lines. So do all of the 593 public functions. The copy has 18 functions more than tinymind-rs in the builders, which are [parts of longer ones](what-rattle-needed), two more in the stacks, which [draw their weights another way](what-rattle-needed), and ten that came with the proofs [that nothing panics](#which-functions-never-panic): four helpers, and six methods that `derive` writes there.
+Of the 1,321 functions with code in this copy of tinymind-rs, 1,303 have a contract that says something about their result, or 99%. They hold 99.3% of the lines. So do 505 of the 506 public functions. The last one, `DenseParams::rust_source`, writes a layer as text. There are fewer functions than for 0.8.0, which had 1,351, because so many were merged.
+
+The copy has about 170 functions more than tinymind-rs. Many are [constants that are functions here](what-rattle-needed). Others are parts of longer functions, methods that a trait needs for a proof, and what `derive` writes there.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,337 of 1,350 (99%) |
-| Without the builders that turn real numbers into settings (`int8/calibration.rs`, `int16x8/calibration.rs`) | 1,245 of 1,257 (99%) |
-| The builders alone | 92 of 93 |
-| Without the builders and what else computes with `f32` or `f64` | 1,163 of 1,175 (99%) |
+| All | 1,303 of 1,321 (99%) |
+| Without the modules that turn real numbers into settings (`int8::calibration`, `int16x8::calibration`) | 1,193 of 1,207 (99%) |
+| Those modules alone | 110 of 114 |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
 
@@ -2749,7 +2790,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-The thirteen that have none: eleven that print a value, and two that compare networks.
+The eighteen that have none: fifteen that print a value or write one as text, two that compare networks, and the conversion of a `CalibrationError` into an `io::Error`.
 
 ## What is trusted
 

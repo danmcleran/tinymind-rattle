@@ -1,0 +1,751 @@
+--- a/int8/anomaly/kmeans.rt
++++ b/int8/anomaly/kmeans.rt
+@@ -1,13 +1,24 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use magnitude, negsuc, pos, positive_part, ℤ, ◌≤ℤ◌, ◌*ℤ◌ };
++ghost { from native.List use get_or, replicate, set, take };
++ghost { from std.List use map };
++ghost { from std.Bool use cond, false, true };
++ghost { from std.Option use none, some };
++ghost { from RattleLanguage.Options use pair_up };
+ //! Distances to k-means centers, and a trainer that runs on the device.
+ use crate::int8::anomaly::check;
+ 
+ /// `sum_f w_f (a_f - b_f)^2`, or the unweighted sum when `w` is `None`.
++#[total]
++#[never_panics]
+ fn weighted_squared_distance<const F: usize>(
+     a: &[i8; F],
+     b: &[i8; F],
+     w: Option<&[u16; F]>,
+-) -> u64 {
++) -> u64
++    ensures { F ≤ 65536 → result ≡ specs.cluster_distance w a.now b.now }
++    ensures small { F ≤ 65536 → result < 2 ^ 48 }
++{
+     match w {
+         None => {
+             // At most 65,536 features of 255^2: below 2^32.
+@@ -41,18 +52,25 @@
+ /// [`TWO_ROWS`].
+ /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
+ /// the differential fuzzer can check it on the host (see `lib.rs`).
+-pub(super) const SQUARE_IN_32_BITS: bool =
+-    cfg!(any(not(target_has_atomic = "32"), tinymind_armv6m_paths));
++pub(super) const SQUARE_IN_32_BITS: bool = false;
+ 
+ /// The square of one learning-step distance term `d` (`|d| <= 65,535`).
+ #[inline(always)]
+-fn learn_square(d: i32) -> u64 {
++#[total]
++#[never_panics]
++fn learn_square(d: i32) -> u64
++    ensures { magnitude d ≤ 65535 → result ≡ magnitude d * magnitude d }
++{
+     learn_square_as::<SQUARE_IN_32_BITS>(d)
+ }
+ 
+ /// [`learn_square`] in either form, so the host tests can compare them.
+ #[inline(always)]
+-pub(crate) fn learn_square_as<const IN_32_BITS: bool>(d: i32) -> u64 {
++#[total]
++#[never_panics]
++pub(crate) fn learn_square_as<const IN_32_BITS: bool>(d: i32) -> u64
++    ensures { magnitude d ≤ 65535 → result ≡ magnitude d * magnitude d }
++{
+     if IN_32_BITS {
+         let m = d.unsigned_abs();
+         u64::from(m.wrapping_mul(m))
+@@ -64,7 +82,11 @@
+ 
+ /// `(d2 * inv) >> 24` without overflowing 64 bits: exact while `d2` fits 32
+ /// bits, and to 16 bits of `d2` beyond that, where the score is huge.
+-pub(crate) fn normalize_distance(d2: u64, inv: u32) -> u64 {
++#[total]
++#[never_panics]
++pub(crate) fn normalize_distance(d2: u64, inv: u32) -> u64
++    ensures { d2 < 2 ^ 48 → result ≡ specs.scaled_distance d2 inv }
++{
+     if d2 <= u64::from(u32::MAX) {
+         (d2 * u64::from(inv)) >> 24
+     } else {
+@@ -72,11 +94,181 @@
+     }
+ }
+ 
++/// The first step of a centroid: the sample itself, in Q8.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn seed_centroid<const F: usize>(seed: &mut [i16; F], x: &[i8; F])
++    ensures { seed.new ≡ map (λ v. v *ℤ pos 256) x.now }
++{
++    for (c, &v) in seed.iter_mut().zip(x) {
++        *c = i16::from(v) * 256;
++    }
++}
++
++/// The sample's squared distance from a centroid in Q8.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn learning_distance<const F: usize>(x: &[i8; F], c: &[i16; F]) -> u64
++    ensures { F ≤ 65536 → result ≡ specs.learning_gaps x.now c.now }
++    ensures small { F ≤ 65536 → result < 2 ^ 48 }
++{
++    let mut d2 = 0u64;
++    for (&v, &cf) in x.iter().zip(c) {
++        d2 = d2.wrapping_add(learn_square(i32::from(v) * 256 - i32::from(cf)));
++    }
++    d2
++}
++
++/// The centroid nearest to the sample, the first one if several are.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn nearest_centroid<const F: usize, const K: usize>(centroids: &[[i16; F]; K], x: &[i8; F]) -> usize
++    ensures { F ≤ 65536 → 0 < K → specs.FirstLeast (map (specs.learning_gaps x.now) centroids.now) result }
++{
++    let mut nearest = 0;
++    let mut best = u64::MAX;
++    for (k, c) in centroids.iter().enumerate() {
++        let d2 = learning_distance(x, c);
++        if d2 < best {
++            best = d2;
++            nearest = k;
++        }
++    }
++    nearest
++}
++
++/// Moves a centroid that now counts `n` samples toward the new one and, if it
++/// is `settled`, adds the squared differences to the residual sums.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn move_centroid<const F: usize>(
++    centroid: &mut [i16; F],
++    x: &[i8; F],
++    residual_sum: &mut [u64; F],
++    n: i32,
++    settled: bool,
++)
++    requires { (pos 0 ≤ℤ n) × (n ≤ℤ pos 65535) }
++    ensures { specs.Along (λ c x after. after ≡ specs.moved_coordinate (positive_part n) c x) centroid.old x.now centroid.new }
++    ensures sums {
++        specs.Along (specs.ResidualAfter settled)
++            residual_sum.old (pair_up (λ x c. (x, c)) x.now centroid.old) residual_sum.new
++    }
++{
++    if settled {
++        for (sum, (&v, &c)) in residual_sum.iter_mut().zip(x.iter().zip(centroid.iter())) {
++            let residual = i32::from(v) * 256 - i32::from(c);
++            // Q16 LSB^2, below 2^32: `maximum_samples` of them fit.
++            *sum = sum.wrapping_add((i64::from(residual) * i64::from(residual)) as u64);
++        }
++    }
++    for (c, &v) in centroid.iter_mut().zip(x) {
++        let residual = i32::from(v) * 256 - i32::from(*c);
++        // Between c and x * 256, so within i16.
++        *c = (i32::from(*c) + rounded_divide(residual, n)) as i16;
++    }
++}
++
++/// The nearest of the first `seeded` clusters and its distance.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn nearest_cluster<const F: usize, const K: usize>(
++    centroids: &[[i8; F]; K],
++    seeded: usize,
++    x: &[i8; F],
++    weights: Option<&[u16; F]>,
++) -> Option<(usize, u64)>
++    ensures none_ { min seeded K ≡ 0 → result ≡ none }
++    ensures some_ {
++        F ≤ 65536 → 0 < min seeded K
++            → let distances = map (specs.cluster_distance weights x.now) (take seeded centroids.now) in
++              (nearest : ℕ) × (result ≡ some (nearest , get_or distances nearest 0)) × specs.FirstLeast distances nearest
++    }
++{
++    let mut nearest = None;
++    let mut best = u64::MAX;
++    for (k, c) in centroids.iter().enumerate().take(seeded) {
++        let d2 = weighted_squared_distance(x, c, weights);
++        if d2 < best || nearest.is_none() {
++            best = d2;
++            nearest = Some(k);
++        }
++    }
++    match nearest {
++        Some(k) => Some((k, best)),
++        None => None,
++    }
++}
++
++/// A Q8 centroid, rounded to int8.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn round_centroid<const F: usize>(c: &mut [i8; F], q8: &[i16; F])
++    ensures { c.new ≡ map (λ q. specs.clipped (negsuc 127) (pos 127) (specs.symmetric 128 256 q)) q8.now }
++{
++    for (v, &q) in c.iter_mut().zip(q8) {
++        *v = rounded_divide(i32::from(q), 256).clamp(-128, 127) as i8;
++    }
++}
++
++/// A feature's weight in Q8, from the mean variance and its own.
++#[inline(always)]
++#[total]
++#[never_panics]
++fn feature_weight(mean: u64, own: u64) -> u16
++    ensures { specs.FeatureWeight mean own result }
++{
++    // Scale numerator and denominator down together until the
++    // numerator times 256 fits 64 bits.
++    let mut numerator = mean;
++    let mut denominator = own;
++    while numerator > (u64::MAX >> 9) {
++        numerator >>= 1;
++        denominator >>= 1;
++    }
++    // Both terms of the sum are below 2^63. The denominator is above 0:
++    // the loop halves at most 9 times, and only after more than 2^23
++    // samples, when `least` is above 2^35.
++    let q = (numerator * 256)
++        .wrapping_add(denominator / 2)
++        .checked_div(denominator);
++    q.unwrap_or(65535).clamp(1, 65535) as u16
++}
++
++/// Raises each sum to at least `least`, and adds them up. This and the function above are
++/// loops of `freeze` upstream.
++#[total]
++#[never_panics]
++fn raise_sums<const F: usize>(sums: &mut [u64; F], least: u64) -> u64
++    ensures { sums.new ≡ map (λ own. max own least) sums.old }
++    ensures total { result ≡ specs.tally sums.new % 2 ^ 64 }
++{
++    let mut total = 0u64;
++    for s in sums {
++        *s = (*s).max(least);
++        total = total.wrapping_add(*s);
++    }
++    total
++}
++
+ /// `round(a / b)` for `b > 0`, ties away from zero. A divisor that is not
+ /// positive (never passed) gives 0 instead of panicking. Exact while
+ /// `|a| + b / 2` fits an `i32`; past that (never passed) the sum saturates,
+ /// and the result can be one or more too close to zero.
+-pub(crate) fn rounded_divide(a: i32, b: i32) -> i32 {
++#[total]
++pub(crate) fn rounded_divide(a: i32, b: i32) -> i32
++    ensures zero { b ≤ℤ pos 0 → result ≡ pos 0 }
++    ensures rounded {
++        pos 0 <ℤ b → magnitude a + positive_part b / 2 ≤ 2147483647
++            → result ≡ specs.symmetric (positive_part b / 2) (positive_part b) a
++    }
++{
+     if b <= 0 {
+         return 0;
+     }
+@@ -134,7 +326,11 @@
+ impl<const F: usize, const K: usize> QKMeansAnomaly<'_, F, K> {
+     /// The anomaly score of `x` in Q8 (see the type's documentation),
+     /// saturated to `i32::MAX`.
+-    pub fn score(&self, x: &[i8; F]) -> i32 {
++    pub fn score(&self, x: &[i8; F]) -> i32
++        ensures { result ≡ pos (specs.kmeans_score self.now.feature_weight x.now self.now.centroids.now self.now.inv_radius_sq.now) }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         { check::<F, K>() };
+         let mut best = u64::MAX;
+         for (c, &inv) in self.centroids.iter().zip(self.inv_radius_sq) {
+@@ -220,49 +416,39 @@
+     weighting: bool,
+ }
+ 
+-#[cfg(kani)]
+ impl<const F: usize, const K: usize> QKMeansAnomalyTrainer<F, K> {
+-    /// A trainer in any state the public methods can leave it in: every field
+-    /// symbolic, the cap at least 1, at most `K` clusters seeded, counts
+-    /// within the cap.
+-    pub(crate) fn any_state() -> Self {
+-        let t = QKMeansAnomalyTrainer {
+-            residual_sum: kani::any(),
+-            residual_count: kani::any(),
+-            weight: kani::any(),
+-            centroid_q8: kani::any(),
+-            centroid: kani::any(),
+-            sum_squared_distance: kani::any(),
+-            calibration_count: kani::any(),
+-            inverse_radius_squared: kani::any(),
+-            count: kani::any(),
+-            maximum_count: kani::any(),
+-            seeded: kani::any(),
+-            frozen: kani::any(),
+-            weighting: kani::any(),
+-        };
+-        kani::assume(t.maximum_count >= 1 && t.seeded <= K);
+-        kani::assume(t.count.iter().all(|&c| c <= t.maximum_count));
+-        t
+-    }
+-
+     /// The residual sums and how many samples are in them.
+-    pub(crate) fn residuals(&self) -> (&[u64; F], u32) {
++    #[total]
++    pub(crate) fn residuals(&self) -> (&[u64; F], u32)
++        ensures { (result.0.now ≡ self.now.residual_sum) × (result.1 ≡ self.now.residual_count) }
++    {
+         (&self.residual_sum, self.residual_count)
+     }
+ 
+     /// Cluster `k`'s sum of squared distances and its number of samples.
+-    pub(crate) fn distances(&self, k: usize) -> (u64, u32) {
++    pub(crate) fn distances(&self, k: usize) -> (u64, u32)
++        total_if { k < K }
++        panics_only_if { ¬ (k < K) }
++        ensures { (k < K) × (result ≡ (get_or self.now.sum_squared_distance k 0 , get_or self.now.calibration_count k 0)) }
++    {
+         (self.sum_squared_distance[k], self.calibration_count[k])
+     }
+ 
+-    pub(crate) fn is_frozen(&self) -> bool {
++    #[total]
++    pub(crate) fn is_frozen(&self) -> bool
++        ensures { result ≡ self.now.frozen }
++    {
+         self.frozen
+     }
+ }
+ 
+ impl<const F: usize, const K: usize> Default for QKMeansAnomalyTrainer<F, K> {
+-    fn default() -> Self {
++    ghost is_default = { λ it. (it.residual_count ≡ 0) × (it.seeded ≡ 0) × (it.frozen ≡ false) × (it.maximum_count ≡ 65535) × (it.weighting ≡ true) };
++
++    fn default() -> Self
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         Self::new()
+     }
+ }
+@@ -271,7 +457,11 @@
+     /// How many samples a sum over samples and features can take (C++
+     /// `SafeSampleCount`): one squared difference, weighted or in Q16, is
+     /// below 2^32. `check` holds `F` to at most 65,536.
+-    pub(crate) const fn safe_samples() -> u32 {
++    pub(crate) const fn safe_samples() -> u32
++        ensures { (result ≡ 4294967295 / F) × (0 < F) × (0 < K) × (F ≤ 65536) }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         {
+         check::<F, K>();
+         u32::MAX / F as u32
+@@ -280,7 +470,17 @@
+ 
+     /// A trainer with nothing learned, feature weighting on and the step cap
+     /// at `u16::MAX`.
+-    pub const fn new() -> Self {
++    pub const fn new() -> Self
++        ensures {
++            (result.residual_sum ≡ replicate F 0) × (result.residual_count ≡ 0) × (result.weight ≡ replicate F 256)
++                × (result.centroid_q8 ≡ replicate K (replicate F (pos 0))) × (result.centroid ≡ replicate K (replicate F (pos 0)))
++                × (result.sum_squared_distance ≡ replicate K 0) × (result.calibration_count ≡ replicate K 0) × (result.inverse_radius_squared ≡ replicate K 0)
++                × (result.count ≡ replicate K 0) × (result.seeded ≡ 0) × (result.frozen ≡ false)
++        }
++        ensures settings { (result.maximum_count ≡ 65535) × (result.weighting ≡ true) }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         { check::<F, K>() };
+         QKMeansAnomalyTrainer {
+             residual_sum: [0; F],
+@@ -301,7 +501,17 @@
+ 
+     /// Forget everything learned and calibrated. The step cap and the
+     /// weighting setting are kept.
+-    pub fn reset(&mut self) {
++    pub fn reset(&mut self)
++        ensures {
++            (self.new.residual_sum ≡ replicate F 0) × (self.new.residual_count ≡ 0) × (self.new.weight ≡ replicate F 256)
++                × (self.new.centroid_q8 ≡ replicate K (replicate F (pos 0))) × (self.new.centroid ≡ replicate K (replicate F (pos 0)))
++                × (self.new.sum_squared_distance ≡ replicate K 0) × (self.new.calibration_count ≡ replicate K 0) × (self.new.inverse_radius_squared ≡ replicate K 0)
++                × (self.new.count ≡ replicate K 0) × (self.new.seeded ≡ 0) × (self.new.frozen ≡ false)
++        }
++        ensures settings { (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.weighting ≡ self.old.weighting) }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         *self = QKMeansAnomalyTrainer {
+             maximum_count: self.maximum_count,
+             weighting: self.weighting,
+@@ -311,35 +521,88 @@
+ 
+     /// Weight the features (the default) or use the plain Euclidean distance.
+     /// Takes effect in [`calibrate`](Self::calibrate) and [`model`](Self::model).
+-    pub fn set_feature_weighting(&mut self, enabled: bool) {
++    #[total]
++    #[never_panics]
++    pub fn set_feature_weighting(&mut self, enabled: bool)
++        ensures { self.new ≡ record self.old { weighting = enabled } }
++    {
+         self.weighting = enabled;
+     }
+ 
+     /// Cap the number of samples a centroid counts (0 is taken as 1): once a
+     /// centroid has absorbed `count`, each new sample moves it by
+     /// `(x - c) / count`, a moving average.
+-    pub fn set_maximum_count(&mut self, count: u16) {
++    #[total]
++    #[never_panics]
++    pub fn set_maximum_count(&mut self, count: u16)
++        ensures { self.new ≡ record self.old { maximum_count = max count 1 } }
++    {
+         self.maximum_count = count.max(1);
+     }
+ 
+     /// One online k-means step on a normal sample (see the type's
+     /// documentation). Does nothing once [`calibrate`](Self::calibrate) has
+     /// been called.
+-    pub fn learn(&mut self, x: &[i8; F]) {
++    pub fn learn(&mut self, x: &[i8; F])
++        ensures stopped { self.old.frozen ≡ true → self.new ≡ self.old }
++        ensures kept {
++            (self.new.weight ≡ self.old.weight) × (self.new.centroid ≡ self.old.centroid) × (self.new.sum_squared_distance ≡ self.old.sum_squared_distance)
++                × (self.new.calibration_count ≡ self.old.calibration_count) × (self.new.inverse_radius_squared ≡ self.old.inverse_radius_squared)
++                × (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.frozen ≡ self.old.frozen) × (self.new.weighting ≡ self.old.weighting)
++        }
++        ensures seeds {
++            self.old.frozen ≡ false → self.old.seeded < K
++                → (self.new.seeded ≡ self.old.seeded + 1) × (self.new.centroid_q8 ≡ set self.old.centroid_q8 self.old.seeded (map (λ v. v *ℤ pos 256) x.now))
++                    × (self.new.count ≡ set self.old.count self.old.seeded 1) × (self.new.residual_sum ≡ self.old.residual_sum) × (self.new.residual_count ≡ self.old.residual_count)
++        }
++        ensures moves {
++            self.old.frozen ≡ false → K ≤ self.old.seeded
++                → (self.new.seeded ≡ self.old.seeded)
++                    × specs.LearnsSample (4294967295 / F) self.old.maximum_count x.now self.old.centroid_q8 self.old.count self.old.residual_sum self.old.residual_count
++                        self.new.centroid_q8 self.new.count self.new.residual_sum self.new.residual_count
++        }
++        ensures within {
++            specs.SumsWithin 4294836225 self.old.residual_count self.old.residual_sum → specs.SumsWithin 4294836225 self.new.residual_count self.new.residual_sum
++        }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         self.learn_up_to(x, Self::safe_samples());
+     }
+ 
+     /// [`learn`](Self::learn) with the limit of the measurements as an
+     /// argument, for the tests.
+     #[inline(always)]
+-    pub(super) fn learn_up_to(&mut self, x: &[i8; F], maximum_samples: u32) {
++    pub(super) fn learn_up_to(&mut self, x: &[i8; F], maximum_samples: u32)
++        requires { (0 < F) × (0 < K) × (F ≤ 65536) }
++        ensures stopped { self.old.frozen ≡ true → self.new ≡ self.old }
++        ensures kept {
++            (self.new.weight ≡ self.old.weight) × (self.new.centroid ≡ self.old.centroid) × (self.new.sum_squared_distance ≡ self.old.sum_squared_distance)
++                × (self.new.calibration_count ≡ self.old.calibration_count) × (self.new.inverse_radius_squared ≡ self.old.inverse_radius_squared)
++                × (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.frozen ≡ self.old.frozen) × (self.new.weighting ≡ self.old.weighting)
++        }
++        ensures seeds {
++            self.old.frozen ≡ false → self.old.seeded < K
++                → (self.new.seeded ≡ self.old.seeded + 1) × (self.new.centroid_q8 ≡ set self.old.centroid_q8 self.old.seeded (map (λ v. v *ℤ pos 256) x.now))
++                    × (self.new.count ≡ set self.old.count self.old.seeded 1) × (self.new.residual_sum ≡ self.old.residual_sum) × (self.new.residual_count ≡ self.old.residual_count)
++        }
++        ensures moves {
++            self.old.frozen ≡ false → K ≤ self.old.seeded
++                → (self.new.seeded ≡ self.old.seeded)
++                    × specs.LearnsSample maximum_samples self.old.maximum_count x.now self.old.centroid_q8 self.old.count self.old.residual_sum self.old.residual_count
++                        self.new.centroid_q8 self.new.count self.new.residual_sum self.new.residual_count
++        }
++        ensures within {
++            specs.SumsWithin 4294836225 self.old.residual_count self.old.residual_sum → specs.SumsWithin 4294836225 self.new.residual_count self.new.residual_sum
++        }
++        total_if { ⊤ }
++        panics_only_if { ⊥ }
++    {
+         if self.frozen {
+             return;
+         }
+         if let Some(seed) = self.centroid_q8.get_mut(self.seeded) {
+-            for (c, &v) in seed.iter_mut().zip(x) {
+-                *c = i16::from(v) * 256;
+-            }
++            seed_centroid(seed, x);
+             if let Some(n) = self.count.get_mut(self.seeded) {
+                 *n = 1;
+             }
+@@ -347,19 +610,7 @@
+             return;
+         }
+ 
+-        let mut nearest = 0;
+-        let mut best = u64::MAX;
+-        for (k, c) in self.centroid_q8.iter().enumerate() {
+-            let mut d2 = 0u64;
+-            for (&v, &cf) in x.iter().zip(c) {
+-                d2 = d2.wrapping_add(learn_square(i32::from(v) * 256 - i32::from(cf)));
+-            }
+-            if d2 < best {
+-                best = d2;
+-                nearest = k;
+-            }
+-        }
+-
++        let nearest = nearest_centroid(&self.centroid_q8, x);
+         let (Some(count), Some(centroid)) = (
+             self.count.get_mut(nearest),
+             self.centroid_q8.get_mut(nearest),
+@@ -371,29 +622,87 @@
+             *count += 1;
+         }
+         let n = i32::from(*count);
+-        for ((c, &v), sum) in centroid.iter_mut().zip(x).zip(self.residual_sum.iter_mut()) {
+-            let residual = i32::from(v) * 256 - i32::from(*c);
+-            if settled {
+-                // Q16 LSB^2, below 2^32: `maximum_samples` of them fit.
+-                *sum = sum.wrapping_add((i64::from(residual) * i64::from(residual)) as u64);
+-            }
+-            // Between c and x * 256, so within i16.
+-            *c = (i32::from(*c) + rounded_divide(residual, n)) as i16;
+-        }
++        move_centroid(centroid, x, &mut self.residual_sum, n, settled);
+         self.residual_count = self.residual_count.wrapping_add(u32::from(settled));
+     }
+ 
+     /// Add a normal sample to the radius estimate of its nearest cluster. The
+     /// first call freezes the centroids and the feature weights (see the
+     /// type's documentation).
+-    pub fn calibrate(&mut self, x: &[i8; F]) {
++    pub fn calibrate(&mut self, x: &[i8; F])
++        ensures freezes {
++            self.old.frozen ≡ false
++                → (self.new.centroid ≡ map (map (λ q. specs.clipped (negsuc 127) (pos 127) (specs.symmetric 128 256 q))) self.old.centroid_q8)
++                    × (self.old.residual_count ≡ 0 → self.new.weight ≡ self.old.weight)
++                    × (0 < self.old.residual_count
++                        → specs.Along (λ before own after. specs.FeatureWeight (specs.tally (specs.least_sums self.old.residual_count self.old.residual_sum) % 2 ^ 64 / F) own after) self.old.weight
++                            (specs.least_sums self.old.residual_count self.old.residual_sum) self.new.weight)
++        }
++        ensures frozen { (self.new.frozen ≡ true) × (self.old.frozen ≡ true → (self.new.centroid ≡ self.old.centroid) × (self.new.weight ≡ self.old.weight)) }
++        ensures kept {
++            (self.new.centroid_q8 ≡ self.old.centroid_q8) × (self.new.residual_sum ≡ cond self.old.frozen self.old.residual_sum (specs.least_sums self.old.residual_count self.old.residual_sum)) × (self.new.residual_count ≡ self.old.residual_count)
++                × (self.new.count ≡ self.old.count) × (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.seeded ≡ self.old.seeded) × (self.new.weighting ≡ self.old.weighting)
++        }
++        ensures unseeded {
++            self.old.seeded ≡ 0
++                → (self.new.sum_squared_distance ≡ self.old.sum_squared_distance) × (self.new.calibration_count ≡ self.old.calibration_count)
++                    × (self.new.inverse_radius_squared ≡ self.old.inverse_radius_squared)
++        }
++        ensures measures {
++            0 < self.old.seeded → specs.CountedWithin (F * 4261413375) self.old.calibration_count self.old.sum_squared_distance
++                → let weights = cond self.old.weighting (some record { now = self.new.weight }) none in
++                  specs.CalibratesWith (4294967295 / F) (map (specs.cluster_distance weights x.now) (take self.old.seeded self.new.centroid))
++                    self.old.sum_squared_distance self.old.calibration_count self.old.inverse_radius_squared
++                    self.new.sum_squared_distance self.new.calibration_count self.new.inverse_radius_squared
++        }
++        ensures within {
++            specs.CountedWithin (F * 4261413375) self.old.calibration_count self.old.sum_squared_distance
++                → specs.CountedWithin (F * 4261413375) self.new.calibration_count self.new.sum_squared_distance
++        }
++        total_if { (0 < F) × (0 < K) × (F ≤ 65536) }
++        panics_only_if { ¬ ((0 < F) × (0 < K) × (F ≤ 65536)) }
++    {
+         self.calibrate_up_to(x, Self::safe_samples());
+     }
+ 
+     /// [`calibrate`](Self::calibrate) with the limit as an argument, for the
+     /// tests.
+     #[inline(always)]
+-    pub(super) fn calibrate_up_to(&mut self, x: &[i8; F], maximum_samples: u32) {
++    pub(super) fn calibrate_up_to(&mut self, x: &[i8; F], maximum_samples: u32)
++        requires { (0 < F) × (0 < K) × (F ≤ 65536) }
++        requires few { maximum_samples ≤ 4294967295 / F }
++        ensures freezes {
++            self.old.frozen ≡ false
++                → (self.new.centroid ≡ map (map (λ q. specs.clipped (negsuc 127) (pos 127) (specs.symmetric 128 256 q))) self.old.centroid_q8)
++                    × (self.old.residual_count ≡ 0 → self.new.weight ≡ self.old.weight)
++                    × (0 < self.old.residual_count
++                        → specs.Along (λ before own after. specs.FeatureWeight (specs.tally (specs.least_sums self.old.residual_count self.old.residual_sum) % 2 ^ 64 / F) own after) self.old.weight
++                            (specs.least_sums self.old.residual_count self.old.residual_sum) self.new.weight)
++        }
++        ensures frozen { (self.new.frozen ≡ true) × (self.old.frozen ≡ true → (self.new.centroid ≡ self.old.centroid) × (self.new.weight ≡ self.old.weight)) }
++        ensures kept {
++            (self.new.centroid_q8 ≡ self.old.centroid_q8) × (self.new.residual_sum ≡ cond self.old.frozen self.old.residual_sum (specs.least_sums self.old.residual_count self.old.residual_sum)) × (self.new.residual_count ≡ self.old.residual_count)
++                × (self.new.count ≡ self.old.count) × (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.seeded ≡ self.old.seeded) × (self.new.weighting ≡ self.old.weighting)
++        }
++        ensures unseeded {
++            self.old.seeded ≡ 0
++                → (self.new.sum_squared_distance ≡ self.old.sum_squared_distance) × (self.new.calibration_count ≡ self.old.calibration_count)
++                    × (self.new.inverse_radius_squared ≡ self.old.inverse_radius_squared)
++        }
++        ensures measures {
++            0 < self.old.seeded → specs.CountedWithin (F * 4261413375) self.old.calibration_count self.old.sum_squared_distance
++                → let weights = cond self.old.weighting (some record { now = self.new.weight }) none in
++                  specs.CalibratesWith maximum_samples (map (specs.cluster_distance weights x.now) (take self.old.seeded self.new.centroid))
++                    self.old.sum_squared_distance self.old.calibration_count self.old.inverse_radius_squared
++                    self.new.sum_squared_distance self.new.calibration_count self.new.inverse_radius_squared
++        }
++        ensures within {
++            specs.CountedWithin (F * 4261413375) self.old.calibration_count self.old.sum_squared_distance
++                → specs.CountedWithin (F * 4261413375) self.new.calibration_count self.new.sum_squared_distance
++        }
++        total_if { ⊤ }
++        panics_only_if { ⊥ }
++    {
+         if !self.frozen {
+             self.freeze();
+         }
+@@ -402,16 +711,7 @@
+         } else {
+             None
+         };
+-        let mut nearest = None;
+-        let mut best = u64::MAX;
+-        for (k, c) in self.centroid.iter().enumerate().take(self.seeded) {
+-            let d2 = weighted_squared_distance(x, c, weights);
+-            if d2 < best || nearest.is_none() {
+-                best = d2;
+-                nearest = Some(k);
+-            }
+-        }
+-        let Some(k) = nearest else {
++        let Some((k, best)) = nearest_cluster(&self.centroid, self.seeded, x, weights) else {
+             return;
+         };
+         let (Some(sum), Some(count), Some(inverse)) = (
+@@ -439,7 +739,14 @@
+     /// The learned model, borrowing this trainer's tables. Before the first
+     /// [`calibrate`](Self::calibrate) every cluster is out of use and the
+     /// score is `i32::MAX`.
+-    pub fn model(&self) -> QKMeansAnomaly<'_, F, K> {
++    #[total]
++    #[never_panics]
++    pub fn model(&self) -> QKMeansAnomaly<'_, F, K>
++        ensures {
++            (result.centroids.now ≡ self.now.centroid) × (result.inv_radius_sq.now ≡ self.now.inverse_radius_squared)
++                × (result.feature_weight ≡ cond self.now.weighting (some record { now = self.now.weight }) none)
++        }
++    {
+         QKMeansAnomaly {
+             centroids: &self.centroid,
+             inv_radius_sq: &self.inverse_radius_squared,
+@@ -452,66 +759,84 @@
+     }
+ 
+     /// How many clusters have been seeded (at most `K`).
+-    pub fn seeded_clusters(&self) -> usize {
++    #[total]
++    #[never_panics]
++    pub fn seeded_clusters(&self) -> usize
++        ensures { result ≡ self.now.seeded }
++    {
+         self.seeded
+     }
+ 
+     /// How many learning samples each centroid has absorbed (capped by
+     /// [`set_maximum_count`](Self::set_maximum_count)).
+-    pub fn learn_counts(&self) -> &[u16; K] {
++    #[total]
++    #[never_panics]
++    pub fn learn_counts(&self) -> &[u16; K]
++        ensures { result.now ≡ self.now.count }
++    {
+         &self.count
+     }
+ 
+     /// How many calibration samples each cluster's radius is measured from (at
+     /// most `u32::MAX / F`).
+-    pub fn calibration_counts(&self) -> &[u32; K] {
++    #[total]
++    #[never_panics]
++    pub fn calibration_counts(&self) -> &[u32; K]
++        ensures { result.now ≡ self.now.calibration_count }
++    {
+         &self.calibration_count
+     }
+ 
+     /// The int8 centroids (all zero before the first
+     /// [`calibrate`](Self::calibrate)).
+-    pub fn centroids(&self) -> &[[i8; F]; K] {
++    #[total]
++    #[never_panics]
++    pub fn centroids(&self) -> &[[i8; F]; K]
++        ensures { result.now ≡ self.now.centroid }
++    {
+         &self.centroid
+     }
+ 
+     /// The feature weights in Q8 (all 256 before the first
+     /// [`calibrate`](Self::calibrate), or if no sample settled).
+-    pub fn feature_weights(&self) -> &[u16; F] {
++    #[total]
++    #[never_panics]
++    pub fn feature_weights(&self) -> &[u16; F]
++        ensures { result.now ≡ self.now.weight }
++    {
+         &self.weight
+     }
+ 
+-    fn freeze(&mut self) {
++    fn freeze(&mut self)
++        requires { (0 < F) × (0 < K) × (F ≤ 65536) }
++        ensures {
++            (self.new.centroid ≡ map (map (λ q. specs.clipped (negsuc 127) (pos 127) (specs.symmetric 128 256 q))) self.old.centroid_q8)
++                    × (self.old.residual_count ≡ 0 → self.new.weight ≡ self.old.weight)
++                    × (0 < self.old.residual_count
++                        → specs.Along (λ before own after. specs.FeatureWeight (specs.tally (specs.least_sums self.old.residual_count self.old.residual_sum) % 2 ^ 64 / F) own after) self.old.weight
++                            (specs.least_sums self.old.residual_count self.old.residual_sum) self.new.weight)
++        }
++        ensures frozen { self.new.frozen ≡ true }
++        ensures kept {
++            (self.new.centroid_q8 ≡ self.old.centroid_q8) × (self.new.residual_sum ≡ specs.least_sums self.old.residual_count self.old.residual_sum) × (self.new.residual_count ≡ self.old.residual_count)
++                × (self.new.count ≡ self.old.count) × (self.new.maximum_count ≡ self.old.maximum_count) × (self.new.seeded ≡ self.old.seeded) × (self.new.weighting ≡ self.old.weighting)
++                × (self.new.sum_squared_distance ≡ self.old.sum_squared_distance) × (self.new.calibration_count ≡ self.old.calibration_count)
++                × (self.new.inverse_radius_squared ≡ self.old.inverse_radius_squared)
++        }
++        total_if { ⊤ }
++        panics_only_if { ⊥ }
++    {
+         for (c, q8) in self.centroid.iter_mut().zip(&self.centroid_q8) {
+-            for (v, &q) in c.iter_mut().zip(q8) {
+-                *v = rounded_divide(i32::from(q), 256).clamp(-128, 127) as i8;
+-            }
++            round_centroid(c, q8);
+         }
+         if self.residual_count > 0 {
+             // The sums are in Q16, so 1/12 LSB^2 per sample is 65536 / 12.
+             let least = u64::from(self.residual_count) * (65536 / 12);
+-            let mut total = 0u64;
+-            for s in &mut self.residual_sum {
+-                *s = (*s).max(least);
+-                total = total.wrapping_add(*s);
+-            }
++            let total = raise_sums(&mut self.residual_sum, least);
+             // w_f = 256 * (total / F) / sum_f, the residual count cancelling.
+             let mean_variance = total / F as u64;
+             for (w, &sum) in self.weight.iter_mut().zip(&self.residual_sum) {
+-                // Scale numerator and denominator down together until the
+-                // numerator times 256 fits 64 bits.
+-                let mut numerator = mean_variance;
+-                let mut denominator = sum;
+-                while numerator > (u64::MAX >> 9) {
+-                    numerator >>= 1;
+-                    denominator >>= 1;
+-                }
+-                // Both terms of the sum are below 2^63. The denominator is above 0:
+-                // the loop halves at most 9 times, and only after more than 2^23
+-                // samples, when `least` is above 2^35.
+-                let q = (numerator * 256)
+-                    .wrapping_add(denominator / 2)
+-                    .checked_div(denominator);
+-                *w = q.unwrap_or(65535).clamp(1, 65535) as u16;
++                *w = feature_weight(mean_variance, sum);
+             }
+         }
+         self.frozen = true;

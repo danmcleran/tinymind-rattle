@@ -1,0 +1,228 @@
+--- a/int8/train/depthwise.rt
++++ b/int8/train/depthwise.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from native.List use get_or, replicate };
++ghost { from std.List use [] };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from RattleIeee.Convert use of_int };
+ //! Depthwise convolutions.
+ 
+ use super::conv::input_tap;
+@@ -41,7 +46,17 @@
+         output_deltas: &[[[V; C]; OW]; OH],
+         input_deltas: &mut [[[V; C]; W]; H],
+         accumulate: bool,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _ _ _. ((V-TrainArith.fixed ≡ true → KH * KW ≤ 2 ^ 55) × (KH * KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) × bounds-end call) (λ call _ _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → KH * KW ≤ 2 ^ 55) × (KH * KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → specs.PlaneBack V-TrainArith.bits V-TrainArith.raw_of accumulate (λ row column i. specs.channel_back V-TrainArith.up V-TrainArith.frac (specs.tap_most (KH * KW)) V-TrainArith.raw_of (specs.tap_lands PT PL SH SW row column) output_deltas.now scales.now.weight_scales.now weights.now i) input_deltas.old input_deltas.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatPlaneBack V-TrainArith.format V-TrainArith.real_of accumulate (λ row column i. specs.float_outputs_back V-TrainArith.format V-TrainArith.real_of (λ oh ow k kh kw. cond (eqb k i) (specs.tap_lands PT PL SH SW row column oh ow kh kw) false) (λ w. w) scales.now.weight_scales.now weights.now 0 output_deltas.now) input_deltas.old input_deltas.new }
++    {
+         {
+             assert!(
+                 window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+@@ -57,23 +72,17 @@
+         );
+         if !fits {
+             let most = { tap_limit::<V>(KH * KW) };
+-            exact_deltas(input_deltas, accumulate, |ih, iw, c, mut sum| {
+-                let (Some(filter), Some(&s)) = (weights.get(c), scales.weight_scales.get(c)) else {
+-                    return sum;
+-                };
+-                for (kh, taps) in filter.iter().enumerate() {
+-                    let row = output_of(ih + PT, kh, SH).and_then(|oh| output_deltas.get(oh));
+-                    let Some(row) = row else {
+-                        continue;
+-                    };
+-                    for (kw, &w) in taps.iter().enumerate() {
+-                        let pixel = output_of(iw + PL, kw, SW).and_then(|ow| row.get(ow));
+-                        if let Some(d) = pixel.and_then(|p| p.get(c)) {
+-                            sum = d.add_tap(s, w, most, sum);
+-                        }
+-                    }
+-                }
+-                sum
++            exact_deltas(input_deltas, accumulate, |ih, iw, c, sum| {
++                Self::exact_input_delta(
++                    weights,
++                    scales,
++                    output_deltas,
++                    most,
++                    ih,
++                    iw,
++                    c,
++                    sum,
++                )
+             });
+             return;
+         }
+@@ -89,7 +98,7 @@
+                     .zip(weights)
+                     .enumerate()
+                 {
+-                    if d == V::zero() {
++                    if !d.differs_from(V::zero()) {
+                         continue;
+                     }
+                     let scaled = d * s;
+@@ -112,6 +121,48 @@
+         }
+     }
+ 
++    /// `sum` and what the outputs give back to input `(ih, iw, c)`, each
++    /// term as [`sealed::TrainArith::add_tap`] forms it.
++    #[allow(clippy::too_many_arguments)]
++    #[total]
++    fn exact_input_delta<V: TrainValue, const OH: usize, const OW: usize>(
++        weights: &[[[i8; KW]; KH]; C],
++        scales: &QTrainScales<'_, V, C>,
++        output_deltas: &[[[V; C]; OW]; OH],
++        most: i64,
++        ih: usize,
++        iw: usize,
++        c: usize,
++        mut sum: V::Wide,
++    ) -> V::Wide
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → 0 < SH → 0 < SW → most ≡ specs.tap_most (KH * KW) → c < C → wrapped 64 (V-TrainArith.wide_of sum) ≡ V-TrainArith.wide_of sum → ih + PT < 2 ^ usize_bits → iw + PL < 2 ^ usize_bits
++                → V-TrainArith.wide_of result ≡ wrapped 64 (V-TrainArith.wide_of sum +ℤ specs.channel_back V-TrainArith.up V-TrainArith.frac (specs.tap_most (KH * KW)) V-TrainArith.raw_of (specs.tap_lands PT PL SH SW ih iw) output_deltas.now scales.now.weight_scales.now weights.now c)
++        }
++    {
++        // Never so for an input, as `window_fits` says of the layer.
++        if ih.checked_add(PT).is_none() || iw.checked_add(PL).is_none() {
++            return sum;
++        }
++        let (Some(filter), Some(&s)) = (weights.get(c), scales.weight_scales.get(c)) else {
++            return sum;
++        };
++        for (kh, taps) in filter.iter().enumerate() {
++            let row = output_of(ih + PT, kh, SH).and_then(|oh| output_deltas.get(oh));
++            let Some(row) = row else {
++                continue;
++            };
++            for (kw, &w) in taps.iter().enumerate() {
++                let pixel = output_of(iw + PL, kw, SW).and_then(|ow| row.get(ow));
++                if let Some(d) = pixel.and_then(|p| p.get(c)) {
++                    sum = d.add_tap(s, w, most, sum);
++                }
++            }
++        }
++        sum
++    }
++
+     /// One SGD step on every bias: the gradient of `b[c]` is the sum of the
+     /// channel's deltas over the output plane.
+     pub fn update_biases<V: TrainValue, const OH: usize, const OW: usize>(
+@@ -119,7 +170,18 @@
+         scales: &QTrainScales<'_, V, C>,
+         output_deltas: &[[[V; C]; OW]; OH],
+         learning_rate: V,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _ _. ((V-TrainArith.fixed ≡ true → OH * OW ≤ 2 ^ 24) × (OH * OW < 2 ^ usize_bits)) × bounds-end call) (λ call _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → OH * OW ≤ 2 ^ 24) × (OH * OW < 2 ^ usize_bits)) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → specs.BiasesTrained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (OH * OW) (λ p o. specs.raw_at V-TrainArith.raw_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.raw_of learning_rate)
++                    (V-TrainArith.raw_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.FloatBiasesTrained V-TrainArith.format V-TrainArith.real_of (OH * OW) (λ p o. specs.float_at V-TrainArith.format V-TrainArith.real_of (get_or (flattened output_deltas.now) p []) o) (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.inverse_input_scale) biases.old scales.now.inverse_weight_scales.now biases.new }
++    {
+         { step_limit::<V>(OH * OW) };
+         let deltas = output_deltas.as_flattened();
+         update_biases_with(biases, scales, deltas.len(), learning_rate, |p, c| {
+@@ -150,25 +212,39 @@
+         output_deltas: &[[[V; C]; OW]; OH],
+         learning_rate: V,
+         channels: Option<&[u16]>,
+-    ) {
++    )
++        spec {
++            λ run. total_if (λ call _ _ _ _ _ _ _. ((V-TrainArith.fixed ≡ true → OH * OW ≤ 2 ^ 24) × (OH * OW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) × bounds-end call) (λ call _ _ _ _ _ _ _. panics_only_if (¬ ((V-TrainArith.fixed ≡ true → OH * OW ≤ 2 ^ 24) × (OH * OW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) ⊎ bounds-panic call))
++                requires run ensures
++        }
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → weights.new ≡ specs.channels_trained V-TrainArith.bits V-TrainArith.up V-TrainArith.frac V-TrainArith.raw_of (V-TrainArith.raw_of learning_rate)
++                    (V-TrainArith.raw_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (flattened output_deltas.now)
++                    (λ kh kw. specs.read_plane (replicate C input_zero_point) input.now PT PL SH SW OW kh kw 0 OH)
++                    (specs.trained_channels channels C) weights.old
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → weights.new ≡ specs.float_channels_trained V-TrainArith.format V-TrainArith.real_of (V-TrainArith.real_of learning_rate) (V-TrainArith.real_of scales.now.input_scale) input_zero_point scales.now.inverse_weight_scales.now (flattened output_deltas.now) (λ kh kw. specs.read_plane [] input.now PT PL SH SW OW kh kw 0 OH) (specs.trained_channels channels C) weights.old }
++    {
+         {
+             assert!(
+                 window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+                 "the output size does not match the input, kernel, strides and padding"
+             )
+         };
+-        for_each_channel(channels, C, |c| {
++        let limit = { step_limit::<V>(OH * OW) };
++        let pixels = output_deltas.as_flattened();
++        let mut step = |c: usize| {
+             let (Some(filter), Some(&inverse)) =
+                 (weights.get_mut(c), scales.inverse_weight_scales.get(c))
+             else {
+                 return;
+             };
+             let factor = scales.input_scale.limited_product(inverse);
+-            let pixels = output_deltas.as_flattened();
+             let fits = steps_fit(
+                 pixels.iter().filter_map(|pixel| pixel.get(c)),
+                 learning_rate,
+-                { step_limit::<V>(OH * OW) },
++                limit,
+             );
+             if fits {
+                 Self::step_channel::<Direct, V, H, W, OH, OW>(
+@@ -191,11 +267,13 @@
+                     c,
+                 );
+             }
+-        });
++        };
++        for_each_channel(channels, C, &mut step);
+     }
+ 
+     /// The step on one channel's weights, with the arithmetic
+     /// `update_weights` chose.
++    #[total]
+     fn step_channel<
+         S: Sums<V>,
+         V: TrainValue,
+@@ -211,11 +289,22 @@
+         output_deltas: &[[[V; C]; OW]; OH],
+         learning_rate: V,
+         c: usize,
+-    ) {
++    )
++        ensures {
++            V-TrainArith.fixed ≡ true → specs.IsFormat V-TrainArith.bits V-TrainArith.frac
++                → specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH → specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW
++                → c < C → specs.Each (λ kh taps made. specs.Each (λ kw before after. (after ≡ specs.int8_weight_after V-TrainArith.frac before (S-Sums.step_of (V-TrainArith.raw_of learning_rate) (specs.gradient_of V-TrainArith.raw_of input_zero_point c c (flattened output_deltas.now) (specs.read_plane (replicate C input_zero_point) input.now PT PL SH SW OW kh kw 0 OH))) (V-TrainArith.raw_of factor)) × (specs.size (specs.gradient_of V-TrainArith.raw_of input_zero_point c c (flattened output_deltas.now) (specs.read_plane (replicate C input_zero_point) input.now PT PL SH SW OW kh kw 0 OH)) ≤ OH * OW * (2 ^ (V-TrainArith.bits - 1) * 255))) 0 taps made) 0 filter.old filter.new
++        }
++        ensures of_float { V-TrainArith.fixed ≡ false → specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH → specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW → c < C → specs.Each (λ kh taps made. specs.Each (λ kw before after. after ≡ specs.float_weight_after V-TrainArith.format before (S-Sums.float_step (V-TrainArith.real_of learning_rate) (specs.float_gradient V-TrainArith.format V-TrainArith.real_of input_zero_point c c (of_int V-TrainArith.format (pos 0)) (flattened output_deltas.now) (specs.read_plane [] input.now PT PL SH SW OW kh kw 0 OH))) (V-TrainArith.real_of factor)) 0 taps made) 0 filter.old filter.new }
++    {
++        // Never so, as the caller checks.
++        if !(window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW)) {
++            return;
++        }
+         let zp = i32::from(input_zero_point);
+         for (kh, taps) in filter.iter_mut().enumerate() {
+             for (kw, w) in taps.iter_mut().enumerate() {
+-                let mut sum = S::EMPTY;
++                let mut sum = S::empty();
+                 for (oh, row) in output_deltas.iter().enumerate() {
+                     for (ow, pixel) in row.iter().enumerate() {
+                         let Some((r, col)) = input_tap::<SH, SW, PT, PL>(oh, ow, kh, kw) else {

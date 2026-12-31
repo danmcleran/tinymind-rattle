@@ -1,0 +1,314 @@
+--- a/recurrent/cells.rt
++++ b/recurrent/cells.rt
+@@ -1,4 +1,5 @@
+ #![dialect(Rust)]
++ghost { from std.List use List, [], ◌∷◌ };
+ //! What the hidden cells of each recurrent network compute.
+ //!
+ //! [`RecurrentNetwork`](super::RecurrentNetwork) forms the sums of each cell's gates and
+@@ -22,42 +23,72 @@
+ 
+ /// The kind of hidden cell of a [`RecurrentNetwork`](super::RecurrentNetwork): [`Lstm`],
+ /// [`Gru`] or [`Elman`]. Sealed: these three are all there are.
+-pub trait CellKind: sealed::Sealed {
++// Upstream `V` is a parameter of `State` and `start`, not of the trait. Rattle has no proofs yet
++// for a struct whose field has such a type.
++pub trait CellKind<V>: sealed::Sealed {
+     /// What a cell keeps from its latest step.
+     #[doc(hidden)]
+-    type State<V>;
+-
+-    /// The state of a new cell.
+-    #[doc(hidden)]
+-    fn start<V: Scalar>() -> Self::State<V>;
++    type State;
+ }
+ 
+ /// A [`CellKind`] with `G` gates that computes in `V`: it is one whenever `V` has the
+ /// activations that the cell uses.
+-pub trait Cell<V: Scalar, const G: usize>: CellKind {
++pub trait Cell<V: Scalar, const G: usize>: CellKind<V> {
++    // For contracts: what each method below gives, and what `reset` leaves.
++    ghost fresh: { Self-State → Type 0 };
++    ghost steps: { Self-State → V → List V → List V → Self-State → V → Type 0 };
++    ghost deltas: { Self-State → V → V → List V → Type 0 };
++    ghost sends: { Self-State → List V → List V → Type 0 };
++
++    /// The state of a new cell.
++    // Upstream it is in `CellKind`.
++    #[doc(hidden)]
++    fn start() -> Self::State
++        ensures { fresh result };
++
+     /// Clears what one step passes on to the next.
+     #[doc(hidden)]
+-    fn reset(state: &mut Self::State<V>);
++    fn reset(state: &mut Self::State)
++        ensures { fresh state.new };
+ 
+     /// One time step: this step's output. `sums` holds each gate's bias term plus its
+     /// inputs, `recurrent` its sum over h[t-1], and `previous` is the cell's own h[t-1].
+     #[doc(hidden)]
+-    fn step(state: &mut Self::State<V>, previous: V, sums: [V; G], recurrent: [V; G]) -> V;
++    fn step(state: &mut Self::State, previous: V, sums: [V; G], recurrent: [V; G]) -> V
++        ensures { steps state.old previous sums recurrent state.new result };
+ 
+     /// Each gate's delta, from the cell's `output` and `error`, the weighted sum of the
+     /// output layer's deltas.
+     #[doc(hidden)]
+-    fn gate_deltas(state: &Self::State<V>, output: V, error: V) -> [V; G];
++    fn gate_deltas(state: &Self::State, output: V, error: V) -> [V; G]
++        ensures { deltas state.now output error result };
+ 
+     /// The deltas of the weights from h[t-1], given the gate deltas.
++    // Upstream this has a body, the one that the LSTM and the Elman cell have here.
+     #[doc(hidden)]
+-    fn recurrent_deltas(_state: &Self::State<V>, gate_deltas: [V; G]) -> [V; G] {
+-        gate_deltas
+-    }
++    fn recurrent_deltas(state: &Self::State, gate_deltas: [V; G]) -> [V; G]
++        ensures { sends state.now gate_deltas result };
+ }
+ 
+ /// A [`CellKind`] with several gates, whose weights have a gate index.
+-pub trait GatedCell: CellKind {}
++pub trait GatedCell: sealed::Sealed {}
++
++/// How a network's methods show the weights of a cell's gates: as an array, or as a value for
++/// a cell with one gate that isn't called one.
++// Not upstream, where the network has two impls with methods of the same names, one for a
++// `GatedCell` and one for an Elman cell. Rattle refuses two methods of one name.
++pub trait GateWeights<V, const G: usize> {
++    /// The weights of one cell's gates.
++    #[doc(hidden)]
++    type Shown: Copy;
++    ghost read: { Self-Shown → List V };
++    #[doc(hidden)]
++    fn show(gates: [V; G]) -> Self::Shown
++        ensures { read result ≡ gates };
++    #[doc(hidden)]
++    fn gates(weights: Self::Shown) -> [V; G]
++        ensures { result ≡ read weights };
++}
+ 
+ /// The number of gates of an LSTM cell.
+ pub const LSTM_GATES: usize = 4;
+@@ -89,19 +120,23 @@
+ impl<H> sealed::Sealed for Lstm<H> {}
+ impl<H> GatedCell for Lstm<H> {}
+ 
+-impl<H> CellKind for Lstm<H> {
+-    type State<V> = LstmState<V>;
++impl<V: Copy, H> GateWeights<V, LSTM_GATES> for Lstm<H> {
++    type Shown = [V; LSTM_GATES];
++    ghost read = { λ gates. gates };
+ 
+-    fn start<V: Scalar>() -> LstmState<V> {
+-        LstmState {
+-            state: V::zero(),
+-            previous_state: V::zero(),
+-            candidate: V::zero(),
+-            input_gate: V::zero(),
+-            forget_gate: V::zero(),
+-            output_gate: V::zero(),
+-        }
++    #[total]
++    fn show(gates: [V; LSTM_GATES]) -> [V; LSTM_GATES] {
++        gates
+     }
++
++    #[total]
++    fn gates(weights: [V; LSTM_GATES]) -> [V; LSTM_GATES] {
++        weights
++    }
++}
++
++impl<V, H> CellKind<V> for Lstm<H> {
++    type State = LstmState<V>;
+ }
+ 
+ impl<V, H> Cell<V, LSTM_GATES> for Lstm<H>
+@@ -111,10 +146,29 @@
+     Sigmoid: Activation<V>,
+     Tanh: Activation<V>,
+ {
++    ghost fresh = { λ cell. V-Scalar.is_zero cell.state };
++    ghost steps = { λ cell _ sums pasts cell' out. specs.LstmSteps V-Mul.gives V-AddAssign.gives V-Add.gives H-Activation.activates Sigmoid-Activation.activates Tanh-Activation.activates cell sums pasts cell' out };
++    ghost deltas = { λ cell _ error made. specs.LstmDeltas V-Mul.gives H-Activation.derives Sigmoid-Activation.derives Tanh-Activation.derives Tanh-Activation.activates cell error made };
++    ghost sends = { λ _ made sent. sent ≡ made };
++
++    #[total]
++    fn start() -> LstmState<V> {
++        LstmState {
++            state: V::zero(),
++            previous_state: V::zero(),
++            candidate: V::zero(),
++            input_gate: V::zero(),
++            forget_gate: V::zero(),
++            output_gate: V::zero(),
++        }
++    }
++
++    #[total]
+     fn reset(cell: &mut LstmState<V>) {
+         cell.state = V::zero();
+     }
+ 
++    #[total]
+     fn step(
+         cell: &mut LstmState<V>,
+         _previous: V,
+@@ -138,6 +192,7 @@
+     }
+ 
+     /// C++ `computeGateDeltas`.
++    #[total]
+     fn gate_deltas(cell: &LstmState<V>, _output: V, error: V) -> [V; LSTM_GATES] {
+         let tanh_c = Tanh::activate(cell.state);
+         let dl_do = error * tanh_c;
+@@ -149,6 +204,11 @@
+             dl_do * Sigmoid::derivative(cell.output_gate),
+         ]
+     }
++
++    #[total]
++    fn recurrent_deltas(_state: &LstmState<V>, gate_deltas: [V; LSTM_GATES]) -> [V; LSTM_GATES] {
++        gate_deltas
++    }
+ }
+ 
+ /// The number of gates of a GRU cell.
+@@ -178,30 +238,53 @@
+ impl sealed::Sealed for Gru {}
+ impl GatedCell for Gru {}
+ 
+-impl CellKind for Gru {
+-    type State<V> = GruState<V>;
++impl<V: Copy> GateWeights<V, GRU_GATES> for Gru {
++    type Shown = [V; GRU_GATES];
++    ghost read = { λ gates. gates };
+ 
+-    fn start<V: Scalar>() -> GruState<V> {
+-        GruState {
+-            previous_output: V::zero(),
+-            update_gate: V::zero(),
+-            reset_gate: V::zero(),
+-            candidate: V::zero(),
+-            recurrent_sum: V::zero(),
+-        }
++    #[total]
++    fn show(gates: [V; GRU_GATES]) -> [V; GRU_GATES] {
++        gates
++    }
++
++    #[total]
++    fn gates(weights: [V; GRU_GATES]) -> [V; GRU_GATES] {
++        weights
+     }
+ }
+ 
++impl<V> CellKind<V> for Gru {
++    type State = GruState<V>;
++}
++
+ impl<V> Cell<V, GRU_GATES> for Gru
+ where
+     V: Scalar,
+     Sigmoid: Activation<V>,
+     Tanh: Activation<V>,
+ {
++    ghost fresh = { λ cell. V-Scalar.is_zero cell.previous_output };
++    ghost steps = { λ cell previous sums pasts cell' out. specs.GruSteps V-Mul.gives V-AddAssign.gives V-Add.gives V-Sub.gives Sigmoid-Activation.activates Tanh-Activation.activates previous sums pasts cell' out };
++    ghost deltas = { λ cell _ error made. specs.GruDeltas V-Mul.gives V-Sub.gives Sigmoid-Activation.derives Tanh-Activation.derives cell error made };
++    ghost sends = { λ cell made sent. specs.GruSends V-Mul.gives cell made sent };
++
++    #[total]
++    fn start() -> GruState<V> {
++        GruState {
++            previous_output: V::zero(),
++            update_gate: V::zero(),
++            reset_gate: V::zero(),
++            candidate: V::zero(),
++            recurrent_sum: V::zero(),
++        }
++    }
++
++    #[total]
+     fn reset(cell: &mut GruState<V>) {
+         cell.previous_output = V::zero();
+     }
+ 
++    #[total]
+     fn step(
+         cell: &mut GruState<V>,
+         previous: V,
+@@ -226,6 +309,7 @@
+     }
+ 
+     /// C++ `computeGateDeltas`.
++    #[total]
+     fn gate_deltas(cell: &GruState<V>, _output: V, error: V) -> [V; GRU_GATES] {
+         let (z, r, n) = (cell.update_gate, cell.reset_gate, cell.candidate);
+         let dl_dn = error * z * Tanh::derivative(n);
+@@ -237,6 +321,7 @@
+     }
+ 
+     /// The candidate reads `r * (U h[t-1])`, so its recurrent weights' delta carries r.
++    #[total]
+     fn recurrent_deltas(
+         cell: &GruState<V>,
+         [update, reset, candidate]: [V; GRU_GATES],
+@@ -252,21 +337,50 @@
+ 
+ impl<H> sealed::Sealed for Elman<H> {}
+ 
+-impl<H> CellKind for Elman<H> {
+-    type State<V> = ();
++impl<V, H> CellKind<V> for Elman<H> {
++    type State = ();
++}
++
++impl<V: Copy, H> GateWeights<V, 1> for Elman<H> {
++    type Shown = V;
++    ghost read = { λ weight. weight ∷ [] };
+ 
+-    fn start<V: Scalar>() {}
++    #[total]
++    fn show([weight]: [V; 1]) -> V {
++        weight
++    }
++
++    #[total]
++    fn gates(weight: V) -> [V; 1] {
++        [weight]
++    }
+ }
+ 
+ impl<V: Scalar, H: Activation<V>> Cell<V, 1> for Elman<H> {
++    ghost fresh = { λ _. ⊤ };
++    ghost steps = { λ _ _ sums pasts _ out. specs.Opens V-AddAssign.gives H-Activation.activates sums pasts 0 out };
++    ghost deltas = { λ _ output error made. (delta : V) × (made ≡ delta ∷ []) × specs.SignalDelta V-Mul.gives H-Activation.derives error output delta };
++    ghost sends = { λ _ made sent. sent ≡ made };
++
++    #[total]
++    fn start() {}
++
++    #[total]
+     fn reset(_: &mut ()) {}
+ 
++    #[total]
+     fn step(_: &mut (), _previous: V, [mut sum]: [V; 1], [recurrent]: [V; 1]) -> V {
+         sum += recurrent;
+         H::activate(sum)
+     }
+ 
++    #[total]
+     fn gate_deltas(_: &(), output: V, error: V) -> [V; 1] {
+         [error * H::derivative(output)]
+     }
++
++    #[total]
++    fn recurrent_deltas(_state: &(), gate_deltas: [V; 1]) -> [V; 1] {
++        gate_deltas
++    }
+ }

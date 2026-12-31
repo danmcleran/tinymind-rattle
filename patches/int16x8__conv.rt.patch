@@ -1,0 +1,167 @@
+--- a/int16x8/conv.rt
++++ b/int16x8/conv.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from native.List use get_or, length, replicate, take };
++ghost { from RattleIntegers.Integer use pos };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped };
++ghost { from std.List use [], ◌∷◌ };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
+ //! 16x8 convolutions. Re-exported from [`int16x8`](super).
+ 
+ use super::dense::{SUM32_TERMS, bias_of, dot, dot32, dot32_zp0};
+@@ -12,13 +17,19 @@
+ /// closest sign stable Rust's `cfg` offers.
+ /// `--cfg tinymind_armv6m_paths` selects the ARMv6-M form on any target, so
+ /// the differential fuzzer can check it on the host (see `lib.rs`).
+-const BLOCKS_2X2: bool = cfg!(all(target_has_atomic = "32", not(tinymind_armv6m_paths)));
++const BLOCKS_2X2: bool = true;
+ 
+ /// [`dot32_zp0`] for two windows and two filters at once: the four sums
+ /// `x0 . w0`, `x1 . w0`, `x0 . w1`, `x1 . w1`, each over at most
+ /// [`SUM32_TERMS`] terms.
+ #[inline]
+-fn dot2x2_zp0(x0: &[i16], x1: &[i16], w0: &[i8], w1: &[i8]) -> [i32; 4] {
++#[total]
++fn dot2x2_zp0(x0: &[i16], x1: &[i16], w0: &[i8], w1: &[i8]) -> [i32; 4]
++    ensures {
++        length x1.now ≡ length x0.now → length w0.now ≡ length x0.now → length w1.now ≡ length x0.now → length x0.now ≤ 255
++            → result ≡ specs.dot (pos 0) x0.now w0.now ∷ specs.dot (pos 0) x1.now w0.now ∷ specs.dot (pos 0) x0.now w1.now ∷ specs.dot (pos 0) x1.now w1.now ∷ []
++    }
++{
+     x0.iter().zip(x1).zip(w0.iter().zip(w1)).fold(
+         [0i32; 4],
+         |[a00, a01, a10, a11], ((&x0, &x1), (&w0, &w1))| {
+@@ -37,6 +48,7 @@
+ /// `f`'s accumulator, tap by tap, with padded taps (the zero point) adding
+ /// nothing.
+ #[allow(clippy::too_many_arguments)]
++#[total]
+ fn conv2d<
+     'r,
+     const C: usize,
+@@ -57,7 +69,14 @@
+     stride: (usize, usize),
+     pad: (usize, usize),
+     requantizer: impl Fn(usize) -> Option<&'r R>,
+-) {
++)
++    requires inside { ((oh : ℕ) → oh < OH → oh * stride.0 + KH < 2 ^ usize_bits) × ((ow : ℕ) → ow < OW → ow * stride.1 + KW < 2 ^ usize_bits) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) × (0 < F) × (0 < C) }
++    ensures {
++        F ≢ 0 → C ≢ 0 → specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (picked : _) × impl-Fn-Fn.post requantizer f picked
++            × ((rq : _) → picked ≡ Some rq → (bias : _) × specs.BiasIs R-Bias-Default.is_default biases f bias
++                × (made ≡ R-LayerRequantizer.early rq.now bias (wrapped 64 (specs.window_sum zp C input.now pad.0 pad.1 (oh * stride.0) (ow * stride.1) (get_or weights.now f [])))))) 0 pixel) 0 row) 0 output.new
++    }
++{
+     let zp = i32::from(zp);
+     let output_of =
+         |f: usize, sum: i32| requantizer(f).map_or(0, |rq| rq.output(bias_of(biases, f), sum));
+@@ -69,7 +88,14 @@
+         let n = KH * KW * C;
+         let mut window = [0i16; SUM32_TERMS];
+         let mut window1 = [0i16; SUM32_TERMS];
+-        let gather = |window: &mut [i16; SUM32_TERMS], oh: usize, ow: usize| {
++        let gather = |window: &mut [i16; SUM32_TERMS], oh: usize, ow: usize| -> ()
++            requires { (0 < C) × (KH * KW * C ≤ 255) × (oh * stride-0.now + KH < 2 ^ usize_bits) × (ow * stride-1.now + KW < 2 ^ usize_bits) }
++            panics_only_if { ⊥ }
++            ensures {
++                C ≢ 0 → KH * KW * C ≤ 255 → take (KH * KW * C) window.new ≡ flattened (flattened
++                    (specs.window_rows (replicate C (wrapped 16 zp.now)) input.now pad-0.now pad-1.now (oh * stride-0.now) (ow * stride-1.now) KH KW))
++            }
++        {
+             let mut taps = window.chunks_exact_mut(C.max(1));
+             for kh in 0..KH {
+                 for kw in 0..KW {
+@@ -169,7 +195,7 @@
+ }
+ 
+ macro_rules! conv_layer {
+-    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr, $all:expr) => {
++    ($(#[$doc:meta])* $name:ident, $rq_field:ident: $rq_ty:ty, $rq_doc:literal, |$s:ident, $f:ident| $rq:expr, $all:expr, $rq_of:path) => {
+         $(#[$doc])*
+         #[derive(Clone, Copy, Debug)]
+         pub struct $name<
+@@ -217,7 +243,15 @@
+                 &self,
+                 input: &[[[i16; C]; W]; H],
+                 output: &mut [[[i16; F]; OW]; OH],
+-            ) {
++            )
++                total_if { ((0 < C) × (0 < F) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * F < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) × bounds-end }
++                panics_only_if { ¬ ((0 < C) × (0 < F) × (KH * KW < 2 ^ usize_bits) × (KH * KW * C < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * F < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) ⊎ bounds-panic }
++                ensures {
++                    specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ f made. (rq : _) → $rq_of self.now f rq
++                        → made ≡ R-LayerRequantizer.settled rq self.now.biases f
++                            (specs.window_sum self.now.input_zero_point C input.now PT PL (oh * SH) (ow * SW) (get_or self.now.weights.now f []))) 0 pixel) 0 row) 0 output.new
++                }
++            {
+                 {
+                     assert!(
+                         C > 0
+@@ -227,6 +261,12 @@
+                         "the output size does not match the input, kernel, strides and padding, or the layer is invalid"
+                     )
+                 };
++                {
++                    assert!(
++                        KH.checked_mul(KW).and_then(|n| n.checked_mul(C)).is_some(),
++                        "the layer has too many weights per filter"
++                    )
++                };
+                 let $s = self;
+                 conv2d(
+                     input,
+@@ -255,7 +295,8 @@
+     requantizer: R,
+     "Rescales each accumulator to the output tensor's grid.",
+     |s, _f| Some(&s.requantizer),
+-    core::slice::from_ref(&s.requantizer)
++    core::slice::from_ref(&s.requantizer),
++    specs::SharedRq
+ );
+ 
+ conv_layer!(
+@@ -265,7 +306,8 @@
+     requantizers: &'a [R; F],
+     "`requantizers[f]` rescales filter `f`.",
+     |s, f| s.requantizers.get(f),
+-    s.requantizers
++    s.requantizers,
++    specs::OwnRq
+ );
+ 
+ /// 16x8 depthwise 2D convolution: one `KH` x `KW` filter per channel,
+@@ -317,7 +359,15 @@
+         &self,
+         input: &[[[i16; C]; W]; H],
+         output: &mut [[[i16; C]; OW]; OH],
+-    ) {
++    )
++        total_if { ((0 < C) × (KH * KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ ((0 < C) × (KH * KW < 2 ^ usize_bits) × (OH * OW < 2 ^ usize_bits) × (OH * OW * C < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) ⊎ bounds-panic }
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                → made ≡ R-LayerRequantizer.settled rq self.now.biases c
++                    (specs.depth_sum self.now.input_zero_point input.now PT PL c (oh * SH) (ow * SW) (get_or self.now.weights.now c []))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         {
+             assert!(
+                 C > 0 && window_fits(H, KH, SH, PT, PB, OH) && window_fits(W, KW, SW, PL, PR, OW),
+@@ -337,7 +387,15 @@
+         &self,
+         input: &[[[i16; C]; W]; H],
+         output: &mut [[[i16; C]; OW]; OH],
+-    ) {
++    )
++        total_if { ((KH * KW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) × bounds-end }
++        panics_only_if { ¬ ((KH * KW < 2 ^ usize_bits) × specs.WindowFits (2 ^ usize_bits) H KH SH PT PB OH × specs.WindowFits (2 ^ usize_bits) W KW SW PL PR OW) ⊎ bounds-panic }
++        ensures {
++            specs.Every (λ oh row. specs.Every (λ ow pixel. specs.Every (λ c made. (rq : _) → specs.At self.now.requantizers.now c rq
++                → (bias : _) × specs.BiasIs R-Bias-Default.is_default self.now.biases c bias
++                    × (made ≡ R-LayerRequantizer.early rq bias (wrapped 64 (specs.depth_sum self.now.input_zero_point input.now PT PL c (oh * SH) (ow * SW) (get_or self.now.weights.now c []))))) 0 pixel) 0 row) 0 output.new
++        }
++    {
+         let zp = i32::from(self.input_zero_point);
+         if KH * KW <= SUM32_TERMS {
+             // Each tap looked up once per pixel, every channel summed in i32

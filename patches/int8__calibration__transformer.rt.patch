@@ -1,0 +1,126 @@
+--- a/int8/calibration/transformer.rt
++++ b/int8/calibration/transformer.rt
+@@ -1,4 +1,10 @@
+ #![dialect(Rust)]
++ghost { from RattleIeee.Convert use of_int, rounded };
++ghost { from RattleIeee.Float use binary64, canonicalize };
++ghost { from RattleIntegers.Integer use negsuc, pos };
++ghost { from std.List use map };
++ghost { from Prim.Native.Nat use ◌-◌ };
++ghost { from native.List use length, take };
+ //! Layer normalization, positions and attention.
+ 
+ use super::error::{CalibrationError, check_finite, check_scale};
+@@ -7,7 +13,10 @@
+ /// Quantize a [`QLayerNorm1D`] `gamma` to Q1.14: `round(gamma * 2^14)`, saturated to `i16`.
+ /// Fills as many entries as both slices hold.
+ #[doc(alias = "quantizeLayerNormGamma")]
+-pub fn quantize_layer_norm_gamma(gamma: &[f32], out: &mut [i16]) {
++#[total]
++pub fn quantize_layer_norm_gamma(gamma: &[f32], out: &mut [i16])
++    ensures { take (length gamma.now) out.new ≡ map (λ g. specs.whole_in (negsuc 32767) (pos 32767) (specs.float_mul binary64 (rounded binary64 g) (of_int binary64 (pos 16384)))) (take (length out.old) gamma.now) }
++{
+     for (o, &g) in out.iter_mut().zip(gamma) {
+         *o = round_to_range(f64::from(g) * f64::from(1 << 14), -32768, 32767) as i16;
+     }
+@@ -19,11 +28,16 @@
+ /// An error for a scale that is not finite and above zero and for a `beta` that is not
+ /// finite; `out` is then unchanged.
+ #[doc(alias = "quantizeLayerNormBeta")]
++#[total]
+ pub fn quantize_layer_norm_beta(
+     beta: &[f32],
+     output_scale: f32,
+     out: &mut [i32],
+-) -> Result<(), CalibrationError> {
++) -> Result<(), CalibrationError>
++    ensures { specs.passed result ≡ (specs.is_step output_scale && specs.all_of specs.is_finite_32 beta.now) }
++    ensures codes { specs.passed result ≡ true → take (length beta.now) out.new ≡ map (λ b. specs.whole_in_word (specs.float_div binary64 (rounded binary64 b) (rounded binary64 output_scale))) (take (length out.old) beta.now) }
++    ensures refused { specs.passed result ≡ false → out.new ≡ out.old }
++{
+     check_scale("output_scale", output_scale)?;
+     check_finite("beta", beta)?;
+     for (o, &b) in out.iter_mut().zip(beta) {
+@@ -38,7 +52,10 @@
+ ///
+ /// An error for a scale that is not finite and above zero.
+ #[doc(alias = "buildQLayerNormOutputParams")]
+-pub fn build_layer_norm_output_params(output_scale: f32) -> Result<(i32, i32), CalibrationError> {
++#[total]
++pub fn build_layer_norm_output_params(output_scale: f32) -> Result<(i32, i32), CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step output_scale) (specs.multiplier_of (specs.float_div binary64 (of_int binary64 (pos 1)) (specs.float_mul binary64 (of_int binary64 (pos (2 ^ 28))) (rounded binary64 output_scale)))) }
++{
+     check_scale("output_scale", output_scale)?;
+     Ok(quantize_multiplier(
+         1.0 / (f64::from(1u32 << 28) * f64::from(output_scale)),
+@@ -51,10 +68,13 @@
+ /// An error for a scale that is not finite and above zero and for an `epsilon` that is not
+ /// finite.
+ #[doc(alias = "quantizeLayerNormEpsilon")]
++#[total]
+ pub fn quantize_layer_norm_epsilon(
+     epsilon: f32,
+     input_scale: f32,
+-) -> Result<i32, CalibrationError> {
++) -> Result<i32, CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step input_scale && specs.is_finite_32 epsilon) (specs.epsilon_code epsilon input_scale) }
++{
+     check_scale("input_scale", input_scale)?;
+     check_finite("epsilon", &[epsilon])?;
+     let s2 = f64::from(input_scale) * f64::from(input_scale);
+@@ -66,14 +86,22 @@
+ /// and `out[pos * dim + 2i + 1] = cos(...)`, for `pos < seq_len` and as many entries as
+ /// `out` holds. Quantize it onto the table's grid before use.
+ #[doc(alias = "sinusoidalPositionalTable")]
+-pub fn sinusoidal_positional_table(seq_len: usize, dim: usize, out: &mut [f32]) {
+-    let positions = (0..seq_len).flat_map(|pos| (0..dim).map(move |i| (pos, i)));
+-    for (o, (pos, i)) in out.iter_mut().zip(positions) {
+-        let pair = i / 2;
+-        let exponent = (2 * pair) as f32 / dim as f32;
+-        let denom = 10000.0f32.powf(exponent);
+-        let angle = pos as f32 / denom;
+-        *o = if i & 1 == 0 { angle.sin() } else { angle.cos() };
++#[total]
++pub fn sinusoidal_positional_table(seq_len: usize, dim: usize, out: &mut [f32])
++    ensures { specs.PositionsWritten seq_len dim out.old out.new }
++{
++    if dim == 0 {
++        return;
++    }
++    for (at, o) in out.iter_mut().enumerate() {
++        let (pos, i) = (at / dim, at % dim);
++        if pos < seq_len {
++            let pair = i / 2;
++            let exponent = (2 * pair) as f32 / dim as f32;
++            let denom = 10000.0f32.powf(exponent);
++            let angle = pos as f32 / denom;
++            *o = if i & 1 == 0 { angle.sin() } else { angle.cos() };
++        }
+     }
+ }
+ 
+@@ -85,9 +113,12 @@
+ ///
+ /// An error for a scale that is not finite and above zero.
+ #[doc(alias = "buildQSoftmaxExpLUT")]
++#[total]
+ pub fn build_softmax_exp_lut(
+     input_scale: f32,
+-) -> Result<[i32; crate::int8::SOFTMAX_EXP_LUT_SIZE], CalibrationError> {
++) -> Result<[i32; crate::int8::SOFTMAX_EXP_LUT_SIZE], CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step input_scale) (map (specs.exp_entry input_scale) (specs.up_to 256)) }
++{
+     check_scale("input_scale", input_scale)?;
+     let scale = f64::from(1u32 << 30);
+     Ok(core::array::from_fn(|idx| {
+@@ -101,6 +132,9 @@
+ /// `1 / sqrt(n)`, the factor a softmax attention's score requantizer folds in for a
+ /// projection width `n`.
+ #[doc(alias = "qAttentionInvSqrt")]
+-pub fn attention_inv_sqrt(n: usize) -> f64 {
++#[total]
++pub fn attention_inv_sqrt(n: usize) -> f64
++    ensures { canonicalize result ≡ specs.inverse_root n }
++{
+     1.0 / (n as f64).sqrt()
+ }

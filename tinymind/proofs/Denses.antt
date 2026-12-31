@@ -1,0 +1,162 @@
+-- A dense layer from real weights, for int8/calibration/dense.rs.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌+◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Sequences.Array use indices
+from Rattle.tinymind.crate.proofs.Boxes use Alike, lt_on, rounded_plain
+from Rattle.tinymind.crate.proofs.Calibrating use eq_on
+from Rattle.tinymind.crate.proofs.Curving use same_for
+from Rattle.tinymind.crate.proofs.Verdicts use first_no, then_no
+from RattleIeee.Arithmetic use add, div, ties_away, to_whole
+from Rattle.tinymind.specs use clipped, whole_in
+from Rattle.tinymind.specs use above_zero, code_of, dense_bias, dense_column, given, has_scales, is_positive, is_step, made, output_scale, requantizer_for, scale_ratio, up_to
+from Rattle.tinymind.types use int8-calibration-dense-DenseParams, int8-requantize-Requantizer
+from RattleGenerated.Prelude use Err, Ok, Result, inl, inr, refl, ◌≡◌, ◌⊎◌
+from RattleIeee.Compare use eq as eq_fl, lt
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary32, binary64, canonicalize, is_nan
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, map, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+
+-- ---- A number for another with the same value
+
+pick_alike : (b e : Bool) {x y v w : Float} → b ≡ e → Alike x y → Alike v w → Alike (cond b x v) (cond e y w)
+pick_alike true true _ one_ two_ = one_
+pick_alike false false _ one_ two_ = two_
+pick_alike true false no_ _ _ = absurd (grind only (no_))
+pick_alike false true no_ _ _ = absurd (grind only (no_))
+
+pub abs_on : (x y : Float) → Alike x y → Alike (abs x) (abs y)
+abs_on x y is = same_for (λ x. canonicalize (abs x)) x y (λ _ _ _ _ _ _. refl) is
+
+pub greatest_on : (a b c d : Float) → Alike a c → Alike b d → Alike (greatest a b) (greatest c d)
+greatest_on a b c d is is2 =
+    pick_alike (lt b a || is_nan b) (lt d c || is_nan d) (ap₂ (λ l n. l || n) (lt_on b a d c is2 is) (same_for is_nan b d (λ _ _ _ _ _ _. refl) is2)) is is2
+
+pub above_on : (d e : Float) → Alike d e → Alike (above_zero d) (above_zero e)
+above_on d e is = pick_alike (eq_fl d (of_int binary32 (pos 0))) (eq_fl e (of_int binary32 (pos 0))) (eq_on d (of_int binary32 (pos 0)) e (of_int binary32 (pos 0)) is refl) refl is
+
+pub wide_on : (x y : Float) → Alike x y → rounded binary64 x ≡ rounded binary64 y
+wide_on x y is = sym (rounded_plain binary64 x) ∙ ap (rounded binary64) is ∙ rounded_plain binary64 y
+
+pub narrow_on : (x y : Float) → Alike x y → rounded binary32 x ≡ rounded binary32 y
+narrow_on x y is = sym (rounded_plain binary32 x) ∙ ap (rounded binary32) is ∙ rounded_plain binary32 y
+
+pub step_on : (x y : Float) → Alike x y → is_step x ≡ is_step y
+step_on x y is = ap is_positive (wide_on x y is)
+
+-- ---- Which outputs have a scale
+
+pub scales_refused : (input : Float) (biases : List Float) (weights : List (List Float)) (first count : ℕ) → first ≤ count
+    → has_scales input biases weights first ≡ false → has_scales input biases weights count ≡ false
+scales_refused input biases weights first zero small no_ = ap (has_scales input biases weights) {x = zero} {y = first} (omega small) ∙ no_
+scales_refused input biases weights first (suc count) small no_ = let cases : (first ≤ count) ⊎ (first ≡ suc count) = omega small in elim cases [
+    | inl less ↦ first_no (scales_refused input biases weights first count less no_)
+    | inr same ↦ ap (has_scales input biases weights) (sym same) ∙ no_ ]
+
+both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl , refl)
+both_true true false no_ = absurd (grind only (no_))
+both_true false b no_ = absurd (grind only (no_))
+
+pub scale_fits : (input : Float) (biases : List Float) (weights : List (List Float)) (count o : ℕ) → has_scales input biases weights count ≡ true → o < count
+    → is_step (output_scale input biases weights o) ≡ true
+scale_fits input biases weights zero o all inside = absurd (omega inside)
+scale_fits input biases weights (suc count) o all inside =
+    let parts = both_true (has_scales input biases weights count) (is_step (output_scale input biases weights count)) all in
+    let cases : (o < count) ⊎ (o ≡ count) = omega inside in elim cases [
+      | inl less ↦ scale_fits input biases weights count o parts.0 less
+      | inr same ↦ ap (λ o. is_step (output_scale input biases weights o)) same ∙ parts.1 ]
+
+-- ---- Lists with a value for each place
+
+from_place : {A : Type 0} (f g : ℕ → A) (first count : ℕ) → ((o : ℕ) → o < count → f (first + o) ≡ g (first + o)) → map f (indices first count) ≡ map g (indices first count)
+from_place f g first zero same = refl
+from_place f g first (suc count) same =
+    ap₂ (λ x xs. x ∷ xs) (ap f {x = first} {y = first + 0} omega ∙ same 0 omega ∙ ap g {x = first + 0} {y = first} omega)
+        (from_place f g (suc first) count (λ o inside. ap f {x = suc first + o} {y = first + suc o} omega ∙ same (suc o) (omega inside) ∙ ap g {x = first + suc o} {y = suc first + o} omega))
+
+pub same_up_to : {A : Type 0} (f g : ℕ → A) (count : ℕ) → ((o : ℕ) → o < count → f o ≡ g o) → map f (up_to count) ≡ map g (up_to count)
+same_up_to f g count same = from_place f g 0 count (λ o inside. ap f {x = 0 + o} {y = o} omega ∙ same o inside ∙ ap g {x = o} {y = 0 + o} omega)
+
+from_scale : (h : ℕ → Float) (scales : List Float) (first count o : ℕ) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices first count) → o < count
+    → Alike (get_or scales o (of_int binary32 (pos 0))) (h (first + o))
+from_scale h scales first zero o is inside = absurd (omega inside)
+from_scale h [] first (suc count) o is inside = absurd (grind only (is))
+from_scale h (s ∷ scales) first (suc count) zero is inside =
+    let parts : (canonicalize s ≡ canonicalize (h first)) × (map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices (suc first) count)) = grind only (is) in
+    parts.0 ∙ ap (λ n. canonicalize (h n)) {x = first} {y = first + 0} omega
+from_scale h (s ∷ scales) first (suc count) (suc o) is inside =
+    let parts : (canonicalize s ≡ canonicalize (h first)) × (map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices (suc first) count)) = grind only (is) in
+    from_scale h scales (suc first) count o parts.1 (omega inside) ∙ ap (λ n. canonicalize (h n)) {x = suc first + o} {y = first + suc o} omega
+
+pub scale_there : (h : ℕ → Float) (scales : List Float) (count o : ℕ) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (up_to count) → o < count
+    → Alike (get_or scales o (of_int binary32 (pos 0))) (h o)
+scale_there h scales count o is inside = from_scale h scales 0 count o is inside ∙ ap (λ n. canonicalize (h n)) {x = 0 + o} {y = o} omega
+
+pub column_built : (code : Float → ℤ) (o : ℕ) (row : List ℤ) (weights : List (List Float)) → length row ≡ length weights
+    → ((i : ℕ) (d : ℤ) → i < length weights → get_or row i d ≡ code (get_or (get_or weights i []) o (of_int binary32 (pos 0)))) → row ≡ map code (dense_column weights o)
+column_built code o [] [] long each = refl
+column_built code o [] (_ ∷ _) long each = absurd (omega long)
+column_built code o (_ ∷ _) [] long each = absurd (omega long)
+column_built code o (q ∷ row) (from_ ∷ weights) long each =
+    ap₂ (λ x xs. x ∷ xs) (each 0 (pos 0) omega) (column_built code o row weights (omega long) (λ i d inside. each (suc i) d (omega inside)))
+
+-- ---- The layer
+
+pub given_is : {A E : Type 0} {answer : Result A E} {fits : Bool} {it that : A} → made answer ≡ given fits it → answer ≡ Ok that → that ≡ it
+given_is {A} {E} {answer} {fits} {it} {that} says is = pick fits (sym (ap made is) ∙ says)
+  where
+    pick : (fits : Bool) → some that ≡ given fits it → that ≡ it
+    pick true same = grind only (same)
+    pick false never = absurd (grind only (never))
+
+pub given_yes : {A E : Type 0} {answer : Result A E} {fits : Bool} {it that : A} → made answer ≡ given fits it → answer ≡ Ok that → fits ≡ true
+given_yes {A} {E} {answer} {fits} {it} {that} says is = pick fits (sym (ap made is) ∙ says)
+  where
+    pick : (fits : Bool) → some that ≡ given fits it → fits ≡ true
+    pick true _ = refl
+    pick false never = absurd (grind only (never))
+
+pub given_no : {A E : Type 0} {answer : Result A E} {fits : Bool} {it : A} {error : E} → made answer ≡ given fits it → answer ≡ Err error → fits ≡ false
+given_no {A} {E} {answer} {fits} {it} {error} says is = pick fits (sym (ap made is) ∙ says)
+  where
+    pick : (fits : Bool) → none ≡ given fits it → fits ≡ false
+    pick true never = absurd (grind only (never))
+    pick false _ = refl
+
+pub code_on : (s t x : Float) → Alike s t → code_of s (pos 0) (negsuc 126) (pos 127) x ≡ code_of t (pos 0) (negsuc 126) (pos 127) x
+code_on s t x is =
+    ap (λ w. clipped (negsuc 127) (pos 127) (whole_in (negsuc 126) (pos 127) (add binary64 (to_whole ties_away binary64 (div binary64 (rounded binary64 x) w)) (of_int binary64 (pos 0))))) (wide_on s t is)
+
+abbrev pub params_of : (w : List (List ℤ)) (b : List ℤ) (z : ℤ) (r : List int8-requantize-Requantizer) → int8-calibration-dense-DenseParams
+params_of w b z r = record { weights = w; biases = b; input_zero_point = z; requantizers = r }
+
+pub params_same : (w w' : List (List ℤ)) (b b' : List ℤ) (z z' : ℤ) (r r' : List int8-requantize-Requantizer) → w ≡ w' → b ≡ b' → z ≡ z' → r ≡ r'
+    → params_of w b z r ≡ params_of w' b' z' r'
+params_same w w' b b' z z' r r' one two three four = ap₂ (λ w b. params_of w b z r) one two ∙ ap₂ (λ z r. params_of w' b' z r) three four
+
+pub yes_not_no : {b : Bool} → b ≡ true → b ≡ false → ⊥
+yes_not_no is no_ = never (sym is ∙ no_)
+  where
+    never : true ≡ false → ⊥
+    never same = grind only (same)
+
+-- Numbers that have each place's value, whatever the bits of a NaN.
+pub settled_built : (made : List Float) (h : ℕ → Float) (count : ℕ) → length made ≡ count → ((i : ℕ) (d : Float) → i < count → canonicalize (get_or made i d) ≡ canonicalize (h i))
+    → map canonicalize made ≡ map (λ o. canonicalize (h o)) (up_to count)
+settled_built made h count long each = go made 0 count long (λ i d small. each i d small ∙ ap (λ n. canonicalize (h n)) {x = i} {y = 0 + i} omega)
+  where
+    go : (made : List Float) (first count : ℕ) → length made ≡ count → ((i : ℕ) (d : Float) → i < count → canonicalize (get_or made i d) ≡ canonicalize (h (first + i)))
+        → map canonicalize made ≡ map (λ o. canonicalize (h o)) (indices first count)
+    go [] first zero long each = refl
+    go [] first (suc count) long each = absurd (omega long)
+    go (_ ∷ _) first zero long each = absurd (omega long)
+    go (x ∷ made) first (suc count) long each =
+        ap₂ (λ y ys. y ∷ ys) (each 0 x omega ∙ ap (λ n. canonicalize (h n)) {x = first + 0} {y = first} omega)
+            (go made (suc first) count (omega long) (λ i d small. each (suc i) d (omega small) ∙ ap (λ n. canonicalize (h n)) {x = first + suc i} {y = suc first + i} omega))

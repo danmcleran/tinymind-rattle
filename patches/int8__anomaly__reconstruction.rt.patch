@@ -1,0 +1,242 @@
+--- a/int8/anomaly/reconstruction.rt
++++ b/int8/anomaly/reconstruction.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌ };
++ghost { from native.List use length };
++ghost { from std.Bool use true };
+ //! The reconstruction error of an autoencoder.
+ 
+ use crate::int8::features::isqrt32;
+@@ -15,26 +18,49 @@
+     /// The left shift that takes a mean of squared differences to one whose
+     /// root is the score.
+     #[doc(hidden)]
+-    const SCORE_SHIFT: u32;
++    fn score_shift() -> u32
++        ensures { (result ≡ shift) × (shift ≤ 8) };
+     /// How many squared differences always add up within a `u64`.
+     #[doc(hidden)]
+-    const SAFE_COUNT: u64;
++    fn safe_count() -> u64
++        ensures { (result ≡ safe) × (0 < safe) };
+     /// The squared difference of one input and one output value.
+     #[doc(hidden)]
+-    fn squared_difference(self, output: Self, model: &QReconstructionError<Self>) -> u64;
++    fn squared_difference(self, output: Self, model: &QReconstructionError<Self>) -> u64
++        ensures {
++            pos 1 ≤ℤ model.now.multiplier → model.now.multiplier ≤ℤ pos 8388608
++                → result ≡ squared model.now.multiplier model.now.input_zero_point model.now.output_zero_point self output
++        }
++        ensures small { pos 1 ≤ℤ model.now.multiplier → model.now.multiplier ≤ℤ pos 8388608 → result * safe < 2 ^ 64 };
++    /// What the methods above give, for contracts.
++    ghost shift: { ℕ };
++    ghost safe: { ℕ };
++    ghost squared: { ℤ → Self → Self → Self → Self → ℕ };
+ }
+ 
+ impl ReconstructionValue for i8 {
+     /// From a mean in Q8 to one in Q16, whose root is in Q8.
+-    const SCORE_SHIFT: u32 = 8;
+-    const SAFE_COUNT: u64 = 1 << 33;
++    #[total]
++    fn score_shift() -> u32 {
++        8
++    }
++    #[total]
++    fn safe_count() -> u64 {
++        1 << 33
++    }
++    ghost shift = { 8 };
++    ghost safe = { 2 ^ 33 };
++    ghost squared = { λ m zero_in zero_out x y. specs.squared_8 m zero_in zero_out x y };
+ 
+     /// Kept to 1/16 of an output step, at most 255 * 8 * 16 + 255 * 16 =
+     /// 36,720, so its square fits 32 bits. The product is at most 255 * 2^23
+     /// ([`QReconstructionError::squared_error`] holds the multiplier in its
+     /// range), and 2^15 more for the rounding still fits `i32`.
+     #[inline(always)]
+-    fn squared_difference(self, output: i8, model: &QReconstructionError<i8>) -> u64 {
++    fn squared_difference(self, output: i8, model: &QReconstructionError<i8>) -> u64
++        total_if { (pos 1 ≤ℤ model.now.multiplier) × (model.now.multiplier ≤ℤ pos 8388608) }
++        panics_only_if { ¬ ((pos 1 ≤ℤ model.now.multiplier) × (model.now.multiplier ≤ℤ pos 8388608)) }
++    {
+         let x = i32::from(self) - i32::from(model.input_zero_point);
+         let y = (i32::from(output) - i32::from(model.output_zero_point)) * 16;
+         let e = (x.wrapping_mul(model.multiplier).wrapping_add(1 << 15) >> 16) - y;
+@@ -43,13 +69,25 @@
+ }
+ 
+ impl ReconstructionValue for i16 {
+-    const SCORE_SHIFT: u32 = 0;
+-    const SAFE_COUNT: u64 = 1 << 25;
++    #[total]
++    fn score_shift() -> u32 {
++        0
++    }
++    #[total]
++    fn safe_count() -> u64 {
++        1 << 25
++    }
++    ghost shift = { 0 };
++    ghost safe = { 2 ^ 25 };
++    ghost squared = { λ m zero_in zero_out x y. specs.squared_16 m zero_in zero_out x y };
+ 
+     /// In whole output steps, at most 65,535 * 9, so a square is below 2^39
+     /// and the product needs 64 bits.
+     #[inline(always)]
+-    fn squared_difference(self, output: i16, model: &QReconstructionError<i16>) -> u64 {
++    fn squared_difference(self, output: i16, model: &QReconstructionError<i16>) -> u64
++        total_if { (pos 1 ≤ℤ model.now.multiplier) × (model.now.multiplier ≤ℤ pos 8388608) }
++        panics_only_if { ¬ ((pos 1 ≤ℤ model.now.multiplier) × (model.now.multiplier ≤ℤ pos 8388608)) }
++    {
+         let x = i64::from(i32::from(self) - i32::from(model.input_zero_point));
+         let y = i32::from(output) - i32::from(model.output_zero_point);
+         let e = ((x * i64::from(model.multiplier) + (1 << 19)) >> 20) as i32 - y;
+@@ -108,7 +146,14 @@
+     /// the slices differ in length, the longer one's extra values are
+     /// ignored. `u64::MAX` if the sum does not fit, which only a slice of more
+     /// than 2^25 `i16` or 2^33 `i8` values can reach.
+-    pub fn squared_error(&self, input: &[T], output: &[T]) -> u64 {
++    #[total]
++    pub fn squared_error(&self, input: &[T], output: &[T]) -> u64
++        ensures {
++            result ≡ min (specs.pair_total
++                (T-ReconstructionValue.squared (specs.clipped (pos 1) (pos 8388608) self.now.multiplier) self.now.input_zero_point self.now.output_zero_point)
++                input.now output.now) (2 ^ 64 - 1)
++        }
++    {
+         self.add_squared_error(0, input, output)
+     }
+ 
+@@ -132,10 +177,17 @@
+     /// }
+     /// assert_eq!(Error::score_total(total, 4), 543); // the root of 18 / 4, in 1/256
+     /// ```
+-    pub fn add_squared_error(&self, total: u64, input: &[T], output: &[T]) -> u64 {
++    #[total]
++    pub fn add_squared_error(&self, total: u64, input: &[T], output: &[T]) -> u64
++        ensures {
++            result ≡ min (total + specs.pair_total
++                (T-ReconstructionValue.squared (specs.clipped (pos 1) (pos 8388608) self.now.multiplier) self.now.input_zero_point self.now.output_zero_point)
++                input.now output.now) (2 ^ 64 - 1)
++        }
++    {
+         // One comparison per call instead of one per value. With a 32-bit
+         // `usize` it is always true for `i8`, and the other path is not built.
+-        let safe = T::SAFE_COUNT.min(usize::MAX as u64) as usize;
++        let safe = T::safe_count().min(usize::MAX as u64) as usize;
+         if input.len().min(output.len()) <= safe {
+             total.saturating_add(self.sum_of_squares(input, output))
+         } else {
+@@ -145,36 +197,57 @@
+ 
+     /// [`add_squared_error`](Self::add_squared_error) of any number of values,
+     /// checking the total after every `block` of them (at most
+-    /// `T::SAFE_COUNT`).
++    /// `T::safe_count()`).
+     #[inline(never)]
++    #[total]
+     pub(super) fn add_squared_error_in_blocks(
+         &self,
+         total: u64,
+         input: &[T],
+         output: &[T],
+         block: usize,
+-    ) -> u64 {
++    ) -> u64
++        ensures {
++            max block 1 ≤ T-ReconstructionValue.safe → result ≡ min (total + specs.pair_total
++                (T-ReconstructionValue.squared (specs.clipped (pos 1) (pos 8388608) self.now.multiplier) self.now.input_zero_point self.now.output_zero_point)
++                input.now output.now) (2 ^ 64 - 1)
++        }
++    {
+         let block = block.max(1);
+         let blocks = input.chunks(block).zip(output.chunks(block));
+-        blocks.fold(total, |total, (x, y)| {
+-            total.saturating_add(self.sum_of_squares(x, y))
+-        })
++        let mut total = total;
++        for (x, y) in blocks {
++            total = total.saturating_add(self.sum_of_squares(x, y));
++        }
++        total
+     }
+ 
+-    /// The sum of `e_i^2` of at most `T::SAFE_COUNT` values.
+-    fn sum_of_squares(&self, input: &[T], output: &[T]) -> u64 {
++    /// The sum of `e_i^2` of at most `T::safe_count()` values.
++    #[total]
++    fn sum_of_squares(&self, input: &[T], output: &[T]) -> u64
++        ensures {
++            min (length input.now) (length output.now) ≤ T-ReconstructionValue.safe → result ≡ specs.pair_total
++                (T-ReconstructionValue.squared (specs.clipped (pos 1) (pos 8388608) self.now.multiplier) self.now.input_zero_point self.now.output_zero_point)
++                input.now output.now
++        }
++    {
+         let model = Self {
+             multiplier: self.multiplier.clamp(1, 1 << 23),
+             ..*self
+         };
+         let pairs = input.iter().zip(output);
+-        pairs.fold(0, |sum: u64, (&x, &y)| {
+-            sum.wrapping_add(x.squared_difference(y, &model))
+-        })
++        let mut sum = 0u64;
++        for (&x, &y) in pairs {
++            sum = sum.wrapping_add(x.squared_difference(y, &model));
++        }
++        sum
+     }
+ 
+     /// [`score_total`](Self::score_total) for up to `u32::MAX` values.
+-    pub fn score_sum(sum: u64, count: u32) -> u16 {
++    #[total]
++    pub fn score_sum(sum: u64, count: u32) -> u16
++        ensures { specs.ErrorScore T-ReconstructionValue.shift sum count result }
++    {
+         Self::score_total(sum, u64::from(count))
+     }
+ 
+@@ -182,7 +255,10 @@
+     /// [`add_squared_error`](Self::add_squared_error) adds up to `total` (C++
+     /// `score(sum, count)`); 0 when `count` is 0.
+     #[inline]
+-    pub fn score_total(total: u64, count: u64) -> u16 {
++    #[total]
++    pub fn score_total(total: u64, count: u64) -> u16
++        ensures { specs.ErrorScore T-ReconstructionValue.shift total count result }
++    {
+         let (mut sum, mut count) = (total, count);
+         if count > u64::from(u32::MAX) {
+             if sum == u64::MAX {
+@@ -193,17 +269,26 @@
+             sum >>= halvings;
+             count >>= halvings;
+         }
+-        if sum >= count << (32 - T::SCORE_SHIFT) {
++        if sum >= count << (32 - T::score_shift()) {
+             return if count == 0 { 0 } else { u16::MAX };
+         }
+         // The mean is below 2^32, so its root fits 16 bits.
+-        let mean = (sum << T::SCORE_SHIFT).checked_div(count);
++        let mean = (sum << T::score_shift()).checked_div(count);
+         isqrt32(mean.unwrap_or(0) as u32).0 as u16
+     }
+ 
+     /// The score of one input and the output the network gave for it (see the
+     /// type's documentation); 0 for empty slices.
+-    pub fn score(&self, input: &[T], output: &[T]) -> u16 {
++    #[total]
++    pub fn score(&self, input: &[T], output: &[T]) -> u16
++        ensures {
++            specs.ErrorScore T-ReconstructionValue.shift
++                (min (specs.pair_total
++                (T-ReconstructionValue.squared (specs.clipped (pos 1) (pos 8388608) self.now.multiplier) self.now.input_zero_point self.now.output_zero_point)
++                input.now output.now) (2 ^ 64 - 1))
++                (min (length input.now) (length output.now)) result
++        }
++    {
+         let count = input.len().min(output.len()) as u64;
+         Self::score_total(self.squared_error(input, output), count)
+     }

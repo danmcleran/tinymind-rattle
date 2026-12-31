@@ -1,0 +1,236 @@
+--- a/int16x8/add.rt
++++ b/int16x8/add.rt
+@@ -1,4 +1,10 @@
+ #![dialect(Rust)]
++ghost { from native.List use length };
++ghost { from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌ };
++ghost { from Rattle.core.specs.Numbers.Int use wrapped, saturated };
++ghost { from std.List use List };
++ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
++ghost { from Rattle.core.specs.Traits.Iterator.Ending use IsFinite };
+ //! 16x8 addition. Re-exported from [`int16x8`](super).
+ 
+ use super::requantize::Requantizer32;
+@@ -28,8 +34,15 @@
+ }
+ 
+ impl FastAddInput {
+-    fn new(zero_point: i16, left_shift: i32, multiplier: i32, shift: i32) -> Option<Self> {
+-        if multiplier < 0 || !(0..=31).contains(&shift) || !(0..=29).contains(&left_shift) {
++    #[total]
++    fn new(zero_point: i16, left_shift: i32, multiplier: i32, shift: i32) -> Option<Self>
++        ensures {
++            (fast : _) → result ≡ Some fast
++                → specs.PreparedAdd zero_point left_shift multiplier shift fast.zero_point fast.left_shift2 fast.multiplier
++                    fast.nudge_high fast.negative_step fast.shift fast.half
++        }
++    {
++        if multiplier < 0 || shift < 0 || shift > 31 || left_shift < 0 || left_shift > 29 {
+             return None;
+         }
+         let zp = i64::from(zero_point);
+@@ -53,12 +66,28 @@
+     }
+ 
+     /// The shift that rescales this input exactly, if it is a halving.
+-    fn half_shift(&self) -> Option<u32> {
++    #[total]
++    fn half_shift(&self) -> Option<u32>
++        ensures { result ≡ self.now.half }
++    {
+         self.half
+     }
+ 
+     #[inline]
+-    fn apply(&self, q: i16) -> i32 {
++    #[total]
++    fn apply(&self, q: i16) -> i32
++        ensures {
++            (zero_point left_shift multiplier shift : ℤ)
++                → specs.PreparedAdd zero_point left_shift multiplier shift self.now.zero_point self.now.left_shift2
++                    self.now.multiplier self.now.nudge_high self.now.negative_step self.now.shift self.now.half
++                → result ≡ specs.add_input zero_point left_shift multiplier shift q
++        }
++        requires {
++            (zero_point left_shift multiplier shift : ℤ)
++                × specs.PreparedAdd zero_point left_shift multiplier shift self.now.zero_point self.now.left_shift2
++                    self.now.multiplier self.now.nudge_high self.now.negative_step self.now.shift self.now.half
++        }
++    {
+         // In range by construction: (q - zp) << (left_shift + 1) fits i32.
+         let x2 = (i32::from(q) - self.zero_point).wrapping_shl(self.left_shift2);
+         let negative = ((x2 as u32) >> 31) & self.negative_step;
+@@ -97,7 +126,18 @@
+ impl QAdd {
+     /// `out = a + b` element by element; the three tensors have the same
+     /// shape (`[i16; N]`, `[[i16; C]; W]` or `[[[i16; C]; W]; H]`).
+-    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T) {
++    #[total]
++    pub fn forward<T: Tensor>(&self, a: &T, b: &T, out: &mut T)
++        ensures {
++            length (T-Tensor.flat out.old) ≡ length (T-Tensor.flat a.now) → length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat out.new ≡ specs.paired
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.now)
++        }
++    {
+         self.add_elements(
+             out.as_flat_mut()
+                 .iter_mut()
+@@ -111,7 +151,18 @@
+     /// result written over the first input, as tinymind (C++)'s generated
+     /// models run an addition whose first input dies there. Each element is
+     /// read before it is written, so the result equals `forward`'s.
+-    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T) {
++    #[total]
++    pub fn forward_in_place<T: Tensor>(&self, a: &mut T, b: &T)
++        ensures {
++            length (T-Tensor.flat b.now) ≡ length (T-Tensor.flat a.old)
++                → T-Tensor.flat a.new ≡ specs.paired
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.old) (T-Tensor.flat b.now)
++        }
++    {
+         self.add_elements(a.as_flat_mut().iter_mut().zip(b.as_flat()).map(|(o, &y)| {
+             let x = *o;
+             (o, x, y)
+@@ -120,7 +171,18 @@
+ 
+     /// `b = a + b` element by element: [`forward`](Self::forward) with its
+     /// result written over the second input.
+-    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T) {
++    #[total]
++    pub fn forward_in_place_b<T: Tensor>(&self, a: &T, b: &mut T)
++        ensures {
++            length (T-Tensor.flat b.old) ≡ length (T-Tensor.flat a.now)
++                → T-Tensor.flat b.new ≡ specs.paired
++                    (specs.combined (λ x y. saturated 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                    (T-Tensor.flat a.now) (T-Tensor.flat b.old)
++        }
++    {
+         self.add_elements(b.as_flat_mut().iter_mut().zip(a.as_flat()).map(|(o, &x)| {
+             let y = *o;
+             (o, x, y)
+@@ -133,7 +195,18 @@
+     /// or one shift for the input TFLite halves exactly; otherwise the
+     /// reference arithmetic. The results are the same.
+     #[inline(never)]
+-    fn add_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>) {
++    #[total]
++    fn add_elements<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>)
++        requires finite { IsFinite impl-Iterator-Iterator.remaining elements }
++        ensures {
++            specs.Fills impl-Iterator-Iterator.next_gives
++                (specs.combined (λ x y. saturated 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                elements
++        }
++    {
+         let rq = self.output_requantizer;
+         let a = FastAddInput::new(
+             self.input_a_zero_point,
+@@ -174,9 +247,24 @@
+     /// each lie anywhere in `i32`, so their sum stops at its ends, as
+     /// `int8::QAdd`'s does. Inputs with a fast form are within 2^30, and
+     /// their sum always fits.
+-    fn add_elements_reference<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>) {
++    #[total]
++    fn add_elements_reference<'o>(&self, elements: impl Iterator<Item = (&'o mut i16, i16, i16)>)
++        requires finite { IsFinite impl-Iterator-Iterator.remaining elements }
++        ensures {
++            specs.Fills impl-Iterator-Iterator.next_gives
++                (specs.combined (λ x y. saturated 32 (x +ℤ y))
++                    (specs.add_input self.now.input_a_zero_point self.now.left_shift self.now.input_a_multiplier self.now.input_a_shift)
++                    (specs.add_input self.now.input_b_zero_point self.now.left_shift self.now.input_b_multiplier self.now.input_b_shift)
++                    self.now.output_requantizer.multiplier self.now.output_requantizer.shift self.now.output_requantizer.zero_point self.now.output_requantizer.qmin self.now.output_requantizer.qmax)
++                elements
++        }
++    {
+         let shift = self.left_shift.max(0).unsigned_abs();
+-        let scale = |x: i16, zp: i16, m: i32, s: i32| {
++        let scale = |x: i16, zp: i16, m: i32, s: i32| -> i32
++            total_if { ⊤ }
++            panics_only_if { ⊥ }
++            ensures { result ≡ specs.rescaled m s (saturated 32 ((x -ℤ zp) *ℤ pos (2 ^ shift.now))) }
++        {
+             multiply_by_quantized_multiplier(
+                 saturating_shl(i32::from(x) - i32::from(zp), shift),
+                 m,
+@@ -208,17 +296,25 @@
+ /// An int16 tensor [`QAdd`] can add: `[i16; N]`, `[[i16; C]; W]` or
+ /// `[[[i16; C]; W]; H]`. Sealed.
+ pub trait Tensor: sealed::Sealed {
++    /// The elements in memory order, for contracts.
++    ghost flat: { Self → List ℤ };
+     /// The elements in memory order.
+-    fn as_flat(&self) -> &[i16];
++    fn as_flat(&self) -> &[i16]
++        ensures { result.now ≡ flat self.now };
+     /// The elements in memory order, mutable.
+-    fn as_flat_mut(&mut self) -> &mut [i16];
++    fn as_flat_mut(&mut self) -> &mut [i16]
++        ensures before { result.old ≡ flat self.old }
++        ensures after { flat self.new ≡ result.new };
+ }
+ 
+ impl<const N: usize> sealed::Sealed for [i16; N] {}
+ impl<const N: usize> Tensor for [i16; N] {
++    ghost flat = { λ it. it };
++    #[total]
+     fn as_flat(&self) -> &[i16] {
+         self
+     }
++    #[total]
+     fn as_flat_mut(&mut self) -> &mut [i16] {
+         self
+     }
+@@ -226,20 +322,34 @@
+ 
+ impl<const W: usize, const C: usize> sealed::Sealed for [[i16; C]; W] {}
+ impl<const W: usize, const C: usize> Tensor for [[i16; C]; W] {
+-    fn as_flat(&self) -> &[i16] {
++    ghost flat = { λ it. flattened it };
++    fn as_flat(&self) -> &[i16]
++        total_if { (W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened()
+     }
+-    fn as_flat_mut(&mut self) -> &mut [i16] {
++    fn as_flat_mut(&mut self) -> &mut [i16]
++        total_if { (W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened_mut()
+     }
+ }
+ 
+ impl<const H: usize, const W: usize, const C: usize> sealed::Sealed for [[[i16; C]; W]; H] {}
+ impl<const H: usize, const W: usize, const C: usize> Tensor for [[[i16; C]; W]; H] {
+-    fn as_flat(&self) -> &[i16] {
++    ghost flat = { λ it. flattened (flattened it) };
++    fn as_flat(&self) -> &[i16]
++        total_if { (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened().as_flattened()
+     }
+-    fn as_flat_mut(&mut self) -> &mut [i16] {
++    fn as_flat_mut(&mut self) -> &mut [i16]
++        total_if { (H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits) }
++        panics_only_if { ¬ ((H * W < 2 ^ usize_bits) × (H * W * C < 2 ^ usize_bits)) }
++    {
+         self.as_flattened_mut().as_flattened_mut()
+     }
+ }

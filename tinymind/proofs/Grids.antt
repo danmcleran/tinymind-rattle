@@ -1,0 +1,122 @@
+-- Which arguments the builders of int8/calibration accept: scales, ranges, edges and channels.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from Rattle.core.specs.Sequences.Array use indices
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.tinymind.crate.proofs.Boxes use Alike
+from Rattle.tinymind.crate.proofs.Calibrating use eq_on
+from Rattle.tinymind.crate.proofs.Bridging use settles
+from Rattle.tinymind.crate.proofs.Verdicts use first_no, then_no
+from Rattle.tinymind.specs use above_zero, all_of, has_channels, has_grid, is_finite_32, is_positive, is_step, largest_size, no_fall, no_range, not_a_number, range_step, channel_scale, symmetric_scale
+from RattleIeee.Arithmetic use div
+from RattleGenerated.Prelude use refl, ◌≡◌
+from RattleIeee.Compare use eq as eq_fl, lt
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary32, binary64, canonicalize, fin, inf, is_nan, nan
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, pos, ℤ
+from Rattle.tinymind.crate.proofs.Boxes use rounded_plain
+from native.List use get_or, length, replicate
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, map, [], ◌∷◌
+from std.Path use ap, ap₂, sym, ◌∙◌
+
+pub above_made : (r d D : Float) → canonicalize r ≡ canonicalize (above_zero d) → canonicalize d ≡ D → canonicalize r ≡ above_zero D
+above_made r d D is made = is ∙ picks (eq_fl d nothing) ∙ ap (λ c. cond c one D) (eq_on d nothing D nothing (settles d D made) refl)
+  where
+    nothing : Float
+    nothing = of_int binary32 (pos 0)
+    one : Float
+    one = of_int binary32 (pos 1)
+    picks : (c : Bool) → canonicalize (cond c one d) ≡ cond c one D
+    picks true = refl
+    picks false = made
+
+pub all_nan : (qmax : ℤ) (count : ℕ) (rows : List (List Float)) → ltb_ℤ qmax (pos 0) ≡ true → length rows ≡ count
+    → replicate count not_a_number ≡ map (λ row. cond (ltb_ℤ qmax (pos 0)) not_a_number (canonicalize (channel_scale qmax (largest_size row)))) rows
+unfolding replicate
+all_nan qmax zero [] low long = refl
+all_nan qmax zero (_ ∷ _) low long = absurd (omega long)
+all_nan qmax (suc count) [] low long = absurd (omega long)
+all_nan qmax (suc count) (row ∷ rows) low long =
+    ap₂ (λ x xs. x ∷ xs) (sym (ap (λ c. cond c not_a_number (canonicalize (channel_scale qmax (largest_size row)))) low)) (all_nan qmax count rows low (omega long))
+
+-- Whether a number is finite, or above zero, is the same for all its NaNs.
+pub finite_on : (x y : Float) → Alike x y → is_finite x ≡ is_finite y
+finite_on x y same = sym (plain x) ∙ ap is_finite same ∙ plain y
+  where
+    plain : (x : Float) → is_finite (canonicalize x) ≡ is_finite x
+    plain (nan _ _ _) = refl
+    plain (inf _) = refl
+    plain (fin _ _ _) = refl
+
+pub finite_as : (x y : Float) → canonicalize x ≡ y → is_finite_32 x ≡ is_finite_32 y
+finite_as x y is = ap is_finite (sym (rounded_plain binary64 x) ∙ ap (rounded binary64) is)
+
+pub step_as : (x y : Float) → canonicalize x ≡ y → is_step x ≡ is_step y
+step_as x y is = ap is_positive (sym (rounded_plain binary64 x) ∙ ap (rounded binary64) is)
+
+pub either_first : {a b : Bool} → a ≡ true → (a || b) ≡ true
+either_first {a} {b} is = ap (λ (a : Bool). a || b) is
+
+pub either_second : {a b : Bool} → b ≡ true → (a || b) ≡ true
+either_second {a = true} is = refl
+either_second {a = false} is = is
+
+pub second_no : {a b : Bool} → b ≡ false → (a && b) ≡ false
+second_no {a = true} is = is
+second_no {a = false} is = refl
+
+abbrev pub ordered_ends : (low high : Float) → Bool
+ordered_ends low high = not (lt high low && (not (eq_fl low (of_int binary32 (pos 0))) && not (eq_fl high (of_int binary32 (pos 0)))))
+
+pub grid_is : (low high : Float) (qmin qmax : ℤ) (answer : Bool) → is_finite_32 low ≡ true → is_finite_32 high ≡ true → leb_ℤ qmin qmax ≡ true → ordered_ends low high ≡ true
+    → (no_range low high qmin qmax || is_step (range_step low high qmin qmax)) ≡ answer → has_grid low high qmin qmax ≡ answer
+grid_is low high qmin qmax answer is_low is_high codes order rest =
+    ap (λ (a : Bool). a && (is_finite_32 high && (leb_ℤ qmin qmax && (ordered_ends low high && (no_range low high qmin qmax || is_step (range_step low high qmin qmax)))))) is_low
+        ∙ ap (λ (a : Bool). a && (leb_ℤ qmin qmax && (ordered_ends low high && (no_range low high qmin qmax || is_step (range_step low high qmin qmax))))) is_high
+        ∙ ap (λ (a : Bool). a && (ordered_ends low high && (no_range low high qmin qmax || is_step (range_step low high qmin qmax)))) codes
+        ∙ ap (λ (a : Bool). a && (no_range low high qmin qmax || is_step (range_step low high qmin qmax))) order ∙ rest
+
+-- One edge below the one before it is enough, and without one no edge falls.
+pub falls_at : (edges : List Float) (k : ℕ) (d : Float) → suc k < length edges → lt (get_or edges (suc k) d) (get_or edges k d) ≡ true → no_fall edges ≡ false
+falls_at [] k d small falls = absurd (omega small)
+falls_at (_ ∷ []) k d small falls = absurd (omega small)
+falls_at (x ∷ y ∷ edges) zero d small falls = ap (λ (c : Bool). not c && no_fall (y ∷ edges)) falls
+falls_at (x ∷ y ∷ edges) (suc k) d small falls = second_no (falls_at (y ∷ edges) k d (omega small) falls)
+
+pub never_falls : (edges : List Float) (d : Float) → ((k : ℕ) → suc k < length edges → lt (get_or edges (suc k) d) (get_or edges k d) ≡ false) → no_fall edges ≡ true
+never_falls [] d each = refl
+never_falls (_ ∷ []) d each = refl
+never_falls (x ∷ y ∷ edges) d each =
+    ap (λ (c : Bool). not c && no_fall (y ∷ edges)) {x = lt y x} {y = false} (each 0 omega) ∙ never_falls (y ∷ edges) d (λ k small. each (suc k) (omega small))
+
+-- A channel that is refused refuses all of them.
+pub channels_refused : (epsilon : Float) (gamma beta mean variance : List Float) (first count : ℕ) → first ≤ count
+    → has_channels epsilon gamma beta mean variance first ≡ false → has_channels epsilon gamma beta mean variance count ≡ false
+channels_refused epsilon gamma beta mean variance first zero small no_ = ap (has_channels epsilon gamma beta mean variance) {x = zero} {y = first} (omega small) ∙ no_
+channels_refused epsilon gamma beta mean variance first (suc count) small no_ = let cases : (first ≤ count) ⊎ (first ≡ suc count) = omega small in elim cases [
+    | inl less ↦ first_no (channels_refused epsilon gamma beta mean variance first count less no_)
+    | inr same ↦ ap (has_channels epsilon gamma beta mean variance) (sym same) ∙ no_ ]
+
+-- A list that holds at each place what `f` gives there.
+pub built_as : {A : Type 0} (made : List A) (f : ℕ → A) (count : ℕ) → length made ≡ count → ((i : ℕ) (d : A) → i < count → get_or made i d ≡ f i) → made ≡ map f (indices 0 count)
+built_as made f count long each = from_first made f 0 count long (λ i d small. each i d small ∙ ap f omega)
+  where
+    from_first : {A : Type 0} (made : List A) (f : ℕ → A) (start count : ℕ) → length made ≡ count → ((i : ℕ) (d : A) → i < count → get_or made i d ≡ f (start + i)) → made ≡ map f (indices start count)
+    from_first [] f start zero long each = refl
+    from_first [] f start (suc count) long each = absurd (omega long)
+    from_first (_ ∷ _) f start zero long each = absurd (omega long)
+    from_first (x ∷ made) f start (suc count) long each =
+        ap₂ (λ y ys. y ∷ ys) (each 0 x omega ∙ ap f omega) (from_first made f (suc start) count (omega long) (λ i d small. each (suc i) d (omega small) ∙ ap f omega))
+
+-- A channel's scale is a NaN if the channel holds one, and else that of its largest size.
+pub nan_share : (x y : Float) → is_nan x ≡ true → above_zero (div binary32 x y) ≡ not_a_number
+nan_share (nan _ _ _) y _ = refl
+nan_share (inf _) y never = grind only (never)
+nan_share (fin _ _ _) y never = grind only (never)
+
+pub scale_of_nan : (qmax : ℤ) (largest : Float) → is_nan largest ≡ true → channel_scale qmax largest ≡ not_a_number
+scale_of_nan qmax largest is = ap (λ c. cond c not_a_number (symmetric_scale qmax largest)) is
+
+pub scale_of_number : (qmax : ℤ) (largest : Float) → is_nan largest ≡ false → channel_scale qmax largest ≡ symmetric_scale qmax largest
+scale_of_number qmax largest is = ap (λ c. cond c not_a_number (symmetric_scale qmax largest)) is

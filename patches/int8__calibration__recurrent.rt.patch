@@ -1,0 +1,159 @@
+--- a/int8/calibration/recurrent.rt
++++ b/int8/calibration/recurrent.rt
+@@ -1,4 +1,10 @@
+ #![dialect(Rust)]
++ghost { from RattleSep.Proofs.Ieee.Class use fits };
++ghost { from RattleTriples.Tests use T };
++ghost { from RattleIeee.Convert use rounded };
++ghost { from RattleIeee.Float use Float, binary64, canonicalize };
++ghost { from std.List use map };
++ghost { from Prim.Native.Nat use ◌-◌ };
+ //! The LSTM and GRU cells and the state-space layers.
+ 
+ use super::activation::{SIGMOID_LUT_OUTPUT_SCALE, TANH_LUT_OUTPUT_SCALE};
+@@ -27,13 +33,21 @@
+ /// Per gate, the multipliers rescaling the input and recurrent sums to the LUT
+ /// input grid: `input_scale * weight_scale / lut_input_scale`, in `f64`.
+ #[allow(clippy::type_complexity)]
++#[total]
+ fn gate_rescales<const G: usize>(
+     input_scale: f32,
+     hidden_scale: f32,
+     lut_input_scale: f32,
+     input_weight_scales: &[f32; G],
+     recurrent_weight_scales: &[f32; G],
+-) -> ([i32; G], [i32; G], [i32; G], [i32; G]) {
++) -> ([i32; G], [i32; G], [i32; G], [i32; G]) 
++    ensures {
++        (result.0 ≡ specs.gate_multipliers input_scale lut_input_scale input_weight_scales.now)
++        × (result.1 ≡ specs.gate_shifts input_scale lut_input_scale input_weight_scales.now)
++        × (result.2 ≡ specs.gate_multipliers hidden_scale lut_input_scale recurrent_weight_scales.now)
++        × (result.3 ≡ specs.gate_shifts hidden_scale lut_input_scale recurrent_weight_scales.now)
++    }
++{
+     let mut out = ([0; G], [0; G], [0; G], [0; G]);
+     let lut = f64::from(lut_input_scale);
+     for g in 0..G {
+@@ -104,7 +118,10 @@
+ /// println!("h = {:?}", h.map(|v| f32::from(v) * scales.hidden_scale));
+ /// ```
+ #[doc(alias = "buildQLSTMParams")]
+-pub fn build_lstm_params(scales: &LstmScales) -> Result<LstmParams, CalibrationError> {
++#[total]
++pub fn build_lstm_params(scales: &LstmScales) -> Result<LstmParams, CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step scales.now.input_scale && (specs.is_step scales.now.hidden_scale && (specs.is_step scales.now.cell_scale && (specs.is_step scales.now.lut_input_scale && (specs.all_of specs.is_step scales.now.input_weight_scales && specs.all_of specs.is_step scales.now.recurrent_weight_scales))))) (specs.lstm_params scales.now) }
++{
+     check_scale("input_scale", scales.input_scale)?;
+     check_scale("hidden_scale", scales.hidden_scale)?;
+     check_scale("cell_scale", scales.cell_scale)?;
+@@ -164,7 +181,10 @@
+ ///
+ /// An error for a scale that is not finite and above zero.
+ #[doc(alias = "buildQGRUParams")]
+-pub fn build_gru_params(scales: &GruScales) -> Result<GruParams, CalibrationError> {
++#[total]
++pub fn build_gru_params(scales: &GruScales) -> Result<GruParams, CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step scales.now.input_scale && (specs.is_step scales.now.hidden_scale && (specs.is_step scales.now.lut_input_scale && (specs.all_of specs.is_step scales.now.input_weight_scales && specs.all_of specs.is_step scales.now.recurrent_weight_scales)))) (specs.gru_params scales.now) }
++{
+     check_scale("input_scale", scales.input_scale)?;
+     check_scale("hidden_scale", scales.hidden_scale)?;
+     check_scale("lut_input_scale", scales.lut_input_scale)?;
+@@ -203,10 +223,13 @@
+ /// (C++ `quantizeQLSTMBiases` with `G` = 4, `quantizeQGRUBiases` with `G` = 3).
+ /// A value beyond the `i32` range becomes the end of the range on its side, and
+ /// a NaN 0.
++#[total]
+ pub fn quantize_gate_biases<const G: usize, const HID: usize>(
+     biases: &[[f32; HID]; G],
+     lut_input_scale: f32,
+-) -> [[i32; HID]; G] {
++) -> [[i32; HID]; G]
++    ensures { result ≡ map (map (λ b. specs.whole_in_word (specs.float_div binary64 (rounded binary64 b) (rounded binary64 lut_input_scale)))) biases.now }
++{
+     biases.map(|gate| gate.map(|b| round_to_i32(f64::from(b) / f64::from(lut_input_scale))))
+ }
+ 
+@@ -244,6 +267,7 @@
+ /// assert!(p.d.is_none());
+ /// ```
+ #[doc(alias = "buildQSSMParams")]
++#[total]
+ pub fn build_ssm_params<const C: usize>(
+     a: &[f32; C],
+     b: &[f32; C],
+@@ -252,7 +276,9 @@
+     x_scale: f32,
+     s_scale: f32,
+     y_scale: f32,
+-) -> Result<SsmParams<C>, CalibrationError> {
++) -> Result<SsmParams<C>, CalibrationError>
++    ensures { specs.made result ≡ specs.given (specs.is_step x_scale && (specs.is_step s_scale && (specs.is_step y_scale && (specs.all_of specs.is_finite_32 a.now && (specs.all_of specs.is_finite_32 b.now && (specs.all_of specs.is_finite_32 c.now && elim d [ Some it ↦ specs.all_of specs.is_finite_32 it.now | None ↦ true ])))))) (specs.ssm_settings a.now b.now c.now (elim d [ Some it ↦ Some it.now | None ↦ None ]) x_scale s_scale y_scale) }
++{
+     check_scale("x_scale", x_scale)?;
+     check_scale("s_scale", s_scale)?;
+     check_scale("y_scale", y_scale)?;
+@@ -263,25 +289,31 @@
+         check_finite("d", d)?;
+     }
+     let (x, s, y) = (f64::from(x_scale), f64::from(s_scale), f64::from(y_scale));
+-    let build = |real: &[f32; C], ratio: &dyn Fn(f64) -> f64| {
+-        let mut k = SsmCoefficients {
+-            multiplier: [0; C],
+-            shift: [0; C],
+-        };
+-        for ((&r, m), sh) in real.iter().zip(&mut k.multiplier).zip(&mut k.shift) {
+-            (*m, *sh) = signed_quantize_multiplier(ratio(f64::from(r)));
+-        }
+-        k
+-    };
+     // The C++ expression order: (real * scale) / scale.
+     Ok(SsmParams {
+-        a: build(a, &|r| r),
+-        b: build(b, &|r| r * x / s),
+-        c: build(c, &|r| r * s / y),
+-        d: d.map(|d| build(d, &|r| r * x / y)),
++        a: ssm_coefficients(a, |r| r),
++        b: ssm_coefficients(b, |r| r * x / s),
++        c: ssm_coefficients(c, |r| r * s / y),
++        d: match d {
++            Some(d) => Some(ssm_coefficients(d, |r| r * x / y)),
++            None => None,
++        },
+     })
+ }
+ 
++/// The multiplier and shift of each of `real`'s ratios. A closure upstream, which
++/// takes `ratio` as a `&dyn Fn`.
++#[total]
++fn ssm_coefficients<const C: usize, F: Fn(f64) -> f64>(real: &[f32; C], ratio: F) -> SsmCoefficients<C>
++    ensures { (scaled : Float → Float) → ((x v made : Float) → T (fits binary64 x) → canonicalize x ≡ canonicalize v → F-Fn.post ratio x made → canonicalize made ≡ canonicalize (scaled v)) → result ≡ specs.ssm_channels scaled real.now }
++{
++    let pairs: [(i32, i32); C] = core::array::from_fn(|i| requires { i < C } { signed_quantize_multiplier(ratio(f64::from(real[i]))) });
++    SsmCoefficients {
++        multiplier: pairs.map(|p| p.0),
++        shift: pairs.map(|p| p.1),
++    }
++}
++
+ /// The gate of a [`QSelectiveStateSpace1D`](crate::int8::QSelectiveStateSpace1D) from its
+ /// real weights `wg` and biases `bg`: the gate is `wg * x + bg` in Q15, so the coefficient
+ /// is `wg * x_scale * 2^15` (applied to the input minus its zero point) and the bias
+@@ -297,11 +329,17 @@
+ /// assert_eq!((gate.multiplier, gate.shift, bias), ([1 << 30], [-1], [16384]));
+ /// ```
+ #[doc(alias = "buildQSelectiveGateParams")]
++#[total]
+ pub fn build_selective_gate_params<const C: usize>(
+     wg: &[f32; C],
+     bg: &[f32; C],
+     x_scale: f32,
+-) -> Result<(SsmCoefficients<C>, [i32; C]), CalibrationError> {
++) -> Result<(SsmCoefficients<C>, [i32; C]), CalibrationError>
++    ensures {
++        specs.made result ≡ specs.given (specs.is_step x_scale && (specs.all_of specs.is_finite_32 wg.now && specs.all_of specs.is_finite_32 bg.now))
++            (specs.selective_gate x_scale wg.now , map (λ b. specs.whole_in_word (specs.float_mul binary64 (rounded binary64 b) specs.q15_unit)) bg.now)
++    }
++{
+     check_scale("x_scale", x_scale)?;
+     check_finite("wg", wg)?;
+     check_finite("bg", bg)?;

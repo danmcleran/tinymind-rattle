@@ -1,0 +1,202 @@
+-- The last pass of the 16x8 layers, `settle`, for any requantizer: it leaves the outputs that the contracts promise.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ⊤, ℕ, ◌+◌, ◌<◌, ◌≡◌
+from RattleIntegers.Integer use ℤ
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+from Rattle.tinymind.crate.proofs.Convolution use rows_same
+from Rattle.tinymind.crate.proofs.Pooling use every
+from Rattle.tinymind.crate.proofs.Gather use nothing_after
+from Rattle.tinymind.specs use At, BiasIs, Each, Every, Matched, SettledPixel, SettlesNone, own_or_first
+from native.List use drop, get_elem?, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Item by item, and as many of one as of the other.
+abbrev pub Both : {A B : Type 0} (R : A → B → Type 0) (xs : List A) (ys : List B) → Type 0
+Both R [] [] = ⊤
+Both R [] (y ∷ ys) = ⊥
+Both R (x ∷ xs) [] = ⊥
+Both R (x ∷ xs) (y ∷ ys) = R x y × Both R xs ys
+
+pub matched_both : {A B : Type 0} (P : A → Type 0) (R : A → B → Type 0) (xs : List A) (ys : List B) → ((i : ℕ) (x : A) → At xs i x → P x)
+    → Matched (λ _. R) xs ys → Both (λ x y. P x × R x y) xs ys
+matched_both P R [] [] all _ = tt
+matched_both P R [] (y ∷ ys) all (long , _) = absurd (grind only (long))
+matched_both P R (x ∷ xs) [] all (long , _) = absurd (grind only (long))
+matched_both P R (x ∷ xs) (y ∷ ys) all (long , each) =
+    ((all 0 x refl , each 0 x y refl refl)
+    , matched_both P R xs ys (λ i. all (suc i)) (omega long , λ i. each (suc i)))
+
+both_split : {A B : Type 0} (R : A → B → Type 0) (xs ys : List A) (zs : List B) → Both R (xs ++ ys) zs → Both R xs (take (length xs) zs) × Both R ys (drop (length xs) zs)
+both_split R [] ys zs both = (tt , both)
+both_split R (x ∷ xs) ys [] both = absurd both
+both_split R (x ∷ xs) ys (z ∷ zs) (is , both) = let (front , back) = both_split R xs ys zs both in ((is , front) , back)
+
+-- The same for the rows that a flattened map is cut into again.
+pub cut_both : {A B : Type 0} (R : A → B → Type 0) (wide : ℕ) (before : List (List A)) (news : List B) → ((i : ℕ) (row : List A) → At before i row → length row ≡ wide)
+    → Both R (flattened before) news → Both (Both R) before (rows wide (length before) news)
+cut_both R wide [] news tall both = tt
+cut_both R wide (row ∷ before) news tall both =
+    let (front , back) = both_split R row (flattened before) news both in
+    let long = tall 0 row refl in
+    (subst (λ n. Both R row (take n news)) long front
+    , cut_both R wide before (drop wide news) (λ i. tall (suc i)) (subst (λ n. Both R (flattened before) (drop n news)) long back))
+
+pub every_both : {A B : Type 0} (Is : ℕ → A → Type 0) (So : ℕ → B → Type 0) (R : A → B → Type 0) → ((n : ℕ) (x : A) (y : B) → R x y → Is n x → So n y)
+    → (first : ℕ) (xs : List A) (ys : List B) → Both R xs ys → Every {0} Is first xs → Every {0} So first ys
+every_both Is So R so first [] [] _ _ = record { lower = tt }
+every_both Is So R so first [] (y ∷ ys) both _ = absurd both
+every_both Is So R so first (x ∷ xs) [] both _ = absurd both
+every_both Is So R so first (x ∷ xs) (y ∷ ys) (r , both) (is , are) = (so first x y r is , every_both Is So R so (suc first) xs ys both are)
+
+pub every_at {ℓ} : {A : Type 0} (Is : ℕ → A → Type ℓ) (first : ℕ) (xs : List A) → Every Is first xs → (i : ℕ) (x : A) → At xs i x → Is (first + i) x
+every_at Is first [] _ i x at = absurd (grind only (at))
+every_at Is first (y ∷ xs) (is , _) zero x at = subst (λ n. Is n x) {x = first} {y = first + 0} omega (subst (Is first) (grind only (at)) is)
+every_at Is first (y ∷ xs) (_ , are) (suc i) x at = subst (λ n. Is n x) {x = suc first + i} {y = first + suc i} omega (every_at Is (suc first) xs are i x at)
+
+pub every_by : {A : Type 0} (Is : ℕ → A → Type 0) (first : ℕ) (xs : List A) → ((i : ℕ) (x : A) → At xs i x → Is (first + i) x) → Every {0} Is first xs
+every_by Is first [] _ = record { lower = tt }
+every_by Is first (x ∷ xs) all =
+    (subst (λ n. Is n x) {x = first + 0} {y = first} omega (all 0 x refl)
+    , every_by Is (suc first) xs (λ i y at. subst (λ n. Is n y) {x = first + suc i} {y = suc first + i} omega (all (suc i) y at)))
+
+pub there : {A : Type 0} (xs : List A) (i : ℕ) → i < length xs → (x : A) × At xs i x
+there [] i inside = absurd (omega inside)
+there (x ∷ xs) zero inside = (x , refl)
+there (x ∷ xs) (suc i) inside = there xs i (omega inside)
+
+pub at_in : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → At xs i x → i < length xs
+at_in [] i x at = absurd (grind only (at))
+at_in (y ∷ xs) zero x at = omega
+at_in (y ∷ xs) (suc i) x at = omega (at_in xs i x at)
+
+mod _ {R B : Type 0} (IsDefault : B → Type 0) (early : R → B → ℤ → ℤ) (settled : R → Option (RefValue (List B)) → ℕ → ℤ → ℤ) (Owns : ℕ → R → Type 0) where
+  -- An output before `settle`, and after.
+  abbrev pub Before : (biases : Option (RefValue (List B))) (f : ℕ) (sum made : ℤ) → Type 0
+  Before biases f sum made = (rq : R) → Owns f rq → (bias : B) × BiasIs IsDefault biases f bias × (made ≡ early rq bias (wrapped 64 sum))
+
+  abbrev pub After : (biases : Option (RefValue (List B))) (f : ℕ) (sum made : ℤ) → Type 0
+  After biases f sum made = (rq : R) → Owns f rq → made ≡ settled rq biases f sum
+
+  pub pixel_after : (biases : List B) (requantizers : List R) (size : ℕ) (sums : ℕ → ℤ) (old new : List ℤ) → length old ≡ size → length biases ≡ size
+      → ((f : ℕ) (rq : R) → f < size → Owns f rq → own_or_first requantizers f ≡ some rq) → SettledPixel early settled biases requantizers old new
+      → Every {0} (λ f. Before (some (record { now = biases })) f (sums f)) 0 old → Every {0} (λ f. After (some (record { now = biases })) f (sums f)) 0 new
+  pixel_after biases requantizers size sums old new old_long biases_long owns (long , pass) are =
+      every_by (λ f. After (some (record { now = biases })) f (sums f)) 0 new (λ i made at rq own_.
+          let own : Owns i rq = subst (λ n. Owns n rq) {x = 0 + i} {y = i} omega own_ in
+          let inside : i < size = omega (at_in new i made at, long, old_long) in
+          let (o , o_at) = there old i (omega (inside, old_long)) in
+          let (b , b_at) = there biases i (omega (inside, biases_long)) in
+          let (bias , bias_is , o_is) = subst (λ n. Before (some (record { now = biases })) n (sums n) o) {x = 0 + i} {y = i} omega
+                  (every_at (λ f. Before (some (record { now = biases })) f (sums f)) 0 old are i o o_at) rq own in
+          let same : bias ≡ b = subst (λ got. elim got [ some it ↦ bias ≡ it | none ↦ IsDefault bias ]) b_at bias_is in
+          subst (λ n. made ≡ settled rq (some (record { now = biases })) n (sums n)) {x = i} {y = 0 + i} omega
+              (pass i o made o_at at rq b (sums i) (owns i rq inside own) b_at (o_is ∙ ap (λ b. early rq b (wrapped 64 (sums i))) same)))
+
+  -- What `settle` did to the outputs, if there are biases to settle.
+  abbrev pub Passed : (biases : Option (RefValue (List B))) (requantizers : List R) (size : ℕ) (before after : List (List (List ℤ))) → Type 0
+  Passed biases requantizers size before after = elim biases [
+      some b ↦ (length b.now ≡ size) × Both (Both (λ old new. (length old ≡ size) × SettledPixel early settled b.now requantizers old new)) before after
+    | none ↦ after ≡ before ]
+
+  pub not_passed : (biases : Option (RefValue (List B))) (requantizers : List R) (size : ℕ) (before after : List (List (List ℤ))) → biases ≡ none → after ≡ before → Passed biases requantizers size before after
+  not_passed biases requantizers size before after is same = subst (λ b. Passed b requantizers size before after) (sym is) same
+
+  pub passed : (biases : Option (RefValue (List B))) (b : RefValue (List B)) (requantizers : List R) (size wide : ℕ) (before after : List (List (List ℤ))) (mid mid_after : List (List ℤ)) (flat flat_after : List ℤ)
+      → biases ≡ some b → length b.now ≡ size → ((i : ℕ) (pixel : List ℤ) → At mid i pixel → length pixel ≡ size) → ((i : ℕ) (row : List (List ℤ)) → At before i row → length row ≡ wide)
+      → mid ≡ flattened before → after ≡ rows wide (length before) mid_after → flat ≡ flattened mid → mid_after ≡ rows size (length mid) flat_after
+      → ((olds : List (List ℤ)) → ((i : ℕ) (pixel : List ℤ) → At olds i pixel → length pixel ≡ length b.now) → flat ≡ flattened olds
+          → (news : List (List ℤ)) × (flat_after ≡ flattened news) × Matched (λ _. SettledPixel early settled b.now requantizers) olds news)
+      → Passed biases requantizers size before after
+  passed biases b requantizers size wide before after mid mid_after flat flat_after is count long tall mid_is after_is flat_is mid_after_is pass =
+      let (news , news_flat , matched) = pass mid (λ i pixel at. long i pixel at ∙ sym count) flat_is in
+      let both = matched_both (λ (pixel : List ℤ). length pixel ≡ size) (SettledPixel early settled b.now requantizers) mid news long matched in
+      let news_long : (i : ℕ) (pixel : List ℤ) → At news i pixel → length pixel ≡ size = λ i pixel at.
+              let (old , old_at) = there mid i (omega (at_in news i pixel at, matched.0)) in
+              (matched.1 i old pixel old_at at).0 ∙ long i old old_at in
+      let news_is : mid_after ≡ news = mid_after_is ∙ ap (rows size (length mid)) news_flat ∙ ap (λ n. rows size n (flattened news)) (sym matched.0) ∙ rows_same size news news_long in
+      let Pair = λ (old new : List ℤ). (length old ≡ size) × SettledPixel early settled b.now requantizers old new in
+      let cut = cut_both Pair wide before news tall (subst (λ olds. Both Pair olds news) mid_is both) in
+      subst (λ bs. Passed bs requantizers size before after) (sym is)
+          (count , subst (Both (Both Pair) before) (sym (after_is ∙ ap (rows wide (length before)) news_is)) cut)
+
+  -- `settle` on a single row of outputs.
+  pub passed_row : (biases : Option (RefValue (List B))) (b : RefValue (List B)) (requantizers : List R) (size : ℕ) (old new : List ℤ)
+      → biases ≡ some b → length b.now ≡ size → length old ≡ size
+      → ((olds : List (List ℤ)) → ((i : ℕ) (pixel : List ℤ) → At olds i pixel → length pixel ≡ length b.now) → old ≡ flattened olds
+          → (news : List (List ℤ)) × (new ≡ flattened news) × Matched (λ _. SettledPixel early settled b.now requantizers) olds news)
+      → Passed biases requantizers size ((old ∷ []) ∷ []) ((new ∷ []) ∷ [])
+  passed_row biases b requantizers size old new is count long pass =
+      let whole : (xs : List ℤ) → xs ≡ xs ++ [] = λ xs. sym (nothing_after xs) in
+      let (news , new_is , matched) = pass (old ∷ []) (λ i pixel at. one i pixel at ∙ long ∙ sym count) (whole old) in
+      let (only_ , news_is) = single news matched.0 in
+      let same : new ≡ only_ = new_is ∙ ap flattened news_is ∙ sym (whole only_) in
+      let pixel = matched.1 0 old new refl (ap (λ (l : List (List ℤ)). get_elem? l 0) news_is ∙ ap some (sym same)) in
+      subst (λ bs. Passed bs requantizers size ((old ∷ []) ∷ []) ((new ∷ []) ∷ [])) (sym is) (count , ((((long , pixel) , tt) , tt)))
+    where
+      one : {old : List ℤ} (i : ℕ) (pixel : List ℤ) → At (old ∷ []) i pixel → length pixel ≡ length old
+      one zero pixel at = ap length (grind only (at))
+      one (suc i) pixel at = absurd (grind only (at))
+      single : (news : List (List ℤ)) → length news ≡ 1 → (x : List ℤ) × (news ≡ x ∷ [])
+      single [] long = absurd (grind only (long))
+      single (x ∷ []) long = (x , refl)
+      single (x ∷ (y ∷ news)) long = absurd (grind only (long))
+
+  pub passed_long : (biases : Option (RefValue (List B))) (requantizers : List R) (size : ℕ) (old new : List ℤ)
+      → Passed biases requantizers size ((old ∷ []) ∷ []) ((new ∷ []) ∷ []) → length new ≡ length old
+  passed_long (some b) requantizers size old new passed_ = passed_.1.0.0.1.0
+  passed_long none requantizers size old new same = ap length (one_row same)
+    where
+      one_row : {xs ys : List ℤ} → ((ys ∷ []) ∷ []) ≡ ((xs ∷ []) ∷ []) → ys ≡ xs
+      one_row is = grind only (is)
+
+  pub layer_after : SettlesNone IsDefault early settled → (biases : Option (RefValue (List B))) (requantizers : List R) (size : ℕ) (sums : ℕ → ℕ → ℕ → ℤ) (before after : List (List (List ℤ)))
+      → ((f : ℕ) (rq : R) → f < size → Owns f rq → own_or_first requantizers f ≡ some rq) → Passed biases requantizers size before after
+      → Every {0} (λ oh. Every {0} (λ ow. Every {0} (λ f. Before biases f (sums oh ow f)) 0) 0) 0 before
+      → Every {0} (λ oh. Every {0} (λ ow. Every {0} (λ f. After biases f (sums oh ow f)) 0) 0) 0 after
+  layer_after no_bias (some b) requantizers size sums before after owns (count , both) are =
+      every_both _ _ _ (λ oh row row_. every_both _ _ _ (λ ow old new (long , pixel). pixel_after b.now requantizers size (sums oh ow) old new long count owns pixel) 0 row row_) 0 before after both are
+  layer_after no_bias none requantizers size sums before after owns same are =
+      subst (Every _ 0) (sym same)
+          (every _ _ (λ oh. every _ _ (λ ow. every _ _ (λ f made was rq own.
+              let (bias , default , is) = was rq own in is ∙ no_bias rq bias f (sums oh ow f) default) 0) 0) 0 before are)
+
+-- Two lists as long as each other, whose items at each place are as they should be.
+pub each_by : {A B : Type 0} (Is : ℕ → A → B → Type 0) (first : ℕ) (xs : List A) (ys : List B) → length xs ≡ length ys
+    → ((i : ℕ) (x : A) (y : B) → At xs i x → At ys i y → Is (first + i) x y) → Each {0} Is first xs ys
+each_by Is first [] [] _ _ = record { lower = tt }
+each_by Is first [] (y ∷ ys) long _ = absurd (grind only (long))
+each_by Is first (x ∷ xs) [] long _ = absurd (grind only (long))
+each_by Is first (x ∷ xs) (y ∷ ys) long all =
+    (subst (λ n. Is n x y) {x = first + 0} {y = first} omega (all 0 x y refl refl)
+    , each_by Is (suc first) xs ys (omega long) (λ i a b at_a at_b. subst (λ n. Is n a b) {x = first + suc i} {y = suc first + i} omega (all (suc i) a b at_a at_b)))
+
+pub each_with_at : {A B : Type 0} (Is So : ℕ → A → B → Type 0) (first : ℕ) (xs : List A) (ys : List B) → ((i : ℕ) (x : A) (y : B) → At xs i x → Is (first + i) x y → So (first + i) x y)
+    → Each {0} Is first xs ys → Each {0} So first xs ys
+each_with_at Is So first [] [] so _ = record { lower = tt }
+each_with_at Is So first [] (y ∷ ys) so are = absurd are.lower
+each_with_at Is So first (x ∷ xs) [] so are = absurd are.lower
+each_with_at Is So first (x ∷ xs) (y ∷ ys) so (is , are) =
+    (subst (λ n. So n x y) {x = first + 0} {y = first} omega (so 0 x y refl (subst (λ n. Is n x y) {x = first} {y = first + 0} omega is))
+    , each_with_at Is So (suc first) xs ys (λ i a b at is_. subst (λ n. So n a b) {x = first + suc i} {y = suc first + i} omega
+        (so (suc i) a b at (subst (λ n. Is n a b) {x = suc first + i} {y = first + suc i} omega is_))) are)
+
+-- An item that was looked up where there is one.
+pub got_there : {A : Type 0} (items : List A) (i : ℕ) (item : A) (got : Option (RefValue A)) → Gets (i < length items) (λ y. HasAt items i y.now) got → At items i item → got ≡ some (record { now = item })
+got_there items i item (some it) (_ , at) is = ap some (ap (λ v. record { now = v }) (one_item (sym at ∙ is)))
+  where
+    one_item : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+    one_item same = grind only (same)
+got_there items i item none gone is = absurd (gone (at_in items i item is))
+
+pub got_or : {A : Type 0} (items : List A) (i : ℕ) (item default : A) → At items i item → get_or items i default ≡ item
+got_or [] i item default at = absurd (grind only (at))
+got_or (x ∷ items) zero item default at = grind only (at)
+got_or (x ∷ items) (suc i) item default at = got_or items i item default at
+
+pub copied_from : {A : Type 0} (got : Option (RefValue A)) (copied : Option A) (item : A) → copied ≡ elim got [ some it ↦ some it.now | none ↦ none ] → got ≡ some (record { now = item }) → copied ≡ some item
+copied_from {A = A} got copied item made is = made ∙ ap (λ (g : Option (RefValue A)). elim g [ some it ↦ some it.now | none ↦ none ]) is

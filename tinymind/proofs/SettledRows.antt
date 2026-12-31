@@ -1,0 +1,69 @@
+-- What `settle` does for the two kinds of requantizers: with 64-bit biases it makes the outputs of far biases again, and with 32-bit ones there is nothing to do.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use refl, ℕ, ◌<◌, ◌+◌, ◌≡◌
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use saturated, wrapped
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.Dots use wrapped_after
+from Rattle.tinymind.crate.proofs.Far use Pixels, Rq16, settled_sum, tabled_at, tabled_long
+from Rattle.tinymind.crate.proofs.SettledLayers use at_in, got_or, there
+from Rattle.tinymind.specs use At, Matched, SettledPixel, added_64, bias_at, far_bias, held_sum, own_or_first, requantized, settled_output, settled_pixel
+from Rattle.tinymind.types use int16x8-requantize-Requantizer, int16x8-requantize-Requantizer32
+from native.List use get_elem?, get_or, length
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+mapped_at : {A B : Type 0} (g : A → B) (xs : List A) (i : ℕ) (x : A) (y : B) → At xs i x → At (map g xs) i y → y ≡ g x
+mapped_at g [] i x y at _ = absurd (grind only (at))
+mapped_at g (a ∷ xs) zero x y at at_y = grind only (at, at_y)
+mapped_at g (a ∷ xs) (suc i) x y at at_y = mapped_at g xs i x y at at_y
+
+mapped_long : {A B : Type 0} (g : A → B) (xs : List A) → length (map g xs) ≡ length xs
+mapped_long g [] = refl
+mapped_long g (x ∷ xs) = ap suc (mapped_long g xs)
+
+one_item : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+one_item same = grind only (same)
+
+abbrev pub early_64 : int16x8-requantize-Requantizer → ℤ → ℤ → ℤ
+early_64 rq bias sum = Rq16 rq (wrapped 64 (bias +ℤ sum))
+
+abbrev pub settled_64 : int16x8-requantize-Requantizer → Option (RefValue (List ℤ)) → ℕ → ℤ → ℤ
+settled_64 rq biases index sum = Rq16 rq (added_64 (bias_at biases index) sum)
+
+pub settled_far_rows : (biases : List ℤ) (requantizers : List int16x8-requantize-Requantizer) (olds : List (List ℤ))
+    → Matched (λ _. SettledPixel early_64 settled_64 biases requantizers) olds (map (settled_pixel biases requantizers) olds)
+settled_far_rows biases requantizers olds = (mapped_long (settled_pixel biases requantizers) olds , λ i old new old_at new_at.
+    subst (SettledPixel early_64 settled_64 biases requantizers old) (sym (mapped_at (settled_pixel biases requantizers) olds i old new old_at new_at)) (one old))
+  where
+    one : (old : List ℤ) → SettledPixel early_64 settled_64 biases requantizers old (settled_pixel biases requantizers old)
+    one old =
+        let Out = λ (f : ℕ). settled_output biases requantizers f (get_or old f (pos 0)) in
+        (tabled_long Out 0 (length old) , λ f before after before_at after_at rq bias sum own bias_is made.
+            let inside : f < length old = at_in old f before before_at in
+            let before_is : get_or old f (pos 0) ≡ before = got_or old f before (pos 0) before_at in
+            let bias_here : get_or biases f (pos 0) ≡ bias = got_or biases f bias (pos 0) bias_is in
+            let after_is : after ≡ Out f = sym (got_or (settled_pixel biases requantizers old) f after (pos 0) after_at) ∙ tabled_at Out (pos 0) 0 (length old) f inside ∙ ap Out {x = 0 + f} {y = f} omega in
+            let picked : Out f ≡ cond (far_bias (get_or biases f (pos 0))) (Rq16 rq (get_or biases f (pos 0))) (get_or old f (pos 0)) =
+                    ap (λ (o : Option int16x8-requantize-Requantizer). cond (far_bias (get_or biases f (pos 0))) (elim o [ some own ↦ Rq16 own (get_or biases f (pos 0)) | none ↦ pos 0 ]) (get_or old f (pos 0))) own in
+            settled_sum rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax (get_or biases f (pos 0)) sum (get_or old f (pos 0)) after
+                (before_is ∙ made ∙ ap (Rq16 rq) (wrapped_after bias sum ∙ ap (λ b. wrapped 64 (b +ℤ sum)) (sym bias_here))) (after_is ∙ picked))
+
+abbrev pub Rq32 : int16x8-requantize-Requantizer32 → ℤ → ℤ
+Rq32 rq sum = requantized rq.multiplier rq.shift rq.zero_point rq.qmin rq.qmax sum
+
+abbrev pub early_32 : int16x8-requantize-Requantizer32 → ℤ → ℤ → ℤ
+early_32 rq bias sum = Rq32 rq (saturated 32 (bias +ℤ sum))
+
+abbrev pub settled_32 : int16x8-requantize-Requantizer32 → Option (RefValue (List ℤ)) → ℕ → ℤ → ℤ
+settled_32 rq biases index sum = Rq32 rq (held_sum (bias_at biases index) sum)
+
+pub settled_same_rows : (biases : List ℤ) (requantizers : List int16x8-requantize-Requantizer32) (olds : List (List ℤ))
+    → Matched (λ _. SettledPixel early_32 settled_32 biases requantizers) olds olds
+settled_same_rows biases requantizers olds = (refl , λ i old new old_at new_at.
+    subst (SettledPixel early_32 settled_32 biases requantizers old) (one_item (sym old_at ∙ new_at))
+        (refl , λ f before after before_at after_at rq bias sum own bias_is made.
+            one_item (sym after_at ∙ before_at) ∙ made ∙ ap (λ b. Rq32 rq (held_sum b sum)) (sym (got_or biases f bias (pos 0) bias_is))))

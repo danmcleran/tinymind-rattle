@@ -1,0 +1,136 @@
+--- a/int8/calibration/bridge.rt
++++ b/int8/calibration/bridge.rt
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from RattleIntegers.Integer use leb_ℤ };
++ghost { from RattleIeee.Float use canonicalize };
++ghost { from std.List use map };
++ghost { from Prim.Native.Nat use ◌-◌ };
++ghost { from native.List use get_or, length };
+ //! Batch normalization and the bridges to and from the Q formats.
+ 
+ use super::error::{CalibrationError, check_finite, check_range, check_scale};
+@@ -9,7 +14,10 @@
+ 
+ /// One batch-norm channel's scale, `gamma / sqrt(variance + epsilon)`, in
+ /// `f32` as the C++ builders compute it.
+-fn batch_norm_scale(gamma: f32, variance: f32, epsilon: f32) -> f32 {
++#[total]
++fn batch_norm_scale(gamma: f32, variance: f32, epsilon: f32) -> f32
++    ensures { canonicalize result ≡ specs.norm_scale gamma variance epsilon }
++{
+     gamma / (variance + epsilon).sqrt()
+ }
+ 
+@@ -24,6 +32,7 @@
+ /// [`QBatchNorm1D`]: crate::int8::QBatchNorm1D
+ /// [`QBatchNorm2D`]: crate::int8::QBatchNorm2D
+ #[doc(alias = "buildQBatchNormChannelParams")]
++#[total]
+ pub fn build_batch_norm_params<const C: usize>(
+     gamma: &[f32; C],
+     beta: &[f32; C],
+@@ -32,10 +41,16 @@
+     epsilon: f32,
+     input_scale: f32,
+     output_scale: f32,
+-) -> Result<[QBatchNormChannelParams; C], CalibrationError> {
++) -> Result<[QBatchNormChannelParams; C], CalibrationError>
++    ensures {
++        specs.made result ≡ specs.given (specs.is_step input_scale && (specs.is_step output_scale && specs.has_channels epsilon gamma.now beta.now mean.now variance.now C))
++            (map (λ i. specs.norm_channel epsilon input_scale output_scale (get_or gamma.now i specs.nothing_32) (get_or beta.now i specs.nothing_32) (get_or mean.now i specs.nothing_32) (get_or variance.now i specs.nothing_32)) (specs.up_to C))
++    }
++{
+     check_scale("input_scale", input_scale)?;
+     check_scale("output_scale", output_scale)?;
+-    let mut params = [QBatchNormChannelParams::default(); C];
++    // Upstream has `QBatchNormChannelParams::default()`, which is derived and so can't be marked total.
++    let mut params = [QBatchNormChannelParams { multiplier: 0, shift: 0, bias_addend: 0 }; C];
+     for (c, out) in params.iter_mut().enumerate() {
+         let scale = batch_norm_scale(gamma[c], variance[c], epsilon);
+         let ratio = f64::from(scale) * f64::from(input_scale) / f64::from(output_scale);
+@@ -60,6 +75,7 @@
+ /// zero biases for a convolution without them. The folded float weights and biases are then
+ /// quantized as any others.
+ #[doc(alias = "foldBatchNorm")]
++#[total]
+ pub fn fold_batch_norm<const F: usize>(
+     weights: &mut [f32],
+     biases: &mut [f32; F],
+@@ -68,19 +84,23 @@
+     mean: &[f32; F],
+     variance: &[f32; F],
+     epsilon: f32,
+-) -> bool {
++) -> bool
++    ensures decides { result ≡ (not (eqb F 0) && eqb (length weights.old % F) 0) }
++    ensures refused { result ≡ false → (weights.new ≡ weights.old) × (biases.new ≡ biases.old) }
++    ensures weights_ { result ≡ true → specs.WeightsFolded epsilon gamma.now variance.now (length weights.old / F) weights.old weights.new }
++    ensures biases_ { result ≡ true → specs.BiasesFolded epsilon gamma.now beta.now mean.now variance.now biases.old biases.new }
++{
+     let per_filter = match weights.len().checked_div(F) {
+         Some(n) if n * F == weights.len() => n,
+         _ => return false,
+     };
+-    for f in 0..F {
++    for (i, w) in weights.iter_mut().enumerate() {
++        let f = i / per_filter;
++        *w *= batch_norm_scale(gamma[f], variance[f], epsilon);
++    }
++    for (f, bias) in biases.iter_mut().enumerate() {
+         let scale = batch_norm_scale(gamma[f], variance[f], epsilon);
+-        if let Some(filter) = weights.get_mut(f * per_filter..(f + 1) * per_filter) {
+-            for w in filter {
+-                *w *= scale;
+-            }
+-        }
+-        biases[f] = (biases[f] - mean[f]) * scale + beta[f];
++        *bias = (*bias - mean[f]) * scale + beta[f];
+     }
+     true
+ }
+@@ -93,9 +113,19 @@
+ pub fn build_affine_to_qvalue_int_params<Q: QFormat>(
+     scale: f32,
+     zero_point: i32,
+-) -> Result<AffineToQValueIntParams, CalibrationError> {
++) -> Result<AffineToQValueIntParams, CalibrationError>
++    total_if {
++        (Q-QFormatRaw.fraction < 64)
++            × Q-QFormatRaw.frac-total_if this-call
++    }
++    panics_only_if {
++        (¬ (Q-QFormatRaw.fraction < 64))
++            ⊎ Q-QFormatRaw.frac-allows this-call panic
++    }
++    ensures { specs.made result ≡ specs.given (specs.is_step scale) (specs.to_q_settings Q-QFormatRaw.fraction scale zero_point) }
++{
+     check_scale("scale", scale)?;
+-    let frac = (1u64 << Q::FRAC) as f64;
++    let frac = (1u64 << Q::frac()) as f64;
+     let (multiplier, shift) = quantize_multiplier(f64::from(scale) * frac);
+     Ok(AffineToQValueIntParams {
+         multiplier,
+@@ -115,10 +145,20 @@
+     zero_point: i32,
+     qmin: i32,
+     qmax: i32,
+-) -> Result<QValueToAffineIntParams, CalibrationError> {
++) -> Result<QValueToAffineIntParams, CalibrationError>
++    total_if {
++        (Q-QFormatRaw.fraction < 64)
++            × Q-QFormatRaw.frac-total_if this-call
++    }
++    panics_only_if {
++        (¬ (Q-QFormatRaw.fraction < 64))
++            ⊎ Q-QFormatRaw.frac-allows this-call panic
++    }
++    ensures { specs.made result ≡ specs.given (specs.is_step scale && leb_ℤ qmin qmax) (specs.from_q_settings Q-QFormatRaw.fraction scale zero_point qmin qmax) }
++{
+     check_scale("scale", scale)?;
+     check_range(qmin, qmax)?;
+-    let frac = (1u64 << Q::FRAC) as f64;
++    let frac = (1u64 << Q::frac()) as f64;
+     let (multiplier, shift) = quantize_multiplier(1.0 / (f64::from(scale) * frac));
+     Ok(QValueToAffineIntParams {
+         multiplier,

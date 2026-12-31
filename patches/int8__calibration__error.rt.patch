@@ -1,0 +1,173 @@
+--- a/int8/calibration/error.rt
++++ b/int8/calibration/error.rt
+@@ -1,4 +1,7 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.F64.Plain use is_finite };
++ghost { from RattleIeee.Float use Float, canonicalize };
++ghost { from RattleIntegers.Integer use ℤ, leb_ℤ };
+ //! The error of the calibration functions.
+ 
+ use core::fmt;
+@@ -21,7 +24,10 @@
+ }
+ 
+ impl CalibrationError {
+-    pub(crate) const fn new(argument: &'static str, value: f64, must_be: &'static str) -> Self {
++    #[total]
++    pub(crate) const fn new(argument: &'static str, value: f64, must_be: &'static str) -> Self
++        ensures { (result.argument ≡ argument) × (result.value ≡ value) × (result.must_be ≡ must_be) }
++    {
+         Self {
+             argument,
+             value,
+@@ -32,17 +38,24 @@
+     /// What was refused: an argument or a field of one, by its name; `"input scale"` for
+     /// the scale of an `input` that is a `(scale, zero_point)` pair; or a value computed
+     /// from the arguments, such as `"the range's scale"`, when each of them is usable.
+-    pub const fn argument(&self) -> &'static str {
++    #[total]
++    pub const fn argument(&self) -> &'static str
++        ensures { result ≡ self.now.argument }
++    {
+         self.argument
+     }
+ 
+     /// The value it had. For an array, the first value that was refused.
+-    pub const fn value(&self) -> f64 {
++    #[total]
++    pub const fn value(&self) -> f64
++        ensures { result ≡ self.now.value }
++    {
+         self.value
+     }
+ }
+ 
+ impl fmt::Display for CalibrationError {
++    #[total]
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         let Self {
+             argument,
+@@ -57,60 +70,100 @@
+ 
+ /// For `?` in a program whose functions return [`std::io::Result`].
+ impl From<CalibrationError> for std::io::Error {
++    // Not `#[total]`: Rattle's library doesn't promise that `Error::new`, which allocates, never panics.
+     fn from(error: CalibrationError) -> Self {
+         Self::new(std::io::ErrorKind::InvalidInput, error)
+     }
+ }
+ 
+ /// An error for the first of `values` that is not finite.
++#[total]
+ pub(crate) fn check_finite<T: Copy + Into<f64>>(
+     argument: &'static str,
+     values: &[T],
+-) -> Result<(), CalibrationError> {
+-    match values.iter().find(|&&v| !v.into().is_finite()) {
+-        Some(&v) => Err(CalibrationError::new(argument, v.into(), "finite")),
+-        None => Ok(()),
++) -> Result<(), CalibrationError>
++    ensures {
++        (read : T → Float) → ((x : T) (y : Float) → T-Into.into_gives x y → canonicalize y ≡ canonicalize (read x))
++            → specs.passed result ≡ specs.all_of (λ x. is_finite (read x)) values.now
++    }
++{
++    // Upstream has `values.iter().find(..)`, whose contract isn't in reach.
++    for &v in values {
++        if !v.into().is_finite() {
++            return Err(CalibrationError::new(argument, v.into(), "finite"));
++        }
+     }
++    Ok(())
+ }
+ 
+ /// An error for the first of `scales` that cannot be the step of a grid: one that is not
+ /// finite and above zero.
++#[total]
+ pub(crate) fn check_scales<T: Copy + Into<f64>>(
+     argument: &'static str,
+     scales: &[T],
+-) -> Result<(), CalibrationError> {
+-    match scales.iter().find(|&&s| !usable(s)) {
+-        Some(&s) => Err(CalibrationError::new(
+-            argument,
+-            s.into(),
+-            "finite and above zero",
+-        )),
+-        None => Ok(()),
++) -> Result<(), CalibrationError>
++    ensures {
++        (read : T → Float) → ((x : T) (y : Float) → T-Into.into_gives x y → canonicalize y ≡ canonicalize (read x))
++            → specs.passed result ≡ specs.all_of (λ x. specs.is_positive (read x)) scales.now
++    }
++{
++    // Upstream has `scales.iter().find(..)`, whose contract isn't in reach.
++    for &s in scales {
++        if !usable(s) {
++            return Err(CalibrationError::new(
++                argument,
++                s.into(),
++                "finite and above zero",
++            ));
++        }
+     }
++    Ok(())
+ }
+ 
+ /// [`check_scales`] for one scale.
+-pub(crate) fn check_scale(
++#[total]
++pub(crate) fn check_scale<T: Copy + Into<f64>>(
+     argument: &'static str,
+-    scale: impl Copy + Into<f64>,
+-) -> Result<(), CalibrationError> {
+-    check_scales(argument, &[scale])
++    scale: T,
++) -> Result<(), CalibrationError>
++    ensures {
++        (read : T → Float) → ((x : T) (y : Float) → T-Into.into_gives x y → canonicalize y ≡ canonicalize (read x))
++            → specs.passed result ≡ specs.is_positive (read scale)
++    }
++{
++    if usable(scale) {
++        Ok(())
++    } else {
++        Err(CalibrationError::new(argument, scale.into(), "finite and above zero"))
++    }
+ }
+ 
+ /// An error unless `qmin` is at most `qmax`.
+-pub(crate) fn check_range<T: PartialOrd + Into<f64>>(
+-    qmin: T,
+-    qmax: T,
+-) -> Result<(), CalibrationError> {
+-    if qmin <= qmax {
++#[total]
++pub(crate) fn check_range<T: Copy + Into<i32>>(qmin: T, qmax: T) -> Result<(), CalibrationError>
++    ensures {
++        (read : T → ℤ) → ((x : T) (y : ℤ) → T-Into.into_gives x y → y ≡ read x)
++            → specs.passed result ≡ leb_ℤ (read qmin) (read qmax)
++    }
++{
++    // Upstream compares the two as `T: PartialOrd + Into<f64>`.
++    let (low, high): (i32, i32) = (qmin.into(), qmax.into());
++    if low <= high {
+         Ok(())
+     } else {
+-        Err(CalibrationError::new("qmin", qmin.into(), "at most qmax"))
++        Err(CalibrationError::new("qmin", f64::from(low), "at most qmax"))
+     }
+ }
+ 
+ /// Whether `scale` can be the step of a grid: finite and above zero.
+-pub(crate) fn usable(scale: impl Into<f64>) -> bool {
++#[total]
++pub(crate) fn usable<T: Into<f64>>(scale: T) -> bool
++    ensures {
++        (read : T → Float) → ((x : T) (y : Float) → T-Into.into_gives x y → canonicalize y ≡ canonicalize (read x))
++            → result ≡ specs.is_positive (read scale)
++    }
++{
+     let scale = scale.into();
+     scale > 0.0 && scale.is_finite()
+ }

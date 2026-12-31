@@ -1,19 +1,70 @@
 --- a/optimizer.rt
 +++ b/optimizer.rt
-@@ -24,6 +24,12 @@
- // private is usable from outside; the lint cannot see that.
- #![allow(private_interfaces)]
- 
-+ghost { from Rattle.tinymind.types use neuralnet-Connection as neuralnet_Connection };
+@@ -1,4 +1,9 @@
+ #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use connection-Connection as connection_Connection };
 +ghost { from std.Option use Option, none };
 +ghost { from RattleIntegers.Integer use pos };
 +ghost { from RattleIeee.Bits use of_bits };
-+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
-+
- use crate::neuralnet::{Connection, clip_gradient, update_connection};
- use crate::qformat::{Scalar, Sqrt};
++ghost { from RattleIeee.Float use binary64, canonicalize };
+ //! Weight-update rules for the trainable networks, ported from tinymind (C++)
+ //! `cpp/adam.hpp` and `cpp/rmsprop.hpp` (C++ `TransferFunctionOptimizerPolicy`).
+ //!
+@@ -48,18 +53,27 @@
+     ($v:ty) => {
+         /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
+         /// `DefaultNetworkInitializer`).
+-        pub fn set_learning_rate(&mut self, rate: $v) {
++        #[total]
++        pub fn set_learning_rate(&mut self, rate: $v)
++            ensures { self.new ≡ record self.old { learning_rate = rate } }
++        {
+             self.learning_rate = rate;
+         }
  
-@@ -65,7 +71,10 @@
+         /// Replace the momentum rate (default `2^-1`).
+-        pub fn set_momentum_rate(&mut self, rate: $v) {
++        #[total]
++        pub fn set_momentum_rate(&mut self, rate: $v)
++            ensures { self.new ≡ record self.old { momentum_rate = rate } }
++        {
+             self.momentum_rate = rate;
+         }
+ 
+         /// Replace the acceleration rate, the weight on the delta weight from two
+         /// steps back (default `2^-4`).
+-        pub fn set_acceleration_rate(&mut self, rate: $v) {
++        #[total]
++        pub fn set_acceleration_rate(&mut self, rate: $v)
++            ensures { self.new ≡ record self.old { acceleration_rate = rate } }
++        {
+             self.acceleration_rate = rate;
+         }
+ 
+@@ -68,14 +82,20 @@
+         /// `GradientClipByValue<ValueType, I, F>` is `Some((-b, b))` with `b =
+         /// QValue(I, F)`, so the default `GradientClipByValue<ValueType>` is
+         /// `Some((-1.0, 1.0))`.
+-        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>) {
++        #[total]
++        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>)
++            ensures { self.new ≡ record self.old { gradient_clip = range } }
++        {
+             self.gradient_clip = range;
+         }
+ 
+         /// The learning rate the next training step will use: the one set with
+         /// [`set_learning_rate`](Self::set_learning_rate), as a
+         /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
+-        pub fn learning_rate(&self) -> $v {
++        #[total]
++        pub fn learning_rate(&self) -> $v
++            ensures { result ≡ self.now.learning_rate }
++        {
+             self.learning_rate
+         }
+     };
+@@ -109,7 +129,10 @@
  
  impl<V> Adam<V> {
      /// Adam with these hyperparameters, at step 0.
@@ -25,7 +76,7 @@
          Self {
              beta1,
              beta2,
-@@ -76,14 +85,20 @@
+@@ -120,14 +143,20 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -47,7 +98,7 @@
      fn default() -> Self {
          use crate::Q16_16;
          Self::new(
-@@ -95,8 +110,11 @@
+@@ -139,8 +168,11 @@
  }
  
  impl Default for Adam<crate::Q8_8> {
@@ -59,7 +110,7 @@
      fn default() -> Self {
          use crate::Q8_8;
          Self::new(
-@@ -122,13 +140,19 @@
+@@ -171,14 +203,20 @@
  
  impl<V> RmsProp<V> {
      /// RMSprop with these hyperparameters.
@@ -73,30 +124,31 @@
  }
  
  impl Default for RmsProp<crate::Q16_16> {
-+    ghost is_default = { λ it. (it.decay.field-0 ≡ pos 58982) × (it.epsilon.field-0 ≡ pos 1) };
++    ghost is_default = { λ it. (it.decay.field-0 ≡ pos 58982) × (it.epsilon.field-0 ≡ pos 2560) };
 +
-     /// tinymind (C++)'s Q16.16 defaults: decay 58982/65536, epsilon 1/65536.
+     /// tinymind (C++)'s Q16.16 defaults: decay 58982/65536, epsilon 2560/65536
+     /// (0.039).
 +    #[total]
      fn default() -> Self {
          use crate::Q16_16;
-         Self::new(Q16_16::from_raw(58_982), Q16_16::from_raw(1))
-@@ -136,7 +160,10 @@
+         Self::new(Q16_16::from_raw(58_982), Q16_16::from_raw(2_560))
+@@ -186,7 +224,10 @@
  }
  
  impl Default for RmsProp<crate::Q8_8> {
-+    ghost is_default = { λ it. (it.decay.field-0 ≡ pos 230) × (it.epsilon.field-0 ≡ pos 1) };
++    ghost is_default = { λ it. (it.decay.field-0 ≡ pos 230) × (it.epsilon.field-0 ≡ pos 160) };
 +
-     /// tinymind (C++)'s Q8.8 defaults: decay 230/256, epsilon 1/256.
+     /// tinymind (C++)'s Q8.8 defaults: decay 230/256, epsilon 160/256 (0.625).
 +    #[total]
      fn default() -> Self {
          use crate::Q8_8;
-         Self::new(Q8_8::from_raw(230), Q8_8::from_raw(1))
-@@ -149,25 +176,38 @@
+         Self::new(Q8_8::from_raw(230), Q8_8::from_raw(160))
+@@ -199,24 +240,37 @@
      /// What a network needs from its optimizer. Sealed: the crate implements it
      /// for [`Sgd`], [`Adam`] and [`RmsProp`], and the floating-point optimizers.
      pub trait OptimizerImpl<V> {
 +        ghost begins: { Self → Self → Type 0 } = { λ _ _. ⊤ };
-+        ghost updates: { Self → V × V × V → Option (V × V) → neuralnet_Connection V → neuralnet_Connection V → Type 0 } = { λ _ _ _ _ _. ⊤ };
++        ghost updates: { Self → V × V × V → Option (V × V) → connection_Connection V → connection_Connection V → Type 0 } = { λ _ _ _ _ _. ⊤ };
 +        ghost decays: { Self → Option V → Type 0 } = { λ _ lambda. lambda ≡ none };
 +        ghost next_rate: { Self → V → V → Self → Type 0 } = { λ old rate next new. (next ≡ rate) × (new ≡ old) };
 +
@@ -106,8 +158,7 @@
 +        fn begin_step(&mut self)
 +            ensures { begins self.old self.new };
          /// Update one weight or bias weight from its gradient (clipped by
-         /// `clip` if set). Since tinymind (C++) #264 every optimizer updates
-         /// bias weights by the same rule as the other weights.
+         /// `clip` if set): the same rule for both.
 -        fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>);
 +        fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>)
 +            ensures { updates self.now rates clip c.old c.new };
@@ -134,7 +185,7 @@
              rate
          }
      }
-@@ -182,8 +222,13 @@
+@@ -231,8 +285,13 @@
  impl<V, T: sealed::OptimizerImpl<V>> Optimizer<V> for T {}
  
  impl<V: Scalar> sealed::OptimizerImpl<V> for Sgd {
@@ -148,7 +199,7 @@
      fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>) {
          update_connection(c, rates, clip);
      }
-@@ -197,18 +242,24 @@
+@@ -245,18 +304,24 @@
  /// and a single chained-iterator loop instead cost the Cortex-M4 32% more
  /// cycles per training step.
  #[inline(never)]
@@ -175,7 +226,7 @@
      match clip {
          Some(range) => clip_gradient(gradient, range),
          None => gradient,
-@@ -219,7 +270,14 @@
+@@ -267,7 +332,14 @@
      /// C++ `AdamOptimizer::computeUpdate`, every expression in its order:
      /// updates the moments in the connection's delta-weight slots and returns
      /// `lr * m_hat / (sqrt(v_hat) + epsilon)`.
@@ -191,7 +242,7 @@
          let one = V::one();
          // First moment in the delta-weight slot, second in the previous one.
          let m = self.beta1 * c.delta_weight + (one - self.beta1) * gradient;
-@@ -234,10 +292,10 @@
+@@ -282,10 +354,10 @@
          let (beta1_power, beta2_power) = self.powers.unwrap_or((one, one));
          let beta1_correction = one - beta1_power;
          let beta2_correction = one - beta2_power;
@@ -204,7 +255,7 @@
              v_hat = v / beta2_correction;
          }
          lr * m_hat / (v_hat.sqrt() + self.epsilon)
-@@ -245,12 +303,20 @@
+@@ -293,12 +365,20 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for Adam<V> {
@@ -225,7 +276,7 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -260,7 +326,14 @@
+@@ -308,7 +388,14 @@
  impl<V: Scalar + Sqrt> RmsProp<V> {
      /// C++ `RmsPropOptimizer::computeUpdate`: the running mean of squared
      /// gradients in the second-moment slot, and `lr * g / (sqrt(v) + epsilon)`.
@@ -241,7 +292,7 @@
          let v = self.decay * c.previous_delta_weight + (V::one() - self.decay) * gradient * gradient;
          c.previous_delta_weight = v;
          lr * gradient / (v.sqrt() + self.epsilon)
-@@ -268,9 +341,17 @@
+@@ -316,9 +403,17 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for RmsProp<V> {
@@ -259,15 +310,15 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -286,7 +367,6 @@
- /// Implemented for `f32` and `f64` networks; needs the `std` feature (`pow`
+@@ -334,7 +429,6 @@
  /// and `sqrt` from the platform, bit-identical to the C++ on a glibc host) or
  /// `libm`.
+ #[doc(alias = "AdamOptimizerFloat")]
 -#[cfg(any(feature = "std", feature = "libm"))]
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct AdamFloat {
      /// Decay of the first moment (C++ default 0.9).
-@@ -300,18 +380,22 @@
+@@ -348,18 +442,22 @@
      beta2_power: f64,
  }
  
@@ -293,7 +344,7 @@
          Self {
              beta1,
              beta2,
-@@ -323,7 +407,10 @@
+@@ -371,7 +469,10 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -305,15 +356,15 @@
          self.timestep
      }
  }
-@@ -333,7 +420,6 @@
- /// and the square root is taken in `f64`.
+@@ -381,7 +482,6 @@
  ///
  /// Implemented for `f32` and `f64` networks; needs the `std` feature or `libm`.
+ #[doc(alias = "RmsPropOptimizerFloat")]
 -#[cfg(any(feature = "std", feature = "libm"))]
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct RmsPropFloat {
      /// Decay of the running mean of squared gradients (C++ default 0.9).
-@@ -342,52 +428,55 @@
+@@ -390,45 +490,55 @@
      pub epsilon: f64,
  }
  
@@ -352,18 +403,11 @@
      }
  }
  
--#[cfg(all(feature = "libm", not(feature = "std")))]
--mod float_math {
--    pub(super) fn sqrt(x: f64) -> f64 {
--        libm::sqrt(x)
--    }
--}
--
  /// The shared part of a floating-point optimizer's weight and bias updates,
  /// per float type (a trait so the `f32` and `f64` versions can coexist).
 -#[cfg(any(feature = "std", feature = "libm"))]
  trait FloatUpdate<T> {
-+    ghost computes: { Self → T → T → neuralnet_Connection T → neuralnet_Connection T → T → Type 0 };
++    ghost computes: { Self → T → T → connection_Connection T → connection_Connection T → T → Type 0 };
 +
      /// Updates the connection's moments and returns the step to add.
 -    fn compute_update_float(&self, c: &mut Connection<T>, gradient: T, lr: T) -> T;
@@ -385,7 +429,7 @@
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let m = (self.beta1 as $t) * c.delta_weight + ((1.0 - self.beta1) as $t) * gradient;
                  let v = (self.beta2 as $t) * c.previous_delta_weight
-@@ -406,12 +495,17 @@
+@@ -447,12 +557,17 @@
          }
  
          impl sealed::OptimizerImpl<$t> for AdamFloat {
@@ -403,7 +447,7 @@
              fn update_weight(
                  &self,
                  c: &mut Connection<$t>,
-@@ -424,7 +518,10 @@
+@@ -465,7 +580,10 @@
          }
  
          impl FloatUpdate<$t> for RmsPropFloat {
@@ -414,7 +458,7 @@
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let v = (self.decay as $t) * c.previous_delta_weight
                      + ((1.0 - self.decay) as $t) * gradient * gradient;
-@@ -435,9 +532,14 @@
+@@ -476,9 +594,14 @@
          }
  
          impl sealed::OptimizerImpl<$t> for RmsPropFloat {
@@ -429,7 +473,7 @@
              fn update_weight(
                  &self,
                  c: &mut Connection<$t>,
-@@ -451,10 +553,8 @@
+@@ -492,10 +615,8 @@
      };
  }
  

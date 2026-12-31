@@ -1,0 +1,43 @@
+-- The outputs of the 16x8 layers before `settle`: what a requantizer makes of a bias and a sum in 64 bits.
+from RattleGenerated.Prelude use refl, ℕ, ◌*◌, ◌≡◌
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.tinymind.crate.proofs.Gather use Deep
+from Rattle.tinymind.crate.proofs.Paired use window_total
+from Rattle.tinymind.specs use BiasIs, dot, window_rows, window_sum
+from native.List use length, replicate
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod _ {ℓ} {R B : Type 0} (IsDefault : B → Type 0) (Picks : ℕ → Option (RefValue R) → Type ℓ) (early : R → B → ℤ → ℤ) (biases : Option (RefValue (List B))) where
+  -- `made` is the output `f` for a sum of the products that comes to `exact` without the bias.
+  abbrev pub Early : (f : ℕ) (exact made : ℤ) → Type ℓ
+  Early f exact made = (picked : Option (RefValue R)) × Picks f picked
+      × ((rq : RefValue R) → picked ≡ some rq → (bias : B) × BiasIs IsDefault biases f bias × (made ≡ early rq.now bias (wrapped 64 exact)))
+
+  pub early_of : (f : ℕ) (picked : Option (RefValue R)) (mapped made sum exact : ℤ) (Mapped : RefValue R → Type ℓ) (Default : Type ℓ)
+      → Picks f picked → elim picked [ some v ↦ Mapped v | none ↦ Default ]
+      → ((v : RefValue R) → Mapped v → (bias : B) × BiasIs IsDefault biases f bias × (mapped ≡ early v.now bias sum))
+      → sum ≡ wrapped 64 exact → made ≡ mapped → Early f exact made
+  early_of f picked mapped made sum exact Mapped Default picks was gives sum_is made_is =
+      (picked , picks , λ rq is.
+          let (bias , bias_is , mapped_is) = gives rq (subst (λ p. elim p [ some v ↦ Mapped v | none ↦ Default ]) is was) in
+          (bias , bias_is , made_is ∙ mapped_is ∙ ap (early rq.now bias) sum_is))
+
+pub fits_64 : (x : ℤ) → negsuc 2147483647 ≤ℤ x → x ≤ℤ pos 2147483647 → x ≡ wrapped 64 x
+fits_64 x low high = grind only (integers, low, high)
+
+-- An output from the sum over a window that was gathered into one row.
+pub cell_is {ℓ} : (Good : ℤ → Type ℓ) (zero_point : ℤ) (height width size map_width : ℕ) (map_ : List (List (List ℤ))) (top left row column : ℕ)
+    (filter picked_ : List (List (List ℤ))) (x w : List ℤ) (sum : ℤ) → Deep map_width size map_ → length filter ≡ height → Deep width size filter
+    → x ≡ flattened (flattened (window_rows (replicate size zero_point) map_ top left row column height width)) → w ≡ flattened (flattened filter) → picked_ ≡ filter
+    → sum ≡ dot zero_point x w → negsuc 2147483647 ≤ℤ sum → sum ≤ℤ pos 2147483647
+    → ((exact : ℤ) → sum ≡ wrapped 64 exact → Good exact) → Good (window_sum zero_point size map_ top left row column picked_)
+cell_is Good zero_point height width size map_width map_ top left row column filter picked_ x w sum deep_map long deep x_is w_is picked_is sum_is low high made =
+    let (_ , _ , whole) = window_total zero_point height width size map_width map_ top left row column filter x w deep_map long deep x_is w_is in
+    made (window_sum zero_point size map_ top left row column picked_)
+        (fits_64 sum low high ∙ ap (wrapped 64) (sum_is ∙ whole ∙ ap (window_sum zero_point size map_ top left row column) (sym picked_is)))

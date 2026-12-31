@@ -1,7 +1,7 @@
 -- Anomaly scores, for int8/anomaly.rt.
 from Prim.Native.Nat use log2, max, min, suc, zero
-from native.Bits use log2_self-le, lt-log2_self
-from native.Nat use div-mul-le_self, eq-or-lt_of_le, add-div_right, add-mul, add-zero, add_assoc, le-div_iff_mul-le, eq-zero-or-pos, le_trans, div-lt_iff_lt-mul, mod-le, mul_assoc, mul_comm, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add, sub-le, suc-mul, div-div-eq-div-mul, div-eq_of_lt, div-le_self, mod-eq_of_lt, mul-le-mul, one-le-pow, pow-le-pow_right, pow-suc, zero-add
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Nat use div-mul-le_self, mod-lt, div-le_of_le-mul, eq-or-lt_of_le, add-div_right, add-mul, add-zero, add_assoc, le-div_iff_mul-le, eq-zero-or-pos, le_trans, div-lt_iff_lt-mul, mod-le, mul_assoc, mul_comm, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add, sub-le, suc-mul, div-div-eq-div-mul, div-eq_of_lt, div-le_self, mod-eq_of_lt, mul-le-mul, one-le-pow, pow-le-pow_right, pow-suc, zero-add
 from Rattle.tinymind.crate.proofs.Dots use Fits, wraps_once
 from Rattle.tinymind.crate.proofs.Mel use all_dropped, one_dropped
 from RattleLanguage.Syntax use i8, i16, i32
@@ -14,11 +14,12 @@ from Rattle.core.specs.Numbers.Int use magnitude, wrapped
 from Rattle.tinymind.specs use capped_square, cluster_distance, diagonal_score, dot, gap, gaussian_score, halved_to_nearest, kmeans_score, lesser, plain_gaps, scaled_distance, weighted_gaps, whitened
 from native.List use drop, get_elem?, get_or, length, length-drop, length-take, set, take
 from Rattle.core.specs.Numbers.Bits use LeadingZeros
-from Rattle.tinymind.specs use Along, CountedWithin, ErrorScore, ResidualAfter, SumsWithin, inverse_radius, FirstLeast, RootMean, learning_gaps, pair_total, squared_16, squared_8
+from Rattle.tinymind.specs use Along, CountedWithin, ErrorScore, ResidualAfter, SumsWithin, least_sums, tally, inverse_radius, FirstLeast, RootMean, learning_gaps, pair_total, squared_16, squared_8
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], foldl, map, ◌∷◌
 from RattleLanguage.Options use pair_up
 from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.tinymind.crate.proofs.Adapting use lt-or_ge
 from Rattle.tinymind.crate.proofs.Actions use read_or
 from Rattle.core.specs.Numbers.Int use SomeIf
 from std.Option use Option, none, some
@@ -808,3 +809,36 @@ pub place_inside : (items : List ℕ) (index n : ℕ) → HasAt items index n �
 place_inside [] index n there = absurd (grind only (there))
 place_inside (x ∷ items) zero n there = omega
 place_inside (x ∷ items) (suc index) n there = omega (place_inside items index n there)
+
+-- ---- The feature weights divide by a number above 0
+
+capped_tally : (count : ℕ) (sums : List ℕ) → SumsWithin 4294836225 count sums → tally (least_sums count sums) ≤ length sums * (count * 4294836225)
+capped_tally count [] within = omega
+capped_tally count (own ∷ rest) within =
+    let first : own ≤ count * 4294836225 = within 0 (omega) in
+    let others = capped_tally count rest (λ i there. within (suc i) (omega there)) in
+    let head : max own (count * 5461) ≤ count * 4294836225 = omega first in
+    omega (head, others, suc-mul (length rest) (count * 4294836225))
+
+-- `freeze` halves the mean and a feature's own sum until the mean is below 2 ^ 55. It does so at most 9 times, and not at
+-- all up to 2 ^ 23 samples, and the feature's own sum stays above 0. So the case of a division by 0 never happens, for the
+-- sums that `learn` leaves, which its contract says are within the bound asked for here.
+pub never_zero : (count features own halvings : ℕ) (sums : List ℕ) → 0 < count → 0 < features → length sums ≡ features → SumsWithin 4294836225 count sums
+    → ((fewer : ℕ) → fewer < halvings → 2 ^ 55 ≤ tally (least_sums count sums) % 2 ^ 64 / features / 2 ^ fewer)
+    → (halvings ≤ 9) × (0 < halvings → 2 ^ 23 < count) × (0 < max own (count * 5461) / 2 ^ halvings)
+never_zero count features own zero sums some_ many long within large =
+    (omega , (λ none_. absurd (omega none_)) , (le-div_iff_mul-le (two-pow-pos 0)).1 (omega some_))
+never_zero count features own (suc fewer) sums some_ many long within large =
+    let total = tally (least_sums count sums) in
+    let mean = total % 2 ^ 64 / features in
+    let whole : total ≤ features * (count * 4294836225) = subst (λ n. total ≤ n * (count * 4294836225)) long (capped_tally count sums within) in
+    let capped : mean ≤ count * 4294836225 = div-le_of_le-mul features (le_trans (mod-le total (2 ^ 64)) (omega (whole, mul_comm features (count * 4294836225)))) in
+    let some_word : 0 < 2 ^ 64 = omega in
+    let word : mean < 2 ^ 64 = omega (div-le_self (total % 2 ^ 64) features, mod-lt total some_word) in
+    let held : 2 ^ 55 * 2 ^ fewer ≤ mean = (le-div_iff_mul-le (two-pow-pos fewer)).0 (large fewer (omega)) in
+    let some_power = two-pow-pos fewer in
+    let few : suc fewer ≤ 9 = elim (lt-or_ge fewer 9) [
+        | inl under ↦ under
+        | inr over ↦ let far : 2 ^ 9 ≤ 2 ^ fewer = pow-le-pow_right {n = 2} (omega) over in absurd (omega (far, held, word)) ] in
+    let doubled : 2 ^ suc fewer ≡ 2 ^ fewer * 2 = pow-suc 2 fewer in
+    (few , (λ _. omega (held, capped, some_power)) , (le-div_iff_mul-le (two-pow-pos (suc fewer))).1 (omega (held, capped, doubled)))

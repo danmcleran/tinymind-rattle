@@ -47,9 +47,9 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at `4ba29b7a`, a few commits after 0.8.0. Rattle isn't maintained, so
-check out that commit if a later one breaks something. For the release itself,
-check out `f692697` here and the tag `v0.8.0` there, and for 0.7.0
+tinymind-rs at `4097fed6`, the code of 0.9.0. Rattle isn't maintained, so check
+out that commit if a later one breaks something. For 0.8.0, check out `f692697`
+here and the tag `v0.8.0` there, and for 0.7.0
 `tinymind-rs-v0.7.0` here and `v0.7.0` there. `TINYMIND_RS=/path ./sync.sh` points
 the sync elsewhere.
 
@@ -194,14 +194,14 @@ has more on contracts and proofs.
 
 ## Results
 
-With Rattle at `3237c149` and tinymind-rs at `4ba29b7a`, a few commits after 0.8.0,
-on a 16-core machine:
+With Rattle at `3237c149` and tinymind-rs at `4097fed6`, the code of 0.9.0, on a
+16-core machine:
 
 - **The whole crate builds proved**, with the `std` feature, in about six minutes
   once Rattle's own library is checked (about three more the first time).
   The verdicts rest on no axioms. Proved means memory safe and free of undefined
   behavior. Of results, only the contracts below are proved.
-- **All 155 of tinymind's unit tests pass** under Rattle, as under rustc,
+- **All 174 of tinymind's unit tests pass** under Rattle, as under rustc,
   including those that use floats with Rattle's own `exp` and `tanh`.
 - **The smoke program prints the same 103 lines** built by Rattle as by rustc.
 - **53 of tinymind-rs's integration tests pass**, so what Rattle builds matches
@@ -370,7 +370,8 @@ on a 16-core machine:
 - **The same holds for a recurrent network.** `InferenceElman` gives the outputs
   of the `ElmanNetwork` that it was made from, bit for bit, for any size and at
   every step of a sequence that starts from zeros, on the same terms.
-- **The LSTM and GRU networks' steps are proved.** Every step of `LstmNetwork`
+- **The LSTM and GRU networks' steps are proved.** Since 0.9.0 they and the Elman
+  network are one type, with one contract and one proof. Every step of `LstmNetwork`
   and `GruNetwork`, of any size, gives what the written equations say, gate by
   gate and in their order, and changes no weight.
 - **The tables of tanh and sigmoid are proved.** In every Q format that has them,
@@ -407,7 +408,7 @@ on a 16-core machine:
   squared differences, rounded down, or the format's greatest value if it doesn't
   fit, for all the networks that train.
 - **The dense head is proved, training included.** For any size, `DenseHead`'s
-  `forward` gives each bias plus its weights times the inputs, limited to the
+  `feed_forward` gives each bias plus its weights times the inputs, limited to the
   format once at the end, `predict` the first largest of the exact sums, and
   `train` moves every weight and bias as the documentation says, by the deltas of
   the head as it was.
@@ -450,8 +451,8 @@ on a 16-core machine:
   cross-attention layers, linear and softmax.
 - **The builders of settings and tables are proved:** from real scales to
   multipliers, shifts, zero points, codes, lookup tables, windows, twiddles, filter
-  banks and Gaussian models, for every function of the int8 and int16
-  `calibration.rs`. Each result comes from the operations that a definition names,
+  banks, Gaussian models and whole dense layers, for every builder in the int8 and
+  int16 `calibration` modules. Each result comes from the operations that a definition names,
   each rounded once. The tables of cosines and sines, for the FFTs, the Hann window
   and the cosine transform, are also proved to be within 0.501 of a step of the real
   functions, or at the greatest entry where those need more.
@@ -514,7 +515,7 @@ on a 16-core machine:
 - **The matrix product is proved.** `QBatchMatMul`, for matrices of any size,
   stored transposed or not, gives the exact sum of products at every place,
   rescaled.
-- **Ensembles of trees are proved.** `QGbdt::forward` gives each class its base
+- **Ensembles of trees are proved.** `QGbdt::scores` gives each class its base
   score and the leaves of its trees, and `predict` the first class with the
   greatest score.
 - **A decision tree's walk is proved.** `QDecisionTree::predict` gives the value

@@ -1,0 +1,303 @@
+--- a/int8/train/values.rt
++++ b/int8/train/values.rt
+@@ -1,44 +1,91 @@
+ #![dialect(Rust)]
++ghost { from Rattle.core.specs.Numbers.Int use saturated, wrapped, magnitude };
++ghost { from RattleIntegers.Integer use negative };
++ghost { from std.List use List };
++ghost { from RattleOwnership.References use RefValue };
++ghost { from RattleIeee.Convert use of_int };
++ghost { from RattleIeee.Float use Float, Format, binary32 };
+ //! The number formats that training runs in.
+ use crate::qformat::{QValue, QValueRoundUp, Scalar};
+ 
+ pub(crate) mod sealed {
++    #![dialect(Rattle)]
++    ghost { from RattleOwnership.References use RefValue };
++    ghost { from std.List use List };
++    ghost { from std.Option use Option };
++    ghost { from RattleIntegers.Integer use ℤ };
+     /// The arithmetic the passes need beyond [`Scalar`](crate::Scalar).
+     /// Sealed: the crate implements it for the formats tinymind (C++)
+     /// trains in.
+-    pub trait TrainArith: Copy {
++    pub trait TrainArith: crate::qformat::Scalar {
++        ghost fixed: { Bool };
++        ghost bits: { ℕ };
++        ghost frac: { ℕ };
++        ghost up: { Bool };
++        ghost raw_of: { Self → ℤ };
++        ghost wide_of: { Self-Wide → ℤ };
++        ghost format: { Format };
++        ghost real_of: { Self → Float };
++        ghost wide_real: { Self-Wide → Float };
++        ghost laws: { fixed ≡ true → specs.IsTrainFormat bits up frac raw_of Self-Add.gives Self-Mul.gives Self-Scalar.steps Self-Scalar.multiplies Self-Scalar.moves Self-Scalar.is_zero Self-Scalar.differs Self-Scalar.shares };
++        ghost float_laws: { fixed ≡ false → specs.IsTrainFloat format real_of Self-Add.gives Self-Mul.gives Self-Scalar.steps Self-Scalar.multiplies Self-Scalar.moves Self-Scalar.is_zero Self-Scalar.differs Self-Scalar.shares };
++
+         /// Whether the type is a float, which holds any sum: the limits below
+         /// are then none.
+-        const FLOAT: bool;
++        fn float() -> bool
++            ensures { result ≡ not fixed };
+         /// Fractional bits (0 for a float).
+-        const FRAC: u32;
++        fn frac_bits() -> u32
++            ensures { fixed ≡ true → result ≡ frac }
++            ensures of_float { fixed ≡ false → result ≡ 0 };
+         /// The largest raw value (0 for a float).
+-        const LARGEST: u64;
++        fn largest_raw() -> u64
++            ensures { fixed ≡ true → result ≡ 2 ^ (bits - 1) - 1 }
++            ensures of_float { fixed ≡ false → result ≡ 0 };
+         /// What a sum of deltas times inputs is formed in: `i64` for a Q
+         /// format, the type itself for a float.
+         type Wide: Copy;
+         /// An empty sum.
+-        const EMPTY: Self::Wide;
++        fn empty() -> Self::Wide
++            ensures { fixed ≡ true → wide_of result ≡ pos 0 }
++            ensures of_float { fixed ≡ false → wide_real result ≡ of_int format (pos 0) };
+ 
+         /// `self * n` (C++ `ValueType * int`).
+-        fn mul_int(self, n: i32) -> Self;
++        fn mul_int(self, n: i32) -> Self
++            ensures { fixed ≡ true → (raw_of result ≡ wrapped bits (raw_of self *ℤ n)) × (specs.size (raw_of self) ≤ 2 ^ (bits - 1)) }
++            ensures of_float { fixed ≡ false → real_of result ≡ specs.float_mul format (real_of self) (of_int format n) };
+         /// The magnitude in LSBs (0 for a float).
+-        fn magnitude(self) -> u32;
++        fn magnitude(self) -> u32
++            ensures { fixed ≡ true → (result ≡ specs.size (raw_of self)) × (result ≤ 2 ^ (bits - 1)) }
++            ensures of_float { fixed ≡ false → result ≡ 0 };
+         /// `self + rhs`, limited to the format.
+-        fn limited_add(self, rhs: Self) -> Self;
++        fn limited_add(self, rhs: Self) -> Self
++            ensures { fixed ≡ true → raw_of result ≡ saturated bits (raw_of self +ℤ raw_of rhs) }
++            ensures of_float { fixed ≡ false → real_of result ≡ specs.float_add format (real_of self) (real_of rhs) };
+         /// `sum + self * n`. 2^24 of them with `|n| <= 255` fit (`step_limit`
+         /// checks the count).
+-        fn add_to(self, n: i32, sum: Self::Wide) -> Self::Wide;
++        fn add_to(self, n: i32, sum: Self::Wide) -> Self::Wide
++            ensures { fixed ≡ true → (wide_of result ≡ wrapped 64 (wide_of sum +ℤ raw_of self *ℤ n)) × (specs.size (raw_of self) ≤ 2 ^ (bits - 1)) }
++            ensures of_float { fixed ≡ false → wide_real result ≡ specs.float_add format (wide_real sum) (specs.float_mul format (real_of self) (of_int format n)) };
+         /// `sum + self * weight_scale * weight`: the product with the scale is
+         /// rounded as `*` rounds it and may leave the format, but goes no
+         /// further than `most` LSBs (C++ `QTrainWide::tap`). As many of them as
+         /// `most` was made for (`tap_limit`) fit, with one more value.
+-        fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: Self::Wide) -> Self::Wide;
++        fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: Self::Wide) -> Self::Wide
++            ensures {
++                fixed ≡ true → pos 0 ≤ℤ most → most ≤ℤ pos (2 ^ 55)
++                    → wide_of result ≡ wrapped 64 (wide_of sum +ℤ specs.held_product up frac most (raw_of self) (raw_of weight_scale) *ℤ weight)
++            }
++            ensures of_float { fixed ≡ false → wide_real result ≡ specs.float_tap format (wide_real sum) (real_of self) (real_of weight_scale) weight };
+         /// The sum, limited to the format.
+-        fn limited(sum: Self::Wide) -> Self;
++        fn limited(sum: Self::Wide) -> Self
++            ensures { fixed ≡ true → raw_of result ≡ saturated bits (wide_of sum) }
++            ensures of_float { fixed ≡ false → real_of result ≡ wide_real sum };
+         /// The integer nearest `self * rhs`, ties away from zero (C++
+         /// `QTrainValue::roundProduct`).
+-        fn round_product(self, rhs: Self) -> i64;
++        fn round_product(self, rhs: Self) -> i64
++            ensures { fixed ≡ true → specs.IsFormat bits frac → result ≡ specs.nearest (2 * frac) (raw_of self *ℤ raw_of rhs) }
++            ensures of_float { fixed ≡ false → result ≡ specs.float_nearest format (specs.float_mul format (real_of self) (real_of rhs)) };
+     }
+ }
+ 
+@@ -51,38 +98,67 @@
+ /// as the C++ `QTrainValue<float>::round` does (its conversion is to
+ /// `int32_t`). NaN gives 0.
+ macro_rules! impl_train_float {
+-    ($t:ty) => {
++    ($t:ty, $format:path) => {
+         impl sealed::TrainArith for $t {
+-            const FLOAT: bool = true;
+-            const FRAC: u32 = 0;
+-            const LARGEST: u64 = 0;
++            ghost fixed = { false };
++            ghost bits = { 0 };
++            ghost frac = { 0 };
++            ghost up = { false };
++            ghost raw_of = { λ _. pos 0 };
++            ghost wide_of = { λ _. pos 0 };
++            ghost format = { $format };
++            ghost real_of = { λ it. specs.held_float $format it };
++            ghost wide_real = { λ sum. specs.held_float $format sum };
++            ghost laws = { specs.no_format };
++            #[total]
++            fn float() -> bool {
++                true
++            }
++            #[total]
++            fn frac_bits() -> u32 {
++                0
++            }
++            #[total]
++            fn largest_raw() -> u64 {
++                0
++            }
+             type Wide = $t;
+-            const EMPTY: $t = 0.0;
++            #[total]
++            fn empty() -> $t {
++                0.0
++            }
+ 
++            #[total]
+             fn mul_int(self, n: i32) -> Self {
+                 self * n as $t
+             }
+ 
++            #[total]
+             fn magnitude(self) -> u32 {
+                 0
+             }
+ 
++            #[total]
+             fn limited_add(self, rhs: Self) -> Self {
+                 self + rhs
+             }
+ 
++            #[total]
+             fn add_to(self, n: i32, sum: $t) -> $t {
+                 sum + self * n as $t
+             }
+ 
++            #[total]
+             fn add_tap(self, weight_scale: Self, weight: i8, _most: i64, sum: $t) -> $t {
+                 sum + self * weight_scale * <$t>::from(weight)
+             }
+ 
++            #[total]
+             fn limited(sum: $t) -> Self {
+                 sum
+             }
+ 
++            #[total]
+             fn round_product(self, rhs: Self) -> i64 {
+                 let value = self * rhs;
+                 let limit: $t = 1_073_741_824.0;
+@@ -107,51 +183,86 @@
+     };
+ }
+ 
+-impl_train_float!(f32);
+-impl_train_float!(f64);
++impl_train_float!(f32, specs::single);
++impl_train_float!(f64, specs::double);
+ 
+ /// The product of the raw words in `i64`, rounded to an integer: shifted by
+ /// twice the fractional bits, ties away from zero. A step in a parameter's
+ /// integer units can exceed the format's range (a bias's units are a tiny
+ /// real scale), so the product is never stored as a Q value.
+ macro_rules! impl_train_q {
+-    ($name:ident, $s:ty) => {
++    ($name:ident, $s:ty, $bits:literal, $up:literal, $laws:path, $raw:path) => {
+         impl<const FRAC: u32> sealed::TrainArith for $name<$s, FRAC> {
+-            const FLOAT: bool = false;
+-            const FRAC: u32 = FRAC;
+-            const LARGEST: u64 = <$s>::MAX as u64;
++            ghost fixed = { true };
++            ghost bits = { $bits };
++            ghost frac = { FRAC };
++            ghost up = { $up };
++            ghost raw_of = { λ it. it.field-0 };
++            ghost wide_of = { λ sum. sum };
++            ghost format = { binary32 };
++            ghost real_of = { λ _. of_int binary32 (pos 0) };
++            ghost wide_real = { λ _. of_int binary32 (pos 0) };
++            ghost laws = { λ _. $laws $raw $up FRAC };
++            ghost float_laws = { specs.no_float };
++            #[total]
++            fn float() -> bool {
++                false
++            }
++            #[total]
++            fn frac_bits() -> u32 {
++                FRAC
++            }
++            #[total]
++            fn largest_raw() -> u64 {
++                <$s>::MAX as u64
++            }
+             type Wide = i64;
+-            const EMPTY: i64 = 0;
++            #[total]
++            fn empty() -> i64 {
++                0
++            }
+ 
++            #[total]
+             fn mul_int(self, n: i32) -> Self {
+                 $name::<$s, FRAC>::mul_int(self, n)
+             }
+ 
++            #[total]
+             fn magnitude(self) -> u32 {
+                 i32::from(self.raw()).unsigned_abs()
+             }
+ 
+-            fn limited_add(self, rhs: Self) -> Self {
++            fn limited_add(self, rhs: Self) -> Self                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ (specs.IsFormat $bits FRAC) }
++ {
+                 Self::limited(i64::from(self.raw()) + i64::from(rhs.raw()))
+             }
+ 
++            #[total]
+             fn add_to(self, n: i32, sum: i64) -> i64 {
+                 sum.wrapping_add(i64::from(self.raw()) * i64::from(n))
+             }
+ 
+-            fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: i64) -> i64 {
+-                // Not `clamp`, which panics on a negative `most`.
+-                let scaled = self.product_rounded(weight_scale).min(most).max(-most);
++            fn add_tap(self, weight_scale: Self, weight: i8, most: i64, sum: i64) -> i64                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ (specs.IsFormat $bits FRAC) }
++ {
++                // Not `clamp`, which panics on a negative `most`. Upstream has `-most`, which
++                // no `most` that `tap_limit` makes overflows; this can never panic.
++                let scaled = self.product_rounded(weight_scale).min(most).max(most.wrapping_neg());
+                 sum.wrapping_add(scaled.wrapping_mul(i64::from(weight)))
+             }
+ 
+-            fn limited(sum: i64) -> Self {
++            fn limited(sum: i64) -> Self                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ (specs.IsFormat $bits FRAC) }
++ {
+                 $name::<$s, FRAC>::from_raw(
+                     sum.clamp(i64::from(<$s>::MIN), i64::from(<$s>::MAX)) as $s
+                 )
+             }
+ 
+-            fn round_product(self, rhs: Self) -> i64 {
++            fn round_product(self, rhs: Self) -> i64                total_if { specs.IsFormat $bits FRAC }
++                panics_only_if { ¬ (specs.IsFormat $bits FRAC) }
++ {
+                 let product = i64::from(self.raw()) * i64::from(rhs.raw());
+                 let shift = 2 * FRAC;
+                 let half = 1i64 << (shift - 1);
+@@ -167,14 +278,18 @@
+     };
+ }
+ 
+-impl_train_q!(QValue, i32);
+-impl_train_q!(QValue, i16);
+-impl_train_q!(QValueRoundUp, i32);
+-impl_train_q!(QValueRoundUp, i16);
++impl_train_q!(QValue, i32, 32, false, specs::trains_32, specs::raw_down);
++impl_train_q!(QValue, i16, 16, false, specs::trains_16, specs::raw_down);
++impl_train_q!(QValueRoundUp, i32, 32, true, specs::trains_32, specs::raw_up);
++impl_train_q!(QValueRoundUp, i16, 16, true, specs::trains_16, specs::raw_up);
+ 
+ /// `sum + scaled * weight` in the value type itself: for a float, and for a Q
+ /// format where [`deltas_fit`] holds (C++ `QTrainDirect::addTap`).
+ #[inline(always)]
+-pub(crate) fn add_scaled<V: TrainValue>(sum: V, scaled: V, weight: i8) -> V {
++#[total]
++pub(crate) fn add_scaled<V: TrainValue>(sum: V, scaled: V, weight: i8) -> V
++    ensures { V-TrainArith.fixed ≡ true → V-TrainArith.raw_of result ≡ wrapped V-TrainArith.bits (V-TrainArith.raw_of sum +ℤ V-TrainArith.raw_of scaled *ℤ weight) }
++    ensures of_float { V-TrainArith.fixed ≡ false → V-TrainArith.real_of result ≡ specs.float_add V-TrainArith.format (V-TrainArith.real_of sum) (specs.float_mul V-TrainArith.format (V-TrainArith.real_of scaled) (of_int V-TrainArith.format weight)) }
++{
+     sum + sealed::TrainArith::mul_int(scaled, i32::from(weight))
+ }
