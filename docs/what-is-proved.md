@@ -74,7 +74,7 @@ In the last row, 74 of the 78 are declarations: a trait names a function there a
 - three functions of a [Q-learning network](#q-learning), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
 - the `Debug` output of `RangeObserver`, which writes to wherever the caller says.
 
-Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` has a condition that names its own numbers: no edge, before it is pulled back below the last one, may be the greatest `usize`. Rattle's library doesn't say how large `powf` may get, so this one is left to the reader.
+Among what the calibration code does on a developer's computer, the builders of the int8 parameters never panic, and neither does `quantize_multiplier`, whatever `f64` it gets, infinities and NaN included. `build_log_spaced_band_edges` has a condition that names its own numbers: no edge, before it is pulled back below the last one, may be the greatest `usize`. That can't happen on a 32-bit or 64-bit machine, since every power there stays below 65,536 or so, but this is not proved yet.
 
 Thirty-nine breaks in the code were refused, among them a loop that doesn't advance, one that goes one place too far, a table that is read past its end, a sum that may overflow, an `assert!` on a type parameter's result, a scale's exponent that may leave 32 bits, a factor of 2⁰ where 2 to the 54th is needed, a bit of a logarithm that is out of range, a palette without the check of its width's lower limit, a pool that reads a tap beyond the checked size, weights read from the wrong place in a filter's stream, groups of nine weights where eight are packed, half a byte read where a whole one is needed, a size check that leaves out one factor, an attention head that starts where the next one should, an iterator that is asked twice, a gate past the last one, a history that is written one past its end, a suppression that counts a removed box twice, one that counts it without removing it, a pool's window whose end may wrap, a shift by all of a word's bits, and a stack that leaves a layer one row too early. So were seventy conditions that are too weak, among them a max pool that forgets the padding below, an average pool that takes the padding above for it, a max pool without a condition on the rows, a grouped convolution that counts its kernel without the dilation, padding that forgets the bottom, a matrix product with any number of entries, layer normalization of longer rows, a slice past the end, 65,794 weights where 65,793 are allowed, a convolution without a condition on the length of a row, an output whose width is forgotten, a packed layer with one byte too many, a palette of 256 values, a cache that is one row too short, an attention layer without columns, an output that forgets its padding, a kernel without rows, an image with one row too many, a transpose that may name a dimension twice, a detector without a limit on its class scores, a softmax of 65,536 values, 2²⁶ pixels for a weight's step, a Q-table with one state, an LSTM with room for three gates in place of four, and bands without room above their edges. One more break was refused only because a fact that the proof names had gone, so it doesn't count.
 
@@ -837,7 +837,7 @@ The function works for any type of number that converts to an `i32`, and the con
 
 Five breaks were refused: a strict comparison, the children swapped, a leaf's value that is one off, a missing node that gives 1, and a walk that starts at node 1.
 
-`is_valid` checks a tree before it is used. It is proved to return `true` exactly if every node is a leaf, or splits on an input that exists and has two children that exist. For an ensemble it also says that every root and class exists. It doesn't look for cycles, and the walk above ends in spite of them. The check of a [packed tree](#packed-trees) has no contract. Two breaks were refused, a child and a root one place past the last node.
+`is_valid` checks a tree before it is used. It is proved to return `true` exactly if every node is a leaf, or splits on an input that exists and has two children that exist. For an ensemble it also says that every root and class exists. It doesn't look for cycles, and the walk above ends in spite of them. The check of a [packed tree](#packed-trees) is proved too. Two breaks were refused, a child and a root one place past the last node.
 
 ### Ensembles
 
@@ -868,7 +868,14 @@ PackedWalk (suc most) next ref result =
 
 `PackedEnd` holds for a leaf, whose value is the result, and for a leaf or a node that isn't there, or a node that comes too early, which all give 0. So a malformed tree can't send the walk in circles, and it ends within as many splits as there are nodes.
 
-The contract doesn't say that a packed tree gives what the tree it was made from gives.
+**It gives what its tree gives.** The tree importer of tinymind writes both kinds of table, and it isn't part of this. So the theorem, `same_packed` in [`Packed.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Packed.antt), is about any two tables that match. `QCompactTree::predict` and `QDecisionTree::predict` then return the same number for every input, if
+
+- the packed tree is valid, as `is_valid` checks,
+- each of its nodes stands for a split of the other tree with the same feature and threshold, whose left and right child its own two stand for (`PackedFrom`). A leaf stands for any leaf with that value, since a packed tree keeps each value once,
+- its root stands for node 0, and
+- it has no more nodes than the other tree.
+
+The example in `QCompactTree`'s documentation is proved to match its tree in this way. The theorem was also tried on the two functions themselves: a function that compares their results is proved to return `true`. Three false versions were refused: children that are swapped, a leaf that may be a split, and one node too many.
 
 Four breaks were refused: a tie that goes right, the children swapped, a leaf that is one place off, and a node before its parent that is let through.
 

@@ -1,0 +1,201 @@
+-- A packed decision tree and the pool of nodes that it stands for.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ⊤, refl, inl, inr, ℕ, ℤ, pos, ◌⊎◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Integer use leb_ℤ, negsuc, positive_part
+from RattleIntegers.Proofs.Integer use integers
+from Rattle.tinymind.types use tree-QCompactTreeNode, tree-QTreeNode
+from Rattle.tinymind.specs use At, ChildFrom, ChildInside, Follows, PackedEnd, PackedFrom, PackedInside, PackedWalk, Stops, Turns, Walk
+from Rattle.tinymind.crate.proofs.Networks use one_at
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, subst, subst₂, sym, ◌∙◌
+
+inside_list : {A : Type 0} (xs : List A) (k : ℕ) (x : A) → At xs k x → k < length xs
+inside_list [] k x at = absurd (grind (at))
+inside_list (y ∷ xs) zero x at = omega
+inside_list (y ∷ xs) (suc k) x at = omega (inside_list xs k x at)
+
+-- ---- A packed tree and the pool that it stands for
+
+-- A node that a walk finds is the one that is there.
+here : {A : Type 0} (nodes : List A) (n : ℤ) (index other : ℕ) (one two : A) → n ≡ pos index → n ≡ pos other → At nodes index one → At nodes other two → one ≡ two
+here nodes n index other one two is is' at at' =
+    let same : other ≡ index = ap positive_part (sym is' ∙ is) in
+    one_at nodes index one two at (subst (λ i. At nodes i two) same at')
+
+not_past : {A : Type 0} (nodes : List A) (n : ℤ) (index : ℕ) (one : A) → n ≡ pos index → At nodes index one → ((i : ℕ) → n ≡ pos i → length nodes ≤ i) → ⊥
+not_past nodes n index one is at past = omega (past index is, inside_list nodes index one at)
+
+-- A walk that starts from a leaf gives its value.
+from_leaf : {T : Type 0} (pool : List (tree-QTreeNode T)) (inputs : ℕ) (Goes : tree-QTreeNode T → ℤ → Type 0) (most : ℕ) (n r : ℤ) (index : ℕ) (node : tree-QTreeNode T)
+    → n ≡ pos index → At pool index node → node.feature <ℤ pos 0 → Walk pool inputs (λ node. node.feature) (λ node. node.leaf_value) Goes most n r → r ≡ node.leaf_value
+from_leaf pool inputs Goes zero n r index node is at low walk = elim walk [
+    | inl (other , place , is' , at' , r_is) ↦ r_is ∙ ap (λ node. node.leaf_value) (sym (here pool n index place node other is is' at at'))
+    | inr (past , _) ↦ absurd (not_past pool n index node is at past) ]
+from_leaf pool inputs Goes (suc most) n r index node is at low walk = elim walk [
+    | inl (past , _) ↦ absurd (not_past pool n index node is at past)
+    | inr (other , place , is' , at' , ways) ↦
+        let same = here pool n index place node other is is' at at' in
+        let low' : other.feature <ℤ pos 0 = subst (λ node. node.feature <ℤ pos 0) same low in
+        elim ways [
+            | inl (_ , r_is) ↦ r_is ∙ ap (λ node. node.leaf_value) (sym same)
+            | inr more ↦ elim more [
+                | inl (high , _) ↦ absurd (omega (high, low'))
+                | inr (_ , high , _ , _) ↦ absurd (omega (high, low')) ] ] ]
+
+-- What a split leads to in the pool is what the packed tree's child stands for.
+turned : {I T Leaf : Type 0} (GivesI : I → ℤ → Type 0) (GivesT : T → ℤ → Type 0) (GivesL : Leaf → ℤ → Type 0) (OfR : ℕ → ℕ → Type 0)
+    → ((x : I) (a b : ℤ) → GivesI x a → GivesI x b → a ≡ b) → ((t : T) (a b : ℤ) → GivesT t a → GivesT t b → a ≡ b) → ((n m : ℕ) → OfR n m → m ≡ n)
+    → (tag : ℕ) (x : List I) (place : ℕ → ℤ) (pool : List (tree-QTreeNode T)) (leaves : List Leaf) (feature : ℕ) (t t' : T) (left right : ℕ) (left' right' : ℤ) (child : ℕ) (next : ℤ)
+    → t' ≡ t → ChildFrom GivesL tag place pool leaves left left' → ChildFrom GivesL tag place pool leaves right right'
+    → Turns GivesI GivesT OfR x t left right feature child → Follows GivesI GivesT x (pos feature) t' left' right' next
+    → ChildFrom GivesL tag place pool leaves child next × ((child ≡ left) ⊎ (child ≡ right))
+turned {I} {T} {Leaf} GivesI GivesT GivesL OfR one_i one_t is_r tag x place pool leaves feature t t' left right left' right' child next same from_left from_right (item , a , b , at , gives , gives' , refers) (item' , a' , b' , at' , gives'' , gives''' , next_is) =
+    let items : item' ≡ item = one_at x feature item' item at' at in
+    let a_is : a' ≡ a = one_i item a' a (subst (λ i. GivesI i a') items gives'') gives in
+    let b_is : b' ≡ b = one_t t b' b (subst (λ t. GivesT t b') same gives''') gives' in
+    let child_is : child ≡ cond (leb_ℤ a b) left right = is_r _ child refers in
+    let next' : next ≡ cond (leb_ℤ a b) left' right' = next_is ∙ ap (λ a. cond (leb_ℤ a b') left' right') a_is ∙ ap (λ b. cond (leb_ℤ a b) left' right') b_is in
+    chosen (leb_ℤ a b) child_is next'
+    where
+    chosen : (goes_left : Bool) → child ≡ cond goes_left left right → next ≡ cond goes_left left' right' → ChildFrom GivesL tag place pool leaves child next × ((child ≡ left) ⊎ (child ≡ right))
+    chosen true c n = (subst₂ (λ c n. ChildFrom GivesL tag place pool leaves c n) (sym c) (sym n) from_left , inl c)
+    chosen false c n = (subst₂ (λ c n. ChildFrom GivesL tag place pool leaves c n) (sym c) (sym n) from_right , inr c)
+
+-- Two walks that start from what stands for each other end with the same value.
+pub walks_agree : {I T Leaf : Type 0} (GivesI : I → ℤ → Type 0) (GivesT : T → ℤ → Type 0) (GivesL : Leaf → ℤ → Type 0) (OfF OfR : ℕ → ℕ → Type 0)
+    → ((x : I) (a b : ℤ) → GivesI x a → GivesI x b → a ≡ b) → ((t : T) (a b : ℤ) → GivesT t a → GivesT t b → a ≡ b) → ((l : Leaf) (a b : ℤ) → GivesL l a → GivesL l b → a ≡ b)
+    → ((n m : ℕ) → OfF n m → m ≡ n) → ((n m : ℕ) → OfR n m → m ≡ n)
+    → (tag root : ℕ) (x : List I) (place : ℕ → ℤ) (pool : List (tree-QTreeNode T)) (table : List (tree-QCompactTreeNode ℕ T ℕ)) (leaves : List Leaf)
+    → PackedInside tag (length x) (length table) (length leaves) root table → PackedFrom GivesL tag place pool leaves table
+    → (most most' next ref : ℕ) (n r r' : ℤ) → ChildFrom GivesL tag place pool leaves ref n
+    → (ref < tag → (next ≤ ref) × (ref < length table) × (length table ≤ most + ref) × (length table ≤ most' + ref))
+    → Walk pool (length x) (λ node. node.feature) (λ node. node.leaf_value) (λ node next. Follows GivesI GivesT x node.feature node.threshold node.left node.right next) most' n r
+    → PackedWalk tag table leaves (length x) (λ node feature. OfF node.feature feature) GivesL (λ node feature child. Turns GivesI GivesT OfR x node.threshold node.left node.right feature child) most next ref r'
+    → r' ≡ r
+walks_agree {I} {T} {Leaf} GivesI GivesT GivesL OfF OfR one_i one_t one_l is_f is_r tag root x place pool table leaves inside from = go
+    where
+    Goes : tree-QTreeNode T → ℤ → Type 0
+    Goes node next = Follows GivesI GivesT x node.feature node.threshold node.left node.right next
+    -- The packed walk is over.
+    ended : (most' next ref : ℕ) (n r r' : ℤ) → ChildFrom GivesL tag place pool leaves ref n → (ref < tag → (next ≤ ref) × (ref < length table))
+        → Walk pool (length x) (λ node. node.feature) (λ node. node.leaf_value) Goes most' n r
+        → PackedEnd tag table leaves (length x) (λ node feature. OfF node.feature feature) GivesL (λ node feature child. Turns GivesI GivesT OfR x node.threshold node.left node.right feature child) next ref r'
+        → r' ≡ r
+    ended most' next ref n r r' stands there walk (inr (low , ways , _)) = absurd (elim ways [ | inl early ↦ omega (early, (there low).0) | inr late ↦ omega (late, (there low).1) ])
+    ended most' next ref n r r' (inl (low , _)) there walk (inl (high , _)) = absurd (omega (low, high))
+    ended most' next ref n r r' (inr (_ , leaf , index , node , at , n_is , at_pool , is_leaf , gives)) there walk (inl (high , inr (gone , _))) = absurd (omega (gone, inside_list leaves (ref - tag) leaf at))
+    ended most' next ref n r r' (inr (_ , leaf , index , node , at , n_is , at_pool , is_leaf , gives)) there walk (inl (high , inl (leaf' , at' , gives'))) =
+        one_l leaf r' node.leaf_value (subst (λ l. GivesL l r') (one_at leaves (ref - tag) leaf' leaf at' at) gives') gives ∙ sym (from_leaf pool (length x) Goes most' n r index node n_is at_pool is_leaf walk)
+    go : (most most' next ref : ℕ) (n r r' : ℤ) → ChildFrom GivesL tag place pool leaves ref n
+        → (ref < tag → (next ≤ ref) × (ref < length table) × (length table ≤ most + ref) × (length table ≤ most' + ref))
+        → Walk pool (length x) (λ node. node.feature) (λ node. node.leaf_value) Goes most' n r
+        → PackedWalk tag table leaves (length x) (λ node feature. OfF node.feature feature) GivesL (λ node feature child. Turns GivesI GivesT OfR x node.threshold node.left node.right feature child) most next ref r'
+        → r' ≡ r
+    go zero most' next ref n r r' stands there walk end_ = ended most' next ref n r r' stands (λ low. ((there low).0 , (there low).1)) walk end_
+    go (suc most) most' next ref n r r' stands there walk (inl end_) = ended most' next ref n r r' stands (λ low. ((there low).0 , (there low).1)) walk end_
+    go (suc most) zero next ref n r r' stands there walk (inr (low , _ , _)) = absurd (omega (there low))
+    go (suc most) (suc most') next ref n r r' stands there walk (inr (low , after , (node , feature , at , of , ways))) =
+        let facts = there low in
+        let n_is : n ≡ place ref = elim stands [ | inl (_ , is) ↦ is | inr leaf_ ↦ absurd (omega (low, leaf_.0)) ] in
+        let (index , split , place_is , at_pool , feature_is , threshold_is , from_left , from_right) = from ref node at in
+        let f_is : feature ≡ node.feature = is_f node.feature feature of in
+        let (small , left_in , right_in) = inside.1 ref node at in
+        elim walk [
+            | inl (past , _) ↦ absurd (not_past pool n index split (n_is ∙ place_is) at_pool past)
+            | inr (split' , index' , is' , at' , steps) ↦
+                let same = here pool n index index' split split' (n_is ∙ place_is) is' at_pool at' in
+                let feature' : split'.feature ≡ pos feature = ap (λ s. s.feature) (sym same) ∙ feature_is ∙ ap pos (sym f_is) in
+                elim ways [
+                    | inl (high , _) ↦ absurd (omega (high, small, f_is))
+                    | inr (child , turns , rest) ↦ elim steps [
+                        | inl (below , _) ↦ 
+                            let below' : pos feature <ℤ pos 0 = subst (λ f. f <ℤ pos 0) feature' below in
+                            absurd (omega below')
+                        | inr more ↦ elim more [
+                            | inl (above , _) ↦ 
+                                let above' : pos (length x) ≤ℤ pos feature = subst (λ f. pos (length x) ≤ℤ f) feature' above in
+                                absurd (omega (above', small, f_is))
+                            | inr (n' , _ , follows , rest') ↦
+                                let follows' : Follows GivesI GivesT x (pos feature) split.threshold split.left split.right n' =
+                                        subst (λ f. Follows GivesI GivesT x f split.threshold split.left split.right n') feature'
+                                            (subst (λ s. Follows GivesI GivesT x split'.feature s.threshold s.left s.right n') (sym same) follows) in
+                                let (stands' , which) = turned GivesI GivesT GivesL OfR one_i one_t is_r tag x place pool leaves feature node.threshold split.threshold node.left node.right split.left split.right child n'
+                                        threshold_is from_left from_right turns follows' in
+                                go most most' (suc ref) child n' r r' stands'
+                                    (λ low'. let (later , exists) = inner child node.left node.right ref which left_in right_in low' in (later , exists , omega (facts, later) , omega (facts, later)))
+                                    rest' rest ] ] ] ]
+        where
+        inner : (child left right ref : ℕ) → (child ≡ left) ⊎ (child ≡ right) → ChildInside tag (length table) (length leaves) ref left → ChildInside tag (length table) (length leaves) ref right → child < tag
+            → (suc ref ≤ child) × (child < length table)
+        inner child left right ref (inl is) (inl (high , _)) _ low = absurd (omega (is, high, low))
+        inner child left right ref (inl is) (inr (_ , later , exists)) _ low = (omega (is, later) , omega (is, exists))
+        inner child left right ref (inr is) _ (inl (high , _)) low = absurd (omega (is, high, low))
+        inner child left right ref (inr is) _ (inr (_ , later , exists)) low = (omega (is, later) , omega (is, exists))
+
+-- `QCompactTree::predict` and `QDecisionTree::predict` agree for every input, if the packed
+-- tree is valid, stands for the pool, and doesn't have more splits than the pool has nodes.
+-- The walks are those of the two contracts, for arrays of the sizes that they name.
+pub same_packed : {I T Leaf : Type 0} (GivesI : I → ℤ → Type 0) (GivesT : T → ℤ → Type 0) (GivesL : Leaf → ℤ → Type 0) (OfF OfR : ℕ → ℕ → Type 0)
+    → ((x : I) (a b : ℤ) → GivesI x a → GivesI x b → a ≡ b) → ((t : T) (a b : ℤ) → GivesT t a → GivesT t b → a ≡ b) → ((l : Leaf) (a b : ℤ) → GivesL l a → GivesL l b → a ≡ b)
+    → ((n m : ℕ) → OfF n m → m ≡ n) → ((n m : ℕ) → OfR n m → m ≡ n)
+    → (tag root : ℕ) (x : List I) (place : ℕ → ℤ) (pool : List (tree-QTreeNode T)) (table : List (tree-QCompactTreeNode ℕ T ℕ)) (leaves : List Leaf) (r r' : ℤ)
+    → PackedFrom GivesL tag place pool leaves table → ChildFrom GivesL tag place pool leaves root (pos 0)
+    → (features : ℕ) → length x ≡ features → (nodes : ℕ) → length pool ≡ nodes → (splits : ℕ) → length table ≡ splits → (ends : ℕ) → length leaves ≡ ends
+    → PackedInside tag features splits ends root table → splits ≤ nodes
+    → Walk pool features (λ node. node.feature) (λ node. node.leaf_value) (λ node next. Follows GivesI GivesT x node.feature node.threshold node.left node.right next) nodes (pos 0) r
+    → PackedWalk tag table leaves features (λ node feature. OfF node.feature feature) GivesL (λ node feature child. Turns GivesI GivesT OfR x node.threshold node.left node.right feature child) splits 0 root r'
+    → r' ≡ r
+same_packed {I} {T} {Leaf} GivesI GivesT GivesL OfF OfR one_i one_t one_l is_f is_r tag root x place pool table leaves r r' from stands features x_long nodes pool_long splits table_long ends leaves_long =
+    subst (λ features. Agree features nodes splits ends) x_long (subst (λ nodes. Agree (length x) nodes splits ends) pool_long
+        (subst (λ splits. Agree (length x) (length pool) splits ends) table_long (subst (λ ends. Agree (length x) (length pool) (length table) ends) leaves_long whole)))
+  where
+    Agree : (features nodes splits ends : ℕ) → Type 0
+    Agree features nodes splits ends =
+        PackedInside tag features splits ends root table → splits ≤ nodes
+            → Walk pool features (λ node. node.feature) (λ node. node.leaf_value) (λ node next. Follows GivesI GivesT x node.feature node.threshold node.left node.right next) nodes (pos 0) r
+            → PackedWalk tag table leaves features (λ node feature. OfF node.feature feature) GivesL (λ node feature child. Turns GivesI GivesT OfR x node.threshold node.left node.right feature child) splits 0 root r'
+            → r' ≡ r
+    whole : Agree (length x) (length pool) (length table) (length leaves)
+    whole inside enough walk packed =
+        walks_agree GivesI GivesT GivesL OfF OfR one_i one_t one_l is_f is_r tag root x place pool table leaves inside from (length table) (length pool) 0 root (pos 0) r r' stands
+            (λ low. elim inside.0 [ | inl (high , _) ↦ absurd (omega (high, low)) | inr (_ , is , some_) ↦ (omega , omega (is, some_) , omega , omega (enough)) ]) walk packed
+
+-- The example of `QCompactTree`'s documentation stands for the pool that it packs:
+-- x[0] <= 10 ? 1 : (x[1] <= -5 ? 2 : 3).
+pub example_pool : List (tree-QTreeNode ℤ)
+example_pool = split 0 (pos 10) 1 2 ∷ leaf 1 ∷ split 1 (negsuc 4) 3 4 ∷ leaf 2 ∷ leaf 3 ∷ []
+  where
+    split : (feature : ℕ) (threshold : ℤ) (left right : ℕ) → tree-QTreeNode ℤ
+    split feature threshold left right = record { feature = pos feature; threshold = threshold; left = pos left; right = pos right; leaf_value = pos 0 }
+    leaf : (value : ℕ) → tree-QTreeNode ℤ
+    leaf value = record { feature = negsuc 0; threshold = pos 0; left = pos 0; right = pos 0; leaf_value = pos value }
+
+pub example_table : List (tree-QCompactTreeNode ℕ ℤ ℕ)
+example_table = record { feature = 0; threshold = pos 10; left = 128; right = 1 } ∷ record { feature = 1; threshold = negsuc 4; left = 129; right = 130 } ∷ []
+
+pub example_place : ℕ → ℤ
+example_place zero = pos 0
+example_place (suc _) = pos 2
+
+pub example_stands : PackedFrom {T = ℤ} {Leaf = ℤ} (λ leaf made. made ≡ leaf) 128 example_place example_pool (pos 1 ∷ pos 2 ∷ pos 3 ∷ []) example_table
+unfolding example_table example_place example_pool
+example_stands zero node at = subst Stood (one_at example_table 0 _ node refl at) (0 , _ , refl , refl , refl , refl , inr (omega , _ , 1 , _ , refl , refl , refl , omega , refl) , inl (omega , refl))
+  where
+    Stood : tree-QCompactTreeNode ℕ ℤ ℕ → Type 0
+    Stood node =
+        (index : ℕ) × (split : tree-QTreeNode ℤ) × (example_place 0 ≡ pos index) × At example_pool index split × (split.feature ≡ pos node.feature) × (split.threshold ≡ node.threshold)
+            × ChildFrom {T = ℤ} {Leaf = ℤ} (λ leaf made. made ≡ leaf) 128 example_place example_pool (pos 1 ∷ pos 2 ∷ pos 3 ∷ []) node.left split.left
+            × ChildFrom {T = ℤ} {Leaf = ℤ} (λ leaf made. made ≡ leaf) 128 example_place example_pool (pos 1 ∷ pos 2 ∷ pos 3 ∷ []) node.right split.right
+example_stands (suc zero) node at = subst Stood (one_at example_table 1 _ node refl at)
+        (2 , _ , refl , refl , refl , refl , inr (omega , _ , 3 , _ , refl , refl , refl , omega , refl) , inr (omega , _ , 4 , _ , refl , refl , refl , omega , refl))
+  where
+    Stood : tree-QCompactTreeNode ℕ ℤ ℕ → Type 0
+    Stood node =
+        (index : ℕ) × (split : tree-QTreeNode ℤ) × (example_place 1 ≡ pos index) × At example_pool index split × (split.feature ≡ pos node.feature) × (split.threshold ≡ node.threshold)
+            × ChildFrom {T = ℤ} {Leaf = ℤ} (λ leaf made. made ≡ leaf) 128 example_place example_pool (pos 1 ∷ pos 2 ∷ pos 3 ∷ []) node.left split.left
+            × ChildFrom {T = ℤ} {Leaf = ℤ} (λ leaf made. made ≡ leaf) 128 example_place example_pool (pos 1 ∷ pos 2 ∷ pos 3 ∷ []) node.right split.right
+example_stands (suc (suc ref)) node at = absurd (grind (at))
