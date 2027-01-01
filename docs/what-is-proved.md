@@ -2497,7 +2497,7 @@ Not proved: how far rounding takes the result from the exact one, or that no ste
 
 ### Settings that are checked
 
-After 0.9.1, the setters of the networks and the optimizers check what they are given, as those of Q-learning did before. A setting that is refused gives an error that names it, and the network stays as it was. Both are proved, and so is which settings pass:
+Since 0.10.0, the setters of the networks and the optimizers check what they are given, as those of Q-learning did before. A setting that is refused gives an error that names it, and the network stays as it was. Both are proved, and so is which settings pass:
 
 | Setting | Passes if it is |
 |---|---|
@@ -2817,11 +2817,11 @@ For these changes, 30 breaks were refused. Among them are a value rounded away f
 
 **One mistake in the copy got past the proofs.** 0.9.0 refuses a learning rate or discount that is a NaN. When the copy was moved to it, that line kept its old form, which lets a NaN through, and the contract described the old form too. So the proof passed. A unit test of tinymind-rs failed, and code and contract are now right. After that, every line that is new in 0.9.0 and that the copy writes in another way was compared once more by hand, and no other difference in what they do was found.
 
-## The changes after tinymind-rs 0.9.1
+## The move to tinymind-rs 0.10.0
 
-The proofs now cover tinymind-rs at [`c8ac9d9f`](https://github.com/danmcleran/tinymind-rs/commit/c8ac9d9f), eight commits after 0.9.1 and not released yet. It changes how the functions are called, and for settings that fit together it computes the same as before. The contracts that changed:
+tinymind-rs 0.10.0 changes how the functions are called. For settings that fit together it computes the same as before. All proofs, tests and comparisons passed on its very commit, [`5dc908dc`](https://github.com/danmcleran/tinymind-rs/commit/5dc908dc), before it was released. The contracts that changed:
 
-| Function | For 0.9.1 | Now |
+| Function | For 0.9.1 | For 0.10.0 |
 |---|---|---|
 | [The setters of the networks, and the optimizers' `new`](#settings-that-are-checked) | Any number was taken, by a setter or as a public field | Give an error for one out of range. It is proved which, and that nothing changes then |
 | [The builders that take a scale or a range](#from-real-scales-to-integer-settings) | A scale and a zero point are two arguments, and so are the ends of a range | A `Quantization`, and one range. A start above the end is refused, as before |
