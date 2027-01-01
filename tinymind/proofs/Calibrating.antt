@@ -1,12 +1,13 @@
 -- From real scales to integer multipliers, for int8/calibration.rs: every step up to the one rounding is exact.
 
-from Rattle.tinymind.specs use near_power, ln_32
+from Rattle.tinymind.specs use near_power, ln_32, factor
 from Rattle.core.specs.Numbers.Int use Fits as FitsBits
 from Rattle.core.specs.Traits.Cmp use is_lt, is_gt
 from RattleIeee.Float use binary32
 from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.tinymind.specs use adder_for, clipped, edge_bin, gate_ratio, selective_gate, selective_multiplier, signed_multiplier_of, twice_larger, multiplier_from, multiplier_of, requantizer_for, split_float, whole_in
-from Rattle.tinymind.types use int8-ssm-SsmCoefficients
+from Rattle.tinymind.types use int8-anomaly-reconstruction-QReconstructionError
+from Rattle.tinymind.specs use reconstruction_held, reconstruction_settings, adder_16_for, requantizer_16_for, adder_for, clipped, edge_bin, gate_ratio, selective_gate, selective_multiplier, signed_multiplier_of, twice_larger, multiplier_from, multiplier_of, requantizer_for, split_float, whole_in
+from Rattle.tinymind.types use int8-ssm-SsmCoefficients, int8-requantize-Multiplier
 from RattleGenerated.Prelude use eqb, refl, ◌≡◌
 from RattleIeee.Arithmetic use div, mul, ratio_round_half_up, ties_away, to_whole, toward_positive
 from RattleIeee.Convert use of_int, to_signed
@@ -17,7 +18,7 @@ from Rattle.core.specs.Traits.Cmp use clamped as clamped_by, float_cmp, greatest
 from Rattle.core.specs.Sequences.Array use Steps as ArraySteps, indices
 from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
 from native.List use get_elem?, get_or, length, replicate, set, take, take-nil
-from std.Option use some
+from std.Option use Option, none, some
 from std.List use List, map, [], ◌∷◌
 from RattleIeee.Round use count_trailing_zeros, minus, odd, round, size
 from RattleIntegers.Proofs.Integer use integers
@@ -44,7 +45,7 @@ from RattleIeee.Convert use rounded
 from RattleIeee.Float use Format
 from RattleIntegers.Integer use ltb_ℤ
 from std.Bool use Bool, cond, false, not, true, ◌||◌
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌, ap₂
 
 -- ---- Rounding a fraction doesn't depend on how it is written
 
@@ -386,8 +387,12 @@ whole_plain _ _ (nan _ _ _) = refl
 whole_plain _ _ (inf _) = refl
 whole_plain _ _ (fin _ _ _) = refl
 
-pub multiplier_by : (made : ℤ × ℤ) (x ratio : Float) → made ≡ multiplier_of x → canonicalize x ≡ ratio → made ≡ multiplier_of ratio
-multiplier_by made x ratio is same = is ∙ multiplier_plain x ∙ ap multiplier_of same
+-- The two numbers of a `Multiplier`.
+abbrev pub pair_of : (made : int8-requantize-Multiplier) → ℤ × ℤ
+pair_of made = (made.multiplier , made.shift)
+
+pub multiplier_by : (made : int8-requantize-Multiplier) (x ratio : Float) → made ≡ factor (multiplier_of x) → canonicalize x ≡ ratio → pair_of made ≡ multiplier_of ratio
+multiplier_by made x ratio is same = ap pair_of is ∙ multiplier_plain x ∙ ap multiplier_of same
 
 pub whole_by : (lowest highest n : ℤ) (x y : Float) → n ≡ whole_in lowest highest x → canonicalize x ≡ y → n ≡ whole_in lowest highest y
 whole_by lowest highest n x y is same = is ∙ whole_plain lowest highest x ∙ ap (whole_in lowest highest) same
@@ -413,6 +418,22 @@ pub adder_made : (x y o : Float × ℤ) (qmin qmax : ℤ) (first second last : �
         input_a_zero_point = za; input_b_zero_point = zb; left_shift = pos 20; input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
         output_requantizer = record { multiplier = last.0; shift = last.1; zero_point = z; qmin = a; qmax = b } } ≡ adder_for x y o qmin qmax
 adder_made x y o qmin qmax first second last za zb z a b i1 i2 i3 ia ib iz il ih = grind only (i1, i2, i3, ia, ib, iz, il, ih)
+
+-- The same for int16.
+pub requantizer_16_made : (made : ℤ × ℤ) (ratio : Float) (zero_point qmin qmax z a b : ℤ) → made ≡ multiplier_of ratio
+    → z ≡ clipped (negsuc 32767) (pos 32767) zero_point → a ≡ clipped (negsuc 32767) (pos 32767) qmin → b ≡ clipped (negsuc 32767) (pos 32767) qmax
+    → record { multiplier = made.0; shift = made.1; zero_point = z; qmin = a; qmax = b } ≡ requantizer_16_for ratio zero_point qmin qmax
+requantizer_16_made made ratio zero_point qmin qmax z a b is iz ia ib = grind only (is, iz, ia, ib)
+
+pub adder_16_made : (x y o : Float × ℤ) (qmin qmax : ℤ) (first second last : ℤ × ℤ) (za zb z a b : ℤ)
+    → first ≡ multiplier_of (div binary64 (rounded binary64 x.0) (twice_larger x.0 y.0)) → second ≡ multiplier_of (div binary64 (rounded binary64 y.0) (twice_larger x.0 y.0))
+    → last ≡ multiplier_of (div binary64 (twice_larger x.0 y.0) (mul binary64 (of_int binary64 (pos (2 ^ 15))) (rounded binary64 o.0)))
+    → za ≡ clipped (negsuc 32767) (pos 32767) x.1 → zb ≡ clipped (negsuc 32767) (pos 32767) y.1 → z ≡ clipped (negsuc 32767) (pos 32767) o.1
+    → a ≡ clipped (negsuc 32767) (pos 32767) qmin → b ≡ clipped (negsuc 32767) (pos 32767) qmax
+    → record {
+        input_a_zero_point = za; input_b_zero_point = zb; left_shift = pos 15; input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
+        output_requantizer = record { multiplier = last.0; shift = last.1; zero_point = z; qmin = a; qmax = b } } ≡ adder_16_for x y o qmin qmax
+adder_16_made x y o qmin qmax first second last za zb z a b i1 i2 i3 ia ib iz il ih = grind only (i1, i2, i3, ia, ib, iz, il, ih)
 
 pub neither : {b c : Bool} → b ≡ false → c ≡ false → (b || c) ≡ false
 neither ib ic = grind only (ib, ic)
@@ -578,10 +599,10 @@ kept_word n x is =
     within (whole_in (negsuc 32767) (pos 32767) x) is low high
 
 
-pub gate_made : (scale lut weight l s w p d : Float) (made : ℤ × ℤ) → T (fits binary64 l) → T (fits binary64 s) → T (fits binary64 w) → T (fits binary64 p)
+pub gate_made : (scale lut weight l s w p d : Float) (made : int8-requantize-Multiplier) → T (fits binary64 l) → T (fits binary64 s) → T (fits binary64 w) → T (fits binary64 p)
     → canonicalize l ≡ rounded binary64 lut → canonicalize s ≡ rounded binary64 scale → canonicalize w ≡ rounded binary64 weight
-    → canonicalize p ≡ mul binary64 (rounded binary64 s) (rounded binary64 w) → canonicalize d ≡ div binary64 (rounded binary64 p) (rounded binary64 l) → made ≡ multiplier_of d
-    → made ≡ multiplier_of (gate_ratio scale lut weight)
+    → canonicalize p ≡ mul binary64 (rounded binary64 s) (rounded binary64 w) → canonicalize d ≡ div binary64 (rounded binary64 p) (rounded binary64 l) → made ≡ factor (multiplier_of d)
+    → pair_of made ≡ multiplier_of (gate_ratio scale lut weight)
 gate_made scale lut weight l s w p d made fl fs fw fp il is iw ip id im =
     let product = mul_on binary64 s w (rounded binary64 scale) (rounded binary64 weight) fs fw (lifted binary64 scale s is) (lifted binary64 weight w iw) p ip in
     multiplier_by made d (gate_ratio scale lut weight) im (div_is binary64 p l (mul binary64 (rounded binary64 scale) (rounded binary64 weight)) (rounded binary64 lut) fp fl product (lifted binary64 lut l il) d id)
@@ -607,8 +628,8 @@ pub no_items : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
 no_items [] _ = refl
 no_items (_ ∷ _) never = absurd (omega never)
 
-pub signed_by : (made : ℤ × ℤ) (x ratio : Float) → made ≡ signed_multiplier_of x → canonicalize x ≡ ratio → made ≡ signed_multiplier_of ratio
-signed_by made x ratio is same = is ∙ signed_plain x ∙ ap signed_multiplier_of same
+pub signed_by : (made : int8-requantize-Multiplier) (x ratio : Float) → made ≡ factor (signed_multiplier_of x) → canonicalize x ≡ ratio → pair_of made ≡ signed_multiplier_of ratio
+signed_by made x ratio is same = ap pair_of is ∙ signed_plain x ∙ ap signed_multiplier_of same
 
 -- One more channel of a selective gate.
 pub selective_next {ℓ} : (scale w b : Float) (bias : Float → ℤ) (made : ℤ × ℤ) (o : ℤ) (weights ws biases bs : List Float) (mn ms sn ss on os : List ℤ) (Whole : Type ℓ)
@@ -704,3 +725,18 @@ log_small x made is =
     let held = near_held near _ _ refl refl in
     let same = ap (λ (m : Bool × ℤ). m.1) is in
     grind (held, same, integers)
+
+-- ---- Zero points that the layer's type holds, or not
+
+pub held_both : {T : Type 0} (held : ℤ → Option T) (i o : Float) (at_in at_out : ℤ) (zero_in zero_out : T) → held at_in ≡ some zero_in → held at_out ≡ some zero_out
+    → reconstruction_settings i o zero_in zero_out ≡ reconstruction_held held i o at_in at_out
+held_both {T} held i o at_in at_out zero_in zero_out is_in is_out =
+    ap₂ (λ (p q : Option T). elim p [ none ↦ none | some z ↦ elim q [ none ↦ none | some y ↦ reconstruction_settings i o z y ] ]) (sym is_in) (sym is_out)
+
+pub held_first : {T : Type 0} (held : ℤ → Option T) (i o : Float) (at_in at_out : ℤ) → held at_in ≡ none → none ≡ reconstruction_held held i o at_in at_out
+held_first {T} held i o at_in at_out is_in =
+    ap (λ (p : Option T). elim p [ none ↦ none | some z ↦ elim (held at_out) [ none ↦ none | some y ↦ reconstruction_settings i o z y ] ]) (sym is_in)
+
+pub held_second : {T : Type 0} (held : ℤ → Option T) (i o : Float) (at_in at_out : ℤ) (zero_in : T) → held at_in ≡ some zero_in → held at_out ≡ none → none ≡ reconstruction_held held i o at_in at_out
+held_second {T} held i o at_in at_out zero_in is_in is_out =
+    ap₂ (λ (p q : Option T). elim p [ none ↦ none | some z ↦ elim q [ none ↦ none | some y ↦ reconstruction_settings i o z y ] ]) (sym is_in) (sym is_out)

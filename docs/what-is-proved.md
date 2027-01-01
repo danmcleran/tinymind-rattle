@@ -22,19 +22,19 @@ The smoke program and the test harness here both get a verdict, and neither rest
 ## What isn't proved yet
 
 - **Only as much about the results as the contracts say.** The verdict says that no run corrupts memory, not that a network computes the right thing. `main` in a `.rs` file can print, so it can promise nothing. What a function computes is proved only if the function has a contract. [Nearly all of them have one](#how-much-is-covered), but some of these say little, and the sections below tell what each leaves out.
-- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,325 of the 1,425 functions in the files with contracts [say something about it](#which-functions-never-panic).
+- **Not that the code never aborts**, but where a contract says so. In Rattle's Rust dialect, an overflow, a bad index or a failed `assert!` aborts the process, as in a Rust debug build. 1,356 of the 1,458 functions in the files with contracts [say something about it](#which-functions-never-panic).
 - **Not on a microcontroller.** Rattle only targets x86-64 Linux. The proofs are about MIR, Rattle's intermediate representation, and its backend's theorem carries them to x86 code. Nothing yet carries them to Arm.
 
 ## Which functions never panic
 
 `#[total]` on a function says two things: every call returns, and none panics. An overflow, a bad index and a loop without an end would all break it. A function that needs something for that, such as a size that tinymind-rs checks when it compiles, has `total_if` and `panics_only_if` with a condition instead.
 
-| Of the 1,425 functions in the files with contracts | Functions |
+| Of the 1,458 functions in the files with contracts | Functions |
 |---|---|
-| Never panic, whatever the arguments | 644 |
-| Never panic if the operations of the types they are given don't | 305 |
-| State a condition for returning or for not panicking, or only that they don't panic | 376 |
-| Say nothing about it | 100 |
+| Never panic, whatever the arguments | 663 |
+| Never panic if the operations of the types they are given don't | 316 |
+| State a condition for returning or for not panicking, or only that they don't panic | 377 |
+| Say nothing about it | 102 |
 
 A function that a macro writes for many types counts once. The table for 0.8.0 was slightly off: it gave the condition of a function to four declarations in traits that stand before one, so 82 of the 1,429 functions said nothing, not 78. It also had some generic functions in the first row. Some private helpers in the first two rows also have a `requires`, a condition that every caller is proved to meet.
 
@@ -69,7 +69,7 @@ So every layer's `forward` says when it returns without a panic.
 
 Training says it too. A step of the two-layer networks, the recurrent ones, the stacks of layers and the heads never panics, whatever the inputs, targets and weights are, if a machine word counts the outputs of an LSTM's or a GRU's gates. The functions that train an int8 layer have the conditions of the layer's sizes: the pixels and values of its maps fit a machine word, and its windows fit its input. A pooling window has at most 2³¹ − 1 taps. For the Q formats there is one more condition, on how much is added up: at most 2⁵⁵ products for a delta, and at most 2²⁴ pixels for a weight's step.
 
-In the last row, 95 of the 100 are declarations: a trait names a function there and has no code for it. The proof is in each type's version. There are more of them than before because the kinds of cells and the requantizers of the 16x8 layers are traits now. The other five are code:
+In the last row, 97 of the 102 are declarations: a trait names a function there and has no code for it. The proof is in each type's version. There are more of them than before because the kinds of cells and the requantizers of the 16x8 layers are traits now. The other five are code:
 
 - three functions of a [Q-learning network](#q-values-from-a-network), which reads a state's inputs through a function that the caller stores in it. Nothing is known of such a function, not even that it returns;
 - `DenseParams::rust_source`, which writes a layer as Rust source, and the conversion of a `CalibrationError` into an `io::Error`. Both allocate, and Rattle's library doesn't promise that they return.
@@ -535,7 +535,7 @@ Twelve breaks were refused in these functions, among them a tie that goes to the
 
 ## The abstention gate and two training helpers
 
-`QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. `new` gives a gate exactly if the rate and its shift are in range. Then the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
+`QAbstentionGate::abstain` answers whether the score is above the threshold, and tracks how often it says so. `new` gives a gate exactly if the rate and its shift are in range, and otherwise an error that names the first one that isn't. Then the rate stays between 0 and 65536, which stands for 1, and the update can't overflow. Each update also moves the rate: it goes up after an abstention unless it is 65536, and down otherwise unless it is 0.
 
 `ScheduledSampling::select_input` gives the prediction once the schedule has ended. Before that, it draws a number once, and gives the true value exactly if the draw modulo 1000 is below the share of steps that are left, in thousandths. The share is exact, rounded down, for a schedule of any length. Where 1000 times the steps that are left doesn't fit in a `usize`, the code works the share out one bit at a time, and that is proved to give the same. `step` never goes past the end.
 
@@ -1257,7 +1257,7 @@ affine_from_real = clipped -128 127 (clipped qmin qmax (saturated 32 (rounded_re
 rounded_real x   = to_signed 31 (to_whole ties_away binary32 x)
 ```
 
-- **`qvalue_to_float`, `float_to_qvalue`, `affine_dequantize`, `affine_quantize`**, and the two that join a pair of them, `qvalue_to_affine` and `affine_to_qvalue`, give these for every input, infinities and NaN included. So do the six buffer forms, at each place that both buffers have.
+- **`qvalue_to_float`, `float_to_qvalue`, `affine_dequantize`, `quantize_by_reciprocal`**, which was `affine_quantize` up to 0.9.1, and the two that join a pair of them, `qvalue_to_affine` and `affine_to_qvalue`, give these for every input, infinities and NaN included. So do the six buffer forms, at each place that both buffers have.
 - **`to_f64`** is the raw word over `2^FRAC`, and **`from_f64_trunc`** drops the fraction of `x * 2^FRAC` and stops at the ends of the storage. **`from_f64`**, new in 0.9.0, looks at the fraction that was dropped, and moves the word one away from zero if it is at least one half. The contract states these operations. That the result is the nearest value of the format isn't proved.
 - **`read_f32`** gives the float whose bits are the four bytes at its place in a weight file, and `None` past the end.
 - **`teacher_forcing_ratio`** is what is left of the schedule over all of it, and 0 at its end.
@@ -1952,7 +1952,7 @@ Their contracts say which entry holds which value, with every operation and roun
 **The last ones** search, or build a whole model:
 
 - **`detection_score_threshold`** gives the lowest code whose score passes, or 128 if none does.
-- **`fold_batch_norm`** scales each filter's weights and moves its bias, or changes nothing if the weights don't divide evenly.
+- **`fold_batch_norm`** scales each filter's weights and moves its bias. If the weights don't divide evenly among the filters, or a filter's factor, mean or beta isn't finite, it gives an error and changes nothing. It is proved that it refuses nothing else.
 - **`build_ssm_params`** gives the settings of the state-space layer, for each channel from its own coefficients.
 - **`build_log_spaced_band_edges`** gives edges that grow by a constant factor. Two more facts are proved about them, for every choice of bins: the first and the last edge are the ones asked for, and each edge is above the one before it, so no band is empty.
 - **`build_mel_filterbank`** gives for each band the first bin with a weight above 0, the number of bins up to the last such one, and the weights in between, band after band. It gives an error if they don't fit. It takes at most 65,535 bins, and it is proved that 16 bits then hold each start and length. Up to 0.6.3 it took more, and cut them to 16 bits ([#463](https://github.com/danmcleran/tinymind/issues/463)).
@@ -2462,13 +2462,14 @@ The contract of `train` leaves open what the optimizer's step is. Each fixed-poi
 - **`Sgd`** takes [the step above](#one-step-of-gradient-descent).
 - **`Adam`** updates the running means of the gradient and of its square, divides each by 1 less the power of its beta if that is above 0, and moves the weight by the rate times the first over the root of the second plus epsilon. Before the first update of a step, each power is multiplied by its beta once more.
 - **`RmsProp`** does the same with the gradient itself over the root of the mean square, without the correction. The default settings for both, in Q16.16 and Q8.8, are proved to be the documented ones. Since 0.9.0 `RmsProp` has the epsilon of `Adam`.
+- **`new`**, for each of these, refuses [a setting out of range](#settings-that-are-checked).
 - **`WeightDecay`** and **`Scheduled`** take the step of the optimizer that they wrap. The first adds its lambda. The second multiplies the rate by a factor each time that an interval of steps is complete.
 
 Every operation is the number type's own, and the definitions, such as `AdamSteps` in [`Lib.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/specs/Lib.antt), fix their order. The square root is [the exact one, rounded down](#the-fixed-point-square-root).
 
 Thirteen breaks were refused, among them a missing correction, one with the other beta's power, a mean that isn't kept, epsilon added under the root, the square multiplied first, which rounds differently, powers that are swapped, and clipping that is ignored.
 
-Not proved: that no step divides by 0 or overflows. With an epsilon above 0 the sum with the root is above 0, unless it wraps. The versions for floats are in the next section.
+Not proved: that no step divides by 0 or overflows. `new` takes only an epsilon above 0, and then the sum with the root is above 0, unless it wraps. The versions for floats are in the next section.
 
 #### The same for floats
 
@@ -2494,6 +2495,20 @@ Twenty-one breaks were refused, among them the other beta, the square times the 
 
 Not proved: how far rounding takes the result from the exact one, or that no step gives an infinity or a NaN. With an epsilon of 0 and a gradient that was always 0, it is 0 over 0.
 
+### Settings that are checked
+
+After 0.9.1, the setters of the networks and the optimizers check what they are given, as those of Q-learning did before. A setting that is refused gives an error that names it, and the network stays as it was. Both are proved, and so is which settings pass:
+
+| Setting | Passes if it is |
+|---|---|
+| Learning rate | At least 0 and not infinite |
+| Momentum and acceleration rates, `WeightDecay`'s lambda, `StepDecay`'s factor | From 0 to 1 |
+| `Adam`'s betas, `RmsProp`'s decay | From 0 up to, but not including, 1 |
+| Epsilon | Above 0 and not infinite |
+| Gradient clip | None, or a range whose lower end isn't above its upper end |
+
+No NaN passes any of these. The contracts say this in the comparisons and the subtraction of the number type: a number is taken for infinite if it less itself isn't 0. For the epsilon of `AdamFloat` and `RmsPropFloat`, which is an `f64`, it is also proved what that comes to: the epsilon passes exactly if it is above 0 and finite once it is rounded to an `f32`. So 1e-50 is refused, since an `f32` network would add 0. The proof is in [`Settings.antt`](https://github.com/danmcleran/tinymind-rattle/blob/main/tinymind/proofs/Settings.antt). If more than one setting of an optimizer is out of range, the error names the first one.
+
 ### The best action
 
 `best_action` picks what Q-learning does in a state. It gives the first action with the largest Q value. If all of them tie, it gives none, and its caller takes a random one. An only action is given without a look at its value.
@@ -2518,7 +2533,7 @@ Which actions are valid is up to the environment, so the contract only says that
 
 `take_action` returns only an action from the list that the environment gave, whether it was picked at random or as the best one. With a percentage of 0 it never explores, so an action is random only if all the best ones tie. A percentage above 100 is refused. Two breaks were refused, a percentage of 101 and a random action that is its place in the list.
 
-The setters of the rate and the discount store a value from 0 to 1. For any other, a NaN included, they give an error and change nothing. A new learner is made only if all three of its settings are in range. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
+The setters of the rate and the discount store a value from 0 to 1. For any other, a NaN included, they give an error that names the setting, and change nothing. A new learner is made only if all three of its settings are in range. Five breaks were refused, among them a check that looks at the old rate, and a rate and a discount that are swapped.
 
 A format without integer bits, such as Q1.15, has no 1 to compare with, and is refused. Up to 0.6.3 its 1 wrapped to -1, so every rate was refused there and the learner never learned ([#455](https://github.com/danmcleran/tinymind/issues/455)).
 
@@ -2629,7 +2644,7 @@ Some int8 layers do no arithmetic, or none but a comparison. What can go wrong t
 
 | Layer | What is proved, for every size |
 |---|---|
-| `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer. For any other token it is filled with the code for 0. `forward` returns whether every token had a row |
+| `QEmbedding` | The output for a token that the table has a row for is that row, rescaled if there is a requantizer. For any other token it is filled with the code for 0. `forward` names the first token without a row and its position, if there is one |
 | `QSlice` | Row `i` of the output is row `OFFSET + i` of the input |
 | `QTranspose` | Each value is the one at the same four indices of the input, once they are put back in the input's order |
 | `QResizeNearest2D` | Each pixel is the one at the row and the column that the two index tables name, if the input has it |
@@ -2802,17 +2817,35 @@ For these changes, 30 breaks were refused. Among them are a value rounded away f
 
 **One mistake in the copy got past the proofs.** 0.9.0 refuses a learning rate or discount that is a NaN. When the copy was moved to it, that line kept its old form, which lets a NaN through, and the contract described the old form too. So the proof passed. A unit test of tinymind-rs failed, and code and contract are now right. After that, every line that is new in 0.9.0 and that the copy writes in another way was compared once more by hand, and no other difference in what they do was found.
 
+## The changes after tinymind-rs 0.9.1
+
+The proofs now cover tinymind-rs at [`c8ac9d9f`](https://github.com/danmcleran/tinymind-rs/commit/c8ac9d9f), eight commits after 0.9.1 and not released yet. It changes how the functions are called, and for settings that fit together it computes the same as before. The contracts that changed:
+
+| Function | For 0.9.1 | Now |
+|---|---|---|
+| [The setters of the networks, and the optimizers' `new`](#settings-that-are-checked) | Any number was taken, by a setter or as a public field | Give an error for one out of range. It is proved which, and that nothing changes then |
+| [The builders that take a scale or a range](#from-real-scales-to-integer-settings) | A scale and a zero point are two arguments, and so are the ends of a range | A `Quantization`, and one range. A start above the end is refused, as before |
+| The int16 builders | Zero points and limits are `i16` | They are `i32`, and one that `i16` can't hold becomes the nearest one it can |
+| `build_reconstruction_error` | Learns from its arguments which type the tensors have | Refuses a zero point that the type can't hold |
+| [`fold_batch_norm`](#from-real-scales-to-integer-settings) | Folded a factor, mean or beta that isn't finite | Refuses it and changes nothing |
+| [`QEmbedding::forward`](#layers-that-copy-and-pick) | Tells whether every token had a row | Names the first token that has none, and its position |
+| [`QStreamingQuantile::new`, `QAbstentionGate::new`](#the-abstention-gate-and-two-training-helpers) | Nothing if a setting is out of range | An error that names the first such setting |
+
+Twenty-one breaks in the new code were refused, each planted on its own. Among them are a limit that isn't compared with the setting, an infinite learning rate that is accepted, two setters that change each other's rate, an error that names the wrong setting, settings checked in another order, a batch norm's weights scaled by the wrong filter's factor, its means checked in place of its betas, a range of one value that is refused, and an epsilon that is doubled before it is checked. Ten more were refused only because they changed the names that the proof uses, which shows nothing, so each was planted once more in a form that keeps the names.
+
+The lines that are new here and that the copy writes in another way were compared by hand as well, since [a mistake can get past the proofs](#the-move-to-tinymind-rs-090).
+
 ## How much is covered
 
-Of the 1,330 functions with code in this copy of tinymind-rs, 1,312 have a contract that says something about their result, or 99%. They hold 99.3% of the lines. So do 505 of the 506 public functions. The last one, `DenseParams::rust_source`, writes a layer as text. There are fewer functions than for 0.8.0, which had 1,351, because so many were merged.
+Of the 1,361 functions with code in this copy of tinymind-rs, 1,342 have a contract that says something about their result, or 99%. So do 521 of the 522 public functions. The last one, `DenseParams::rust_source`, writes a layer as text.
 
 The copy has about 170 functions more than tinymind-rs. Many are [constants that are functions here](what-rattle-needed). Others are parts of longer functions, methods that a trait needs for a proof, and what `derive` writes there.
 
 | | Functions with a contract |
 |---|---|
-| All | 1,312 of 1,330 (99%) |
-| Without the modules that turn real numbers into settings (`int8::calibration`, `int16x8::calibration`) | 1,202 of 1,216 (99%) |
-| Those modules alone | 110 of 114 |
+| All | 1,342 of 1,361 (99%) |
+| Without the modules that turn real numbers into settings (`int8::calibration`, `int16x8::calibration`) | 1,229 of 1,244 (99%) |
+| Those modules alone | 113 of 117 |
 
 The count takes in functions of traits, whose contract is that of the trait, and leaves out tests and what macros and `derive` write. A contract that a trait has, but that says nothing for a certain type, doesn't count for that type. A generic function counts if its contract says something for one of its types.
 
@@ -2820,7 +2853,7 @@ The count was corrected twice on December 29, 2026. It had missed 42 functions w
 
 The count says how many functions have a contract, and not how much each contract says: some say all there is to say about a result, and a few only one property. The sections above tell which. Every function, with a contract or without, is proved to be memory safe.
 
-The eighteen that have none: fifteen that print a value or write one as text, two that compare networks, and the conversion of a `CalibrationError` into an `io::Error`.
+The nineteen that have none: sixteen that print a value or write one as text, two that compare networks, and the conversion of a `CalibrationError` into an `io::Error`.
 
 ## What is trusted
 

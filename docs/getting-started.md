@@ -27,7 +27,7 @@ git clone https://github.com/danmcleran/tinymind-rs.git
 git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
-This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at the tag `v0.9.1`, and is kept here under the tag `tinymind-rs-v0.9.1`. Rattle isn't maintained, so check out that commit of it if a later one breaks something. For the release 0.9.0, check out the tag `tinymind-rs-v0.9.0` in tinymind-rattle and `v0.9.0` in tinymind-rs. For 0.8.0, check out `f692697` in tinymind-rattle and the tag `v0.8.0` in tinymind-rs. For 0.7.0, the tags are `tinymind-rs-v0.7.0` and `v0.7.0`.
+This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and tinymind-rs at `c8ac9d9f`, eight commits after 0.9.1. Rattle isn't maintained, so check out that commit of it if a later one breaks something. For the release 0.9.1, check out the tag `tinymind-rs-v0.9.1` in tinymind-rattle and `v0.9.1` in tinymind-rs. For 0.9.0, check out the tag `tinymind-rs-v0.9.0` in tinymind-rattle and `v0.9.0` in tinymind-rs. For 0.8.0, check out `f692697` in tinymind-rattle and the tag `v0.8.0` in tinymind-rs. For 0.7.0, the tags are `tinymind-rs-v0.7.0` and `v0.7.0`.
 
 ## Build Rattle's compiler
 
@@ -45,7 +45,7 @@ It may print notes such as "`f` stays a call in `g`": the optimizer chose not to
 ```sh
 cd tinymind-rattle
 ./sync.sh                             # copy and rewrite tinymind-rs
-bazel test //tinymind:tinymind_test   # prove the crate and run its 175 tests
+bazel test //tinymind:tinymind_test   # prove the crate and run its 183 tests
 bazel test //once:tinymind_test       # the same for a crate that rescales with one rounding
 bazel test --jobs=4 //itests:self_contained   # 53 integration tests, 42 proved
 ./compare.sh                          # Rattle's smoke program against rustc's

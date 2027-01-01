@@ -8,9 +8,9 @@
 +ghost { from native.List use get_or, length };
 +ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
  //! A dense layer from trained weights.
- use super::error::{CalibrationError, check_finite, check_range, check_scale, usable};
+ use super::error::{CalibrationError, check_finite, check_scale, usable, zero_point};
  use super::scales::{build_requantizer, quantize, round_to_i32};
-@@ -22,7 +27,13 @@
+@@ -23,7 +28,13 @@
  
  impl<const IN: usize, const OUT: usize> DenseParams<IN, OUT> {
      /// The layer, borrowing these arrays.
@@ -25,52 +25,51 @@
          QDensePerChannel {
              weights: &self.weights,
              biases: Some(&self.biases),
-@@ -114,44 +125,137 @@
-     output: (f32, i32),
-     qmin: i32,
-     qmax: i32,
+@@ -117,37 +128,124 @@
+     input: Quantization,
+     output: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<DenseParams<IN, OUT>, CalibrationError> {
 +) -> Result<DenseParams<IN, OUT>, CalibrationError>
 +    total_if { IN * OUT < 2 ^ usize_bits }
 +    panics_only_if { ¬ (IN * OUT < 2 ^ usize_bits) }
 +    ensures {
-+        specs.made result ≡ specs.given (specs.is_step input.0 && (specs.is_step output.0 && (specs.is_code input.1 && (specs.is_code output.1 && (leb_ℤ qmin qmax
-+                && (specs.all_of specs.is_finite_32 biases.now && (specs.all_of specs.is_finite_32 (flattened weights.now) && specs.has_scales input.0 biases.now weights.now OUT)))))))
-+            (specs.dense_layer IN OUT input.0 input.1 output.0 output.1 qmin qmax biases.now weights.now)
++        specs.made result ≡ specs.given (specs.is_step input.scale && (specs.is_step output.scale && (specs.is_code input.zero_point && (specs.is_code output.zero_point && (leb_ℤ range.start range.end
++                && (specs.all_of specs.is_finite_32 biases.now && (specs.all_of specs.is_finite_32 (flattened weights.now) && specs.has_scales input.scale biases.now weights.now OUT)))))))
++            (specs.dense_layer IN OUT input.scale input.zero_point output.scale output.zero_point range.start range.end biases.now weights.now)
 +    }
 +{
-     check_scale("input scale", input.0)?;
-     check_scale("output scale", output.0)?;
-     let input_zero_point = zero_point("input zero point", input.1)?;
-     zero_point("output zero point", output.1)?;
-     check_range(qmin, qmax)?;
+     check_scale("input scale", input.scale)?;
+     check_scale("output scale", output.scale)?;
+     let input_zero_point = zero_point("input zero point", input.zero_point)?;
+     zero_point::<i8>("output zero point", output.zero_point)?;
 -    let mut params = DenseParams {
 -        weights: [[0; IN]; OUT],
 -        biases: [0; OUT],
 -        input_zero_point,
--        requantizers: [build_requantizer(input.0, 1.0, output.0, output.1, qmin, qmax)?; OUT],
+-        requantizers: [build_requantizer(input.scale, 1.0, output, range.clone())?; OUT],
 -    };
 +    // Upstream has one loop over the outputs, which finds each scale and uses it at once.
-+    let mut requantizers = [build_requantizer(input.0, 1.0, output.0, output.1, qmin, qmax)?; OUT];
++    let mut requantizers = [build_requantizer(input.scale, 1.0, output, range.clone())?; OUT];
      check_finite("biases", biases)?;
      check_finite("weights", weights.as_flattened())?;
 -    let rows = params.weights.iter_mut().zip(&mut params.biases);
 -    for (o, ((row, bias), requantizer)) in rows.zip(&mut params.requantizers).enumerate() {
 -        let column = || weights.iter().map(|from| from[o]);
 -        let largest = column().fold(0.0f32, |m, w| m.max(w.abs()));
--        let for_bias = f64::from(biases[o]).abs() / (f64::from(input.0) * f64::from(1 << 30));
+-        let for_bias = f64::from(biases[o]).abs() / (f64::from(input.scale) * f64::from(1 << 30));
 -        let mut scale = (largest / 127.0).max(for_bias as f32);
 -        if scale == 0.0 {
 -            scale = 1.0;
 -        }
 -        if !usable(scale) {
-+    let scales = weight_scales(weights, biases, input.0)?;
++    let scales = weight_scales(weights, biases, input.scale)?;
 +    for (o, requantizer) in requantizers.iter_mut().enumerate() {
-+        *requantizer = build_requantizer(input.0, scales[o], output.0, output.1, qmin, qmax)?;
++        *requantizer = build_requantizer(input.scale, scales[o], output, range.clone())?;
 +    }
 +    Ok(DenseParams {
 +        weights: quantize_columns(weights, &scales),
-+        biases: quantize_biases(biases, &scales, input.0),
++        biases: quantize_biases(biases, &scales, input.scale),
 +        input_zero_point,
 +        requantizers,
 +    })
@@ -117,11 +116,11 @@
              let must_be = "small enough for the input's scale";
              return Err(CalibrationError::new("biases", biases[o].into(), must_be));
          }
--        *requantizer = build_requantizer(input.0, scale, output.0, output.1, qmin, qmax)?;
+-        *requantizer = build_requantizer(input.scale, scale, output, range.clone())?;
 -        for (q, w) in row.iter_mut().zip(column()) {
--            *q = quantize(w, scale, 0, -127, 127);
+-            *q = quantize(w, Quantization::new(scale, 0), -127..=127);
 -        }
--        *bias = round_to_i32(f64::from(biases[o]) / (f64::from(input.0) * f64::from(scale)));
+-        *bias = round_to_i32(f64::from(biases[o]) / (f64::from(input.scale) * f64::from(scale)));
 +        *scale = it;
 +    }
 +    Ok(scales)
@@ -140,8 +139,7 @@
 +    let mut rows = [[0; IN]; OUT];
 +    for (o, row) in rows.iter_mut().enumerate() {
 +        *row = quantize_column(weights, o, scales[o]);
-     }
--    Ok(params)
++    }
 +    rows
 +}
 +
@@ -156,7 +154,7 @@
 +{
 +    let mut row = [0; IN];
 +    for (i, q) in row.iter_mut().enumerate() {
-+        *q = quantize(weights[i][o], scale, 0, -127, 127);
++        *q = quantize(weights[i][o], Quantization::new(scale, 0), -127..=127);
 +    }
 +    row
 +}
@@ -171,21 +169,7 @@
 +    let mut words = [0; OUT];
 +    for (o, bias) in words.iter_mut().enumerate() {
 +        *bias = round_to_i32(f64::from(biases[o]) / (f64::from(input_scale) * f64::from(scales[o])));
-+    }
+     }
+-    Ok(params)
 +    words
- }
- 
- /// `value` as the zero point of an `i8` grid.
--fn zero_point(argument: &'static str, value: i32) -> Result<i8, CalibrationError> {
--    i8::try_from(value)
--        .map_err(|_| CalibrationError::new(argument, f64::from(value), "from -128 to 127"))
-+#[total]
-+fn zero_point(argument: &'static str, value: i32) -> Result<i8, CalibrationError>
-+    ensures { specs.made result ≡ specs.given (specs.is_code value) value }
-+{
-+    // Upstream has `i8::try_from(value).map_err(..)`.
-+    match i8::try_from(value) {
-+        Ok(code) => Ok(code),
-+        Err(_) => Err(CalibrationError::new(argument, f64::from(value), "from -128 to 127")),
-+    }
  }

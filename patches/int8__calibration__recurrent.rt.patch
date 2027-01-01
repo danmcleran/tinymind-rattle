@@ -34,7 +34,7 @@
      let mut out = ([0; G], [0; G], [0; G], [0; G]);
      let lut = f64::from(lut_input_scale);
      for g in 0..G {
-@@ -104,7 +118,10 @@
+@@ -112,7 +126,10 @@
  /// println!("h = {:?}", h.map(|v| f32::from(v) * scales.hidden_scale));
  /// ```
  #[doc(alias = "buildQLSTMParams")]
@@ -46,7 +46,7 @@
      check_scale("input_scale", scales.input_scale)?;
      check_scale("hidden_scale", scales.hidden_scale)?;
      check_scale("cell_scale", scales.cell_scale)?;
-@@ -164,7 +181,10 @@
+@@ -183,7 +200,10 @@
  ///
  /// An error for a scale that is not finite and above zero.
  #[doc(alias = "buildQGRUParams")]
@@ -58,7 +58,7 @@
      check_scale("input_scale", scales.input_scale)?;
      check_scale("hidden_scale", scales.hidden_scale)?;
      check_scale("lut_input_scale", scales.lut_input_scale)?;
-@@ -203,10 +223,13 @@
+@@ -230,10 +250,13 @@
  /// (C++ `quantizeQLSTMBiases` with `G` = 4, `quantizeQGRUBiases` with `G` = 3).
  /// A value beyond the `i32` range becomes the end of the range on its side, and
  /// a NaN 0.
@@ -73,7 +73,7 @@
      biases.map(|gate| gate.map(|b| round_to_i32(f64::from(b) / f64::from(lut_input_scale))))
  }
  
-@@ -244,6 +267,7 @@
+@@ -271,6 +294,7 @@
  /// assert!(p.d.is_none());
  /// ```
  #[doc(alias = "buildQSSMParams")]
@@ -81,7 +81,7 @@
  pub fn build_ssm_params<const C: usize>(
      a: &[f32; C],
      b: &[f32; C],
-@@ -252,7 +276,9 @@
+@@ -279,7 +303,9 @@
      x_scale: f32,
      s_scale: f32,
      y_scale: f32,
@@ -92,7 +92,7 @@
      check_scale("x_scale", x_scale)?;
      check_scale("s_scale", s_scale)?;
      check_scale("y_scale", y_scale)?;
-@@ -263,25 +289,31 @@
+@@ -290,28 +316,31 @@
          check_finite("d", d)?;
      }
      let (x, s, y) = (f64::from(x_scale), f64::from(s_scale), f64::from(y_scale));
@@ -102,7 +102,10 @@
 -            shift: [0; C],
 -        };
 -        for ((&r, m), sh) in real.iter().zip(&mut k.multiplier).zip(&mut k.shift) {
--            (*m, *sh) = signed_quantize_multiplier(ratio(f64::from(r)));
+-            Multiplier {
+-                multiplier: *m,
+-                shift: *sh,
+-            } = signed_quantize_multiplier(ratio(f64::from(r)));
 -        }
 -        k
 -    };
@@ -128,18 +131,18 @@
 +fn ssm_coefficients<const C: usize, F: Fn(f64) -> f64>(real: &[f32; C], ratio: F) -> SsmCoefficients<C>
 +    ensures { (scaled : Float → Float) → ((x v made : Float) → T (fits binary64 x) → canonicalize x ≡ canonicalize v → F-Fn.post ratio x made → canonicalize made ≡ canonicalize (scaled v)) → result ≡ specs.ssm_channels scaled real.now }
 +{
-+    let pairs: [(i32, i32); C] = core::array::from_fn(|i| requires { i < C } { signed_quantize_multiplier(ratio(f64::from(real[i]))) });
++    let factors: [Multiplier; C] = core::array::from_fn(|i| requires { i < C } { signed_quantize_multiplier(ratio(f64::from(real[i]))) });
 +    SsmCoefficients {
-+        multiplier: pairs.map(|p| p.0),
-+        shift: pairs.map(|p| p.1),
++        multiplier: factors.map(|p| p.multiplier),
++        shift: factors.map(|p| p.shift),
 +    }
 +}
 +
- /// The gate of a [`QSelectiveStateSpace1D`](crate::int8::QSelectiveStateSpace1D) from its
- /// real weights `wg` and biases `bg`: the gate is `wg * x + bg` in Q15, so the coefficient
- /// is `wg * x_scale * 2^15` (applied to the input minus its zero point) and the bias
-@@ -297,11 +329,17 @@
- /// assert_eq!((gate.multiplier, gate.shift, bias), ([1 << 30], [-1], [16384]));
+ /// The gate of a [`QSelectiveStateSpace1D`](crate::int8::QSelectiveStateSpace1D), from
+ /// [`build_selective_gate_params`].
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -338,11 +367,17 @@
+ /// assert_eq!(params.bias, [16384]);
  /// ```
  #[doc(alias = "buildQSelectiveGateParams")]
 +#[total]
@@ -147,11 +150,11 @@
      wg: &[f32; C],
      bg: &[f32; C],
      x_scale: f32,
--) -> Result<(SsmCoefficients<C>, [i32; C]), CalibrationError> {
-+) -> Result<(SsmCoefficients<C>, [i32; C]), CalibrationError>
+-) -> Result<SelectiveGateParams<C>, CalibrationError> {
++) -> Result<SelectiveGateParams<C>, CalibrationError>
 +    ensures {
 +        specs.made result ≡ specs.given (specs.is_step x_scale && (specs.all_of specs.is_finite_32 wg.now && specs.all_of specs.is_finite_32 bg.now))
-+            (specs.selective_gate x_scale wg.now , map (λ b. specs.whole_in_word (specs.float_mul binary64 (rounded binary64 b) specs.q15_unit)) bg.now)
++            (record { gate = specs.selective_gate x_scale wg.now; bias = map (λ b. specs.whole_in_word (specs.float_mul binary64 (rounded binary64 b) specs.q15_unit)) bg.now })
 +    }
 +{
      check_scale("x_scale", x_scale)?;

@@ -10,28 +10,53 @@
 +ghost { from native.List use get_or, length };
  //! The Gaussian detectors and the reconstruction error.
  
- use super::error::{CalibrationError, check_finite, check_scale};
-@@ -39,6 +45,7 @@
+ use super::error::{CalibrationError, check_finite, check_scale, zero_point};
+@@ -20,7 +26,10 @@
+ 
+ impl<const F: usize, const K: usize> DiagGaussianParams<F, K> {
+     /// The detector, borrowing these tables.
+-    pub fn model(&self) -> QDiagGaussianAnomaly<'_, F, K> {
++    #[total]
++    pub fn model(&self) -> QDiagGaussianAnomaly<'_, F, K>
++        ensures { (result.means.now ≡ self.now.means) × (result.precision.now ≡ self.now.precision) × (result.bias.now ≡ self.now.bias) }
++    {
+         QDiagGaussianAnomaly {
+             means: &self.means,
+             precision: &self.precision,
+@@ -45,7 +54,12 @@
+ 
+ impl<const F: usize, const K: usize, const W: usize> GaussianParams<F, K, W> {
+     /// The detector, borrowing these tables.
+-    pub fn model(&self) -> QGaussianAnomaly<'_, F, K, W> {
++    #[total]
++    pub fn model(&self) -> QGaussianAnomaly<'_, F, K, W>
++        ensures {
++            (result.whitening.now ≡ self.now.whitening) × (result.offset.now ≡ self.now.offset) × (result.shift.now ≡ self.now.shift) × (result.bias.now ≡ self.now.bias)
++        }
++    {
+         QGaussianAnomaly {
+             whitening: &self.whitening,
+             offset: &self.offset,
+@@ -87,14 +101,16 @@
+ /// assert!(build_diag_gaussian_anomaly(&[[0.5]], &[[0.01]], &[f64::NAN], grid, 0.25).is_err());
  /// ```
  #[doc(alias = "buildQDiagGaussianAnomaly")]
- #[allow(clippy::type_complexity)]
 +#[total]
  pub fn build_diag_gaussian_anomaly<const F: usize, const K: usize>(
      means: &[[f64; F]; K],
      variances: &[[f64; F]; K],
-@@ -46,8 +53,9 @@
-     input_scale: f32,
-     input_zero_point: i32,
+     weights: &[f64; K],
+     input: Quantization,
      min_variance_lsb2: f64,
--) -> Result<([[i8; F]; K], [[u32; F]; K], [i32; K]), CalibrationError> {
+-) -> Result<DiagGaussianParams<F, K>, CalibrationError> {
 -    let pi = core::f64::consts::PI;
-+) -> Result<([[i8; F]; K], [[u32; F]; K], [i32; K]), CalibrationError>
-+    ensures { specs.made result ≡ specs.diagonal_model F K input_scale input_zero_point min_variance_lsb2 means.now variances.now weights.now }
++) -> Result<DiagGaussianParams<F, K>, CalibrationError>
++    ensures { specs.made result ≡ specs.diagonal_model F K input.scale input.zero_point min_variance_lsb2 means.now variances.now weights.now }
 +{
-     let scale = f64::from(input_scale);
-     check_scale("input_scale", input_scale)?;
+     let scale = f64::from(input.scale);
+     check_scale("input scale", input.scale)?;
      if min_variance_lsb2.is_nan() {
-@@ -58,31 +66,74 @@
+@@ -105,28 +121,23 @@
          ));
      }
      check_mixture_weights(weights)?;
@@ -48,7 +73,7 @@
 -            }
 -            check_finite("a mean in steps of the grid", &[mean_lsb])?;
 -            check_scale("a floored variance in LSB^2", variance_lsb)?;
--            let q = mean_lsb.round() + f64::from(input_zero_point);
+-            let q = mean_lsb.round() + f64::from(input.zero_point);
 -            means_out[k][f] = round_to_range(q, -128, 127) as i8;
 -            let p = (16_777_216.0 / (2.0 * variance_lsb)).round();
 -            precision_out[k][f] = p.clamp(1.0, 4_294_967_295.0) as u32;
@@ -58,7 +83,7 @@
 -        bias_out[k] = round_to_i32(b * 256.0);
 +        check_tables(&means[k], &variances[k], scale, min_variance_lsb2)?;
      }
-+    let zero_point = f64::from(input_zero_point);
++    let zero_point = f64::from(input.zero_point);
 +    let means_out = means.map(|row| {
 +        row.map(|mean| round_to_range((mean / scale).round() + zero_point, -128, 127) as i8)
 +    });
@@ -72,7 +97,11 @@
 +        let b = add_log_volume(-weights[k].ln(), &variances[k], scale, min_variance_lsb2);
 +        round_to_i32(b * 256.0)
 +    });
-     Ok((means_out, precision_out, bias_out))
+     Ok(DiagGaussianParams {
+         means: means_out,
+         precision: precision_out,
+@@ -134,6 +145,54 @@
+     })
  }
  
 +/// An error for a mean that is not finite on the grid or a floored variance
@@ -123,23 +152,23 @@
 +    b
 +}
 +
- /// Build [`QGaussianAnomaly`] tables from a float fit. Returns
- /// `(whitening, offset, shift, bias)`, or an error if a regularized covariance is not
+ /// Build [`QGaussianAnomaly`] tables from a float fit. An error if a regularized covariance is not
  /// positive definite and finite, a whitening matrix needs a scale below 2^4 (a variance
-@@ -136,89 +187,243 @@
-     input_scale: f32,
-     input_zero_point: i32,
+ /// below about 2^-22 LSB^2), `input`'s scale is not a positive finite number, a weight is
+@@ -182,87 +241,32 @@
+     weights: &[f64; K],
+     input: Quantization,
      regularization_lsb2: f64,
--) -> Result<([[i16; W]; K], [[i32; F]; K], [u8; K], [i32; K]), CalibrationError> {
-+) -> Result<([[i16; W]; K], [[i32; F]; K], [u8; K], [i32; K]), CalibrationError>
+-) -> Result<GaussianParams<F, K, W>, CalibrationError> {
++) -> Result<GaussianParams<F, K, W>, CalibrationError>
 +    total_if { (F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F) }
 +    panics_only_if { ¬ ((F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F)) }
-+    ensures { specs.made result ≡ specs.gaussian_model F K input_scale input_zero_point regularization_lsb2 means.now covariances.now weights.now }
++    ensures { specs.made result ≡ specs.gaussian_model F K input.scale input.zero_point regularization_lsb2 means.now covariances.now weights.now }
 +{
      { assert!(W == F * (F + 1) / 2, "W must be F * (F + 1) / 2") };
 -    let pi = core::f64::consts::PI;
-     let scale = f64::from(input_scale);
-     check_scale("input_scale", input_scale)?;
+     let scale = f64::from(input.scale);
+     check_scale("input scale", input.scale)?;
      check_mixture_weights(weights)?;
 -    let at = |i: usize, j: usize| i * (i + 1) / 2 + j;
 -    let pow2 = |s: i32| f64::from_bits(((1023 + s) as u64) << 52);
@@ -147,45 +176,10 @@
      let mut offset_out = [[0i32; F]; K];
      let mut shift_out = [0u8; K];
      let mut bias_out = [0i32; K];
-+    for k in 0..K {
-+        let (whitening, offset, shift, bias) = build_component::<F, W>(
-+            &means[k],
-+            &covariances[k],
-+            weights[k],
-+            scale,
-+            input_zero_point,
-+            regularization_lsb2,
-+        )?;
-+        whitening_out[k] = whitening;
-+        offset_out[k] = offset;
-+        shift_out[k] = shift;
-+        bias_out[k] = bias;
-+    }
-+    Ok((whitening_out, offset_out, shift_out, bias_out))
-+}
-+
-+/// One component: its whitening matrix, offsets, shift and bias. Part of
-+/// [`build_gaussian_anomaly`]'s loop upstream.
-+fn build_component<const F: usize, const W: usize>(
-+    mean: &[f64; F],
-+    sigma: &[[f64; F]; F],
-+    weight: f64,
-+    scale: f64,
-+    input_zero_point: i32,
-+    regularization_lsb2: f64,
-+) -> Result<([i16; W], [i32; F], u8, i32), CalibrationError>
-+    total_if { (F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F) }
-+    panics_only_if { ¬ ((F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F)) }
-+    ensures {
-+        W ≡ specs.tri F → specs.is_weight weight ≡ true
-+            → specs.made result ≡ specs.gaussian_component F scale input_zero_point regularization_lsb2 mean.now sigma.now weight
-+    }
-+{
-+    let pi = core::f64::consts::PI;
-     // Packed lower triangles: L in LSB units, its inverse in 1/LSB.
-     let mut l = [0f64; W];
-     let mut inv = [0f64; W];
--    for k in 0..K {
+-    // Packed lower triangles: L in LSB units, its inverse in 1/LSB.
+-    let mut l = [0f64; W];
+-    let mut inv = [0f64; W];
+     for k in 0..K {
 -        let sigma = &covariances[k];
 -        // Cholesky, Sigma / scale^2 + reg I = L L^T.
 -        let mut log_determinant = 0.0; // of the covariance in real units
@@ -229,6 +223,68 @@
 -        let mut s = 30;
 -        while s >= 4 && (largest * pow2(s)).round() > 32767.0 {
 -            s -= 1;
+-        }
+-        if s < 4 {
+-            let must_be = "small enough for 16 bits: the variance is too small";
+-            let argument = "a whitening entry";
+-            return Err(CalibrationError::new(argument, largest, must_be));
+-        }
+-        for i in 0..F {
+-            let mut o = 0.0;
+-            for j in 0..=i {
+-                let q = (inv[at(i, j)] * pow2(s)).round();
+-                whitening_out[k][at(i, j)] = q as i16;
+-                o += q * (means[k][j] / scale + f64::from(input.zero_point));
+-            }
+-            // Every mean enters the row of its own feature, whose diagonal
+-            // entry may have rounded to 0: 0 times infinity is a NaN.
+-            check_finite("an offset", &[o])?;
+-            let limit = 1 << 30;
+-            offset_out[k][i] = round_to_range(o, -limit, limit);
+-        }
+-        shift_out[k] = (2 * s - 7) as u8;
+-        let b = -weights[k].ln() + 0.5 * (F as f64 * (2.0 * pi).ln() + log_determinant);
+-        bias_out[k] = round_to_i32(b * 256.0);
++        let (whitening, offset, shift, bias) = build_component::<F, W>(
++            &means[k],
++            &covariances[k],
++            weights[k],
++            scale,
++            input.zero_point,
++            regularization_lsb2,
++        )?;
++        whitening_out[k] = whitening;
++        offset_out[k] = offset;
++        shift_out[k] = shift;
++        bias_out[k] = bias;
+     }
+     Ok(GaussianParams {
+         whitening: whitening_out,
+@@ -272,6 +276,215 @@
+     })
+ }
+ 
++/// One component: its whitening matrix, offsets, shift and bias. Part of
++/// [`build_gaussian_anomaly`]'s loop upstream.
++fn build_component<const F: usize, const W: usize>(
++    mean: &[f64; F],
++    sigma: &[[f64; F]; F],
++    weight: f64,
++    scale: f64,
++    input_zero_point: i32,
++    regularization_lsb2: f64,
++) -> Result<([i16; W], [i32; F], u8, i32), CalibrationError>
++    total_if { (F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F) }
++    panics_only_if { ¬ ((F * (F + 1) < 2 ^ usize_bits) × (W ≡ specs.tri F)) }
++    ensures {
++        W ≡ specs.tri F → specs.is_weight weight ≡ true
++            → specs.made result ≡ specs.gaussian_component F scale input_zero_point regularization_lsb2 mean.now sigma.now weight
++    }
++{
++    let pi = core::f64::consts::PI;
++    // Packed lower triangles: L in LSB units, its inverse in 1/LSB.
++    let mut l = [0f64; W];
++    let mut inv = [0f64; W];
 +    let log_determinant = factor_covariance(sigma, scale, regularization_lsb2, &mut l)?;
 +    invert_triangle::<F, W>(&l, &mut inv);
 +    // One scale for the whole matrix: the largest power of two (up to
@@ -284,11 +340,7 @@
 +        for j in 0..i {
 +            let v = less_products(&*l, i, j, sigma[i][j] / (scale * scale));
 +            l[packed(i, j)] = v / l[packed(j, j)];
-         }
--        if s < 4 {
--            let must_be = "small enough for 16 bits: the variance is too small";
--            let argument = "a whitening entry";
--            return Err(CalibrationError::new(argument, largest, must_be));
++        }
 +        let v = less_products(&*l, i, i, sigma[i][i] / (scale * scale) + regularization_lsb2);
 +        check_scale("a pivot of a regularized covariance", v)?;
 +        l[packed(i, i)] = v.sqrt();
@@ -325,19 +377,7 @@
 +        for i in j + 1..F {
 +            let v = column_product(l, &*inv, i, j);
 +            inv[packed(i, j)] = -v / l[packed(i, i)];
-         }
--        for i in 0..F {
--            let mut o = 0.0;
--            for j in 0..=i {
--                let q = (inv[at(i, j)] * pow2(s)).round();
--                whitening_out[k][at(i, j)] = q as i16;
--                o += q * (means[k][j] / scale + f64::from(input_zero_point));
--            }
--            // Every mean enters the row of its own feature, whose diagonal
--            // entry may have rounded to 0: 0 times infinity is a NaN.
--            check_finite("an offset", &[o])?;
--            let limit = 1 << 30;
--            offset_out[k][i] = round_to_range(o, -limit, limit);
++        }
 +    }
 +}
 +
@@ -362,12 +402,8 @@
 +    for &e in values {
 +        if e.abs() > largest {
 +            largest = e.abs();
-         }
--        shift_out[k] = (2 * s - 7) as u8;
--        let b = -weights[k].ln() + 0.5 * (F as f64 * (2.0 * pi).ln() + log_determinant);
--        bias_out[k] = round_to_i32(b * 256.0);
-     }
--    Ok((whitening_out, offset_out, shift_out, bias_out))
++        }
++    }
 +    largest
 +}
 +
@@ -435,36 +471,38 @@
 +        o += q * (mean[j] / scale + f64::from(input_zero_point));
 +    }
 +    o
- }
- 
- /// Build a [`QReconstructionError`] from the grids of an autoencoder's input and output,
-@@ -240,16 +445,23 @@
- /// assert!(build_reconstruction_error(1.0, 0i8, 0.1, 0).is_err()); // 10 to 1
++}
++
+ /// Build a [`QReconstructionError`] from the grids of an autoencoder's input and output.
+ ///
+ /// An error when a scale is not a positive finite number, when `T` cannot hold a zero
+@@ -295,16 +508,23 @@
+ /// assert!(build_reconstruction_error::<i8>(coarse, sigmoid).is_err()); // 256 to 1
  /// ```
  #[doc(alias = "buildQReconstructionError")]
 +#[total]
  pub fn build_reconstruction_error<T: ReconstructionValue>(
-     input_scale: f32,
-     input_zero_point: T,
-     output_scale: f32,
-     output_zero_point: T,
+     input: Quantization,
+     output: Quantization,
 -) -> Result<QReconstructionError<T>, CalibrationError> {
 +) -> Result<QReconstructionError<T>, CalibrationError>
 +    ensures {
-+        specs.made result ≡ cond (specs.is_step input_scale && specs.is_step output_scale)
-+            (specs.reconstruction_settings input_scale output_scale input_zero_point output_zero_point) None
++        specs.made result ≡ cond (specs.is_step input.scale && specs.is_step output.scale)
++            (specs.reconstruction_held T-ReconstructionValue.held input.scale output.scale input.zero_point output.zero_point) None
 +    }
 +{
-     check_scale("input_scale", input_scale)?;
-     check_scale("output_scale", output_scale)?;
-     let m = (1_048_576.0 * f64::from(input_scale) / f64::from(output_scale) + 0.5).floor();
+     check_scale("input scale", input.scale)?;
+     check_scale("output scale", output.scale)?;
+     let input_zero_point = zero_point("input zero point", input.zero_point)?;
+     let output_zero_point = zero_point("output zero point", output.zero_point)?;
+     let m = (1_048_576.0 * f64::from(input.scale) / f64::from(output.scale) + 0.5).floor();
 -    if !(1.0..=8_388_608.0).contains(&m) {
 +    // Upstream has `(1.0..=8_388_608.0).contains(&m)`, whose contract isn't in reach.
 +    if !(1.0 <= m && m <= 8_388_608.0) {
-         let ratio = f64::from(input_scale) / f64::from(output_scale);
-         let argument = "input_scale / output_scale";
+         let ratio = f64::from(input.scale) / f64::from(output.scale);
+         let argument = "input scale / output scale";
          return Err(CalibrationError::new(argument, ratio, "from 2^-21 to 8"));
-@@ -262,13 +474,15 @@
+@@ -317,13 +537,15 @@
  }
  
  /// An error for the first mixture weight that is negative or not finite.

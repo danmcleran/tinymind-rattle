@@ -1,11 +1,13 @@
 -- Outputs that are written beside a list of items, for int8's embedding, layout,
 -- resize and minmax.
+from Rattle.tinymind.types use int8-embedding-UnknownToken
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from RattleOwnership.References use MutValue, RefValue
 from Rattle.tinymind.crate.proofs.Dense use first_and_rest, none_left
 from Rattle.tinymind.types use int8-requantize-Requantizer
-from Rattle.tinymind.specs use At, Each, Every, ahead, all_known, code_for_zero, most_over, padded, row_of
+from Rattle.tinymind.specs use At, Each, Every, ahead, first_unknown, unknown_after, code_for_zero, most_over, padded, row_of
 from Rattle.core.specs.Numbers.Int use SomeIf
 from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 from RattleIntegers.Integer use negsuc, pos, ℤ
@@ -44,6 +46,14 @@ pub row_there {ℓ} : {A : Type 0} (rows : List A) (index : ℕ) (row : A) (conv
 row_there rows index row converted result Mapped Default is at gets made =
     picked rows index row result at (gets (subst (λ it. elim it [ some it ↦ Mapped it | none ↦ Default ]) is made))
 
+-- The row that was found is the token's.
+pub row_from {ℓ} : {A : Type 0} (rows : List A) (token : ℤ) (row : RefValue A) (converted : Option ℕ) (result : Option (RefValue A)) (Mapped : ℕ → Type ℓ) (Default : Type ℓ)
+    → ((index : ℕ) → converted ≡ some index → token ≡ pos index) → ((index : ℕ) → Mapped index → Gets (index < length rows) (λ y. HasAt rows index y.now) result) → (Default → result ≡ none)
+    → elim converted [ some it ↦ Mapped it | none ↦ Default ] → result ≡ some row → row_of rows token ≡ some row.now
+row_from rows token row none result Mapped Default names gets empty made is = absurd (grind only (empty made, is))
+row_from rows token row (some index) result Mapped Default names gets empty made is =
+    ap (row_of rows) (names index refl) ∙ (subst (λ it. Gets (index < length rows) (λ y. HasAt rows index y.now) it) is (gets index made)).1
+
 -- ---- Tokens with and without a row
 
 -- The code for 0, for whatever the closure that reads a requantizer's is known to give.
@@ -63,21 +73,26 @@ pub rowless : {A : Type 0} (table : List A) (token : ℤ)
 rowless table (pos index) never = none_if (get_elem? table index) (λ row. never index row refl)
 rowless table (negsuc _) never = refl
 
-abbrev one_known : {A : Type 0} → Option A → Bool → Bool
-one_known found rest = elim found [ none ↦ false | some _ ↦ rest ]
-
--- The flag after a token without a row.
-pub flag_lost : {A : Type 0} (table : List A) (token : ℤ) (left rest tokens : List ℤ) (flag : Bool) → left ≡ token ∷ rest
-    → row_of table token ≡ none → cond flag (all_known table left) false ≡ all_known table tokens
-    → false ≡ all_known table tokens
-flag_lost table token left rest tokens flag one is so_far =
-    let here : all_known table left ≡ false =
-            ap (all_known table) one ∙ ap (λ found. one_known found (all_known table rest)) is in
-    never flag ∙ ap (λ it. cond flag it false) (sym here) ∙ so_far
+-- The first unknown token stays the same after a token without a row: that token itself, or an earlier one.
+pub first_kept : {A : Type 0} (table : List A) (token : ℤ) (left rest tokens : List ℤ) (place count next : ℕ) (result after : Result ⊤ int8-embedding-UnknownToken)
+    → left ≡ token ∷ rest → row_of table token ≡ none → place ≡ count → after ≡ elim result [ Ok _ ↦ Err (record { position = place; token = token }) | Err it ↦ Err it ]
+    → unknown_after result (first_unknown table count left) ≡ first_unknown table 0 tokens
+    → unknown_after after (first_unknown table next rest) ≡ first_unknown table 0 tokens
+first_kept table token left rest tokens place count next result after one is at made so_far =
+    ap (λ it. unknown_after it (first_unknown table next rest)) made ∙ step result ∙ so_far
   where
-    never : (flag : Bool) → false ≡ cond flag false false
-    never true = refl
-    never false = refl
+    here : some (place , token) ≡ first_unknown table count left
+    here = sym (ap (first_unknown table count) one ∙ ap (λ found. elim found [ none ↦ some (count , token) | some _ ↦ first_unknown table (count + 1) rest ]) is ∙ ap (λ n. some (n , token)) (sym at))
+    step : (result : Result ⊤ int8-embedding-UnknownToken)
+        → unknown_after (elim result [ Ok _ ↦ Err (record { position = place; token = token }) | Err it ↦ Err it ]) (first_unknown table next rest) ≡ unknown_after result (first_unknown table count left)
+    step (Ok _) = here
+    step (Err _) = refl
+
+-- And after a token with a row.
+pub first_passed : {A : Type 0} (table : List A) (token : ℤ) (row : A) (left rest : List ℤ) (count next : ℕ) (result : Result ⊤ int8-embedding-UnknownToken) (first_ : Option (ℕ × ℤ))
+    → left ≡ token ∷ rest → row_of table token ≡ some row → next ≡ count + 1 → unknown_after result (first_unknown table count left) ≡ first_ → unknown_after result (first_unknown table next rest) ≡ first_
+first_passed table token row left rest count next result first_ one is after so_far =
+    ap (unknown_after result) (sym (ap (first_unknown table count) one ∙ ap (λ found. elim found [ none ↦ some (count , token) | some _ ↦ first_unknown table (count + 1) rest ]) is ∙ ap (λ n. first_unknown table n rest) (sym after))) ∙ so_far
 
 -- ---- Rows that are updated in place
 

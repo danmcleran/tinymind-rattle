@@ -9,8 +9,8 @@
 +ghost { from native.List use get_or, length };
  //! Batch normalization and the bridges to and from the Q formats.
  
- use super::error::{CalibrationError, check_finite, check_range, check_scale};
-@@ -9,7 +14,10 @@
+ use super::error::{CalibrationError, check_finite, check_scale, range_ends};
+@@ -10,7 +15,10 @@
  
  /// One batch-norm channel's scale, `gamma / sqrt(variance + epsilon)`, in
  /// `f32` as the C++ builders compute it.
@@ -22,7 +22,7 @@
      gamma / (variance + epsilon).sqrt()
  }
  
-@@ -24,6 +32,7 @@
+@@ -25,6 +33,7 @@
  /// [`QBatchNorm1D`]: crate::int8::QBatchNorm1D
  /// [`QBatchNorm2D`]: crate::int8::QBatchNorm2D
  #[doc(alias = "buildQBatchNormChannelParams")]
@@ -30,7 +30,7 @@
  pub fn build_batch_norm_params<const C: usize>(
      gamma: &[f32; C],
      beta: &[f32; C],
-@@ -32,10 +41,16 @@
+@@ -33,10 +42,16 @@
      epsilon: f32,
      input_scale: f32,
      output_scale: f32,
@@ -49,50 +49,58 @@
      for (c, out) in params.iter_mut().enumerate() {
          let scale = batch_norm_scale(gamma[c], variance[c], epsilon);
          let ratio = f64::from(scale) * f64::from(input_scale) / f64::from(output_scale);
-@@ -60,6 +75,7 @@
- /// zero biases for a convolution without them. The folded float weights and biases are then
- /// quantized as any others.
+@@ -63,6 +78,7 @@
+ /// An error for another length, and for a filter whose `s`, `mean` or `beta` is not finite;
+ /// a negative variance gives such an `s`. Then nothing has changed.
  #[doc(alias = "foldBatchNorm")]
 +#[total]
  pub fn fold_batch_norm<const F: usize>(
      weights: &mut [f32],
      biases: &mut [f32; F],
-@@ -68,19 +84,23 @@
+@@ -71,7 +87,12 @@
      mean: &[f32; F],
      variance: &[f32; F],
      epsilon: f32,
--) -> bool {
-+) -> bool
-+    ensures decides { result ≡ (not (eqb F 0) && eqb (length weights.old % F) 0) }
-+    ensures refused { result ≡ false → (weights.new ≡ weights.old) × (biases.new ≡ biases.old) }
-+    ensures weights_ { result ≡ true → specs.WeightsFolded epsilon gamma.now variance.now (length weights.old / F) weights.old weights.new }
-+    ensures biases_ { result ≡ true → specs.BiasesFolded epsilon gamma.now beta.now mean.now variance.now biases.old biases.new }
+-) -> Result<(), CalibrationError> {
++) -> Result<(), CalibrationError>
++    ensures decides { specs.passed result ≡ ((not (eqb F 0) && eqb (length weights.old % F) 0) && specs.can_fold epsilon gamma.now beta.now mean.now variance.now F) }
++    ensures refused { specs.passed result ≡ false → (weights.new ≡ weights.old) × (biases.new ≡ biases.old) }
++    ensures weights_ { specs.passed result ≡ true → specs.WeightsFolded epsilon gamma.now variance.now (length weights.old / F) weights.old weights.new }
++    ensures biases_ { specs.passed result ≡ true → specs.BiasesFolded epsilon gamma.now beta.now mean.now variance.now biases.old biases.new }
 +{
-     let per_filter = match weights.len().checked_div(F) {
-         Some(n) if n * F == weights.len() => n,
-         _ => return false,
+     let length = weights.len();
+     let per_filter = match length.checked_div(F) {
+         Some(n) if n * F == length => n,
+@@ -81,18 +102,16 @@
+             return Err(CalibrationError::new(argument, length as f64, must_be));
+         }
      };
--    for f in 0..F {
-+    for (i, w) in weights.iter_mut().enumerate() {
-+        let f = i / per_filter;
-+        *w *= batch_norm_scale(gamma[f], variance[f], epsilon);
-+    }
-+    for (f, bias) in biases.iter_mut().enumerate() {
-         let scale = batch_norm_scale(gamma[f], variance[f], epsilon);
+-    let scales: [f32; F] =
+-        core::array::from_fn(|f| batch_norm_scale(gamma[f], variance[f], epsilon));
++    let scales: [f32; F] = core::array::from_fn(|f| requires { f < F } { batch_norm_scale(gamma[f], variance[f], epsilon) });
+     check_finite("a filter's gamma / sqrt(variance + epsilon)", &scales)?;
+     check_finite("a filter's mean", mean)?;
+     check_finite("a filter's beta", beta)?;
+-    for (f, &scale) in scales.iter().enumerate() {
 -        if let Some(filter) = weights.get_mut(f * per_filter..(f + 1) * per_filter) {
 -            for w in filter {
 -                *w *= scale;
 -            }
 -        }
 -        biases[f] = (biases[f] - mean[f]) * scale + beta[f];
-+        *bias = (*bias - mean[f]) * scale + beta[f];
++    // Upstream has one loop over the filters, which takes each one's weights with `get_mut`.
++    for (i, w) in weights.iter_mut().enumerate() {
++        *w *= scales[i / per_filter];
++    }
++    for (f, bias) in biases.iter_mut().enumerate() {
++        *bias = (*bias - mean[f]) * scales[f] + beta[f];
      }
-     true
+     Ok(())
  }
-@@ -93,9 +113,19 @@
+@@ -104,9 +123,19 @@
+ #[doc(alias = "buildAffineToQValueIntParams")]
  pub fn build_affine_to_qvalue_int_params<Q: QFormat>(
-     scale: f32,
-     zero_point: i32,
+     grid: Quantization,
 -) -> Result<AffineToQValueIntParams, CalibrationError> {
 +) -> Result<AffineToQValueIntParams, CalibrationError>
 +    total_if {
@@ -103,18 +111,18 @@
 +        (¬ (Q-QFormatRaw.fraction < 64))
 +            ⊎ Q-QFormatRaw.frac-allows this-call panic
 +    }
-+    ensures { specs.made result ≡ specs.given (specs.is_step scale) (specs.to_q_settings Q-QFormatRaw.fraction scale zero_point) }
++    ensures { specs.made result ≡ specs.given (specs.is_step grid.scale) (specs.to_q_settings Q-QFormatRaw.fraction grid.scale grid.zero_point) }
 +{
-     check_scale("scale", scale)?;
+     check_scale("grid scale", grid.scale)?;
 -    let frac = (1u64 << Q::FRAC) as f64;
 +    let frac = (1u64 << Q::frac()) as f64;
-     let (multiplier, shift) = quantize_multiplier(f64::from(scale) * frac);
+     let Multiplier { multiplier, shift } = quantize_multiplier(f64::from(grid.scale) * frac);
      Ok(AffineToQValueIntParams {
          multiplier,
-@@ -115,10 +145,20 @@
-     zero_point: i32,
-     qmin: i32,
-     qmax: i32,
+@@ -124,10 +153,20 @@
+ pub fn build_qvalue_to_affine_int_params<Q: QFormat>(
+     grid: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<QValueToAffineIntParams, CalibrationError> {
 +) -> Result<QValueToAffineIntParams, CalibrationError>
 +    total_if {
@@ -125,12 +133,12 @@
 +        (¬ (Q-QFormatRaw.fraction < 64))
 +            ⊎ Q-QFormatRaw.frac-allows this-call panic
 +    }
-+    ensures { specs.made result ≡ specs.given (specs.is_step scale && leb_ℤ qmin qmax) (specs.from_q_settings Q-QFormatRaw.fraction scale zero_point qmin qmax) }
++    ensures { specs.made result ≡ specs.given (specs.is_step grid.scale && leb_ℤ range.start range.end) (specs.from_q_settings Q-QFormatRaw.fraction grid.scale grid.zero_point range.start range.end) }
 +{
-     check_scale("scale", scale)?;
-     check_range(qmin, qmax)?;
+     check_scale("grid scale", grid.scale)?;
+     let (qmin, qmax) = range_ends(range)?;
 -    let frac = (1u64 << Q::FRAC) as f64;
 +    let frac = (1u64 << Q::frac()) as f64;
-     let (multiplier, shift) = quantize_multiplier(1.0 / (f64::from(scale) * frac));
+     let Multiplier { multiplier, shift } =
+         quantize_multiplier(1.0 / (f64::from(grid.scale) * frac));
      Ok(QValueToAffineIntParams {
-         multiplier,

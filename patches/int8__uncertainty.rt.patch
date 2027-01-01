@@ -1,7 +1,8 @@
 --- a/int8/uncertainty.rt
 +++ b/int8/uncertainty.rt
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,12 @@
  #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use ExceedFraction, InitialRate, LargestScore, QuantileSeed, QuantileStep, RateShift };
 +ghost { from RattleGenerated.Prelude use ltb, ◌⊎◌, ◌≢◌ };
 +ghost { from native.Bool use eqb, leb };
 +ghost { from std.Bool use cond, ◌&&◌ };
@@ -12,7 +13,7 @@
  //! Uncertainty gating for int8 and int16 classifiers, ported from
  //! tinymind (C++)'s `cpp/quncertainty.hpp`: decide from a model's own output
  //! whether to act on a prediction or to abstain. Integer arithmetic,
-@@ -60,15 +67,29 @@
+@@ -63,15 +71,29 @@
      /// The score type: `u8` for `i8` values, `u16` for `i16`.
      type Score: Copy + Into<u32>;
      /// The largest value, 127 or 32767.
@@ -47,7 +48,7 @@
  }
  
  mod sealed {
-@@ -79,14 +100,26 @@
+@@ -82,14 +104,26 @@
  
  impl UncertaintyValue for i8 {
      type Score = u8;
@@ -76,7 +77,7 @@
      fn score(value: i32) -> u8 {
          value as u8
      }
-@@ -94,14 +127,26 @@
+@@ -97,14 +131,26 @@
  
  impl UncertaintyValue for i16 {
      type Score = u16;
@@ -105,25 +106,28 @@
      fn score(value: i32) -> u16 {
          value as u16
      }
-@@ -113,12 +158,23 @@
+@@ -126,7 +172,18 @@
  /// class is the index of the first largest. With fewer than two logits there is no
  /// runner-up: the score is 0.
  #[doc(alias = "qMarginUncertainty")]
--pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> (T::Score, usize) {
+-pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> Prediction<T::Score> {
 +#[total]
-+pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> (T::Score, usize)
++pub fn margin_uncertainty<T: UncertaintyValue>(logits: &[T]) -> Prediction<T::Score>
 +    ensures {
 +        0 < length logits.now
-+            → specs.FirstGreatest (map T-UncertaintyValue.number logits.now) result.1
-+                × ((second : ℤ) → specs.GreatestBut (map T-UncertaintyValue.number logits.now) result.1 second
-+                    → pos (T-UncertaintyValue.shown result.0)
-+                        ≡ T-UncertaintyValue.largest +ℤ T-UncertaintyValue.largest +ℤ pos 1 -ℤ (get_or (map T-UncertaintyValue.number logits.now) result.1 (pos 0) -ℤ second))
++            → specs.FirstGreatest (map T-UncertaintyValue.number logits.now) result.class
++                × ((second : ℤ) → specs.GreatestBut (map T-UncertaintyValue.number logits.now) result.class second
++                    → pos (T-UncertaintyValue.shown result.uncertainty)
++                        ≡ T-UncertaintyValue.largest +ℤ T-UncertaintyValue.largest +ℤ pos 1 -ℤ (get_or (map T-UncertaintyValue.number logits.now) result.class (pos 0) -ℤ second))
 +    }
-+    ensures nothing { length logits.now ≡ 0 → (T-UncertaintyValue.shown result.0 ≡ 0) × (result.1 ≡ 0) }
-+    ensures alone { length logits.now ≡ 1 → (T-UncertaintyValue.shown result.0 ≡ 0) × (result.1 ≡ 0) }
++    ensures nothing { length logits.now ≡ 0 → (T-UncertaintyValue.shown result.uncertainty ≡ 0) × (result.class ≡ 0) }
++    ensures alone { length logits.now ≡ 1 → (T-UncertaintyValue.shown result.uncertainty ≡ 0) × (result.class ≡ 0) }
 +{
-     let Some((&first, rest)) = logits.split_first() else {
-         return (T::score(0), 0);
+     let none = Prediction {
+         class: 0,
+         uncertainty: T::score(0),
+@@ -135,7 +192,7 @@
+         return none;
      };
      let mut best = first.widen();
 -    let mut second = -T::STORAGE_MAX - 1;
@@ -131,41 +135,44 @@
      let mut best_index = 0;
      for (i, &v) in rest.iter().enumerate() {
          let v = v.widen();
-@@ -133,7 +189,7 @@
-     if rest.is_empty() {
-         return (T::score(0), 0);
+@@ -152,7 +209,7 @@
      }
--    (T::score(T::SCORE_MAX - (best - second)), best_index)
-+    (T::score(T::score_max() - (best - second)), best_index)
+     Prediction {
+         class: best_index,
+-        uncertainty: T::score(T::SCORE_MAX - (best - second)),
++        uncertainty: T::score(T::score_max() - (best - second)),
+     }
  }
  
- /// The probability score and the predicted class: `STORAGE_MAX` minus the largest
-@@ -143,8 +199,16 @@
+@@ -163,8 +220,16 @@
  /// `32767 - 32768 p_max`, so the int16 score uses only `0..=32767`. The class is the index
- /// of the first largest. Empty input: `(0, 0)`.
+ /// of the first largest. Empty input gives class 0 and score 0.
  #[doc(alias = "qMaxProbUncertainty")]
--pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> (T::Score, usize) {
+-pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> Prediction<T::Score> {
 -    let mut best = -T::STORAGE_MAX - 1;
 +#[total]
-+pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> (T::Score, usize)
++pub fn max_prob_uncertainty<T: UncertaintyValue>(probabilities: &[T]) -> Prediction<T::Score>
 +    ensures {
 +        0 < length probabilities.now
-+            → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1
-+                × (pos (T-UncertaintyValue.shown result.0) ≡ T-UncertaintyValue.largest -ℤ get_or (map T-UncertaintyValue.number probabilities.now) result.1 (pos 0))
++            → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.class
++                × (pos (T-UncertaintyValue.shown result.uncertainty) ≡ T-UncertaintyValue.largest -ℤ get_or (map T-UncertaintyValue.number probabilities.now) result.class (pos 0))
 +    }
-+    ensures nothing { length probabilities.now ≡ 0 → (T-UncertaintyValue.shown result.0 ≡ 0) × (result.1 ≡ 0) }
++    ensures nothing { length probabilities.now ≡ 0 → (T-UncertaintyValue.shown result.uncertainty ≡ 0) × (result.class ≡ 0) }
 +{
 +    let mut best = -T::storage_max() - 1;
      let mut best_index = 0;
      for (i, &v) in probabilities.iter().enumerate() {
          let v = v.widen();
-@@ -156,17 +220,26 @@
-     if probabilities.is_empty() {
-         return (T::score(0), 0);
-     }
--    (T::score(T::STORAGE_MAX - best), best_index)
-+    (T::score(T::storage_max() - best), best_index)
- }
+@@ -176,7 +241,7 @@
+     let score = if probabilities.is_empty() {
+         0
+     } else {
+-        T::STORAGE_MAX - best
++        T::storage_max() - best
+     };
+     Prediction {
+         class: best_index,
+@@ -186,12 +251,21 @@
  
  /// The count types of a [`QScoreHistogram`]: `u8`, `u16` or `u32`. Sealed.
  pub trait ScoreCount: Copy + Into<u64> + count_sealed::Sealed {
@@ -190,7 +197,7 @@
  }
  
  mod count_sealed {
-@@ -177,19 +250,27 @@
+@@ -202,19 +276,27 @@
  }
  
  macro_rules! score_count {
@@ -221,7 +228,7 @@
  
  /// A histogram of scores in `0..BINS` (a larger score is counted in the last bin), for
  /// choosing a threshold on clean data. A score whose bin already holds the count type's
-@@ -203,14 +284,55 @@
+@@ -228,14 +310,55 @@
  }
  
  impl<const BINS: usize, C: ScoreCount> Default for QScoreHistogram<BINS, C> {
@@ -279,7 +286,7 @@
          {
              assert!(
                  BINS >= 2 && BINS <= 65536,
-@@ -224,15 +346,63 @@
+@@ -249,15 +372,63 @@
      }
  
      /// Forget every score.
@@ -346,7 +353,7 @@
              if (*count).into() != full && self.total != u32::MAX {
                  *count = count.increment();
                  self.total += 1;
-@@ -241,12 +411,18 @@
+@@ -266,12 +437,18 @@
      }
  
      /// The count of each score.
@@ -367,7 +374,7 @@
          self.total
      }
  
-@@ -256,7 +432,35 @@
+@@ -281,7 +458,35 @@
      /// it. With exchangeable frames the chance that a clean test frame
      /// scores above it is at most alpha. With too few scores for that alpha
      /// (k > n) the threshold is `BINS`, above every score: never abstain.
@@ -404,25 +411,32 @@
          let keep: u64 = if alpha_q16 >= 65536 {
              0
          } else {
-@@ -303,7 +507,16 @@
-     /// `None` unless `exceed_q16 <= 65536`, `1 <= step_q8 <= 65536` and
+@@ -328,12 +533,23 @@
+     /// An error unless `exceed_q16 <= 65536`, `1 <= step_q8 <= 65536` and
      /// `seed <= max_score <= 65535`.
      #[doc(alias = "init")]
--    pub const fn new(seed: u32, exceed_q16: u32, step_q8: u32, max_score: u32) -> Option<Self> {
 +    #[total]
-+    pub const fn new(seed: u32, exceed_q16: u32, step_q8: u32, max_score: u32) -> Option<Self>
+     pub const fn new(
+         seed: u32,
+         exceed_q16: u32,
+         step_q8: u32,
+         max_score: u32,
+-    ) -> Result<Self, SettingError> {
++    ) -> Result<Self, SettingError>
 +        ensures {
-+            result ≡ specs.given ((leb exceed_q16 65536 && (ltb 0 step_q8 && leb step_q8 65536)) && (leb max_score 65535 && leb seed max_score))
++            result ≡ specs.first_refused [
++                (leb exceed_q16 65536 , ExceedFraction), (ltb 0 step_q8 && leb step_q8 65536 , QuantileStep), (leb max_score 65535 , LargestScore), (leb seed max_score , QuantileSeed)
++            ]
 +                (record {
 +                    estimate = pos (seed * 256); up = pos ((step_q8 * (65536 - exceed_q16) + 32768) / 65536);
 +                    down = pos ((step_q8 * exceed_q16 + 32768) / 65536); ceiling = pos (max_score * 256)
 +                })
 +        }
 +    {
-         if exceed_q16 > 65536
-             || step_q8 == 0
-             || step_q8 > 65536
-@@ -322,7 +535,10 @@
+         if exceed_q16 > 65536 {
+             return Err(SettingError::ExceedFraction);
+         }
+@@ -356,7 +572,10 @@
      }
  
      /// Move the estimate for one score.
@@ -434,7 +448,7 @@
          let s = (score.min(65535) << 8) as i32;
          if s > self.estimate {
              self.estimate = self.estimate.wrapping_add(self.up);
-@@ -338,12 +554,18 @@
+@@ -372,12 +591,18 @@
      }
  
      /// The estimate rounded down to a whole score.
@@ -455,7 +469,7 @@
          self.estimate
      }
  }
-@@ -361,6 +583,9 @@
+@@ -395,6 +620,9 @@
  
  /// Threshold 0, rate 0 and rate shift 6.
  impl Default for QAbstentionGate {
@@ -465,22 +479,26 @@
      fn default() -> Self {
          Self {
              threshold: 0,
-@@ -374,7 +599,13 @@
-     /// A gate with this threshold, rate shift and starting rate; `None` unless
+@@ -408,11 +636,17 @@
+     /// A gate with this threshold, rate shift and starting rate. An error unless
      /// `rate_shift <= 16` and `initial_rate_q16 <= 65536`.
      #[doc(alias = "init")]
--    pub const fn new(threshold: u32, rate_shift: u32, initial_rate_q16: u32) -> Option<Self> {
 +    #[total]
-+    pub const fn new(threshold: u32, rate_shift: u32, initial_rate_q16: u32) -> Option<Self>
+     pub const fn new(
+         threshold: u32,
+         rate_shift: u32,
+         initial_rate_q16: u32,
+-    ) -> Result<Self, SettingError> {
++    ) -> Result<Self, SettingError>
 +        ensures {
-+            result ≡ specs.given (leb rate_shift 16 && leb initial_rate_q16 65536)
++            result ≡ specs.first_refused [(leb rate_shift 16 , RateShift), (leb initial_rate_q16 65536 , InitialRate)]
 +                (record { threshold = threshold; rate_q16 = initial_rate_q16; rate_shift = rate_shift })
 +        }
 +    {
-         if rate_shift > 16 || initial_rate_q16 > 65536 {
-             return None;
+         if rate_shift > 16 {
+             return Err(SettingError::RateShift);
          }
-@@ -388,7 +619,19 @@
+@@ -429,7 +663,19 @@
      /// True to abstain. Updates the moving average: each step moves it by
      /// the distance to its target divided by `2^rate_shift`, rounded up, so
      /// a run of equal frames takes it all the way to 0 or to 65536.
@@ -501,7 +519,7 @@
          let out = score > self.threshold;
          let round = (1u32 << self.rate_shift) - 1;
          if out {
-@@ -400,17 +643,26 @@
+@@ -441,17 +687,26 @@
      }
  
      /// The threshold.
@@ -531,7 +549,7 @@
          self.rate_q16
      }
  }
-@@ -435,7 +687,10 @@
+@@ -476,7 +731,10 @@
  /// mantissa by linear interpolation in a 65-entry table. The error is below 4 in Q16
  /// (6.2e-5 in log2).
  #[doc(alias = "qLog2Q16")]
@@ -543,7 +561,7 @@
      if x <= 1 {
          return 0;
      }
-@@ -461,7 +716,10 @@
+@@ -502,7 +760,10 @@
  /// zero point is then below 2^21, its square below 2^42, and a sum of up to
  /// 2^20 of them fits an `i64`. The values are at most `i16`, so from that far
  /// away they are all alike, there and beyond.
@@ -555,7 +573,7 @@
      zero_point.clamp(-(1 << 20), 1 << 20)
  }
  
-@@ -472,7 +730,39 @@
+@@ -513,7 +774,39 @@
      values: &[T; N],
      zero_point: i32,
      masses: &mut [u32; N],
@@ -596,7 +614,7 @@
      let zero_point = held_zero_point(zero_point);
      let mut total = 0u64;
      for &v in values {
-@@ -496,7 +786,10 @@
+@@ -537,7 +830,10 @@
  /// The entropy of a mass vector in bits, Q16: `log2(A)
  /// - sum(a log2 a) / A` for masses summing to `total` = A. 0 when A is 0.
  #[doc(alias = "qEntropyQ16")]
@@ -608,7 +626,7 @@
      let Some(divisor) = core::num::NonZeroU64::new(u64::from(total)) else {
          return 0;
      };
-@@ -525,7 +818,35 @@
+@@ -566,7 +862,35 @@
      q: &[T; N],
      zero_point: i32,
      scratch: &mut [[u32; N]; 3],
@@ -645,7 +663,7 @@
      let [a, b, m] = scratch;
      let total_a = normalize_masses(p, zero_point, a);
      let total_b = normalize_masses(q, zero_point, b);
-@@ -551,7 +872,36 @@
+@@ -592,7 +916,36 @@
      a: &[T; N],
      b: &[T; N],
      zero_point: i32,
@@ -683,7 +701,7 @@
      { assert!(N <= 1 << 20, "cosine_drift_q16 takes at most 2^20 values") };
      let zero_point = i64::from(held_zero_point(zero_point));
      let mut dot = 0i64;
-@@ -596,7 +946,11 @@
+@@ -637,7 +990,11 @@
  /// table at steps of 1/4 up to `|z| = 8` and its value at 8 beyond. The error is below
  /// 1e-3; exactly antisymmetric: `s(-z) = 65536 - s(z)`.
  #[doc(alias = "qSigmoidQ16")]
@@ -696,7 +714,7 @@
      let magnitude = z_q12.unsigned_abs();
      let s = if magnitude >= 32 << 10 {
          u32::from(SIGMOID_Q16[32])
-@@ -624,6 +978,10 @@
+@@ -665,6 +1022,10 @@
      pub confidence: u32,
  }
  
@@ -707,7 +725,7 @@
  /// The temporal uncertainty score, in the manner of TCUQ: how much a classifier's output
  /// and features change across the last few frames, combined with how sure the current frame
  /// is, by a logistic map fitted on the host (`tools/uncertainty`). Four features, each Q16
-@@ -665,7 +1023,37 @@
+@@ -706,7 +1067,37 @@
  impl<const C: usize, const F: usize, T: UncertaintyValue> Default
      for QTemporalUncertainty<C, F, T>
  {
@@ -746,7 +764,7 @@
          Self::new(0, 0)
      }
  }
-@@ -673,10 +1061,41 @@
+@@ -714,10 +1105,41 @@
  impl<const C: usize, const F: usize, T: UncertaintyValue> QTemporalUncertainty<C, F, T> {
      const LAGS: [usize; 3] = [1, 2, 4];
      const LAG_WEIGHTS: [u32; 3] = [4, 2, 1];
@@ -790,7 +808,7 @@
          {
              assert!(
                  C >= 2 && C <= 65536,
-@@ -698,19 +1117,56 @@
+@@ -739,19 +1161,56 @@
      }
  
      /// Set new zero points, the default combiner and an empty history.
@@ -850,12 +868,12 @@
          self.held = 0;
          self.newest = 0;
          self.scratch = [[0; C]; 3];
-@@ -732,9 +1188,78 @@
+@@ -773,9 +1232,78 @@
          probabilities: &[T; C],
          features: Option<&[T; F]>,
          confidence_q16: Option<u32>,
--    ) -> (QTemporalScores, usize) {
-+    ) -> (QTemporalScores, usize)
+-    ) -> Prediction<QTemporalScores> {
++    ) -> Prediction<QTemporalScores>
 +        total_if {
 +            ((0 < C) × (C ≤ 65536) × (F ≤ 2 ^ 20) × (self.old.held ≤ 4) × (self.old.newest < 4))
 +                × T-UncertaintyValue.storage_max-total_if this-call
@@ -882,19 +900,19 @@
 +                ⊎ ((it : _) × T-Score-Drop.drop-allows this-call it panic)
 +                ⊎ ((it : _) × T-Score-Into.into-allows this-call it panic)
 +        }
-+        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1 }
++        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.class }
 +        ensures disagreement {
-+            result.0.disagreement
++            result.uncertainty.disagreement
 +                ≡ specs.lag_mean
 +                        (λ slot. specs.divergence_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now)
 +                            (map T-UncertaintyValue.number (get_or self.old.probabilities slot [])))
 +                        self.old.held self.old.newest
 +        }
 +        ensures flips {
-+            result.0.flips ≡ specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.1) 0 65536) self.old.held self.old.newest
++            result.uncertainty.flips ≡ specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.class) 0 65536) self.old.held self.old.newest
 +        }
 +        ensures drift {
-+            result.0.drift
++            result.uncertainty.drift
 +                ≡ specs.lag_mean
 +                        (λ slot. elim features [
 +                            Some now ↦ cond (eqb F 0) 0 (specs.drift_16 (specs.held_zero self.old.feature_zero_point) (map T-UncertaintyValue.number now.now)
@@ -903,18 +921,18 @@
 +                        ])
 +                        self.old.held self.old.newest
 +        }
-+        ensures given { (it : ℕ) → confidence_q16 ≡ Some it → result.0.confidence ≡ cond (leb it 65536) it 65536 }
++        ensures given { (it : ℕ) → confidence_q16 ≡ Some it → result.uncertainty.confidence ≡ cond (leb it 65536) it 65536 }
 +        ensures doubt {
 +            0 < C → confidence_q16 ≡ None
 +                → specs.total_of (specs.mass_above (specs.held_zero self.old.probability_zero_point)) (map T-UncertaintyValue.number probabilities.now) < 2 ^ 47
-+                → result.0.confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.1
++                → result.uncertainty.confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.class
 +        }
 +        ensures place { self.new.newest ≡ cond (eqb self.old.held 0) 0 ((self.old.newest + 1) % 4) }
 +        ensures held { self.new.held ≡ cond (ltb self.old.held 4) (self.old.held + 1) self.old.held }
 +        ensures kept {
-+            (self.new.probabilities ≡ set self.old.probabilities self.new.newest probabilities.now) × (self.new.predicted ≡ set self.old.predicted self.new.newest (result.1 % 2 ^ 16))
++            (self.new.probabilities ≡ set self.old.probabilities self.new.newest probabilities.now) × (self.new.predicted ≡ set self.old.predicted self.new.newest (result.class % 2 ^ 16))
 +        }
-+        ensures exact { 0 < C → C ≤ 65536 → self.new.predicted ≡ set self.old.predicted self.new.newest result.1 }
++        ensures exact { 0 < C → C ≤ 65536 → self.new.predicted ≡ set self.old.predicted self.new.newest result.class }
 +        ensures joined { self.new.features ≡ elim features [ Some now ↦ set self.old.features self.new.newest now.now | None ↦ self.old.features ] }
 +        ensures same {
 +            (self.new.weights_q12 ≡ self.old.weights_q12) × (self.new.bias_q12 ≡ self.old.bias_q12) × (self.new.probability_zero_point ≡ self.old.probability_zero_point)
@@ -931,7 +949,7 @@
          let mut best_index = 0;
          let mut total = 0i64;
          for (i, &v) in probabilities.iter().enumerate() {
-@@ -763,7 +1288,7 @@
+@@ -804,7 +1332,7 @@
          let mut drift = 0u64;
          let mut flips = 0u64;
          let mut weight_sum = 0u32;
@@ -940,7 +958,7 @@
              if lag > self.held {
                  break;
              }
-@@ -788,10 +1313,14 @@
+@@ -829,10 +1357,14 @@
                  flips += u64::from(w) * 65536;
              }
          }
@@ -957,7 +975,7 @@
          let scores = QTemporalScores {
              disagreement: mean(disagreement),
              drift: mean(drift),
-@@ -818,7 +1347,11 @@
+@@ -862,7 +1394,11 @@
      /// The combiner's logit for a set of features, Q12, rounded half away
      /// from zero and clamped to `-(2^31 - 1)..=2^31 - 1`. A feature above
      /// 65536 (1 in Q16) counts as 65536.
@@ -970,7 +988,7 @@
          let features = [s.disagreement, s.drift, s.flips, s.confidence];
          let mut sum = 0i64;
          for (&w, &f) in self.weights_q12.iter().zip(&features) {
-@@ -834,7 +1367,14 @@
+@@ -878,7 +1414,14 @@
      }
  
      /// The score in `0..=255`: larger is less certain.
@@ -986,12 +1004,12 @@
          ((sigmoid_q16(self.logit_q12(s)) * 255 + 32768) >> 16) as u8
      }
  
-@@ -845,13 +1385,70 @@
+@@ -889,7 +1432,61 @@
          probabilities: &[T; C],
          features: Option<&[T; F]>,
          confidence_q16: Option<u32>,
--    ) -> (u8, usize) {
-+    ) -> (u8, usize)
+-    ) -> Prediction<u8> {
++    ) -> Prediction<u8>
 +        total_if {
 +            ((0 < C) × (C ≤ 65536) × (F ≤ 2 ^ 20) × (self.old.held ≤ 4) × (self.old.newest < 4))
 +                × T-UncertaintyValue.storage_max-total_if this-call
@@ -1018,14 +1036,14 @@
 +                ⊎ ((it : _) × T-Score-Drop.drop-allows this-call it panic)
 +                ⊎ ((it : _) × T-Score-Into.into-allows this-call it panic)
 +        }
-+        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.1 }
++        ensures predicted { 0 < C → specs.FirstGreatest (map T-UncertaintyValue.number probabilities.now) result.class }
 +        ensures score {
 +            (confidence : ℕ)
 +                × ((it : ℕ) → confidence_q16 ≡ Some it → confidence ≡ cond (leb it 65536) it 65536)
 +                × (0 < C → confidence_q16 ≡ None
 +                    → specs.total_of (specs.mass_above (specs.held_zero self.old.probability_zero_point)) (map T-UncertaintyValue.number probabilities.now) < 2 ^ 47
-+                    → confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.1)
-+                × (result.0
++                    → confidence ≡ specs.doubt_16 (specs.held_zero self.old.probability_zero_point) (map T-UncertaintyValue.number probabilities.now) result.class)
++                × (result.uncertainty
 +                    ≡ (specs.score_sigmoid
 +                        (specs.feature_logit self.old.weights_q12 self.old.bias_q12 [
 +                            specs.lag_mean
@@ -1039,15 +1057,17 @@
 +                                  | None ↦ 0
 +                                ])
 +                                self.old.held self.old.newest,
-+                            specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.1) 0 65536) self.old.held self.old.newest,
++                            specs.lag_mean (λ slot. cond (eqb (get_or self.old.predicted slot 0) result.class) 0 65536) self.old.held self.old.newest,
 +                            confidence
 +                        ])
 +                        * 255 + 32768) / 65536)
 +        }
 +        ensures held { self.new.held ≡ cond (ltb self.old.held 4) (self.old.held + 1) self.old.held }
 +    {
-         let (scores, predicted) = self.observe(probabilities, features, confidence_q16);
-         (self.score(&scores), predicted)
+         let Prediction { class, uncertainty } =
+             self.observe(probabilities, features, confidence_q16);
+         Prediction {
+@@ -899,7 +1496,10 @@
      }
  
      /// The frames held, `0..=4`.

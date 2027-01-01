@@ -9,8 +9,8 @@
 +ghost { from Prim.Native.Nat use ◌-◌ };
  //! Scales, ranges and requantizers: what most layers need.
  
- use super::error::{CalibrationError, check_finite, check_range, check_scale};
-@@ -7,7 +12,10 @@
+ use super::error::{CalibrationError, check_finite, check_scale, range_ends};
+@@ -8,7 +13,10 @@
  
  /// C `frexp`: `x = mantissa * 2^exponent` with `|mantissa|` in `[0.5, 1)`.
  /// Zero, infinities and NaN come back unchanged with exponent 0.
@@ -22,7 +22,7 @@
      if x == 0.0 || !x.is_finite() {
          return (x, 0);
      }
-@@ -25,7 +33,10 @@
+@@ -26,7 +34,10 @@
  /// `x` rounded to the nearest integer, ties away from zero as C `lround`, and
  /// limited to `lowest..=highest`; a NaN gives 0, limited the same way (C++
  /// `detail::roundToRange`).
@@ -34,7 +34,7 @@
      let r = if x.is_nan() { 0.0 } else { x.round() };
      if r <= f64::from(lowest) {
          lowest
-@@ -37,12 +48,18 @@
+@@ -38,12 +49,18 @@
  }
  
  /// [`round_to_range`] over all of `i32` (C++ `detail::roundToInt32`).
@@ -55,92 +55,85 @@
      (i64::from(q) - i64::from(zero_point)) as f32
  }
  
-@@ -56,7 +73,10 @@
- /// non-zero accumulator. An infinite ratio gets the largest multiplier, with its
- /// sign, and that shift; a NaN gives `(0, 0)`.
+@@ -55,7 +72,10 @@
+ /// which already saturates every non-zero accumulator. An infinite ratio gets the largest
+ /// multiplier, with its sign, and that shift.
  #[doc(alias = "quantizeMultiplier")]
--pub fn quantize_multiplier(ratio: f64) -> (i32, i32) {
+-pub fn quantize_multiplier(ratio: f64) -> Multiplier {
 +#[total]
-+pub fn quantize_multiplier(ratio: f64) -> (i32, i32)
-+    ensures { result ≡ specs.multiplier_of ratio }
++pub fn quantize_multiplier(ratio: f64) -> Multiplier
++    ensures { result ≡ specs.factor (specs.multiplier_of ratio) }
 +{
-     if ratio == 0.0 || ratio.is_nan() {
-         return (0, 0);
-     }
-@@ -93,6 +113,7 @@
- /// assert!(build_requantizer(0.5, 0.25, f32::NAN, 0, -128, 127).is_err());
+     let zero = Multiplier {
+         multiplier: 0,
+         shift: 0,
+@@ -106,12 +126,15 @@
+ /// assert!(build_requantizer(0.5, 0.25, output, -128..=127).is_err());
  /// # Ok::<(), tinymind::int8::calibration::CalibrationError>(())
  /// ```
 +#[total]
  pub fn build_requantizer(
      input_scale: f32,
      weight_scale: f32,
-@@ -100,7 +121,9 @@
-     output_zero_point: i32,
-     qmin: i32,
-     qmax: i32,
+     output: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<Requantizer, CalibrationError> {
 +) -> Result<Requantizer, CalibrationError>
-+    ensures { specs.made result ≡ specs.given (specs.is_step input_scale && (specs.is_step weight_scale && (specs.is_step output_scale && leb_ℤ qmin qmax))) (specs.requantizer_for (specs.scale_ratio input_scale weight_scale output_scale) output_zero_point qmin qmax) }
++    ensures { specs.made result ≡ specs.given (specs.is_step input_scale && (specs.is_step weight_scale && (specs.is_step output.scale && leb_ℤ range.start range.end))) (specs.requantizer_for (specs.scale_ratio input_scale weight_scale output.scale) output.zero_point range.start range.end) }
 +{
      check_scale("input_scale", input_scale)?;
      check_scale("weight_scale", weight_scale)?;
-     check_scale("output_scale", output_scale)?;
-@@ -122,13 +145,16 @@
- /// `buildRequantizer` with a weight scale of 1).
+     check_scale("output scale", output.scale)?;
+@@ -134,11 +157,14 @@
  ///
- /// An error for a scale that is not finite and above zero, and for `qmin > qmax`.
+ /// An error for a scale that is not finite and above zero, and for a range that starts
+ /// above its end.
 +#[total]
  pub fn build_rescaler(
      input_scale: f32,
-     output_scale: f32,
-     output_zero_point: i32,
-     qmin: i32,
-     qmax: i32,
+     output: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<Requantizer, CalibrationError> {
 +) -> Result<Requantizer, CalibrationError>
-+    ensures { specs.made result ≡ specs.given (specs.is_step input_scale && (specs.is_step output_scale && leb_ℤ qmin qmax)) (specs.requantizer_for (specs.scale_ratio input_scale (of_int binary32 (pos 1)) output_scale) output_zero_point qmin qmax) }
++    ensures { specs.made result ≡ specs.given (specs.is_step input_scale && (specs.is_step output.scale && leb_ℤ range.start range.end)) (specs.requantizer_for (specs.scale_ratio input_scale (of_int binary32 (pos 1)) output.scale) output.zero_point range.start range.end) }
 +{
-     build_requantizer(
-         input_scale,
-         1.0,
-@@ -145,6 +171,7 @@
- /// weight scale).
+     build_requantizer(input_scale, 1.0, output, range)
+ }
+ 
+@@ -149,12 +175,15 @@
  ///
- /// An error for a scale that is not finite and above zero, and for `qmin > qmax`.
+ /// An error for a scale that is not finite and above zero, and for a range that starts
+ /// above its end.
 +#[total]
  pub fn build_mul_requantizer(
      input_a_scale: f32,
      input_b_scale: f32,
-@@ -152,7 +179,9 @@
-     output_zero_point: i32,
-     qmin: i32,
-     qmax: i32,
+     output: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<Requantizer, CalibrationError> {
 +) -> Result<Requantizer, CalibrationError>
-+    ensures { specs.made result ≡ specs.given (specs.is_step input_a_scale && (specs.is_step input_b_scale && (specs.is_step output_scale && leb_ℤ qmin qmax))) (specs.requantizer_for (specs.scale_ratio input_a_scale input_b_scale output_scale) output_zero_point qmin qmax) }
++    ensures { specs.made result ≡ specs.given (specs.is_step input_a_scale && (specs.is_step input_b_scale && (specs.is_step output.scale && leb_ℤ range.start range.end))) (specs.requantizer_for (specs.scale_ratio input_a_scale input_b_scale output.scale) output.zero_point range.start range.end) }
 +{
      check_scale("input_a_scale", input_a_scale)?;
      check_scale("input_b_scale", input_b_scale)?;
-     build_requantizer(
-@@ -173,13 +202,16 @@
- /// the output zero point to fuse a ReLU.
+     build_requantizer(input_a_scale, input_b_scale, output, range)
+@@ -168,12 +197,15 @@
  ///
- /// An error for a scale that is not finite and above zero, and for `qmin > qmax`.
+ /// An error for a scale that is not finite and above zero, and for a range that starts
+ /// above its end.
 +#[total]
  pub fn build_add(
-     input_a: (f32, i32),
-     input_b: (f32, i32),
-     output: (f32, i32),
-     qmin: i32,
-     qmax: i32,
+     input_a: Quantization,
+     input_b: Quantization,
+     output: Quantization,
+     range: RangeInclusive<i32>,
 -) -> Result<QAdd, CalibrationError> {
 +) -> Result<QAdd, CalibrationError>
-+    ensures { specs.made result ≡ specs.given (specs.is_step input_a.0 && (specs.is_step input_b.0 && (specs.is_step output.0 && leb_ℤ qmin qmax))) (specs.adder_for input_a input_b output qmin qmax) }
++    ensures { specs.made result ≡ specs.given (specs.is_step input_a.scale && (specs.is_step input_b.scale && (specs.is_step output.scale && leb_ℤ range.start range.end))) (specs.adder_for (input_a.scale , input_a.zero_point) (input_b.scale , input_b.zero_point) (output.scale , output.zero_point) range.start range.end) }
 +{
-     check_scale("input_a scale", input_a.0)?;
-     check_scale("input_b scale", input_b.0)?;
-     check_scale("output scale", output.0)?;
+     check_scale("input_a scale", input_a.scale)?;
+     check_scale("input_b scale", input_b.scale)?;
+     check_scale("output scale", output.scale)?;
 @@ -218,11 +250,15 @@
  ///
  /// An error for a bound that is not finite, and for a negative `qmax`.
@@ -150,10 +143,10 @@
      fmin: f32,
      fmax: f32,
      qmax: i32,
--) -> Result<(f32, i32), CalibrationError> {
-+) -> Result<(f32, i32), CalibrationError>
+-) -> Result<Quantization, CalibrationError> {
++) -> Result<Quantization, CalibrationError>
 +    ensures { specs.passed result ≡ (specs.is_finite_32 fmin && (specs.is_finite_32 fmax && leb_ℤ (pos 0) qmax)) }
-+    ensures values { (scale : _) (zero : _) → result ≡ Ok (scale , zero) → (canonicalize scale ≡ specs.symmetric_scale qmax (specs.larger_size fmin fmax)) × (zero ≡ pos 0) }
++    ensures values { (grid : _) → result ≡ Ok grid → (canonicalize grid.scale ≡ specs.symmetric_scale qmax (specs.larger_size fmin fmax)) × (grid.zero_point ≡ pos 0) }
 +{
      check_finite("fmin", &[fmin])?;
      check_finite("fmax", &[fmax])?;
@@ -214,25 +207,24 @@
          for &x in xs {
              self.observe(x);
          }
-@@ -299,12 +356,16 @@
- /// assert!(affine_params_asymmetric(0.0, f32::NAN, -128, 127).is_err());
+@@ -302,11 +359,15 @@
+ /// assert!(affine_params_asymmetric(0.0, f32::NAN, -128..=127).is_err());
  /// ```
  #[doc(alias = "computeAffineParamsAsymmetric")]
 +#[total]
  pub fn affine_params_asymmetric(
      fmin: f32,
      fmax: f32,
-     qmin: i32,
-     qmax: i32,
--) -> Result<(f32, i32), CalibrationError> {
-+) -> Result<(f32, i32), CalibrationError>
-+    ensures { specs.passed result ≡ specs.has_grid fmin fmax qmin qmax }
-+    ensures values { (scale : _) (zero_point : _) → result ≡ Ok (scale , zero_point) → specs.IsAsymmetric fmin fmax qmin qmax scale zero_point }
+     range: RangeInclusive<i32>,
+-) -> Result<Quantization, CalibrationError> {
++) -> Result<Quantization, CalibrationError>
++    ensures { specs.passed result ≡ specs.has_grid fmin fmax range.start range.end }
++    ensures values { (grid : _) → result ≡ Ok grid → specs.IsAsymmetric fmin fmax range.start range.end grid.scale grid.zero_point }
 +{
      check_finite("fmin", &[fmin])?;
      check_finite("fmax", &[fmax])?;
-     check_range(qmin, qmax)?;
-@@ -328,7 +389,10 @@
+     let (qmin, qmax) = range_ends(range)?;
+@@ -330,7 +391,10 @@
  
  /// `scale`, or 1.0 for a scale that is too small for an `f32` and became 0: every
  /// weight then quantizes to 0, as in a channel of zeros.
@@ -244,7 +236,7 @@
      if scale == 0.0 { 1.0 } else { scale }
  }
  
-@@ -338,10 +402,13 @@
+@@ -340,10 +404,13 @@
  /// scale above zero. A channel with a NaN, or a negative `qmax`, gets the scale NaN, which
  /// the builders refuse.
  #[doc(alias = "computePerChannelSymmetricScales")]
@@ -259,27 +251,27 @@
      if qmax < 0 {
          return [f32::NAN; C];
      }
-@@ -365,20 +432,29 @@
- /// Quantize a real value to int8: `round(x / scale) + zero_point`, ties away
- /// from zero (as TFLite), saturated to `[qmin, qmax]` and to `i8` (C++
- /// `quantize<int8_t>`). A NaN gives 0, saturated the same way.
--pub fn quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8 {
+@@ -367,20 +434,29 @@
+ /// Quantize a real value to int8: `round(x / scale) + zero_point`, ties away from zero (as
+ /// TFLite), saturated to `range` and to `i8` (C++ `quantize<int8_t>`). A NaN gives 0,
+ /// saturated the same way.
+-pub fn quantize(x: f32, grid: Quantization, range: RangeInclusive<i32>) -> i8 {
 +#[total]
-+pub fn quantize(x: f32, scale: f32, zero_point: i32, qmin: i32, qmax: i32) -> i8
-+    ensures { result ≡ specs.code_of scale zero_point qmin qmax x }
++pub fn quantize(x: f32, grid: Quantization, range: RangeInclusive<i32>) -> i8
++    ensures { result ≡ specs.code_of grid.scale grid.zero_point range.start range.end x }
 +{
-     let q = (f64::from(x) / f64::from(scale)).round() + f64::from(zero_point);
-     limited_to_i8(round_to_range(q, qmin, qmax))
+     let q = (f64::from(x) / f64::from(grid.scale)).round() + f64::from(grid.zero_point);
+     limited_to_i8(round_to_range(q, *range.start(), *range.end()))
  }
  
  /// The real value an int8 stands for: `scale * (q - zero_point)` (C++
  /// `dequantize<int8_t>`).
--pub fn dequantize(q: i8, scale: f32, zero_point: i32) -> f32 {
+-pub fn dequantize(q: i8, grid: Quantization) -> f32 {
 +#[total]
-+pub fn dequantize(q: i8, scale: f32, zero_point: i32) -> f32
-+    ensures { canonicalize result ≡ specs.float_mul binary32 scale (of_int binary32 (q -ℤ zero_point)) }
++pub fn dequantize(q: i8, grid: Quantization) -> f32
++    ensures { canonicalize result ≡ specs.float_mul binary32 grid.scale (of_int binary32 (q -ℤ grid.zero_point)) }
 +{
-     scale * offset_from(i32::from(q), zero_point)
+     grid.scale * offset_from(i32::from(q), grid.zero_point)
  }
  
  /// Round to nearest, ties away from zero, and saturate to int8 (C++
@@ -292,29 +284,29 @@
      round_to_range(f64::from(v), -128, 127) as i8
  }
  
-@@ -397,9 +473,12 @@
- /// assert_eq!(codes, [[7, -3, 1], [0; 3]]); // -2.5 rounds away from zero
+@@ -408,9 +484,12 @@
+ /// assert_eq!(weights.codes, [[7, -3, 1], [0; 3]]); // -2.5 rounds away from zero
  /// ```
  #[doc(alias = "quantizeInt4PerChannel")]
 +#[total]
  pub fn quantize_int4_per_channel<const C: usize, const N: usize>(
      weights: &[[f32; N]; C],
--) -> ([[i8; N]; C], [f32; C]) {
-+) -> ([[i8; N]; C], [f32; C])
-+    ensures { (map canonicalize result.1 ≡ map specs.int4_scale weights.now) × (result.0 ≡ map specs.int4_codes weights.now) }
+-) -> Int4Weights<C, N> {
++) -> Int4Weights<C, N>
++    ensures { (map canonicalize result.scales ≡ map specs.int4_scale weights.now) × (result.codes ≡ map specs.int4_codes weights.now) }
 +{
      let mut codes = [[0i8; N]; C];
      let mut scales = [0f32; C];
      for ((row, scale), w) in codes.iter_mut().zip(scales.iter_mut()).zip(weights) {
-@@ -423,7 +502,10 @@
- /// [`quantize_multiplier`] for a ratio of either sign: the magnitude's pair
- /// with the multiplier negated for a negative ratio (C++
- /// `signedQuantizeMultiplier`).
--pub(super) fn signed_quantize_multiplier(ratio: f64) -> (i32, i32) {
+@@ -433,7 +512,10 @@
+ 
+ /// [`quantize_multiplier`] for a ratio of either sign: the magnitude's, with the multiplier
+ /// negated for a negative ratio (C++ `signedQuantizeMultiplier`).
+-pub(super) fn signed_quantize_multiplier(ratio: f64) -> Multiplier {
 +#[total]
-+pub(super) fn signed_quantize_multiplier(ratio: f64) -> (i32, i32)
-+    ensures { result ≡ specs.signed_multiplier_of ratio }
++pub(super) fn signed_quantize_multiplier(ratio: f64) -> Multiplier
++    ensures { result ≡ specs.factor (specs.signed_multiplier_of ratio) }
 +{
      let magnitude = if ratio < 0.0 { -ratio } else { ratio };
-     let (m, shift) = quantize_multiplier(magnitude);
-     // quantize_multiplier's multiplier is 0 or at least 2^30: no overflow.
+     let mut scaled = quantize_multiplier(magnitude);
+     if ratio < 0.0 {

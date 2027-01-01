@@ -1,0 +1,138 @@
+--- a/setting.rt
++++ b/setting.rt
+@@ -1,4 +1,6 @@
+ #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use GradientClip };
++ghost { from std.Bool use Bool };
+ //! The error of a setting that is refused, and the checks behind it.
+ 
+ use crate::qformat::Scalar;
+@@ -57,6 +59,7 @@
+ }
+ 
+ impl fmt::Display for SettingError {
++    #[total]
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.write_str(match self {
+             Self::LearningRate => {
+@@ -86,9 +89,12 @@
+ impl core::error::Error for SettingError {}
+ 
+ /// `value`, if it is in `0..=1`.
+-pub(crate) fn in_unit_interval<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError> {
++#[total]
++pub(crate) fn in_unit_interval<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError>
++    ensures { (fits : Bool) × specs.InUnit V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most value fits × (result ≡ cond fits (Ok value) (Err or)) }
++{
+     // False for a NaN, as in the other checks.
+-    if V::zero() <= value && value <= V::one() {
++    if V::zero().at_most(value) && value.at_most(V::one()) {
+         Ok(value)
+     } else {
+         Err(or)
+@@ -97,8 +103,11 @@
+ 
+ /// `value`, if it is at least 0 and below 1: the share of an old average that a new one
+ /// keeps. With 1 the average would never move.
+-pub(crate) fn share<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError> {
+-    if V::zero() <= value && value < V::one() {
++#[total]
++pub(crate) fn share<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError>
++    ensures { (fits : Bool) × specs.IsShare V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most V-Scalar.is_above value fits × (result ≡ cond fits (Ok value) (Err or)) }
++{
++    if V::zero().at_most(value) && V::one().above(value) {
+         Ok(value)
+     } else {
+         Err(or)
+@@ -107,9 +116,12 @@
+ 
+ /// `value`, if it is finite and at least 0.
+ #[allow(clippy::eq_op)] // `value - value` is the test for infinity
+-pub(crate) fn at_least_zero<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError> {
++#[total]
++pub(crate) fn at_least_zero<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError>
++    ensures { (fits : Bool) × specs.FromZero V-Scalar.is_zero V-Scalar.is_at_most V-Sub.gives V-Scalar.differs value fits × (result ≡ cond fits (Ok value) (Err or)) }
++{
+     // Infinity less itself is a NaN; everything else gives 0.
+-    if V::zero() <= value && value - value == V::zero() {
++    if V::zero().at_most(value) && !(value - value).differs_from(V::zero()) {
+         Ok(value)
+     } else {
+         Err(or)
+@@ -117,17 +129,23 @@
+ }
+ 
+ /// `value`, if it is finite and above 0.
+-pub(crate) fn above_zero<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError> {
+-    if value == V::zero() {
++#[total]
++pub(crate) fn above_zero<V: Scalar>(value: V, or: SettingError) -> Result<V, SettingError>
++    ensures { (fits : Bool) × specs.AboveZero V-Scalar.is_zero V-Scalar.is_at_most V-Sub.gives V-Scalar.differs value fits × (result ≡ cond fits (Ok value) (Err or)) }
++{
++    if !value.differs_from(V::zero()) {
+         return Err(or);
+     }
+     at_least_zero(value, or)
+ }
+ 
+ /// `range`, if its lower end is not above its upper one.
+-pub(crate) fn clip<V: Scalar>(range: Option<(V, V)>) -> Result<Option<(V, V)>, SettingError> {
++#[total]
++pub(crate) fn clip<V: Scalar>(range: Option<(V, V)>) -> Result<Option<(V, V)>, SettingError>
++    ensures { (fits : Bool) × specs.ClipFits V-Scalar.is_at_most range fits × (result ≡ cond fits (Ok range) (Err GradientClip)) }
++{
+     match range {
+-        Some((low, high)) if low <= high => Ok(range),
++        Some((low, high)) if low.at_most(high) => Ok(range),
+         None => Ok(None),
+         Some(_) => Err(SettingError::GradientClip),
+     }
+@@ -140,16 +158,16 @@
+     use crate::{Adam, Linear, MultilayerPerceptron, Q16_16, RmsProp, Sgd};
+     use std::string::ToString;
+ 
+-    fn network<V: Scalar>() -> MultilayerPerceptron<V, Linear, Linear, 1, 1, 1>
+-    where
+-        Linear: crate::Activation<V>,
+-    {
+-        MultilayerPerceptron::new(|| V::zero())
++    // A macro: Rattle doesn't use the bound `Linear: Activation<V>` of a generic function.
++    macro_rules! network {
++        ($v:ty) => {
++            MultilayerPerceptron::<$v, Linear, Linear, 1, 1, 1>::new(|| <$v>::zero())
++        };
+     }
+ 
+     #[test]
+     fn a_refused_rate_leaves_the_old_one() {
+-        let mut nn = network::<f32>();
++        let mut nn = network!(f32);
+         nn.set_learning_rate(3.0).unwrap();
+         for bad in [-0.1, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+             assert_eq!(nn.set_learning_rate(bad), Err(SettingError::LearningRate));
+@@ -163,7 +181,7 @@
+         assert!(nn.set_acceleration_rate(1.0).is_ok());
+         assert!(nn.set_acceleration_rate(1.1).is_err());
+ 
+-        let mut nn = network::<Q16_16>();
++        let mut nn = network!(Q16_16);
+         let below = Q16_16::from_raw(-1);
+         assert_eq!(nn.set_learning_rate(below), Err(SettingError::LearningRate));
+         assert!(nn.set_learning_rate(Q16_16::from_raw(i32::MAX)).is_ok());
+@@ -172,7 +190,7 @@
+ 
+     #[test]
+     fn a_clip_that_starts_above_its_end_is_refused() {
+-        let mut nn = network::<f64>();
++        let mut nn = network!(f64);
+         for bad in [(1.0, -1.0), (f64::NAN, 1.0), (-1.0, f64::NAN)] {
+             assert_eq!(
+                 nn.set_gradient_clip(Some(bad)),
+@@ -207,7 +225,6 @@
+         let _ = Scheduled::new(neutral, StepDecay::new(0, one).unwrap());
+     }
+ 
+-    #[cfg(any(feature = "std", feature = "libm"))]
+     #[test]
+     fn floating_point_optimizers_refuse_them_too() {
+         use crate::{AdamFloat, RmsPropFloat};

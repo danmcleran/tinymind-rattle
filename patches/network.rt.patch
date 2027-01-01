@@ -1,23 +1,24 @@
 --- a/network.rt
 +++ b/network.rt
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
  #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use AccelerationRate, GradientClip, LearningRate, MomentumRate };
 +ghost { from native.List use length };
 +ghost { from std.List use List, ◌++◌ };
 +ghost { from std.Option use Option };
  //! A trainable feed-forward network with up to seven hidden layers, ported
  //! from tinymind (C++)'s `NeuralNetwork<ValueType, Inputs, HiddenLayers<...>,
  //! Outputs, ...>` (`cpp/neuralnet.hpp`, the chain-based path).
-@@ -91,7 +94,7 @@
+@@ -92,7 +96,7 @@
  
  use crate::activation::Activation;
  use crate::connection::Connection;
 -use crate::optimizer::{Optimizer, Sgd};
 +use crate::optimizer::{Optimizer, Sgd, update_all};
  use crate::qformat::Scalar;
+ use crate::setting::{self, SettingError};
  use crate::training::decay_weights;
- 
-@@ -113,6 +116,9 @@
+@@ -115,6 +119,9 @@
  }
  
  impl<V: Scalar, A, const IN: usize, const OUT: usize> Default for Dense<V, A, IN, OUT> {
@@ -27,7 +28,7 @@
      fn default() -> Self {
          Self {
              weights: [[Connection::default(); OUT]; IN],
-@@ -126,18 +132,27 @@
+@@ -128,18 +135,27 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// The weights: `weights()[input][neuron]`.
@@ -58,7 +59,7 @@
          for (row, new) in self.weights.iter_mut().zip(weights) {
              for (c, &w) in row.iter_mut().zip(new) {
                  c.weight = w;
-@@ -146,19 +161,53 @@
+@@ -148,19 +164,53 @@
      }
  
      /// Replace the bias weights.
@@ -114,7 +115,7 @@
      /// The neurons' sums before the activation, for this input. Nothing is stored.
      ///
      /// The range of these sums is what the lookup table of an int8 tanh or sigmoid
-@@ -172,14 +221,22 @@
+@@ -174,14 +224,22 @@
      /// layer.set_bias_weights(&[0.5]);
      /// assert_eq!(layer.pre_activations(&[1.0, 4.0]), [-1.5]);
      /// ```
@@ -139,7 +140,7 @@
          // Callers pass o < OUT; the lookups are total anyway so that no
          // bounds-check panic survives when this is not inlined.
          let weight = |c: Option<&Connection<V>>| c.map_or(V::zero(), |c| c.weight);
-@@ -194,27 +251,13 @@
+@@ -196,27 +254,13 @@
  }
  
  impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
@@ -172,7 +173,7 @@
          for o in 0..OUT {
              let sum = self.pre_activation(input, o);
              if let Some(out) = self.outputs.get_mut(o) {
-@@ -224,12 +267,19 @@
+@@ -226,12 +270,19 @@
      }
  
      /// What [`forward`](Self::forward) computes, with nothing stored.
@@ -194,7 +195,7 @@
          for ((delta, &out), &target) in self.deltas.iter_mut().zip(&self.outputs).zip(targets) {
              *delta = target.limited_difference(out) * A::derivative(out);
          }
-@@ -237,7 +287,11 @@
+@@ -239,7 +290,11 @@
  
      /// Hidden-layer deltas from the error the next layer sends back:
      /// `signal * A'(out)`.
@@ -207,7 +208,7 @@
          for ((delta, &out), &s) in self.deltas.iter_mut().zip(&self.outputs).zip(signal) {
              *delta = s * A::derivative(out);
          }
-@@ -245,8 +299,13 @@
+@@ -247,8 +302,13 @@
  
      /// The error this layer sends back to each input: `sum_o w[i][o] *
      /// delta[o]`, summed from zero in neuron order (C++ `calculateAndSetNodeDeltas`).
@@ -223,7 +224,7 @@
              let mut sum = V::zero();
              for (c, &delta) in row.iter().zip(&self.deltas) {
                  sum += c.weight * delta;
-@@ -256,7 +315,12 @@
+@@ -258,7 +318,12 @@
      }
  
      /// `gradient = source output * delta`; the bias input is 1.
@@ -237,7 +238,7 @@
          for (row, &x) in self.weights.iter_mut().zip(input) {
              for (c, &delta) in row.iter_mut().zip(&self.deltas) {
                  c.gradient = x * delta;
-@@ -271,21 +335,30 @@
+@@ -273,21 +338,30 @@
      /// for this layer). Each update reads only its own connection, so the
      /// order does not matter. `clip` applies to the weights and the bias
      /// weights alike, as in the C++.
@@ -272,7 +273,7 @@
      }
  }
  
-@@ -305,6 +378,9 @@
+@@ -307,6 +381,9 @@
  
  // Written out: a derive would also ask the activation `A` for each trait.
  impl<V: Copy, A, const IN: usize, const OUT: usize> Clone for InferenceDense<V, A, IN, OUT> {
@@ -282,7 +283,7 @@
      fn clone(&self) -> Self {
          *self
      }
-@@ -315,6 +391,7 @@
+@@ -317,6 +394,7 @@
  impl<V: PartialEq, A, const IN: usize, const OUT: usize> PartialEq
      for InferenceDense<V, A, IN, OUT>
  {
@@ -290,7 +291,7 @@
      fn eq(&self, other: &Self) -> bool {
          self.weights == other.weights && self.bias_weights == other.bias_weights
      }
-@@ -323,6 +400,7 @@
+@@ -325,6 +403,7 @@
  impl<V: Eq, A, const IN: usize, const OUT: usize> Eq for InferenceDense<V, A, IN, OUT> {}
  
  impl<V: Debug, A, const IN: usize, const OUT: usize> Debug for InferenceDense<V, A, IN, OUT> {
@@ -298,7 +299,7 @@
      fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
          f.debug_struct("InferenceDense")
              .field("weights", &self.weights)
-@@ -334,7 +412,10 @@
+@@ -336,7 +415,10 @@
  impl<V, A, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// A layer with these weights, laid out as [`Dense::weights`] and
      /// [`Dense::bias_weights`] return them.
@@ -310,7 +311,7 @@
          Self {
              weights,
              bias_weights,
-@@ -346,7 +427,10 @@
+@@ -348,7 +430,10 @@
  impl<V: Scalar, A: Activation<V>, const IN: usize, const OUT: usize> InferenceDense<V, A, IN, OUT> {
      /// `out[o] = A(1 * bias[o] + (0 + in[0] * w[0][o] + in[1] * w[1][o] + ...))`,
      /// the C++ sum order, as [`Dense`] computes it.
@@ -322,7 +323,7 @@
          let mut out = { let z = V::zero(); [z; OUT] };
          for (o, y) in out.iter_mut().enumerate() {
              let mut sum = V::one() * self.bias_weights[o];
-@@ -363,13 +447,19 @@
+@@ -365,13 +450,19 @@
  
  impl<V: Copy, A, const IN: usize, const OUT: usize> Dense<V, A, IN, OUT> {
      /// This layer's weights as an [`InferenceDense`].
@@ -344,7 +345,7 @@
          self.set_weights(&from.weights);
          self.set_bias_weights(&from.bias_weights);
      }
-@@ -385,32 +475,77 @@
+@@ -387,32 +478,77 @@
          type Inputs: Copy;
          type Outputs: Copy + AsRef<[Self::Value]>;
  
@@ -441,7 +442,7 @@
      }
  
      /// The forward pass over a tuple of
-@@ -418,7 +553,11 @@
+@@ -420,7 +556,11 @@
      pub trait InferenceLayersImpl {
          type Inputs: Copy;
          type Outputs: Copy;
@@ -454,7 +455,7 @@
      }
  }
  
-@@ -436,138 +575,508 @@
+@@ -438,138 +578,508 @@
  
  impl<T: sealed::InferenceLayersImpl> InferenceLayers for T {}
  
@@ -1073,7 +1074,7 @@
  
  /// A trainable feed-forward network over a tuple of [`Dense`] layers (C++
  /// `NeuralNetwork<..., HiddenLayers<...>, ...>`). See the [module
-@@ -591,7 +1100,19 @@
+@@ -593,7 +1103,19 @@
      /// `random_weight`, in the C++ order: each layer's inputs and then its bias,
      /// from the input side, then one draw per output neuron (the C++ output
      /// neurons own an unused connection whose initialisation consumes a draw).
@@ -1094,7 +1095,7 @@
          Self::with_optimizer(random_weight, Sgd)
      }
  }
-@@ -599,10 +1120,26 @@
+@@ -601,10 +1123,26 @@
  impl<V: Scalar, L: Layers<Value = V> + Default, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// As [`new`](NeuralNetwork::new), trained with `optimizer`, for example
      /// [`Adam`](crate::Adam).
@@ -1124,7 +1125,7 @@
              random_weight();
          }
          Self {
-@@ -620,7 +1157,10 @@
+@@ -622,7 +1160,10 @@
  
  impl<V: Scalar, L: Layers<Value = V>, Opt: Optimizer<V>> NeuralNetwork<L, Opt> {
      /// The optimizer, for example to read [`Adam::timestep`](crate::Adam::timestep).
@@ -1136,7 +1137,7 @@
          &self.optimizer
      }
  
-@@ -628,7 +1168,14 @@
+@@ -630,7 +1171,14 @@
  
      /// Runs one forward pass and returns the outputs. The network keeps what
      /// [`train`](Self::train) needs of it.
@@ -1152,7 +1153,7 @@
          self.inputs = *inputs;
          self.layers.feed_forward(inputs);
          self.layers.outputs()
-@@ -636,12 +1183,18 @@
+@@ -638,12 +1186,18 @@
  
      /// The outputs for `inputs`, bit for bit those of [`feed_forward`](Self::feed_forward), with
      /// nothing stored: the next training step still sees the latest `feed_forward`.
@@ -1173,7 +1174,7 @@
          self.layers.outputs()
      }
  
-@@ -654,7 +1207,10 @@
+@@ -656,7 +1210,10 @@
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
      #[doc(alias = "getOutputPreActivations")]
@@ -1185,7 +1186,7 @@
          self.layers.output_pre_activations(&self.inputs)
      }
  
-@@ -668,63 +1224,96 @@
+@@ -670,63 +1227,96 @@
      /// Call it before [`train`](Self::train): training changes the weights it
      /// is recomputed from.
      #[doc(alias = "getPredictedClass")]
@@ -1311,7 +1312,7 @@
  /// A network with one hidden layer: `IN` inputs, `HID` hidden neurons with activation `H` and
  /// `OUT` outputs with activation `O`. A short name for the [`NeuralNetwork`] of those two layers.
  ///
-@@ -824,7 +1413,10 @@
+@@ -826,7 +1416,10 @@
  
  impl<L> InferenceNetwork<L> {
      /// A network over these layers.
@@ -1323,7 +1324,7 @@
          Self { layers }
      }
  }
-@@ -832,17 +1424,23 @@
+@@ -834,17 +1427,23 @@
  impl<L: InferenceLayers> InferenceNetwork<L> {
      /// One forward pass: the output layer's activations. Nothing is kept
      /// between calls.
@@ -1350,7 +1351,7 @@
              best = o;
          }
      }
-@@ -912,7 +1510,6 @@
+@@ -914,7 +1513,6 @@
          same_outputs::<Q16_16, Relu, Sigmoid, 4, 8, 3>(wide_q, 4);
      }
  

@@ -11,6 +11,13 @@ from RattleIeee.Arithmetic use add, div, ties_away, to_whole
 from Rattle.tinymind.specs use clipped, whole_in
 from Rattle.tinymind.specs use above_zero, code_of, dense_bias, dense_column, given, has_scales, is_positive, is_step, made, output_scale, requantizer_for, scale_ratio, up_to
 from Rattle.tinymind.types use int8-calibration-dense-DenseParams, int8-requantize-Requantizer
+from Rattle.core.specs.Numbers.F64.Plain use is_finite
+from Rattle.tinymind.specs use all_of, is_finite_32
+from native.List use get_elem?
+from native.Nat use mul-mod_left
+from native.Bool use eqb
+from std.Bool use not
+from Prim.Native.Nat use ◌*◌, ◌%◌
 from RattleGenerated.Prelude use Err, Ok, Result, inl, inr, refl, ◌≡◌, ◌⊎◌
 from RattleIeee.Compare use eq as eq_fl, lt
 from RattleIeee.Convert use of_int, rounded
@@ -59,7 +66,7 @@ scales_refused input biases weights first (suc count) small no_ = let cases : (f
     | inl less ↦ first_no (scales_refused input biases weights first count less no_)
     | inr same ↦ ap (has_scales input biases weights) (sym same) ∙ no_ ]
 
-both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+pub both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
 both_true true true _ = (refl , refl)
 both_true true false no_ = absurd (grind only (no_))
 both_true false b no_ = absurd (grind only (no_))
@@ -160,3 +167,61 @@ settled_built made h count long each = go made 0 count long (λ i d small. each 
     go (x ∷ made) first (suc count) long each =
         ap₂ (λ y ys. y ∷ ys) (each 0 x omega ∙ ap (λ n. canonicalize (h n)) {x = first + 0} {y = first} omega)
             (go made (suc first) count (omega long) (λ i d small. each (suc i) d (omega small) ∙ ap (λ n. canonicalize (h n)) {x = first + suc i} {y = suc first + i} omega))
+
+
+-- ---- A batch norm that is folded into the weights before it
+
+finite_on : (s t : Float) → Alike s t → is_finite_32 s ≡ is_finite_32 t
+finite_on s t is = ap is_finite (wide_on s t is)
+
+all_finite : (h : ℕ → Float) (scales : List Float) (first count : ℕ) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices first count)
+    → all_of is_finite_32 scales ≡ all_of is_finite_32 (map h (indices first count))
+all_finite h [] first zero is = refl
+all_finite h [] first (suc count) is = absurd (grind only (is))
+all_finite h (_ ∷ _) first zero is = absurd (grind only (is))
+all_finite h (s ∷ scales) first (suc count) is =
+    let parts : (canonicalize s ≡ canonicalize (h first)) × (map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices (suc first) count)) = grind only (is) in
+    ap₂ (λ (a b : Bool). a && b) (finite_on s (h first) parts.0) (all_finite h scales (suc first) count parts.1)
+
+pub scales_finite : (h : ℕ → Float) (scales : List Float) (count : ℕ) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (up_to count)
+    → all_of is_finite_32 scales ≡ all_of is_finite_32 (map h (up_to count))
+scales_finite h scales count is = all_finite h scales 0 count is
+
+-- The scale that a loop reads at `f`.
+pub scale_read : (h : ℕ → Float) (scales : List Float) (count f : ℕ) (scale : Float) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (up_to count)
+    → get_elem? scales f ≡ some scale → Alike scale (h f)
+scale_read h scales count f scale is there =
+    ap canonicalize (sym (got scales f scale there).0) ∙ scale_there h scales count f is (omega (long scales 0 count is, (got scales f scale there).1))
+  where
+    long : (scales : List Float) (first count : ℕ) → map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices first count) → length scales ≡ count
+    long [] first zero is = refl
+    long [] first (suc count) is = absurd (grind only (is))
+    long (_ ∷ _) first zero is = absurd (grind only (is))
+    long (s ∷ scales) first (suc count) is =
+        let tail : map canonicalize scales ≡ map (λ o. canonicalize (h o)) (indices (suc first) count) = grind only (is) in
+        omega (long scales (suc first) count tail)
+    got : (items : List Float) (i : ℕ) (x : Float) → get_elem? items i ≡ some x → (get_or items i (of_int binary32 (pos 0)) ≡ x) × (i < length items)
+    got [] i x is = absurd (grind only (is))
+    got (y ∷ items) zero x is = (grind only (is) , omega)
+    got (y ∷ items) (suc i) x is = let (one , two) = got items i x is in (one , omega two)
+
+-- ---- The settings that a dense layer's builder tries first
+
+pub last_yes : {a b c d : Bool} → (a && (b && (c && d))) ≡ true → d ≡ true
+last_yes {a} {b} {c} {d} is = (both_true c d (both_true b (c && d) (both_true a (b && (c && d)) is).1).1).1
+
+pub last_no : {a b c d : Bool} → a ≡ true → b ≡ true → c ≡ true → (a && (b && (c && d))) ≡ false → d ≡ false
+last_no {a} {b} {c} {d} ia ib ic is = grind only (ia, ib, ic, is)
+
+pub one_is_step : is_step (of_int binary32 (pos 1)) ≡ true
+one_is_step = refl
+
+-- A length that is a multiple of a number that isn't 0.
+pub is_multiple : (long count each_ : ℕ) → 0 < count → each_ * count ≡ long → (not (eqb count 0) && eqb (long % count) 0) ≡ true
+is_multiple long count each_ some_ is = both_yes_ (not_zero count some_) (ap (λ n. eqb (n % count) 0) (sym is) ∙ ap (λ n. eqb n 0) (mul-mod_left each_ count))
+  where
+    not_zero : (count : ℕ) → 0 < count → not (eqb count 0) ≡ true
+    not_zero zero none_ = absurd (omega none_)
+    not_zero (suc n) some_ = grind (some_)
+    both_yes_ : {a b : Bool} → a ≡ true → b ≡ true → (a && b) ≡ true
+    both_yes_ {a} {b} ia ib = grind only (ia, ib)

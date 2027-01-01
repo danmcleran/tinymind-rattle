@@ -8,7 +8,7 @@
  //! The reconstruction error of an autoencoder.
  
  use crate::int8::features::isqrt32;
-@@ -15,26 +18,49 @@
+@@ -15,37 +18,66 @@
      /// The left shift that takes a mean of squared differences to one whose
      /// root is the score.
      #[doc(hidden)]
@@ -20,6 +20,15 @@
 -    const SAFE_COUNT: u64;
 +    fn safe_count() -> u64
 +        ensures { (result ≡ safe) × (0 < safe) };
+     /// The values this type holds, for an error message.
+     #[doc(hidden)]
+-    const HOLDS: &'static str;
++    fn holds() -> &'static str;
+     /// `value`, if this type holds it.
+     #[doc(hidden)]
+-    fn from_i32(value: i32) -> Option<Self>;
++    fn from_i32(value: i32) -> Option<Self>
++        ensures { result ≡ held value };
      /// The squared difference of one input and one output value.
      #[doc(hidden)]
 -    fn squared_difference(self, output: Self, model: &QReconstructionError<Self>) -> u64;
@@ -33,12 +42,15 @@
 +    ghost shift: { ℕ };
 +    ghost safe: { ℕ };
 +    ghost squared: { ℤ → Self → Self → Self → Self → ℕ };
++    ghost held: { ℤ → Option Self };
  }
  
  impl ReconstructionValue for i8 {
      /// From a mean in Q8 to one in Q16, whose root is in Q8.
 -    const SCORE_SHIFT: u32 = 8;
 -    const SAFE_COUNT: u64 = 1 << 33;
+-    const HOLDS: &'static str = "from -128 to 127";
+-
 +    #[total]
 +    fn score_shift() -> u32 {
 +        8
@@ -47,9 +59,18 @@
 +    fn safe_count() -> u64 {
 +        1 << 33
 +    }
++    #[total]
++    fn holds() -> &'static str {
++        "from -128 to 127"
++    }
++    #[total]
+     fn from_i32(value: i32) -> Option<Self> {
+         Self::try_from(value).ok()
+     }
 +    ghost shift = { 8 };
 +    ghost safe = { 2 ^ 33 };
 +    ghost squared = { λ m zero_in zero_out x y. specs.squared_8 m zero_in zero_out x y };
++    ghost held = { λ value. specs.given (specs.is_code value) value };
  
      /// Kept to 1/16 of an output step, at most 255 * 8 * 16 + 255 * 16 =
      /// 36,720, so its square fits 32 bits. The product is at most 255 * 2^23
@@ -64,12 +85,14 @@
          let x = i32::from(self) - i32::from(model.input_zero_point);
          let y = (i32::from(output) - i32::from(model.output_zero_point)) * 16;
          let e = (x.wrapping_mul(model.multiplier).wrapping_add(1 << 15) >> 16) - y;
-@@ -43,13 +69,25 @@
+@@ -54,18 +86,34 @@
  }
  
  impl ReconstructionValue for i16 {
 -    const SCORE_SHIFT: u32 = 0;
 -    const SAFE_COUNT: u64 = 1 << 25;
+-    const HOLDS: &'static str = "from -32768 to 32767";
+-
 +    #[total]
 +    fn score_shift() -> u32 {
 +        0
@@ -78,9 +101,18 @@
 +    fn safe_count() -> u64 {
 +        1 << 25
 +    }
++    #[total]
++    fn holds() -> &'static str {
++        "from -32768 to 32767"
++    }
++    #[total]
+     fn from_i32(value: i32) -> Option<Self> {
+         Self::try_from(value).ok()
+     }
 +    ghost shift = { 0 };
 +    ghost safe = { 2 ^ 25 };
 +    ghost squared = { λ m zero_in zero_out x y. specs.squared_16 m zero_in zero_out x y };
++    ghost held = { λ value. specs.given (specs.is_code_16 value) value };
  
      /// In whole output steps, at most 65,535 * 9, so a square is below 2^39
      /// and the product needs 64 bits.
@@ -93,7 +125,7 @@
          let x = i64::from(i32::from(self) - i32::from(model.input_zero_point));
          let y = i32::from(output) - i32::from(model.output_zero_point);
          let e = ((x * i64::from(model.multiplier) + (1 << 19)) >> 20) as i32 - y;
-@@ -108,7 +146,14 @@
+@@ -124,7 +172,14 @@
      /// the slices differ in length, the longer one's extra values are
      /// ignored. `u64::MAX` if the sum does not fit, which only a slice of more
      /// than 2^25 `i16` or 2^33 `i8` values can reach.
@@ -109,7 +141,7 @@
          self.add_squared_error(0, input, output)
      }
  
-@@ -132,10 +177,17 @@
+@@ -148,10 +203,17 @@
      /// }
      /// assert_eq!(Error::score_total(total, 4), 543); // the root of 18 / 4, in 1/256
      /// ```
@@ -129,7 +161,7 @@
          if input.len().min(output.len()) <= safe {
              total.saturating_add(self.sum_of_squares(input, output))
          } else {
-@@ -145,36 +197,57 @@
+@@ -161,36 +223,57 @@
  
      /// [`add_squared_error`](Self::add_squared_error) of any number of values,
      /// checking the total after every `block` of them (at most
@@ -198,7 +230,7 @@
          Self::score_total(sum, u64::from(count))
      }
  
-@@ -182,7 +255,10 @@
+@@ -198,7 +281,10 @@
      /// [`add_squared_error`](Self::add_squared_error) adds up to `total` (C++
      /// `score(sum, count)`); 0 when `count` is 0.
      #[inline]
@@ -210,7 +242,7 @@
          let (mut sum, mut count) = (total, count);
          if count > u64::from(u32::MAX) {
              if sum == u64::MAX {
-@@ -193,17 +269,26 @@
+@@ -209,17 +295,26 @@
              sum >>= halvings;
              count >>= halvings;
          }

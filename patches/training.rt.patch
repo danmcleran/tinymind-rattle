@@ -1,7 +1,8 @@
 --- a/training.rt
 +++ b/training.rt
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,9 @@
  #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use DecayFactor, WeightDecay };
 +ghost { from RattleGenerated.Prelude use leb, ltb, ◌⊎◌ };
 +ghost { from RattleIeee.Float use canonicalize };
 +ghost { from std.Bool use cond };
@@ -9,16 +10,26 @@
  //! Training controls for the trainable networks, ported from tinymind (C++)
  //! `cpp/weightDecay.hpp`, `cpp/learningRateSchedule.hpp`,
  //! `cpp/earlyStopping.hpp` and `cpp/teacherForcing.hpp`.
-@@ -97,24 +101,36 @@
+@@ -97,30 +102,45 @@
  
- impl<Opt, V> WeightDecay<Opt, V> {
-     /// `optimizer` with L2 weight decay `lambda`.
--    pub const fn new(optimizer: Opt, lambda: V) -> Self {
+ impl<Opt, V: Scalar> WeightDecay<Opt, V> {
+     /// `optimizer` with L2 weight decay `lambda`. A `lambda` outside `0..=1` is an error.
+-    pub fn new(optimizer: Opt, lambda: V) -> Result<Self, SettingError> {
 +    #[total]
-+    pub const fn new(optimizer: Opt, lambda: V) -> Self
-+        ensures { (result.optimizer ≡ optimizer) × (result.lambda ≡ lambda) }
++    pub fn new(optimizer: Opt, lambda: V) -> Result<Self, SettingError>
++        ensures { (fits : Bool) × specs.InUnit V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most lambda fits × (result ≡ cond fits (Ok (record { optimizer = optimizer; lambda = lambda })) (Err WeightDecay)) }
 +    {
-         Self { optimizer, lambda }
+         let lambda = setting::in_unit_interval(lambda, SettingError::WeightDecay)?;
+         Ok(Self { optimizer, lambda })
+     }
+ 
+     /// The decay rate.
+-    pub fn lambda(&self) -> V {
++    #[total]
++    pub fn lambda(&self) -> V
++        ensures { result ≡ self.now.lambda }
++    {
+         self.lambda
      }
  }
  
@@ -47,7 +58,7 @@
      fn next_learning_rate(&mut self, rate: V) -> V {
          self.optimizer.next_learning_rate(rate)
      }
-@@ -133,7 +149,10 @@
+@@ -139,7 +159,10 @@
  
  impl<Opt, V> Scheduled<Opt, V> {
      /// `optimizer` with the learning rate following `schedule`.
@@ -59,7 +70,7 @@
          Self {
              optimizer,
              schedule,
-@@ -142,18 +161,30 @@
+@@ -148,18 +171,30 @@
  }
  
  impl<V: Scalar, Opt: OptimizerImpl<V>> OptimizerImpl<V> for Scheduled<Opt, V> {
@@ -90,19 +101,48 @@
      fn next_learning_rate(&mut self, rate: V) -> V {
          let rate = self.optimizer.next_learning_rate(rate);
          self.schedule.step(rate)
-@@ -186,7 +217,10 @@
- impl<V> StepDecay<V> {
+@@ -190,24 +225,36 @@
+ impl<V: Scalar> StepDecay<V> {
      /// A schedule that multiplies the rate by `factor` every `interval` steps,
-     /// starting its count at 0.
--    pub const fn new(interval: u32, factor: V) -> Self {
+     /// starting its count at 0. A `factor` outside `0..=1` is an error.
+-    pub fn new(interval: u32, factor: V) -> Result<Self, SettingError> {
 +    #[total]
-+    pub const fn new(interval: u32, factor: V) -> Self
++    pub fn new(interval: u32, factor: V) -> Result<Self, SettingError>
++        ensures { (fits : Bool) × specs.InUnit V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most factor fits × (result ≡ cond fits (Ok (record { interval = interval; factor = factor; count = 0 })) (Err DecayFactor)) }
++    {
+         let factor = setting::in_unit_interval(factor, SettingError::DecayFactor)?;
+         Ok(Self::from_the_start(interval, factor))
+     }
+ 
+     /// Training steps between two decays.
+-    pub fn interval(&self) -> u32 {
++    #[total]
++    pub fn interval(&self) -> u32
++        ensures { result ≡ self.now.interval }
++    {
+         self.interval
+     }
+ 
+     /// What the learning rate is multiplied by at each decay.
+-    pub fn factor(&self) -> V {
++    #[total]
++    pub fn factor(&self) -> V
++        ensures { result ≡ self.now.factor }
++    {
+         self.factor
+     }
+ }
+ 
+ impl<V> StepDecay<V> {
+-    const fn from_the_start(interval: u32, factor: V) -> Self {
++    #[total]
++    const fn from_the_start(interval: u32, factor: V) -> Self
 +        ensures { (result.interval ≡ interval) × (result.factor ≡ factor) × (result.count ≡ 0) }
 +    {
          Self {
              interval,
              factor,
-@@ -195,7 +229,10 @@
+@@ -216,7 +263,10 @@
      }
  
      /// Steps counted since the last decay (or since the start).
@@ -114,7 +154,7 @@
          self.count
      }
  }
-@@ -203,7 +240,10 @@
+@@ -224,7 +274,10 @@
  impl<V: Scalar> StepDecay<V> {
      /// Count one training step and return the learning rate for the next one:
      /// `rate * factor` when this step completes an interval, else `rate`.
@@ -126,7 +166,7 @@
          self.count = self.count.saturating_add(1);
          if self.count >= self.interval {
              self.count = 0;
-@@ -214,14 +254,20 @@
+@@ -235,14 +288,20 @@
  }
  
  impl Default for StepDecay<crate::Q16_16> {
@@ -135,7 +175,7 @@
      /// tinymind (C++)'s Q16.16 default: interval 1000, factor 58982/65536.
 +    #[total]
      fn default() -> Self {
-         Self::new(1000, crate::Q16_16::from_raw(58_982))
+         Self::from_the_start(1000, crate::Q16_16::from_raw(58_982))
      }
  }
  
@@ -145,9 +185,9 @@
      /// tinymind (C++)'s Q8.8 default: interval 1000, factor 230/256.
 +    #[total]
      fn default() -> Self {
-         Self::new(1000, crate::Q8_8::from_raw(230))
+         Self::from_the_start(1000, crate::Q8_8::from_raw(230))
      }
-@@ -258,7 +304,10 @@
+@@ -279,7 +338,10 @@
  
  impl<V> EarlyStopping<V> {
      /// Early stopping after `patience` checks without improvement.
@@ -159,7 +199,7 @@
          Self {
              patience,
              best: None,
-@@ -267,20 +316,29 @@
+@@ -288,20 +350,29 @@
      }
  
      /// Forget the best error and the count, as before the first check.
@@ -192,7 +232,7 @@
          self.best
      }
  }
-@@ -289,7 +347,15 @@
+@@ -310,7 +381,15 @@
      /// Report `error` (training or validation) and return whether training
      /// should stop: `true` when `patience` checks in a row, this one included,
      /// have not improved on the best error.
@@ -209,7 +249,7 @@
          match self.best {
              None => {
                  self.best = Some(error);
-@@ -311,7 +377,10 @@
+@@ -332,7 +411,10 @@
  }
  
  impl<V> Default for EarlyStopping<V> {
@@ -220,7 +260,7 @@
      fn default() -> Self {
          Self::new(100)
      }
-@@ -323,7 +392,10 @@
+@@ -344,7 +426,10 @@
  /// Where the product does not fit `usize` (on a 32-bit target from a part of
  /// 4,294,968 on), the quotient is built one bit of 1000 at a time from a
  /// remainder below `whole`, with no wider type.
@@ -232,7 +272,7 @@
      if part >= whole {
          return 1000;
      }
-@@ -332,7 +404,9 @@
+@@ -353,7 +438,9 @@
          return product.checked_div(whole).unwrap_or(0) as u32;
      }
      // (a + b) mod whole for a and b below whole, and 1 if whole was taken out.
@@ -243,7 +283,7 @@
          let room = whole.wrapping_sub(b);
          if a >= room {
              (a.wrapping_sub(room), 1)
-@@ -399,7 +473,10 @@
+@@ -420,7 +507,10 @@
      /// A schedule that decays from always-true to always-prediction over
      /// `total_decay_steps` training steps. With 0 it returns the prediction
      /// from the start.
@@ -255,7 +295,7 @@
          Self {
              total_decay_steps,
              current_step: 0,
-@@ -409,7 +486,17 @@
+@@ -430,7 +520,17 @@
      /// Return `ground_truth` or `prediction` for the next input, as described
      /// on the type. `draw` is called once inside the decay window and never
      /// after it.
@@ -274,7 +314,7 @@
          let remaining = match self.total_decay_steps.checked_sub(self.current_step) {
              Some(r) if r > 0 => r,
              _ => return prediction,
-@@ -422,20 +509,33 @@
+@@ -443,20 +543,33 @@
      }
  
      /// Advance one training step (no further than `total_decay_steps`).
@@ -311,7 +351,7 @@
          if self.current_step >= self.total_decay_steps {
              return 0.0;
          }
-@@ -443,12 +543,18 @@
+@@ -464,12 +577,18 @@
      }
  
      /// Training steps taken so far, at most `total_decay_steps`.
@@ -332,7 +372,7 @@
          self.total_decay_steps
      }
  }
-@@ -459,7 +565,10 @@
+@@ -480,7 +599,10 @@
  /// same value for every weight). Never inlined, so a network has one copy
  /// however many layers call it.
  #[inline(never)]

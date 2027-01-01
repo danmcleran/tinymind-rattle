@@ -25,6 +25,7 @@ from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
 from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize as plain_fl, fin, inf, is_nan, nan, neg as neg_fl
 from Rattle.tinymind.types use int8-uncertainty-LOG2_MANTISSA_Q16, int8-uncertainty-SIGMOID_Q16
 from Rattle.tinymind.types use optimizer-AdamFloat, optimizer-RmsPropFloat
+from Rattle.tinymind.types use int8-embedding-UnknownToken, int8-requantize-Multiplier, int16x8-activation-InputRescale, int16x8-calibration-SoftmaxLuts, int8-calibration-anomaly-DiagGaussianParams, int8-calibration-anomaly-GaussianParams
 from Rattle.tinymind.types use int8-weight_blob-WeightBlobError, int8-weight_blob-WeightBlobHeader, tree-QCompactTreeNode, tree-QTreeNode, TooSmall, BadMagic, BadHeaderCrc, UnsupportedVersion, LayoutMismatch, BadPayloadSize, BadPayloadCrc
 from RattleGenerated.Prelude use Err, Ok, Result
 from Rattle.core.specs.Numbers.Bits use of_little_endian
@@ -468,9 +469,14 @@ Embedded size requantizer (some row) made =
     Copied (λ it. requantized it.multiplier it.shift it.zero_point it.qmin it.qmax) requantizer row made
 
 -- Whether each of the tokens has a row.
-abbrev pub all_known : {A : Type 0} (table : List A) (tokens : List ℤ) → Bool
-all_known table [] = true
-all_known table (token ∷ tokens) = elim (row_of table token) [ none ↦ false | some _ ↦ all_known table tokens ]
+abbrev pub first_unknown : {A : Type 0} (table : List A) (place : ℕ) (tokens : List ℤ) → Option (ℕ × ℤ)
+first_unknown table place [] = none
+first_unknown table place (token ∷ tokens) = elim (row_of table token) [ none ↦ some (place , token) | some _ ↦ first_unknown table (place + 1) tokens ]
+
+-- The first unknown token of them all, if `result` is that of the tokens before and `later` that of the others.
+abbrev pub unknown_after : (result : Result ⊤ int8-embedding-UnknownToken) (later : Option (ℕ × ℤ)) → Option (ℕ × ℤ)
+unknown_after (Ok _) later = later
+unknown_after (Err it) later = some (it.position , it.token)
 
 -- ---- Exact integer math
 
@@ -2348,6 +2354,9 @@ signed_multiplier_of ratio =
     let made = multiplier_of (cond below (neg_fl ratio) ratio) in
     (cond below (neg_ℤ made.0) made.0 , made.1)
 
+abbrev pub factor : (made : ℤ × ℤ) → int8-requantize-Multiplier
+factor made = record { multiplier = made.0; shift = made.1 }
+
 abbrev pub scale_ratio : (input weight output : Float) → Float
 scale_ratio input weight output = div_fl binary64 (mul_fl binary64 (rounded_fl binary64 input) (rounded_fl binary64 weight)) (rounded_fl binary64 output)
 
@@ -2665,6 +2674,9 @@ has_channels epsilon gamma beta mean variance (suc c) =
 abbrev pub is_code : (value : ℤ) → Bool
 is_code value = leb_ℤ (negsuc 127) value && leb_ℤ value (pos 127)
 
+abbrev pub is_code_16 : (value : ℤ) → Bool
+is_code_16 value = leb_ℤ (negsuc 32767) value && leb_ℤ value (pos 32767)
+
 -- The weights into one output, one per input.
 abbrev pub dense_column : (weights : List (List Float)) (o : ℕ) → List Float
 dense_column weights o = map (λ from_. get_or from_ o nothing_32) weights
@@ -2793,6 +2805,14 @@ reconstruction_settings input output input_zero_point output_zero_point =
     cond fine
         (some (record { multiplier = to_signed 31 steps; input_zero_point = input_zero_point; output_zero_point = output_zero_point })) none
 
+-- Nothing if one of the zero points isn't a value of the layer's type.
+abbrev pub reconstruction_held : {T : Type 0} (held : ℤ → Option T) (input output : Float) (input_zero_point output_zero_point : ℤ) → Option (int8-anomaly-reconstruction-QReconstructionError T)
+reconstruction_held held input output input_zero_point output_zero_point =
+    elim (held input_zero_point) [
+        none ↦ none
+      | some zero_in ↦ elim (held output_zero_point) [ none ↦ none | some zero_out ↦ reconstruction_settings input output zero_in zero_out ]
+    ]
+
 -- ---- The int16 sigmoid's and tanh's multiplier
 
 abbrev pub ln_32 : Float → Float
@@ -2810,6 +2830,9 @@ abbrev pub doubled_up : (steps : ℕ) (x : Float) (shift : ℤ) → Float × ℤ
 doubled_up zero x shift = (x , shift)
 doubled_up (suc steps) x shift =
     cond (le_fl x (div_fl binary64 (of_int binary64 (pos 32767)) (of_int binary64 (pos 2)))) (doubled_up steps (mul_fl binary64 x (of_int binary64 (pos 2))) (shift +ℤ pos 1)) (x , shift)
+
+abbrev pub rescale_by : (made : ℤ × ℤ) → int16x8-activation-InputRescale
+rescale_by made = record { multiplier = made.0; shift = made.1 }
 
 abbrev pub curve_settings : (most : ℤ) (scale : Float) → ℤ × ℤ
 curve_settings most scale =
@@ -2874,7 +2897,9 @@ softmax_settings scale beta =
 
 abbrev pub requantizer_16_for : (ratio : Float) (zero_point qmin qmax : ℤ) → int16x8-requantize-Requantizer
 requantizer_16_for ratio zero_point qmin qmax =
-    let made = multiplier_of ratio in record { multiplier = made.0; shift = made.1; zero_point = zero_point; qmin = qmin; qmax = qmax }
+    let made = multiplier_of ratio in record {
+      multiplier = made.0; shift = made.1; zero_point = clipped (negsuc 32767) (pos 32767) zero_point;
+      qmin = clipped (negsuc 32767) (pos 32767) qmin; qmax = clipped (negsuc 32767) (pos 32767) qmax }
 
 abbrev pub adder_16_for : (a b out : Float × ℤ) (qmin qmax : ℤ) → int16x8-add-QAdd
 adder_16_for a b out qmin qmax =
@@ -2883,9 +2908,11 @@ adder_16_for a b out qmin qmax =
     let second = multiplier_of (div_fl binary64 (rounded_fl binary64 b.0) twice) in
     let last = multiplier_of (div_fl binary64 twice (mul_fl binary64 (of_int binary64 (pos (2 ^ 15))) (rounded_fl binary64 out.0))) in
     record {
-      input_a_zero_point = a.1; input_b_zero_point = b.1; left_shift = pos 15;
+      input_a_zero_point = clipped (negsuc 32767) (pos 32767) a.1; input_b_zero_point = clipped (negsuc 32767) (pos 32767) b.1; left_shift = pos 15;
       input_a_multiplier = first.0; input_a_shift = first.1; input_b_multiplier = second.0; input_b_shift = second.1;
-      output_requantizer = record { multiplier = last.0; shift = last.1; zero_point = out.1; qmin = qmin; qmax = qmax } }
+      output_requantizer = record {
+        multiplier = last.0; shift = last.1; zero_point = clipped (negsuc 32767) (pos 32767) out.1;
+        qmin = clipped (negsuc 32767) (pos 32767) qmin; qmax = clipped (negsuc 32767) (pos 32767) qmax } }
 
 abbrev pub softmax_16_settings : (scale beta : Float) → int16x8-activation-QSoftmax
 softmax_16_settings scale beta =
@@ -2915,6 +2942,13 @@ float_step f rate mean square epsilon =
     div_fl f (mul_fl f rate mean) (add_fl f (rounded_fl f (sqrt_fl binary64 (rounded_fl binary64 square))) (rounded_fl f epsilon))
 
 -- Adam at step 0: nothing is taken off the powers yet.
+abbrev pub is_share_64 : (x : Float) → Bool
+is_share_64 x = le_fl nothing_64 x && lt_fl x (of_int binary64 (pos 1))
+
+-- An epsilon has to be finite and above 0 as an `f32` too.
+abbrev pub is_float_epsilon : (x : Float) → Bool
+is_float_epsilon x = let narrow = rounded_fl binary32 x in lt_fl nothing_32 narrow && is_finite_32 narrow
+
 abbrev pub fresh_adam : (beta1 beta2 epsilon : Float) → optimizer-AdamFloat
 fresh_adam beta1 beta2 epsilon =
     record { beta1 = beta1; beta2 = beta2; epsilon = epsilon; timestep = 0; beta1_power = of_int binary64 (pos 1); beta2_power = of_int binary64 (pos 1) }
@@ -5601,6 +5635,38 @@ mod _ {A : Type 0} (IsZero IsOne : A → Type 0) (AtMost : A → A → Bool → 
         (nought : A) × IsZero nought × ((AtMost nought value false × (answer ≡ false))
             ⊎ (AtMost nought value true × ((one : A) × IsOne one × AtMost value one answer)))
 
+    -- Whether `value` is at least 0 and below 1.
+    abbrev pub IsShare : (Above : A → A → Bool → Type 0) (value : A) (answer : Bool) → Type 0
+    IsShare Above value answer =
+        (nought : A) × IsZero nought × ((AtMost nought value false × (answer ≡ false))
+            ⊎ (AtMost nought value true × ((one : A) × IsOne one × Above one value answer)))
+
+mod _ {A : Type 0} (IsZero : A → Type 0) (AtMost : A → A → Bool → Type 0) (Minus : A → A → A → Type 0) (Differs : A → A → Bool → Type 0) where
+    -- Whether `value` is finite and at least 0: then it is 0 less itself, which infinity is not.
+    abbrev pub FromZero : (value : A) (answer : Bool) → Type 0
+    FromZero value answer =
+        (nought : A) × IsZero nought × ((AtMost nought value false × (answer ≡ false))
+            ⊎ (AtMost nought value true × ((rest again : A) × Minus value value rest × IsZero again × Differs rest again (not answer))))
+
+    -- Whether `value` is finite and above 0.
+    abbrev pub AboveZero : (value : A) (answer : Bool) → Type 0
+    AboveZero value answer =
+        (nought : A) × IsZero nought × ((Differs value nought false × (answer ≡ false)) ⊎ (Differs value nought true × FromZero value answer))
+
+-- Whether a gradient clip doesn't start above its end. None always fits.
+abbrev pub ClipFits : {A : Type 0} (AtMost : A → A → Bool → Type 0) (range : Option (A × A)) (answer : Bool) → Type 0
+ClipFits AtMost none answer = answer ≡ true
+ClipFits AtMost (some (low , high)) answer = AtMost low high answer
+
+-- A check before the rest of a function: `refused` if it fails, and else what `Rest` says.
+abbrev pub Checked : {R : Type 0} (Check : Bool → Type 0) (refused : R) (Rest : R → Type 0) (answer : R) → Type 0
+Checked Check refused Rest answer = (fits : Bool) × Check fits × elim fits [ true ↦ Rest answer | false ↦ answer ≡ refused ]
+
+-- The error of the first check that fails, or what was made.
+abbrev pub first_refused : {A E : Type 0} (checks : List (Bool × E)) (it : A) → Result A E
+first_refused [] it = Ok it
+first_refused ((fits , error) ∷ checks) it = cond fits (first_refused checks it) (Err error)
+
 -- ---- TFLite's own tables
 
 abbrev pub exp_32 : Float → Float
@@ -5630,12 +5696,13 @@ tflite_entry f input input_zero_point output output_zero_point curve =
     bent_entry f low high (div_fl f (sub_fl f high low) (of_int f (pos 512))) (div_fl f (of_int f (pos 65536)) span) curve
 
 -- The softmax's two tables: `exp` from -10 to 0, and 1 / (1 + x) from 0 to 1.
-abbrev pub softmax_tables : (f : Format) (exp_ : Float → Float) → List ℤ × List ℤ
+abbrev pub softmax_tables : (f : Format) (exp_ : Float → Float) → int16x8-calibration-SoftmaxLuts
 softmax_tables f exp_ =
     let one = of_int f (pos 1) in
     let over : ℕ → Float = λ n. div_fl f (of_int f (pos n)) (of_int f (pos 65535)) in
-    (map (tflite_entry f (over 10) (pos 32767) (over 2) (pos 0) exp_) (up_to 513)
-        , map (tflite_entry f (over 1) (negsuc 32767) (over 2) (pos 0) (λ x. div_fl f one (add_fl f one x))) (up_to 513))
+    record {
+      exp = map (tflite_entry f (over 10) (pos 32767) (over 2) (pos 0) exp_) (up_to 513);
+      reciprocal = map (tflite_entry f (over 1) (negsuc 32767) (over 2) (pos 0) (λ x. div_fl f one (add_fl f one x))) (up_to 513) }
 
 -- An entry of the int16 sigmoid's table: 65536 times the logistic function at k / 24, less half of what a straight line to
 -- the next entry is off by midway.
@@ -5692,6 +5759,11 @@ PositionsWritten rows columns before after =
             × (rows * columns ≤ place → get_or after place nothing_32 ≡ get_or before place nothing_32))
 
 -- ---- Folding a batch norm into the layer before it
+
+-- Whether every filter has a finite scale, mean and beta.
+abbrev pub can_fold : (epsilon : Float) (gamma beta mean variance : List Float) (count : ℕ) → Bool
+can_fold epsilon gamma beta mean variance count =
+    all_of is_finite_32 (map (λ f. norm_scale (get_or gamma f nothing_32) (get_or variance f nothing_32) epsilon) (up_to count)) && (all_of is_finite_32 mean && all_of is_finite_32 beta)
 
 abbrev pub WeightsFolded : (epsilon : Float) (gamma variance : List Float) (each_ : ℕ) (before after : List Float) → Type 0
 WeightsFolded epsilon gamma variance each_ before after =
@@ -5784,13 +5856,14 @@ has_components size scale least means variances weights (suc k) =
 -- The tables of a fit with a variance for each feature, or none if the fit is refused.
 abbrev pub diagonal_model :
     (size count : ℕ) (input_scale : Float) (zero_point : ℤ) (least : Float) (means variances : List (List Float)) (weights : List Float)
-    → Option (List (List ℤ) × List (List ℕ) × List ℤ)
+    → Option int8-calibration-anomaly-DiagGaussianParams
 diagonal_model size count input_scale zero_point least means variances weights =
     let scale = rounded_fl binary64 input_scale in
     cond (is_positive scale && (not (is_nan least) && has_components size scale least means variances weights count))
-        (some (map (map (mean_code input_scale zero_point)) means
-            , map (map (precision_code input_scale least)) variances
-            , map (λ k. diagonal_bias input_scale least (get_or weights k nothing_64) (get_or variances k [])) (up_to count)))
+        (some (record {
+          means = map (map (mean_code input_scale zero_point)) means;
+          precision = map (map (precision_code input_scale least)) variances;
+          bias = map (λ k. diagonal_bias input_scale least (get_or weights k nothing_64) (get_or variances k [])) (up_to count) }))
         none
 
 -- ---- The filters of a mel filter bank, each with the bins that it covers
@@ -5979,9 +6052,13 @@ abbrev pub joined_parts : (part : ℕ → Option (List ℤ × List ℤ × ℕ ×
 joined_parts part zero = some ([] , [] , [] , [])
 joined_parts part (suc k) = with_part (joined_parts part k) (part k)
 
+abbrev pub gaussian_tables : (parts : Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)) → Option int8-calibration-anomaly-GaussianParams
+gaussian_tables none = none
+gaussian_tables (some (ws , os , ss , bs)) = some (record { whitening = ws; offset = os; shift = ss; bias = bs })
+
 abbrev pub gaussian_model :
     (size count : ℕ) (input_scale : Float) (zero_point : ℤ) (extra : Float) (means : List (List Float)) (covariances : List (List (List Float))) (weights : List Float)
-    → Option (List (List ℤ) × List (List ℤ) × List ℕ × List ℤ)
+    → Option int8-calibration-anomaly-GaussianParams
 gaussian_model size count input_scale zero_point extra means covariances weights =
     let scale = rounded_fl binary64 input_scale in
-    cond (is_positive scale) (joined_parts (λ k. gaussian_component size scale zero_point extra (get_or means k []) (get_or covariances k []) (get_or weights k nothing_64)) count) none
+    cond (is_positive scale) (gaussian_tables (joined_parts (λ k. gaussian_component size scale zero_point extra (get_or means k []) (get_or covariances k []) (get_or weights k nothing_64)) count)) none

@@ -12,22 +12,22 @@
  //! Tables of the FFTs, the mel filters and the frequency bands.
  
  use super::error::{CalibrationError, check_finite, check_scale};
-@@ -23,22 +30,28 @@
+@@ -34,22 +41,28 @@
  /// # let _ = fft;
  /// ```
  #[doc(alias = "buildQFFTTwiddles")]
--pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> ([i16; HALF], [i16; HALF]) {
-+pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> ([i16; HALF], [i16; HALF])
+-pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> FftTwiddles<HALF> {
++pub fn build_fft_twiddles<const N: usize, const HALF: usize>() -> FftTwiddles<HALF>
 +    total_if { specs.IsFftSize N HALF }
 +    panics_only_if { ¬ (specs.IsFftSize N HALF) }
 +    ensures {
-+        (result.0 ≡ map (λ k. specs.fifteen_bits (specs.cos_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
-+            × (result.1 ≡ map (λ k. specs.fifteen_bits (specs.sin_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
++        (result.cos ≡ map (λ k. specs.fifteen_bits (specs.cos_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
++            × (result.sin ≡ map (λ k. specs.fifteen_bits (specs.sin_fl (specs.whole_turn_phase N k))) (specs.up_to HALF))
 +    }
 +    ensures near {
 +        N ≤ 2 ^ 32 → (k : ℕ) → k < HALF
-+            → specs.functions.IsFifteen (specs.functions.cos_turn N k) (get_or result.0 k (pos 0))
-+            × specs.functions.IsFifteen (specs.functions.minus (specs.functions.sin_turn N k)) (get_or result.1 k (pos 0))
++            → specs.functions.IsFifteen (specs.functions.cos_turn N k) (get_or result.cos k (pos 0))
++            × specs.functions.IsFifteen (specs.functions.minus (specs.functions.sin_turn N k)) (get_or result.sin k (pos 0))
 +    }
 +{
      {
@@ -48,28 +48,28 @@
 +    let phase = |k: usize| -core::f64::consts::TAU * k as f64 / N as f64;
 +    let cos = core::array::from_fn(|k| q15(phase(k).cos()));
 +    let sin = core::array::from_fn(|k| q15(phase(k).sin()));
-     (cos, sin)
+     FftTwiddles { cos, sin }
  }
  
-@@ -64,7 +77,16 @@
+@@ -89,7 +102,16 @@
  /// assert!(spectrum.iter().all(|&[re, im]| re == 125 && im == 0));
  /// ```
  pub fn build_signal_rfft_twiddles<const HALF: usize, const QUARTER: usize>()
---> ([[i16; 2]; HALF], [[i16; 2]; QUARTER]) {
-+-> ([[i16; 2]; HALF], [[i16; 2]; QUARTER])
+--> SignalRfftTwiddles<HALF, QUARTER> {
++-> SignalRfftTwiddles<HALF, QUARTER>
 +    total_if { (QUARTER * 2 ≡ HALF) × specs.IsFftSize HALF QUARTER }
 +    panics_only_if { ¬ ((QUARTER * 2 ≡ HALF) × specs.IsFftSize HALF QUARTER) }
-+    ensures { (result.0 ≡ map (λ i. specs.turn_pair (specs.whole_turn_phase HALF i)) (specs.up_to HALF)) × (result.1 ≡ map (λ i. specs.turn_pair (specs.half_turn_phase HALF i)) (specs.up_to QUARTER)) }
++    ensures { (result.twiddles ≡ map (λ i. specs.turn_pair (specs.whole_turn_phase HALF i)) (specs.up_to HALF)) × (result.super_twiddles ≡ map (λ i. specs.turn_pair (specs.half_turn_phase HALF i)) (specs.up_to QUARTER)) }
 +    ensures near {
 +        HALF ≤ 2 ^ 32
-+            → ((i : ℕ) → i < HALF → specs.functions.IsPair (specs.functions.turn_angle HALF i) (get_or result.0 i []))
-+            × ((i : ℕ) → i < QUARTER → specs.functions.IsPair (specs.functions.split_angle HALF i) (get_or result.1 i []))
++            → ((i : ℕ) → i < HALF → specs.functions.IsPair (specs.functions.turn_angle HALF i) (get_or result.twiddles i []))
++            × ((i : ℕ) → i < QUARTER → specs.functions.IsPair (specs.functions.split_angle HALF i) (get_or result.super_twiddles i []))
 +    }
 +{
      {
          assert!(
              HALF >= 2 && HALF.is_power_of_two(),
-@@ -96,7 +118,15 @@
+@@ -122,7 +144,15 @@
  /// assert_eq!(build_hann_window::<4>(true), [0, 16384, 32767, 16384]);
  /// ```
  #[doc(alias = "buildQHannWindow")]
@@ -86,7 +86,7 @@
      if N == 1 {
          return [32767; N];
      }
-@@ -111,7 +141,10 @@
+@@ -137,7 +167,10 @@
  /// A frequency in Hz on the HTK mel scale, the scale [`build_mel_filterbank`] spaces its
  /// filters on.
  #[doc(alias = "qmelHzToMel")]
@@ -98,7 +98,7 @@
      2595.0 * (1.0 + hz / 700.0).log10()
  }
  
-@@ -128,7 +161,10 @@
+@@ -154,7 +187,10 @@
  /// assert_eq!(edges, [1, 10, 20, 32, 46, 63, 81, 103, 128]);
  /// ```
  #[doc(alias = "qmelMelToHz")]
@@ -110,7 +110,7 @@
      700.0 * (10f64.powf(mel / 2595.0) - 1.0)
  }
  
-@@ -145,7 +181,11 @@
+@@ -171,7 +207,11 @@
      f_max: f64,
      band: usize,
      bin: usize,
@@ -123,7 +123,7 @@
      let mel_min = hz_to_mel(f_min);
      let mel_max = hz_to_mel(f_max);
      let step = (mel_max - mel_min) / (bands + 1) as f64;
-@@ -178,7 +218,10 @@
+@@ -204,7 +244,10 @@
  
  impl<const BANDS: usize, const CAP: usize> MelFilterbank<BANDS, CAP> {
      /// The weights the bands use, for [`QLogMelSpectrogram::weights`].
@@ -135,7 +135,7 @@
          self.weight_storage
              .get(..self.len)
              .unwrap_or(&self.weight_storage)
-@@ -217,7 +260,14 @@
+@@ -243,7 +286,14 @@
      sample_rate: f64,
      f_min: f64,
      f_max: f64,
@@ -151,7 +151,7 @@
      {
          assert!(
              N / 2 < 65535,
-@@ -234,9 +284,6 @@
+@@ -260,9 +310,6 @@
          return Err(CalibrationError::new("f_min", f_min, "below f_max"));
      }
      let bins = N / 2 + 1;
@@ -161,7 +161,7 @@
      let mut fb = MelFilterbank {
          band_start: [0; BANDS],
          band_length: [0; BANDS],
-@@ -244,14 +291,7 @@
+@@ -270,14 +317,7 @@
          len: 0,
      };
      for m in 0..BANDS {
@@ -177,7 +177,7 @@
          if first == bins {
              continue;
          }
-@@ -260,9 +300,7 @@
+@@ -286,9 +326,7 @@
              let must_be = "large enough for every weight";
              return Err(CalibrationError::new("CAP", CAP as f64, must_be));
          };
@@ -188,7 +188,7 @@
          fb.band_start[m] = first as u16;
          fb.band_length[m] = length as u16;
          fb.len += length;
-@@ -270,6 +308,59 @@
+@@ -296,6 +334,59 @@
      Ok(fb)
  }
  
@@ -248,7 +248,7 @@
  /// Orthonormal DCT-II matrix in Q1.15 for [`QMfcc`]: row `c` is
  /// `cos(π / M * (m + 1/2) * c)` times `sqrt(1 / M)` for `c = 0` and `sqrt(2 / M)`
  /// otherwise, `M = BANDS` (torchaudio's `create_dct` with `norm="ortho"`).
-@@ -280,7 +371,14 @@
+@@ -306,7 +397,14 @@
  /// assert_eq!(build_dct_matrix::<2, 2>(), [[23170, 23170], [23170, -23170]]);
  /// ```
  #[doc(alias = "buildQDctMatrix")]
@@ -264,8 +264,8 @@
      let m = BANDS as f64;
      core::array::from_fn(|c| {
          let scale = (if c == 0 { 1.0 } else { 2.0 } / m).sqrt();
-@@ -311,17 +409,24 @@
- /// assert_eq!((start, length), ([1, 8], [7, 121]));
+@@ -337,17 +435,24 @@
+ /// assert_eq!(bands, BandTable { start: [1, 8], length: [7, 121] });
  /// ```
  #[doc(alias = "buildQBandEdgesFromHz")]
 +#[total]
@@ -295,7 +295,7 @@
      }
      let limit = (N / 2 + 1) as f64;
      Ok(edges_hz.map(|hz| {
-@@ -351,7 +456,15 @@
+@@ -377,7 +482,15 @@
  pub fn build_log_spaced_band_edges<const EDGES: usize>(
      first_bin: u16,
      end_bin: u16,

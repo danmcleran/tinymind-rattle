@@ -1,7 +1,8 @@
 --- a/optimizer.rt
 +++ b/optimizer.rt
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,10 @@
  #![dialect(Rust)]
++ghost { from Rattle.tinymind.types use Beta1, Beta2, Decay, Epsilon };
 +ghost { from Rattle.tinymind.types use connection-Connection as connection_Connection };
 +ghost { from std.Option use Option, none };
 +ghost { from RattleIntegers.Integer use pos };
@@ -10,49 +11,53 @@
  //! Weight-update rules for the trainable networks, ported from tinymind (C++)
  //! `cpp/adam.hpp` and `cpp/rmsprop.hpp` (C++ `TransferFunctionOptimizerPolicy`).
  //!
-@@ -48,18 +53,27 @@
-     ($v:ty) => {
+@@ -50,21 +56,30 @@
          /// Replace the learning rate (default `2^-2`, tinymind (C++)'s
-         /// `DefaultNetworkInitializer`).
--        pub fn set_learning_rate(&mut self, rate: $v) {
+         /// `DefaultNetworkInitializer`). One that is negative, infinite or a NaN is an error
+         /// and changes nothing.
+-        pub fn set_learning_rate(&mut self, rate: $v) -> Result<(), SettingError> {
 +        #[total]
-+        pub fn set_learning_rate(&mut self, rate: $v)
-+            ensures { self.new ≡ record self.old { learning_rate = rate } }
++        pub fn set_learning_rate(&mut self, rate: $v) -> Result<(), SettingError>
++            ensures { (fits : Bool) × specs.FromZero V-Scalar.is_zero V-Scalar.is_at_most V-Sub.gives V-Scalar.differs rate fits × (self.new ≡ cond fits (record self.old { learning_rate = rate }) self.old) × (result ≡ cond fits (Ok tt) (Err LearningRate)) }
 +        {
-             self.learning_rate = rate;
+             self.learning_rate = setting::at_least_zero(rate, SettingError::LearningRate)?;
+             Ok(())
          }
  
-         /// Replace the momentum rate (default `2^-1`).
--        pub fn set_momentum_rate(&mut self, rate: $v) {
+         /// Replace the momentum rate (default `2^-1`). One outside `0..=1` is an error and
+         /// changes nothing.
+-        pub fn set_momentum_rate(&mut self, rate: $v) -> Result<(), SettingError> {
 +        #[total]
-+        pub fn set_momentum_rate(&mut self, rate: $v)
-+            ensures { self.new ≡ record self.old { momentum_rate = rate } }
++        pub fn set_momentum_rate(&mut self, rate: $v) -> Result<(), SettingError>
++            ensures { (fits : Bool) × specs.InUnit V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most rate fits × (self.new ≡ cond fits (record self.old { momentum_rate = rate }) self.old) × (result ≡ cond fits (Ok tt) (Err MomentumRate)) }
 +        {
-             self.momentum_rate = rate;
+             self.momentum_rate = setting::in_unit_interval(rate, SettingError::MomentumRate)?;
+             Ok(())
          }
  
          /// Replace the acceleration rate, the weight on the delta weight from two
-         /// steps back (default `2^-4`).
--        pub fn set_acceleration_rate(&mut self, rate: $v) {
+         /// steps back (default `2^-4`). One outside `0..=1` is an error and changes nothing.
+-        pub fn set_acceleration_rate(&mut self, rate: $v) -> Result<(), SettingError> {
 +        #[total]
-+        pub fn set_acceleration_rate(&mut self, rate: $v)
-+            ensures { self.new ≡ record self.old { acceleration_rate = rate } }
++        pub fn set_acceleration_rate(&mut self, rate: $v) -> Result<(), SettingError>
++            ensures { (fits : Bool) × specs.InUnit V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most rate fits × (self.new ≡ cond fits (record self.old { acceleration_rate = rate }) self.old) × (result ≡ cond fits (Ok tt) (Err AccelerationRate)) }
 +        {
-             self.acceleration_rate = rate;
-         }
- 
-@@ -68,14 +82,20 @@
-         /// `GradientClipByValue<ValueType, I, F>` is `Some((-b, b))` with `b =
+             self.acceleration_rate =
+                 setting::in_unit_interval(rate, SettingError::AccelerationRate)?;
+             Ok(())
+@@ -76,7 +91,10 @@
          /// QValue(I, F)`, so the default `GradientClipByValue<ValueType>` is
-         /// `Some((-1.0, 1.0))`.
--        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>) {
+         /// `Some((-1.0, 1.0))`. A range that starts above its end, or has a NaN for an end,
+         /// is an error and changes nothing.
+-        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>) -> Result<(), SettingError> {
 +        #[total]
-+        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>)
-+            ensures { self.new ≡ record self.old { gradient_clip = range } }
++        pub fn set_gradient_clip(&mut self, range: Option<($v, $v)>) -> Result<(), SettingError>
++            ensures { (fits : Bool) × specs.ClipFits V-Scalar.is_at_most range fits × (self.new ≡ cond fits (record self.old { gradient_clip = range }) self.old) × (result ≡ cond fits (Ok tt) (Err GradientClip)) }
 +        {
-             self.gradient_clip = range;
+             self.gradient_clip = setting::clip(range)?;
+             Ok(())
          }
- 
+@@ -84,7 +102,10 @@
          /// The learning rate the next training step will use: the one set with
          /// [`set_learning_rate`](Self::set_learning_rate), as a
          /// [`Scheduled`](crate::training::Scheduled) optimizer has decayed it so far.
@@ -64,19 +69,65 @@
              self.learning_rate
          }
      };
-@@ -109,7 +129,10 @@
+@@ -119,7 +140,16 @@
+     ///
+     /// An error unless both decays are at least 0 and below 1, and `epsilon` is finite and
+     /// above 0.
+-    pub fn new(beta1: V, beta2: V, epsilon: V) -> Result<Self, SettingError> {
++    #[total]
++    pub fn new(beta1: V, beta2: V, epsilon: V) -> Result<Self, SettingError>
++        ensures {
++            specs.Checked (specs.IsShare V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most V-Scalar.is_above beta1) (Err Beta1)
++                (specs.Checked (specs.IsShare V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most V-Scalar.is_above beta2) (Err Beta2)
++                    (specs.Checked (specs.AboveZero V-Scalar.is_zero V-Scalar.is_at_most V-Sub.gives V-Scalar.differs epsilon) (Err Epsilon)
++                        (λ made. made ≡ Ok (record { beta1 = beta1; beta2 = beta2; epsilon = epsilon; timestep = 0; powers = none }))))
++                result
++        }
++    {
+         Ok(Self::at_step_0(
+             setting::share(beta1, SettingError::Beta1)?,
+             setting::share(beta2, SettingError::Beta2)?,
+@@ -128,23 +158,35 @@
+     }
+ 
+     /// Decay of the first moment.
+-    pub fn beta1(&self) -> V {
++    #[total]
++    pub fn beta1(&self) -> V
++        ensures { result ≡ self.now.beta1 }
++    {
+         self.beta1
+     }
+ 
+     /// Decay of the second moment.
+-    pub fn beta2(&self) -> V {
++    #[total]
++    pub fn beta2(&self) -> V
++        ensures { result ≡ self.now.beta2 }
++    {
+         self.beta2
+     }
+ 
+     /// Added to the root of the second moment.
+-    pub fn epsilon(&self) -> V {
++    #[total]
++    pub fn epsilon(&self) -> V
++        ensures { result ≡ self.now.epsilon }
++    {
+         self.epsilon
+     }
+ }
  
  impl<V> Adam<V> {
-     /// Adam with these hyperparameters, at step 0.
--    pub const fn new(beta1: V, beta2: V, epsilon: V) -> Self {
+-    const fn at_step_0(beta1: V, beta2: V, epsilon: V) -> Self {
 +    #[total]
-+    pub const fn new(beta1: V, beta2: V, epsilon: V) -> Self
++    const fn at_step_0(beta1: V, beta2: V, epsilon: V) -> Self
 +        ensures { result ≡ record { beta1 = beta1; beta2 = beta2; epsilon = epsilon; timestep = 0; powers = none } }
 +    {
          Self {
              beta1,
              beta2,
-@@ -120,14 +143,20 @@
+@@ -155,14 +197,20 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -97,8 +148,8 @@
 +    #[total]
      fn default() -> Self {
          use crate::Q16_16;
-         Self::new(
-@@ -139,8 +168,11 @@
+         Self::at_step_0(
+@@ -174,8 +222,11 @@
  }
  
  impl Default for Adam<crate::Q8_8> {
@@ -109,17 +160,42 @@
 +    #[total]
      fn default() -> Self {
          use crate::Q8_8;
-         Self::new(
-@@ -171,14 +203,20 @@
- 
- impl<V> RmsProp<V> {
-     /// RMSprop with these hyperparameters.
--    pub const fn new(decay: V, epsilon: V) -> Self {
+         Self::at_step_0(
+@@ -207,7 +258,14 @@
+     /// gradients, and what is added to the root of that mean.
+     ///
+     /// An error unless `decay` is at least 0 and below 1, and `epsilon` is finite and above 0.
+-    pub fn new(decay: V, epsilon: V) -> Result<Self, SettingError> {
 +    #[total]
-+    pub const fn new(decay: V, epsilon: V) -> Self
-+        ensures { result ≡ record { decay = decay; epsilon = epsilon } }
++    pub fn new(decay: V, epsilon: V) -> Result<Self, SettingError>
++        ensures {
++            specs.Checked (specs.IsShare V-Scalar.is_zero V-Scalar.is_one V-Scalar.is_at_most V-Scalar.is_above decay) (Err Decay)
++                (specs.Checked (specs.AboveZero V-Scalar.is_zero V-Scalar.is_at_most V-Sub.gives V-Scalar.differs epsilon) (Err Epsilon) (λ made. made ≡ Ok (record { decay = decay; epsilon = epsilon })))
++                result
++        }
 +    {
-         Self { decay, epsilon }
+         Ok(Self {
+             decay: setting::share(decay, SettingError::Decay)?,
+             epsilon: setting::above_zero(epsilon, SettingError::Epsilon)?,
+@@ -215,19 +273,28 @@
+     }
+ 
+     /// Decay of the running mean of squared gradients.
+-    pub fn decay(&self) -> V {
++    #[total]
++    pub fn decay(&self) -> V
++        ensures { result ≡ self.now.decay }
++    {
+         self.decay
+     }
+ 
+     /// Added to the root of that mean.
+-    pub fn epsilon(&self) -> V {
++    #[total]
++    pub fn epsilon(&self) -> V
++        ensures { result ≡ self.now.epsilon }
++    {
+         self.epsilon
      }
  }
  
@@ -131,8 +207,8 @@
 +    #[total]
      fn default() -> Self {
          use crate::Q16_16;
-         Self::new(Q16_16::from_raw(58_982), Q16_16::from_raw(2_560))
-@@ -186,7 +224,10 @@
+         Self {
+@@ -238,7 +305,10 @@
  }
  
  impl Default for RmsProp<crate::Q8_8> {
@@ -142,8 +218,8 @@
 +    #[total]
      fn default() -> Self {
          use crate::Q8_8;
-         Self::new(Q8_8::from_raw(230), Q8_8::from_raw(160))
-@@ -199,24 +240,37 @@
+         Self {
+@@ -254,24 +324,37 @@
      /// What a network needs from its optimizer. Sealed: the crate implements it
      /// for [`Sgd`], [`Adam`] and [`RmsProp`], and the floating-point optimizers.
      pub trait OptimizerImpl<V> {
@@ -185,7 +261,7 @@
              rate
          }
      }
-@@ -231,8 +285,13 @@
+@@ -286,8 +369,13 @@
  impl<V, T: sealed::OptimizerImpl<V>> Optimizer<V> for T {}
  
  impl<V: Scalar> sealed::OptimizerImpl<V> for Sgd {
@@ -199,7 +275,7 @@
      fn update_weight(&self, c: &mut Connection<V>, rates: (V, V, V), clip: Option<(V, V)>) {
          update_connection(c, rates, clip);
      }
-@@ -245,18 +304,24 @@
+@@ -300,18 +388,24 @@
  /// and a single chained-iterator loop instead cost the Cortex-M4 32% more
  /// cycles per training step.
  #[inline(never)]
@@ -226,7 +302,7 @@
      match clip {
          Some(range) => clip_gradient(gradient, range),
          None => gradient,
-@@ -267,7 +332,14 @@
+@@ -322,7 +416,14 @@
      /// C++ `AdamOptimizer::computeUpdate`, every expression in its order:
      /// updates the moments in the connection's delta-weight slots and returns
      /// `lr * m_hat / (sqrt(v_hat) + epsilon)`.
@@ -242,7 +318,7 @@
          let one = V::one();
          // First moment in the delta-weight slot, second in the previous one.
          let m = self.beta1 * c.delta_weight + (one - self.beta1) * gradient;
-@@ -282,10 +354,10 @@
+@@ -337,10 +438,10 @@
          let (beta1_power, beta2_power) = self.powers.unwrap_or((one, one));
          let beta1_correction = one - beta1_power;
          let beta2_correction = one - beta2_power;
@@ -255,7 +331,7 @@
              v_hat = v / beta2_correction;
          }
          lr * m_hat / (v_hat.sqrt() + self.epsilon)
-@@ -293,12 +365,20 @@
+@@ -348,12 +449,20 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for Adam<V> {
@@ -276,7 +352,7 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -308,7 +388,14 @@
+@@ -363,7 +472,14 @@
  impl<V: Scalar + Sqrt> RmsProp<V> {
      /// C++ `RmsPropOptimizer::computeUpdate`: the running mean of squared
      /// gradients in the second-moment slot, and `lr * g / (sqrt(v) + epsilon)`.
@@ -292,7 +368,7 @@
          let v = self.decay * c.previous_delta_weight + (V::one() - self.decay) * gradient * gradient;
          c.previous_delta_weight = v;
          lr * gradient / (v.sqrt() + self.epsilon)
-@@ -316,9 +403,17 @@
+@@ -371,9 +487,17 @@
  }
  
  impl<V: Scalar + Sqrt> sealed::OptimizerImpl<V> for RmsProp<V> {
@@ -310,15 +386,15 @@
      fn update_weight(&self, c: &mut Connection<V>, (lr, _, _): (V, V, V), clip: Option<(V, V)>) {
          let update = self.compute_update(c, clipped(c.gradient, clip), lr);
          c.weight += update;
-@@ -334,7 +429,6 @@
+@@ -389,7 +513,6 @@
  /// and `sqrt` from the platform, bit-identical to the C++ on a glibc host) or
  /// `libm`.
  #[doc(alias = "AdamOptimizerFloat")]
 -#[cfg(any(feature = "std", feature = "libm"))]
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct AdamFloat {
-     /// Decay of the first moment (C++ default 0.9).
-@@ -348,18 +442,22 @@
+     beta1: f64,
+@@ -400,15 +523,16 @@
      beta2_power: f64,
  }
  
@@ -329,22 +405,65 @@
      /// tinymind (C++)'s values: 0.9, 0.999, 1e-8.
 +    #[total]
      fn default() -> Self {
-         Self::new(0.9, 0.999, 1e-8)
+         Self::at_step_0(0.9, 0.999, 1e-8)
      }
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
  impl AdamFloat {
-     /// Adam with these hyperparameters, at step 0.
--    pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self {
+     /// Adam with these hyperparameters, at step 0: the decays of the first and the second
+     /// moment, and what is added to the root of the second one (0.9, 0.999 and 1e-8 in the
+@@ -417,7 +541,10 @@
+     /// An error unless both decays are at least 0 and below 1, and `epsilon` is finite and
+     /// above 0. An `epsilon` that an `f32` rounds to 0 or to infinity is refused too, since an
+     /// `f32` network computes with that.
+-    pub fn new(beta1: f64, beta2: f64, epsilon: f64) -> Result<Self, SettingError> {
 +    #[total]
-+    pub const fn new(beta1: f64, beta2: f64, epsilon: f64) -> Self
++    pub fn new(beta1: f64, beta2: f64, epsilon: f64) -> Result<Self, SettingError>
++        ensures { result ≡ cond (specs.is_share_64 beta1) (cond (specs.is_share_64 beta2) (cond (specs.is_float_epsilon epsilon) (Ok (specs.fresh_adam beta1 beta2 epsilon)) (Err Epsilon)) (Err Beta2)) (Err Beta1) }
++    {
+         Ok(Self::at_step_0(
+             setting::share(beta1, SettingError::Beta1)?,
+             setting::share(beta2, SettingError::Beta2)?,
+@@ -426,21 +553,33 @@
+     }
+ 
+     /// Decay of the first moment.
+-    pub fn beta1(&self) -> f64 {
++    #[total]
++    pub fn beta1(&self) -> f64
++        ensures { result ≡ self.now.beta1 }
++    {
+         self.beta1
+     }
+ 
+     /// Decay of the second moment.
+-    pub fn beta2(&self) -> f64 {
++    #[total]
++    pub fn beta2(&self) -> f64
++        ensures { result ≡ self.now.beta2 }
++    {
+         self.beta2
+     }
+ 
+     /// Added to the root of the second moment.
+-    pub fn epsilon(&self) -> f64 {
++    #[total]
++    pub fn epsilon(&self) -> f64
++        ensures { result ≡ self.now.epsilon }
++    {
+         self.epsilon
+     }
+ 
+-    const fn at_step_0(beta1: f64, beta2: f64, epsilon: f64) -> Self {
++    #[total]
++    const fn at_step_0(beta1: f64, beta2: f64, epsilon: f64) -> Self
 +        ensures { result ≡ specs.fresh_adam beta1 beta2 epsilon }
 +    {
          Self {
              beta1,
              beta2,
-@@ -371,7 +469,10 @@
+@@ -452,7 +591,10 @@
      }
  
      /// The step count bias correction uses: the number of training steps so far.
@@ -356,16 +475,15 @@
          self.timestep
      }
  }
-@@ -381,7 +482,6 @@
+@@ -462,16 +604,17 @@
  ///
  /// Implemented for `f32` and `f64` networks; needs the `std` feature or `libm`.
  #[doc(alias = "RmsPropOptimizerFloat")]
 -#[cfg(any(feature = "std", feature = "libm"))]
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub struct RmsPropFloat {
-     /// Decay of the running mean of squared gradients (C++ default 0.9).
-@@ -390,45 +490,55 @@
-     pub epsilon: f64,
+     decay: f64,
+     epsilon: f64,
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
@@ -375,20 +493,59 @@
      /// tinymind (C++)'s values: 0.9, 1e-8.
 +    #[total]
      fn default() -> Self {
-         Self::new(0.9, 1e-8)
+         Self {
+             decay: 0.9,
+@@ -480,7 +623,6 @@
      }
  }
  
 -#[cfg(any(feature = "std", feature = "libm"))]
  impl RmsPropFloat {
-     /// RMSprop with these hyperparameters.
--    pub const fn new(decay: f64, epsilon: f64) -> Self {
+     /// RMSprop with these hyperparameters: the decay of the running mean of squared
+     /// gradients, and what is added to the root of that mean (0.9 and 1e-8 in the
+@@ -488,7 +630,10 @@
+     ///
+     /// An error unless `decay` is at least 0 and below 1, and `epsilon` is finite and above
+     /// 0. As in [`AdamFloat::new`], that has to hold for `epsilon` in `f32`.
+-    pub fn new(decay: f64, epsilon: f64) -> Result<Self, SettingError> {
 +    #[total]
-+    pub const fn new(decay: f64, epsilon: f64) -> Self
-+        ensures { (result.decay ≡ decay) × (result.epsilon ≡ epsilon) }
++    pub fn new(decay: f64, epsilon: f64) -> Result<Self, SettingError>
++        ensures { result ≡ cond (specs.is_share_64 decay) (cond (specs.is_float_epsilon epsilon) (Ok (record { decay = decay; epsilon = epsilon })) (Err Epsilon)) (Err Decay) }
 +    {
-         Self { decay, epsilon }
+         Ok(Self {
+             decay: setting::share(decay, SettingError::Decay)?,
+             epsilon: float_epsilon(epsilon)?,
+@@ -496,46 +641,60 @@
      }
+ 
+     /// Decay of the running mean of squared gradients.
+-    pub fn decay(&self) -> f64 {
++    #[total]
++    pub fn decay(&self) -> f64
++        ensures { result ≡ self.now.decay }
++    {
+         self.decay
+     }
+ 
+     /// Added to the root of that mean.
+-    pub fn epsilon(&self) -> f64 {
++    #[total]
++    pub fn epsilon(&self) -> f64
++        ensures { result ≡ self.now.epsilon }
++    {
+         self.epsilon
+     }
+ }
+ 
+ /// `epsilon`, if it is finite and above 0 in `f32` too.
+-#[cfg(any(feature = "std", feature = "libm"))]
+-fn float_epsilon(epsilon: f64) -> Result<f64, SettingError> {
++#[total]
++fn float_epsilon(epsilon: f64) -> Result<f64, SettingError>
++    ensures { result ≡ cond (specs.is_float_epsilon epsilon) (Ok epsilon) (Err Epsilon) }
++{
+     setting::above_zero(epsilon as f32, SettingError::Epsilon)?;
+     Ok(epsilon)
  }
  
  /// `sqrt(x)` in `f64`: the platform's with `std`, the `libm` crate's without.
@@ -429,7 +586,7 @@
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let m = (self.beta1 as $t) * c.delta_weight + ((1.0 - self.beta1) as $t) * gradient;
                  let v = (self.beta2 as $t) * c.previous_delta_weight
-@@ -447,12 +557,17 @@
+@@ -554,12 +713,17 @@
          }
  
          impl sealed::OptimizerImpl<$t> for AdamFloat {
@@ -447,7 +604,7 @@
              fn update_weight(
                  &self,
                  c: &mut Connection<$t>,
-@@ -465,7 +580,10 @@
+@@ -572,7 +736,10 @@
          }
  
          impl FloatUpdate<$t> for RmsPropFloat {
@@ -458,7 +615,7 @@
              fn compute_update_float(&self, c: &mut Connection<$t>, gradient: $t, lr: $t) -> $t {
                  let v = (self.decay as $t) * c.previous_delta_weight
                      + ((1.0 - self.decay) as $t) * gradient * gradient;
-@@ -476,9 +594,14 @@
+@@ -583,9 +750,14 @@
          }
  
          impl sealed::OptimizerImpl<$t> for RmsPropFloat {
@@ -473,7 +630,7 @@
              fn update_weight(
                  &self,
                  c: &mut Connection<$t>,
-@@ -492,10 +615,8 @@
+@@ -599,10 +771,8 @@
      };
  }
  
