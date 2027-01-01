@@ -48,7 +48,8 @@ git clone https://github.com/danmcleran/tinymind-rattle.git
 ```
 
 This was tried with Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` and
-tinymind-rs at the tag `v0.10.0`. Rattle isn't maintained, so
+tinymind-rs at the tag `v0.10.0`, and is kept here under the tag
+`tinymind-rs-v0.10.0`. Rattle isn't maintained, so
 check out that commit of it if a later one breaks something. For the release 0.9.1,
 check out the tag `tinymind-rs-v0.9.1` here and `v0.9.1` there. For 0.9.0, the tags
 are `tinymind-rs-v0.9.0` and `v0.9.0`. For 0.8.0, check out `f692697`
