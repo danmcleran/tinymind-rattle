@@ -60,6 +60,16 @@ the exact commit that will be tagged. A diff doesn't replace the run, however sm
    which version the proofs cover.
 6. Tell the tinymind-rs session if its docs now say something untrue about the proofs.
 
+**Cleaning up, at the end of every round and release:**
+
+1. Delete what was made for it: clones, worktrees, copies of `.dev` runfiles, build output
+   in the scratch folder. Save notes, scripts and measurements that are still of use
+   somewhere durable first, not in `/tmp`.
+2. Delete only what this session made. Ask its owner or Dan about anything else.
+3. Keep Bazel's cache. Rattle's compiler is in it, and takes hours to build.
+4. Look at `df -h /` before a long run and when a round ends. Below 100 GB free, clean up
+   before going on, and tell Dan what fills the disk.
+
 **Messages between sessions:**
 
 - Find a session with `ListAgents` and send with `SendMessage`. If it isn't running,
